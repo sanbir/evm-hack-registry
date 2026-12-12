@@ -12,9 +12,12 @@ import "forge-std/Test.sol";
 // patch/runtime/<address>.hex is built by crypto-training's scripts/build-poc-patch.mjs
 // with the on-chain compiler settings, immutables carried over.
 //
-// The new `stakingBalance` slot must be initialised once when the code is upgraded:
-// ParaSpace did this with rebaseFromApeCoinStaking(); _applyPatch() etches the code and
-// makes the same call as the cAPE owner, at the fork block, before the attack.
+// The new `stakingBalance` slot must be initialised once when the code is upgraded.
+// ParaSpace did this with an admin call, rebaseFromApeCoinStaking(). An etched runtime
+// cannot run that migration in the Playground, so the patch initialises the slot itself
+// on the first deposit()/withdraw()/harvestAndCompound() (reading cAPE's position once,
+// as rebaseFromApeCoinStaking() does); until then cAPE is priced as before.
+// _applyPatch() only etches the code, exactly like the Playground's Patched mode.
 //
 // The attacker below is the Playground's synthetic copy of the PoC's ContractTest/Slave
 // (scripts/poc-configs/synthetic/Paraspace.sol), deployed with CREATE2 because the
@@ -209,7 +212,7 @@ interface ICApe {
     function withdraw(uint256 amount) external;
     function balanceOf(address account) external view returns (uint256);
     function getPooledApeByShares(uint256 sharesAmount) external view returns (uint256);
-    function rebaseFromApeCoinStaking() external;
+    function harvestAndCompound() external;
     function stakingBalance() external view returns (uint256);
 }
 
@@ -236,9 +239,14 @@ contract ParaspacePatchTest is Test {
 
     function _applyPatch() internal {
         vm.etch(CAPE_IMPL, vm.parseBytes(vm.trim(vm.readFile(PATCHED_RUNTIME))));
-        // Upgrade-time migration, as ParaSpace ran it: stakingBalance := cAPE's current stake.
-        vm.prank(CAPE.owner());
-        CAPE.rebaseFromApeCoinStaking();
+    }
+
+    /// The local fork state only holds the storage slots the attack tx touched, so cAPE's
+    /// APE allowance to ApeCoinStaking (set to max in initialize()) reads as 0 here.
+    /// Restore it as on mainnet so cAPE can stake.
+    function _restoreStakingAllowance() internal {
+        vm.prank(address(CAPE));
+        APE.approve(address(0x5954aB967Bc958940b7EB73ee84797Dc8a2AFbb9), type(uint256).max);
     }
 
     function _deployAttacker() internal returns (ParaspaceExploit) {
@@ -298,7 +306,14 @@ contract ParaspacePatchTest is Test {
 
         _applyPatch();
         uint256 p0 = CAPE.getPooledApeByShares(1e27);
-        assertEq(p0, r0, "migration keeps the pre-upgrade rate");
+        assertEq(p0, r0, "upgrade keeps the pre-upgrade rate");
+        // First state-changing call after the upgrade initialises stakingBalance.
+        _restoreStakingAllowance();
+        CAPE.harvestAndCompound();
+        (uint256 position, ) = APE_STAKING.addressPosition(address(CAPE));
+        assertEq(CAPE.stakingBalance(), position, "stakingBalance initialised to cAPE's own stake");
+        p0 = CAPE.getPooledApeByShares(1e27);
+        assertApproxEqAbs(p0, r0, 1, "initialisation keeps the rate");
         vm.startPrank(donor);
         APE.approve(address(0x5954aB967Bc958940b7EB73ee84797Dc8a2AFbb9), type(uint256).max);
         IAPEStaking(0x5954aB967Bc958940b7EB73ee84797Dc8a2AFbb9).depositApeCoin(2_332_214 ether, address(CAPE));
@@ -310,14 +325,11 @@ contract ParaspacePatchTest is Test {
     /// stake follows cAPE's own staking.
     function test_patched_depositWithdrawStillWork() public {
         _applyPatch();
-        // The local fork state only holds the storage slots the attack tx touched, so cAPE's
-        // APE allowance to ApeCoinStaking (set to max in initialize()) reads as 0 here.
-        // Restore it as on mainnet so the deposit can be staked.
-        vm.prank(address(CAPE));
-        APE.approve(address(0x5954aB967Bc958940b7EB73ee84797Dc8a2AFbb9), type(uint256).max);
+        _restoreStakingAllowance();
         address user = makeAddr("user");
         deal(address(APE), user, 1_000 ether);
-        uint256 staked0 = CAPE.stakingBalance();
+        (uint256 staked0, ) = APE_STAKING.addressPosition(address(CAPE));
+        assertEq(CAPE.stakingBalance(), 0, "not initialised before the first call");
 
         vm.startPrank(user);
         APE.approve(address(CAPE), type(uint256).max);

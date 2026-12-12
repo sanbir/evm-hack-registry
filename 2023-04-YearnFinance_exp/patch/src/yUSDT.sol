@@ -614,8 +614,7 @@ contract yUSDT is ERC20, ERC20Detailed, ReentrancyGuard, Ownable, Structs {
     return b;
   }
   function _balanceFulcrum() internal view returns (uint256) {
-    if (Fulcrum(fulcrum).loanTokenAddress() != token) return 0; // only a venue that lends `token` is part of the pool
-    return IERC20(fulcrum).balanceOf(address(this));
+    return balanceFulcrum(); // the same check: only a venue that lends `token` is part of the pool
   }
   function _balanceAave() internal view returns (uint256) {
     return IERC20(aaveToken).balanceOf(address(this));
@@ -720,7 +719,6 @@ contract yUSDT is ERC20, ERC20Detailed, ReentrancyGuard, Ownable, Structs {
       Aave(getAave()).deposit(token, amount, 0);
   }
   function supplyFulcrum(uint amount) public {
-      require(Fulcrum(fulcrum).loanTokenAddress() == token, "FULCRUM: wrong asset");
       require(Fulcrum(fulcrum).mint(address(this), amount) > 0, "FULCRUM: supply failed");
   }
   function supplyCompound(uint amount) public {

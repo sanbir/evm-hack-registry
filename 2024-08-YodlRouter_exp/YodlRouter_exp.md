@@ -336,6 +336,64 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Make transferFee() internal.** `transferFee()` in `AbstractYodlRouter` changes from `public` to
+`internal`. The router's own `yodlWithToken()`, Curve and Uniswap paths still call it to move the
+extra fee, but it is no longer part of the router's external interface. Nothing else changes: no
+storage, no other function, no new check. This is the fix Yodl shipped in its router repository
+right after the incident ([commit 898cdfb](https://github.com/yodlpay/router/commit/898cdfbdff784790ea8520a932e2c75144bdd84a),
+"fix public/internal", 13 Aug 2024).
+
+```diff
+     function transferFee(uint256 amount, uint256 feeBps, address token, address from, address to)
+-        public
++        internal
+         returns (uint256)
+     {
+         uint256 fee = calculateFee(amount, feeBps);
+```
+
+**Why it stops the exploit.** The attack is four direct external calls to
+`transferFee(amount, 10000, USDC, victim, attacker)`. With the function internal, the router's
+dispatcher has no match for that selector, and the router has only a `receive()` for plain ETH and no
+fallback, so each call reverts with empty data before any code of `transferFee` runs.
+`safeTransferFrom(USDC, victim, attacker, fee)` is never reached: the four victims keep their
+47,809.355551 USDC and their allowances, and the attacker's USDC balance stays at 0. Inside
+`yodlWithToken()` the `from` passed to `transferFee` is always `msg.sender` (or the router itself for
+ETH), so the only remaining caller can only spend the payer's own allowance.
+
+**Provenance.** Yodl's commit 898cdfb changes exactly this one word in `src/AbstractYodlRouter.sol`.
+The repository's code had moved on by then (the function sits around line 276 there), so the patch
+applies only that visibility change to the verified source of the exploited router. No public
+post-mortem was found. Remediation items 2 and 3 above (authenticating `from`, capping `feeBps`) are
+not needed once the function cannot be called from outside, and Yodl did not ship them in this fix.
+The Key info table's "optimizer **1 run**" is wrong: the verified Etherscan settings are optimizer
+enabled with 200 runs (EVM paris), and those settings reproduce the on-chain bytecode.
+
+**Verified with Foundry.** The patched source ([patch/src/src/AbstractYodlRouter.sol](patch/src/src/AbstractYodlRouter.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.26, optimizer enabled, 200 runs, EVM paris) and
+etched over the live router at the fork block
+([patch/runtime/](patch/runtime/0xe3a0bc3483ae5a04db7ef2954315133a6f7d228e.hex)).
+[test/YodlRouter_patch.sol](test/YodlRouter_patch.sol) runs the same four calls against both versions
+(the command runs the whole folder, so the original PoC test also re-runs and passes):
+
+```bash
+_shared/run_poc.sh 2024-08-YodlRouter_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsAllowances` (control, original code) | PASS: attacker 0 → 47,809.355551 USDC; each victim loses exactly its `amount` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: all four calls revert with empty data; victim 1 keeps 45,588.747326 USDC, all balances and allowances unchanged, attacker 0 USDC |
+| `test_patched_paymentWithExtraFeeStillWorks` (payments still work) | PASS: a 100 USDC `yodlWithToken()` payment with a 0.5% extra fee sends 0.5 USDC to the fee receiver (through the internal `transferFee`) and 99.5 USDC to the receiver |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the router's first call: no function
+matches `transferFee(...)` any more, so the call reverts before any USDC moves.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

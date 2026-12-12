@@ -1,0 +1,145 @@
+--- a/src/TestContracts/CopyCDS.sol
++++ b/src/TestContracts/CopyCDS.sol
+@@ -6,20 +6,20 @@
+ import "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
+ import "@openzeppelin/contracts-upgradeable/utils/ReentrancyGuardUpgradeable.sol";
+ import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+-import "../interface/IUSDa.sol";
+-import "../interface/IBorrowing.sol";
+-import "../interface/ITreasury.sol";
+-import "../interface/CDSInterface.sol";
+-import "../interface/IMultiSign.sol";
+-import "../interface/IGlobalVariables.sol";
+-import "../lib/CDSLib.sol";
++import "src/interface/IUSDa.sol";
++import "src/interface/IBorrowing.sol";
++import "src/interface/ITreasury.sol";
++import "src/interface/CDSInterface.sol";
++import "src/interface/IMultiSign.sol";
++import "src/interface/IGlobalVariables.sol";
++import "src/lib/CDSLib.sol";
+ import "hardhat/console.sol";
+ import {OApp, MessagingFee, Origin} from "@layerzerolabs/lz-evm-oapp-v2/contracts/oapp/OApp.sol";
+ import {MessagingReceipt} from "@layerzerolabs/lz-evm-oapp-v2/contracts/oapp/OAppSender.sol";
+ import {OptionsBuilder} from "@layerzerolabs/lz-evm-oapp-v2/contracts/oapp/libs/OptionsBuilder.sol";
+ import "@openzeppelin/contracts-upgradeable/utils/cryptography/EIP712Upgradeable.sol";
+ import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+-import "../oracles/BasePriceOracle.sol";
++import "src/oracles/BasePriceOracle.sol";
+ 
+ /**
+  * @title CDS contract
+@@ -77,6 +77,9 @@
+     bool public downsideProtectedSign;
+     bytes32 private hashedAdminTwo;
+     BasePriceOracle private oracle; // tokenToPriceFeed
++    // FIX (H-12): [0] this chain's aggregates, [1] the omnichain aggregates
++    uint256[2] private lossReserve; // losses withdrawn depositors left for downside not yet recorded
++    uint256[2] private netDownside; // downside recorded but not yet charged to a withdrawn depositor
+ 
+     /**
+      * @dev initialize function to initialize the contract with initializer modifier
+@@ -392,6 +395,7 @@
+         if (currentValue > cdsDepositDetails.depositedAmount) {
+             currentValue = cdsDepositDetails.depositedAmount;
+         }
++        uint256 lossOnDeposit = cdsDepositDetails.depositedAmount - currentValue; // FIX (H-12): before the overwrite
+         cdsDepositDetails.depositedAmount = currentValue;
+         uint256 returnAmount = cdsDepositDetails.depositedAmount + optionFees;
+         cdsDepositDetails.withdrawedAmount = returnAmount;
+@@ -439,6 +443,15 @@
+         totalCdsDepositedAmount = withdrawResult.totalCdsDepositedAmount;
+         totalCdsDepositedAmountWithOptionFees = withdrawResult
+             .totalCdsDepositedAmountWithOptionFees;
++        // FIX (H-12): CDSLib deducted only the loss-adjusted deposit. The part of the loss that no
++        // recorded downside accounts for leaves the aggregates too (they fall by the whole deposit)
++        // and is kept to pay that downside when the borrower's withdrawal records it.
++        uint256 lossLocal = _chargeLoss(lossOnDeposit, 0);
++        totalCdsDepositedAmount -= lossLocal;
++        totalCdsDepositedAmountWithOptionFees -= lossLocal;
++        uint256 lossOmni = _chargeLoss(lossOnDeposit, 1);
++        withdrawResult.omniChainData.totalCdsDepositedAmount -= lossOmni;
++        withdrawResult.omniChainData.totalCdsDepositedAmountWithOptionFees -= lossOmni;
+         withdrawResult.omniChainData.cdsPoolValue -= cdsDepositDetails
+             .depositedAmount; //!
+         // Update the user deposit data
+@@ -933,9 +946,32 @@
+     }
+ 
+     function updateDownsideProtected(uint128 downsideProtectedAmount) external {
+-        downsideProtected += downsideProtectedAmount;
++        downsideProtected += _recordDownside(downsideProtectedAmount, 0); // FIX (H-12): reserve first
++        // FIX (H-12): same for the omnichain downside that BorrowLib.withdraw has just recorded
++        uint256 fromReserve = downsideProtectedAmount - _recordDownside(downsideProtectedAmount, 1);
++        if (fromReserve > 0) {
++            IGlobalVariables.OmniChainData memory omniChainData = globalVariables.getOmniChainData();
++            omniChainData.downsideProtected -= fromReserve;
++            globalVariables.setOmniChainData(omniChainData);
++        }
++    }
++
++    // FIX (H-12): withdrawn depositors' losses pay for new downside first; returns what is left
++    function _recordDownside(uint256 amount, uint256 level) private returns (uint256 rest) {
++        uint256 fromReserve = amount < lossReserve[level] ? amount : lossReserve[level];
++        lossReserve[level] -= fromReserve;
++        rest = amount - fromReserve;
++        netDownside[level] += rest;
+     }
+ 
++    // FIX (H-12): the part of a withdrawal loss not explained by recorded downside; it is reserved
++    function _chargeLoss(uint256 loss, uint256 level) private returns (uint256 uncovered) {
++        uint256 covered = loss < netDownside[level] ? loss : netDownside[level];
++        netDownside[level] -= covered;
++        uncovered = loss - covered;
++        lossReserve[level] += uncovered;
++    }
++
+     function _updateCurrentTotalCdsDepositedAmount() private {
+         if (downsideProtected > 0) {
+             totalCdsDepositedAmount -= downsideProtected;
+--- a/test/45465-h-12-total-cds-deposited-amount-is-incorrectly-modified-when.sol
++++ b/test/45465-h-12-total-cds-deposited-amount-is-incorrectly-modified-when.sol
+@@ -10,25 +10,25 @@
+ // totalCdsDepositedAmount by the loss-adjusted return amount instead of the original
+ // deposit, leaving the pool aggregate above the sum of the remaining real deposits.
+ 
+-import {BorrowingTest} from "../src/TestContracts/CopyBorrowing.sol";
+-import {CDSTest} from "../src/TestContracts/CopyCDS.sol";
+-import {TestUSDaStablecoin} from "../src/TestContracts/CopyUSDa.sol";
+-import {TestABONDToken} from "../src/TestContracts/Copy_Abond_Token.sol";
+-import {TestUSDT} from "../src/TestContracts/CopyUsdt.sol";
+-import {WEETH} from "../src/TestContracts/MockWeETH.sol";
+-import {RSETH} from "../src/TestContracts/MockRsETH.sol";
+-import {EndpointV2Mock} from "../src/TestContracts/EndpointV2Mock.sol";
+-import {Treasury} from "../src/Core_logic/Treasury.sol";
+-import {GlobalVariables} from "../src/Core_logic/GlobalVariables.sol";
+-import {Options} from "../src/Core_logic/Options.sol";
+-import {MultiSign} from "../src/Core_logic/multiSign.sol";
+-import {BorrowLiquidation} from "../src/Core_logic/borrowLiquidation.sol";
+-import {MasterPriceOracle} from "../src/oracles/MasterPriceOracle.sol";
+-import {IBorrowing} from "../src/interface/IBorrowing.sol";
+-import {IOptions} from "../src/interface/IOptions.sol";
+-import {IGlobalVariables} from "../src/interface/IGlobalVariables.sol";
++import {BorrowingTest} from "src/TestContracts/CopyBorrowing.sol";
++import {CDSTest} from "../src/TestContracts/CopyCDS.sol"; // FIX: the patched copy, patch/src/src/TestContracts/CopyCDS.sol
++import {TestUSDaStablecoin} from "src/TestContracts/CopyUSDa.sol";
++import {TestABONDToken} from "src/TestContracts/Copy_Abond_Token.sol";
++import {TestUSDT} from "src/TestContracts/CopyUsdt.sol";
++import {WEETH} from "src/TestContracts/MockWeETH.sol";
++import {RSETH} from "src/TestContracts/MockRsETH.sol";
++import {EndpointV2Mock} from "src/TestContracts/EndpointV2Mock.sol";
++import {Treasury} from "src/Core_logic/Treasury.sol";
++import {GlobalVariables} from "src/Core_logic/GlobalVariables.sol";
++import {Options} from "src/Core_logic/Options.sol";
++import {MultiSign} from "src/Core_logic/multiSign.sol";
++import {BorrowLiquidation} from "src/Core_logic/borrowLiquidation.sol";
++import {MasterPriceOracle} from "src/oracles/MasterPriceOracle.sol";
++import {IBorrowing} from "src/interface/IBorrowing.sol";
++import {IOptions} from "src/interface/IOptions.sol";
++import {IGlobalVariables} from "src/interface/IGlobalVariables.sol";
+ import {OptionsBuilder} from "@layerzerolabs/lz-evm-oapp-v2/contracts/oapp/libs/OptionsBuilder.sol";
+-import {WETH9Double, IonicDouble, SynthetixWrapperDouble, SynthetixExchangeDouble, PerpsV2Double, RedstoneOracleDouble} from "../src/testmocks/ExternalDoubles.sol";
++import {WETH9Double, IonicDouble, SynthetixWrapperDouble, SynthetixExchangeDouble, PerpsV2Double, RedstoneOracleDouble} from "src/testmocks/ExternalDoubles.sol";
+ 
+ /// @dev Generic actor: lets the Exploit act as a distinct msg.sender (co-owner,
+ /// second depositor, borrower) without cheatcodes.

@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Give auto-quota only to listed signatories and debit the quota with a checked subtraction",
+  "summary": "`authQuotaOf()` now returns only the stored quota for an address that is not on the bridge's signatory list (`isSignatory`, set by governance), so a self-chosen \"validator\" has quota 0, and `_decreaseAuthQuota()` reverts instead of silently debiting less than `volume`. Self-signed tuples still pass the `ecrecover` check but can no longer authorize a mint.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://polygonscan.com/address/0x2bb52d4893d3068b3ceec1d034a9a9b11ce0def5#code",
+    "note": "ChainSwap's post-hack MappingBase (MappingAny, verified on Polygonscan 2021-09-22) adds `|| !Factory(factory).isSignatory(signatory)` to the early return of `authQuotaOf()`; its Factory gains `mapping(address => bool) public isSignatory` maintained by governance in `setSignatories_()`, and the old `_authQuotas` mapping is retired as \"hacked, obsolete\". (In that file the quota functions sit in a commented block, the live copy having moved to an extension contract; the condition is the same.) The live `_decreaseAuthQuota()` debits with SafeMath `.sub()`, which is what turns quota 0 into a revert; the Playground reconstruction had softened that line into a saturating debit (`if (quota < decrement) decrement = quota;`), so the patched copy restores the checked debit with SafeMath's revert message. The signatory list is kept inline (like the reconstruction's other bridge config) behind a fixed governance address, because the attacker deploys this contract in the model."
+  },
+  "targets": [
+    { "kind": "synthetic", "siteFile": "ChainswapExp2Forge.sol" }
+  ],
+  "test": "site:Chainswap_exp2_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SafeMath: subtraction overflow",
+    "label": "Reverts with SafeMath: subtraction overflow on the first forged signatory: 0 MCS minted (the vulnerable run minted 500,000)"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/ChainswapExp2Forge.sol",
+    "line": 103,
+    "title": "Fix: an unlisted signatory has no quota to spend",
+    "text": "`authQuotaOf()` returned the forged signatory's stored quota, 0, because it is not on the bridge's `isSignatory` list. The checked debit `require(quota >= decrement)` now reverts with `SafeMath: subtraction overflow` instead of shrinking the debit to 0, so `release()` aborts before anything is minted."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/ChainswapExp2Forge.sol",
+      "line": 134,
+      "title": "attack() sends the same three self-signed tuples",
+      "text": "The attacker replays the vulnerable run unchanged: three fresh keypairs, each signing the EIP-712 `Receive` digest and naming itself as `signatory`, for a 500,000 MCS mint."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/ChainswapExp2Forge.sol",
+      "line": 76,
+      "title": "Count gate passes (3 signatures)",
+      "text": "`signatures.length >= MIN_SIGNATURES (3)` holds, as before."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/ChainswapExp2Forge.sol",
+      "line": 85,
+      "title": "The self-consistent signature check still passes",
+      "text": "`ecrecover(digest) == signatures[i].signatory` is unchanged and still true for a self-signed tuple. The fix does not rely on this line; it removes what the forged signatory needs next: quota."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/ChainswapExp2Forge.sol",
+      "line": 111,
+      "title": "No auto-quota for an unlisted signatory",
+      "text": "`authQuotaOf()` now returns early with the stored quota (0) because `isSignatory[signatory]` is false. Before the fix, `lasttimeUpdateQuotaOf == 0` made the time-based refill saturate to the full 1% of the cap (500,000 MCS)."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/ChainswapExp2Forge.sol",
+      "line": 103,
+      "title": "Checked debit reverts",
+      "text": "With quota 0 and `decrement = 500,000 MCS`, `require(quota >= decrement, \"SafeMath: subtraction overflow\")` reverts, as the live contract's `.sub()` would. The whole call is undone: the attacker gets 0 MCS."
+    }
+  ]
+}

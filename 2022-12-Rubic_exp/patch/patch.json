@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Allow only whitelisted (router, function selector) pairs, not any calldata to a whitelisted router",
+  "summary": "routerCall() and routerCallNative() now also require the first four bytes of `_data` to be an allowed function of that router (`availableRouterSelectors[router][selector]`, set by a manager). Whitelisting an address no longer lets anyone make the proxy call any of its functions, so `USDC.transferFrom(victim, attacker, amount)` through the proxy reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Cryptorubic/multi-proxy-rubic/blob/af7da9d885e7c3cc4fb6709f4a90b7c5af313930/src/Facets/GenericCrossChainFacet.sol",
+    "note": "The paused RubicProxy contracts were never repaired; Rubic replaced them with multi-proxy-rubic, whose generic router call only forwards calldata whose (router, selector) pair a manager enabled (selectorToInfo[router][selector].isAvailable, else UnAuthorized), and whose swaps check LibAllowList.selectorIsAllowed. The patch ports that (router, selector) allowlist into both RubicProxy versions: one appended mapping, its manager setter, and the extra condition in routerCall() and routerCallNative(). It reuses the existing RouterNotAvailable() error."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x3335a88bb18fd3b6824b59af62b50ce494143333",
+      "chainId": 1,
+      "contractName": "RubicProxy",
+      "files": [
+        "contracts/RubicProxy.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0x33388cf69e032c6f60a420b37e44b1f5443d3333",
+      "chainId": 1,
+      "contractName": "RubicProxy",
+      "files": [
+        "contracts/RubicProxy.sol"
+      ]
+    }
+  ],
+  "test": "test/Rubic_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "RouterNotAvailable()",
+    "label": "Reverts with RouterNotAvailable(): USDC.transferFrom is not an allowed router function, no victim loses any USDC"
+  },
+  "fix": {
+    "contract": "0x3335a88bb18fd3b6824b59af62b50ce494143333",
+    "file": "contracts/RubicProxy.sol",
+    "line": 103,
+    "title": "Fix: the router check now covers the function being called",
+    "text": "routerCallNative() still finds USDC in availableRouters, but it now also requires availableRouterSelectors[USDC][bytes4(_data)]. The selector here is 0x23b872dd, transferFrom(address,address,uint256), which no manager enabled for USDC. The call reverts with RouterNotAvailable() before the proxy calls USDC, so the victim's approval to the proxy is never used."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Same attack: USDC as the 'router'",
+      "text": "run() builds the same BaseCrossChainParams as before: no input token, zero amount, the PoC's integrator, and router = USDC. USDC is still in availableRouters at the fork block. The patch does not touch that list."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Probe victim #0",
+      "text": "The exploit reads victim #0's balance (1,000,000 USDC) and allowance to RubicProxy v1 (unlimited) and takes the smaller value, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "The same transferFrom calldata",
+      "text": "abi.encodeWithSignature('transferFrom(address,address,uint256)', victim, this, amount). Its first four bytes, 0x23b872dd, are what the patched proxy now checks."
+    },
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Call routerCallNative on v1",
+      "text": "The exploit asks RubicProxy v1 to forward that calldata to USDC, as before."
+    },
+    {
+      "contract": "0x3335a88bb18fd3b6824b59af62b50ce494143333",
+      "file": "contracts/RubicProxy.sol",
+      "line": 103,
+      "title": "Fix: (USDC, transferFrom) is not an allowed router call",
+      "text": "The router check passes for USDC, but the new availableRouterSelectors[USDC][0x23b872dd] lookup is false. Whitelisting an address no longer whitelists every function on it."
+    },
+    {
+      "contract": "0x3335a88bb18fd3b6824b59af62b50ce494143333",
+      "file": "contracts/RubicProxy.sol",
+      "line": 104,
+      "title": "Revert: nothing is drained",
+      "text": "routerCallNative reverts with RouterNotAvailable() and the whole attack transaction unwinds. All 26 victims keep their 1,475,491.81 USDC. RubicProxy v2 has the same check, so victims 8-25 are protected too."
+    }
+  ]
+}

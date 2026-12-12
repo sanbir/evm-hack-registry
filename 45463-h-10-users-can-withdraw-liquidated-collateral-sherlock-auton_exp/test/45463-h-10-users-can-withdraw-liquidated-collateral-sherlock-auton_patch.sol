@@ -70,6 +70,10 @@ contract BorrowLiquidationType2PatchTest is Test {
     address internal borrower = makeAddr("borrower");
 
     function setUp() public {
+        // The two linked libraries live at fixed addresses (foundry.toml `libraries`);
+        // the Playground injects them via anvil_state, the PoC's AutonomintBase etches them.
+        vm.etch(0x0000000000000000000000000000000000000cD5, vm.getDeployedCode("CDSLib.sol:CDSLib"));
+        vm.etch(0x0000000000000000000000000000000000000B0b, vm.getDeployedCode("BorrowLib.sol:BorrowLib"));
         vm.deal(address(this), 100 ether);
         vm.deal(borrower, 100 ether);
     }
@@ -81,8 +85,9 @@ contract BorrowLiquidationType2PatchTest is Test {
         vm.deal(address(h), 10 ether);
         h.seedCds();
         uint256 f = h.fee(IGlobalVariables.FunctionToDo.UPDATE_GLOBAL, 400000);
+        BorrowingTest b = h.borrowing(); // read before vm.prank: prank applies to the next call
         vm.prank(borrower);
-        h.borrowing().depositTokens{value: 1 ether + f}(
+        b.depositTokens{value: 1 ether + f}(
             P1000,
             uint64(block.timestamp),
             IBorrowing.BorrowDepositParams(IOptions.StrikePrice.TEN, 110000, uint256(50622665), IBorrowing.AssetName.ETH, uint256(1 ether))
@@ -91,11 +96,13 @@ contract BorrowLiquidationType2PatchTest is Test {
 
     function _withdraw() internal {
         h.mintUsda(borrower, 2000e6);
+        BorrowingTest b = h.borrowing();
+        TestUSDaStablecoin u = h.usda();
         vm.prank(borrower);
-        h.usda().approve(address(h.borrowing()), 2000e6);
+        u.approve(address(b), 2000e6);
         uint256 wfee = h.fee(IGlobalVariables.FunctionToDo(1), 350000) + h.fee(IGlobalVariables.FunctionToDo(1), 400000);
         vm.prank(borrower);
-        h.borrowing().withDraw{value: wfee}(RECIP, 1, bytes("0x"), bytes("0x"), P1000, uint64(block.timestamp));
+        b.withDraw{value: wfee}(RECIP, 1, bytes("0x"), bytes("0x"), P1000, uint64(block.timestamp));
     }
 
     /// Same Exploit, same calls, patched BorrowLiquidation: the Type-2 liquidation now

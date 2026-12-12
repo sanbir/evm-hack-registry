@@ -1,0 +1,54 @@
+--- a/contracts/InterestRateModel.sol
++++ b/contracts/InterestRateModel.sol
+@@ -349,7 +349,11 @@
+         // calculated to not make an overflow in totalBorrowedAmount, totalDeposits.
+         (rcomp, overflow) = _calculateRComp(_totalDeposits, _totalBorrowAmount, _l.x);
+ 
+-        if (overflow) {
++        // limit compounded interest to the maximum allowed rate (10,000% APR) over the elapsed time T
++        bool capApplied;
++        (rcomp, capApplied) = _compoundInterestRateCAP(rcomp, _l.T.toUint256());
++
++        if (overflow || capApplied) {
+             ri = 0;
+             Tcrit = 0;
+         }
+@@ -430,4 +434,15 @@
+     function _min(int256 a, int256 b) internal pure returns (int256) {
+         return a < b ? a : b;
+     }
++
++    /// @dev limit for compounding interest: rcomp <= RCOMP_CAP * T, where RCOMP_CAP is the per-second rate
++    /// of 10,000% APR (10**20 / 365 days). If the limit is hit, ri and Tcrit are reset to zeros.
++    function _compoundInterestRateCAP(uint256 _rcomp, uint256 _t)
++        internal
++        pure
++        returns (uint256 updatedRcomp, bool capApplied)
++    {
++        uint256 cap = 3170979198376 * _t;
++        return _rcomp > cap ? (cap, true) : (_rcomp, false);
++    }
+ }
+--- a/contracts/lib/EasyMath.sol
++++ b/contracts/lib/EasyMath.sol
+@@ -86,14 +86,17 @@
+     /// @param _dp decimal points used by model
+     /// @param _totalDeposits current total deposits for assets
+     /// @param _totalBorrowAmount current total borrows for assets
+-    /// @return utilization value
++    /// @return utilization value, capped to 100%
+     function calculateUtilization(uint256 _dp, uint256 _totalDeposits, uint256 _totalBorrowAmount)
+         internal
+         pure
+-        returns (uint256)
++        returns (uint256 utilization)
+     {
+         if (_totalDeposits == 0 || _totalBorrowAmount == 0) return 0;
+ 
+-        return _totalBorrowAmount * _dp / _totalDeposits;
++        utilization = _totalBorrowAmount * _dp / _totalDeposits;
++
++        // cap at 100%
++        if (utilization > _dp) utilization = _dp;
+     }
+ }

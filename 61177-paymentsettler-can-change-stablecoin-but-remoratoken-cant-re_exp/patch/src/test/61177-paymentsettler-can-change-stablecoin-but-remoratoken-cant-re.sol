@@ -70,7 +70,7 @@ contract RemoraToken {
     function claimDividend(address user) external {
         uint256 amount = dividendOwed[user];
         dividendOwed[user] = 0;
-        settler.pay(user, amount); // FIX: no second coin to compare; pay() uses PaymentSettler.stablecoin
+        settler.pay(user, amount);
     }
 }
 

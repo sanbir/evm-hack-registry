@@ -19,11 +19,12 @@
   "outcome": {
     "type": "revert",
     "revertReason": "unbond must revert (position frozen)",
-    "label": "Reverts with unbond must revert (position frozen): the re-stake reaches the surrogate, unbond() returns all 150 and nothing is frozen"
+    "label": "Reverts with unbond must revert (position frozen): the re-stake reaches the surrogate, unbond() pulls all 150 back and nothing is frozen"
   },
   "fix": {
     "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
     "line": 149,
+    "occurrence": 5,
     "title": "Fix: the re-stake is forwarded to the surrogate",
     "text": "The receiver has already delegated to 0xbEEF, so stake() transfers the new 50 tokens from BobStaking on to that delegatee's DelegationSurrogate. The surrogate now holds 150, the same as amountStaked, and BobStaking keeps nothing for this position."
   },
@@ -43,13 +44,14 @@
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "line": 145,
-      "occurrence": 2,
+      "occurrence": 3,
       "title": "The re-stake of 50 is credited",
       "text": "The second stake() pulls 50 tokens into BobStaking and raises amountStaked to 150, as in the vulnerable run."
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "line": 149,
+      "occurrence": 5,
       "title": "Fix: the 50 goes on to the surrogate",
       "text": "governanceDelegatee is set, so the new 50 tokens are transferred to the surrogate. It now holds 150, matching amountStaked."
     },

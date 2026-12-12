@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Book claimed fees only after the tokens have arrived",
+  "summary": "`claimNFTUnderlying` now reads the collector's token balance before calling `target` and reverts with `ClaimCollectorUnderlyingFailed` unless the balance rose by at least `amount`. A target that answers `withdrawUnderlying` without sending tokens can no longer inflate the fee buckets, so `distribute` never asks for more than the collector holds.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66364-h-23-feecollector-will-be-dos-pashov-audit-group-none-regnum.md",
+    "note": "Pashov (H-23) recommends adding a sanity check for the input target; no fix commit or fix log is published for this finding (the report is not in the current pashov/audits repository, and the later Regnum Aurum reviews there do not mention claimNFTUnderlying). The patch implements the check on what the target actually did: the balance must rise by amount, which is also the write-up's Remediation and the PoC's own FeeCollectorFixed control. A target allowlist was not used because in this PoC the Exploit deploys the FeeCollector, so any deployer-managed list would be managed by the attacker. Two blank lines are replaced, so every other line number is unchanged; layout, interface and errors are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66364-h-23-feecollector-will-be-dos-pashov-audit-group-none-regnum.sol",
+      "patched": "patch/src/test/66364-h-23-feecollector-will-be-dos-pashov-audit-group-none-regnum.sol"
+    }
+  ],
+  "test": "test/66364-h-23-feecollector-will-be-dos-pashov-audit-group-none-regnum_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ClaimCollectorUnderlyingFailed()",
+    "label": "Reverts with ClaimCollectorUnderlyingFailed: the fake 1000 RAAC claim books nothing, no 500 RAAC treasury debt, nothing frozen"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 133,
+    "title": "Fix: the claim is refused because no RAAC arrived",
+    "text": "After the call, claimNFTUnderlying compares the RAAC balance with the 100 it read before the call. The fake pool sent nothing, so the balance is still 100, short of 100 + 1000, and the claim reverts with ClaimCollectorUnderlyingFailed before _updateCollectedFees can book 500 RAAC for the treasury. The revert unwinds run(), so the collector is never left owing more than it holds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 219,
+      "title": "Same attack: 100 real RAAC is minted",
+      "text": "run() starts exactly as before. This 100 RAAC is the real fee balance the collector will hold."
+    },
+    {
+      "contract": "exploit",
+      "line": 221,
+      "title": "The 100 RAAC is moved into FeeCollector",
+      "text": "receiveFees pulls the tokens, unchanged by the fix. The collector holds 100 RAAC and its books are still 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 223,
+      "title": "The 1000 RAAC claim against the fake pool",
+      "text": "The attacker calls claimNFTUnderlying with the fake pool as target and 1000 RAAC as amount, as in the vulnerable run.",
+      "occurrence": 2
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 127,
+      "title": "The collector notes its balance first",
+      "text": "New: before calling the target, claimNFTUnderlying reads its RAAC balance, 100."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 132,
+      "title": "The fake pool still returns success",
+      "text": "The low-level call succeeds: the fake withdrawUnderlying returns true and sends nothing. The old success check passes, as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 133,
+      "title": "Fix: no tokens arrived, the claim reverts",
+      "text": "The balance is still 100, not at least 1100, so the claim reverts with ClaimCollectorUnderlyingFailed. No fee bucket is credited, the 500 RAAC treasury book never exists, and run() reverts with the claim."
+    }
+  ]
+}

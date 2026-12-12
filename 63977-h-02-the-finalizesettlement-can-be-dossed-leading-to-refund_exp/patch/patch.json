@@ -6,7 +6,7 @@
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/HarmonixFinance-TokenSale-Hyperliquid-Security-Review.md",
-    "note": "Shieldify H-02 recommends replacing the strict equality with >=; the team answered \"Fixed.\" but no fix commit is linked and harmonixfi/core-contracts (audited 979b550, fix review 67d060f) is not publicly reachable (404). The report's sample diff writes curBalance >= totalRefund + safetyBuffer, which puts the buffer on the other side of the audited expression (curBalance + safetyBuffer == totalRefund) and would reject the exactly-funded sale the code accepts. The patch keeps the audited arrangement and changes only == to >=. One line; layout and interface unchanged."
+    "note": "Shieldify H-02 recommends replacing the strict equality with >=; the team answered \"Fixed.\" but no fix commit is linked, and harmonixfi/core-contracts (review commit 72db1cc, affected code linked at 979b550, fixes review 67d060f) is not publicly reachable, so the shipped change cannot be checked. The report's sample diff writes curBalance >= totalRefund + safetyBuffer, which puts the buffer on the other side of the audited expression (curBalance + safetyBuffer == totalRefund) and would reject the exactly-funded sale the code accepts. The patch keeps the audited arrangement and changes only == to >=. One line; layout and interface unchanged."
   },
   "targets": [
     {

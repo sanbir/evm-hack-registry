@@ -12,13 +12,15 @@ import {ContractTest, IyToken} from "./YearnFinance_exp.sol";
 // getPricePerFullShare), and rebalance() burns it into USDC that the vault never counts,
 // collapsing the pool value to ~1 wei so the next deposit mints ~1.2 quadrillion yUSDT.
 //
-// The fix (patch/fix.diff): balanceFulcrum() / _balanceFulcrum() return 0 unless
-// Fulcrum(fulcrum).loanTokenAddress() == token, and supplyFulcrum() requires it.
+// The fix (patch/fix.diff): balanceFulcrum() returns 0 unless
+// Fulcrum(fulcrum).loanTokenAddress() == token, and _balanceFulcrum() (used by
+// _withdrawAll() in rebalance()) goes through the same check.
 // patch/runtime/<address>.hex is the patched source compiled with the on-chain
 // contract's exact compiler settings; it is built by crypto-training's
 // scripts/build-poc-patch.mjs and is the same code the EVM Playground runs in "Patched" mode.
 //
-// Run: _shared/run_poc.sh 2023-04-YearnFinance_exp --match-path test/YearnFinance_patch.sol -vv
+// Run: _shared/run_poc.sh 2023-04-YearnFinance_exp --disable-block-gas-limit -vv
+// (the ~33M-gas attack exceeds the fork block's 30M gas limit that forge 1.x applies by default)
 
 interface IYUSDTView {
     function totalSupply() external view returns (uint256);

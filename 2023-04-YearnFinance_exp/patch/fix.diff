@@ -16,19 +16,12 @@
      return IERC20(fulcrum).balanceOf(address(this));
    }
    function balanceAave() public view returns (uint256) {
-@@ -612,6 +614,7 @@
+@@ -612,7 +614,7 @@
      return b;
    }
    function _balanceFulcrum() internal view returns (uint256) {
-+    if (Fulcrum(fulcrum).loanTokenAddress() != token) return 0; // only a venue that lends `token` is part of the pool
-     return IERC20(fulcrum).balanceOf(address(this));
+-    return IERC20(fulcrum).balanceOf(address(this));
++    return balanceFulcrum(); // the same check: only a venue that lends `token` is part of the pool
    }
    function _balanceAave() internal view returns (uint256) {
-@@ -717,6 +720,7 @@
-       Aave(getAave()).deposit(token, amount, 0);
-   }
-   function supplyFulcrum(uint amount) public {
-+      require(Fulcrum(fulcrum).loanTokenAddress() == token, "FULCRUM: wrong asset");
-       require(Fulcrum(fulcrum).mint(address(this), amount) > 0, "FULCRUM: supply failed");
-   }
-   function supplyCompound(uint amount) public {
+     return IERC20(aaveToken).balanceOf(address(this));

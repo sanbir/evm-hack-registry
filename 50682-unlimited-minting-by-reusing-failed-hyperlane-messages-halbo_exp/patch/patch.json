@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Delete the failed message when its retry succeeds",
+  "summary": "A successful `retry` now runs `delete failedMessages[_origin][_recipient][_nonce]` before emitting `ReceivedTransferRemote`, so each failed Hyperlane transfer can be delivered once. A second retry of the same origin, recipient and nonce reads 0 and mints nothing.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://www.halborn.com/audits/damfinance/lmcv-part-3-smart-contract-security-assessment",
+    "note": "Halborn HAL-01 (LMCV part 3) recommended that retry delete successfully retried messages from failedMessages; its remediation plan records it SOLVED in DAM Finance commit cfc13a8 (github.com/DecentralizedAssetManagement/lmcv/commit/cfc13a806ba391c8875f9d363ee5b35b9a8f8acf), described as deleting the successfully retried messages from the mapping. That repository is not publicly reachable, so the exact placement is ours: the delete sits in retry's success branch, which is atomic with the mint (a failed mint takes the catch branch and keeps the message for a later retry). Nothing else changes: no storage layout, interface or event change."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/50682-unlimited-minting-by-reusing-failed-hyperlane-messages-halbo.sol",
+      "patched": "patch/src/test/50682-unlimited-minting-by-reusing-failed-hyperlane-messages-halbo.sol"
+    }
+  ],
+  "test": "test/50682-unlimited-minting-by-reusing-failed-hyperlane-messages-halbo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "failed message was not replayed",
+    "label": "Reverts with \"failed message was not replayed\": the second retry mints 0, so the recipient never reaches 200 dPRIME and the run rolls back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 43,
+    "title": "Fix: the successful retry consumes its failed message",
+    "text": "Right after the 100 dPRIME mint succeeds, retry deletes failedMessages[10][recipient][77]. The message has been delivered, so it is no longer a pending failed transfer, and there is nothing left for a second retry to mint."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 65,
+      "title": "Same attack: record one failed transfer",
+      "text": "run() starts exactly as before: a 100 dPRIME failed Hyperlane message is stored for this recipient, origin 10 and nonce 77."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 41,
+      "title": "First retry mints 100 dPRIME",
+      "text": "retry loads the stored 100 and the dPRIME mint succeeds, as in the vulnerable run. This delivery is legitimate."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 43,
+      "title": "Fix: the message is deleted",
+      "text": "The success branch now deletes the failed-message entry before emitting ReceivedTransferRemote. failedMessages[10][recipient][77] is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Replay the same nonce",
+      "text": "The exploit calls retry again with the same origin, recipient and nonce, hoping for another 100 dPRIME."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 38,
+      "occurrence": 2,
+      "title": "The replay reads 0",
+      "text": "The entry was consumed, so amount is 0. The mint that follows adds nothing: the recipient still holds 100 dPRIME."
+    },
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "Outcome: the replay check reverts",
+      "text": "The exploit expected 200 dPRIME after two retries but holds 100, so require(afterSecondRetry == AMOUNT * 2) reverts with \"failed message was not replayed\" and the whole run, including the first mint, rolls back."
+    }
+  ]
+}

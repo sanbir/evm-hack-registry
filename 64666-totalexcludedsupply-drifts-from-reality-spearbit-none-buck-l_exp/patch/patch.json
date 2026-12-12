@@ -6,7 +6,7 @@
   "provenance": {
     "type": "protocol-fix",
     "url": "https://github.com/spearbit/portfolio/blob/master/pdfs/Strong-DAO-Spearbit-Security-Review-December-2025.pdf",
-    "note": "Spearbit finding 5.1.3 (High). Buck Labs fixed it in commit 8105ffb; Spearbit's fix verification states that src/rewards/RewardsEngine.sol now subtracts amount from totalExcludedSupply in _handleOutflow when s.excluded and adds amount in _handleInflow when s.excluded. The Buck Labs repository is not public, so the patch applies that described change to the PoC's RewardsEngine (the two hook handlers, one added line each); layout and interface are unchanged. It matches the audit recommendation."
+    "note": "Spearbit finding \"totalExcludedSupply drifts from reality\" (High), via AuditVault #64666. Buck Labs fixed it in commit 8105ffb; Spearbit's fix verification states that src/rewards/RewardsEngine.sol now subtracts amount from totalExcludedSupply in _handleOutflow when s.excluded and adds amount in _handleInflow when s.excluded. The Buck Labs repository is not public, so the patch applies that described change to the PoC's RewardsEngine (the two hook handlers, one added line each); layout and interface are unchanged. It matches the audit recommendation."
   },
   "targets": [
     {
@@ -19,7 +19,7 @@
   "outcome": {
     "type": "revert",
     "revertReason": "expected DoS: configureEpoch must revert",
-    "label": "Reverts with expected DoS: configureEpoch must revert: the epoch configures with 100,000e18 eligible supply, so the 50,000e18 reward pool is not frozen and no LOCKED-USDC is marked"
+    "label": "Reverts at the PoC's own check \"expected DoS: configureEpoch must revert\": configureEpoch succeeds with 100,000e18 eligible supply, so the 50,000e18 reward pool is not frozen and no LOCKED-USDC is marked"
   },
   "fix": {
     "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",

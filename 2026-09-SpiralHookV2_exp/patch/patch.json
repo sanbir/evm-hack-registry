@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The Playground bundle has no source view for the vulnerable hook 0x1725577d: its verified Etherscan settings link SpiralLibV2 under the wrong file key, so build-poc-patch.mjs cannot reproduce the deployed bytecode. Linked by hand to the deployed SpiralLibV2, the hook's own verified source does reproduce the deployed runtime (metadata hash aside), so patch/build-runtime.py compiles the patched source with those settings and the fix is verified with Foundry only.",
+  "title": "Fence borrow() on any swap of the pool in the same block, not only the caller's tx.origin",
+  "summary": "The hook now records `lastPoolSwapBlock` whenever the pool's price moves: in `afterSwap` for external swaps and in `unlockCallback` for the hook's own swapping actions. `borrow()` reverts `SwapInSameBlock()` while that is the current block, so the 54 ETH pump can no longer be followed in the same block by borrows from fresh `tx.origin`s against the pumped `getSlot0` spot.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/SlowMist_Team/status/2099410818244968850",
+    "note": "SlowMist's alert names the cause (collateral priced at the pool's spot, a same-block guard bypassed by rotating EOAs). No Spiral post-mortem, fix commit or patched redeploy could be found (searched the SlowMist alert, news coverage of the incident and the protocol's site), so the code fix is ours. It follows the write-up's remediation: key the same-block fence on the pool instead of tx.origin. The per-origin lastSwapBlockOf guard is left unchanged, the new uint64 is appended after the last state variable (slot 16), and no immutable or interface changes. Pricing collateral with a TWAP or an external feed would also defend against multi-block manipulation, but is a redesign, not a minimal patch."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1725577dc9b1ee2d95db49c2193226471594aacc",
+      "chainId": 1,
+      "contractName": "SpiralHookV2",
+      "files": [
+        "contracts/canonical_v2/SpiralHookV2.sol",
+        "contracts/canonical_v2/SpiralStateV2.sol"
+      ]
+    }
+  ],
+  "test": "test/SpiralHookV2_patch.sol"
+}

@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Re-cut SiloFacet (and every facet inlining the changed stem math) in the BIP-39 upgrade",
+  "summary": "The upgrade now also replaces the `stemTipForToken` / `balanceOfGrownStalk` selectors with the BIP-39 `SiloViewFacetV2` (and the probe facet with a V2 build), so no live facet still runs the old `LibTokenSilo` math that adds `milestoneStem` undivided. After the V2 milestone write rescales `milestoneStem`, grown Stalk of the pre-upgrade deposit stays at 20 instead of jumping to 20,000,000.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/BeanstalkFarms/Beanstalk/commit/2dde6da10ee3a59a048847981e12cbfd898430e0",
+    "note": "Beanstalk commit 2dde6da (\"Q9\", 13 Nov 2023) added SiloFacet, ConvertFacet, ConvertGetterFacet, WhitelistFacet, MetadataFacet, BDVFacet and FieldFacet to bipSeedGauge in protocol/scripts/bips.js, as Cyfrin recommended (cut every modified facet and every facet whose libraries changed). In this model the Exploit's run() is the upgrade script, so the fix adds the omitted facet to its diamondCut. The Playground-only ProbeFacet also inlines LibTokenSilo, so by the same rule it is re-cut with a V2 build (ProbeFacetV2, appended to the file)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "siteFile": "31275-failure-to-add-modified-facets-and-facets-with-modified-depe.sol"
+    }
+  ],
+  "test": "site:31275-failure-to-add-modified-facets-and-facets-with-modified-depe_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected exactly 1e6x over-issuance",
+    "label": "Reverts with the PoC's own \"expected exactly 1e6x over-issuance\" check: grown Stalk stays at 20 (2e11), nothing over-issued"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 2005,
+    "title": "Fix: the upgrade re-cuts SiloFacet",
+    "text": "The diamondCut now carries a Replace for stemTipForToken and balanceOfGrownStalk pointing at a freshly deployed SiloViewFacetV2 (plus the probe facet's V2 build). After this cut no selector reaches the stale V1 facet whose inlined LibTokenSilo adds milestoneStem without dividing by 1e6."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 2000,
+      "title": "Same upgrade: deploy WhitelistFacet V2",
+      "text": "run() starts as before: the BIP-39 WhitelistFacet V2, whose milestone write stores milestoneStem untruncated, is deployed for the cut."
+    },
+    {
+      "contract": "exploit",
+      "line": 2005,
+      "title": "Fix: SiloFacet is part of the cut",
+      "text": "The fixed upgrade also deploys SiloViewFacetV2 and replaces the stem / grown-Stalk selectors with it, as Beanstalk did by adding SiloFacet to bipSeedGauge."
+    },
+    {
+      "contract": "exploit",
+      "line": 2009,
+      "title": "One diamondCut applies all three replacements",
+      "text": "WhitelistFacet, SiloFacet and the probe facet are replaced together, so the writer and every reader of milestoneStem use the same (untruncated) convention."
+    },
+    {
+      "contract": "exploit",
+      "line": 2012,
+      "title": "Milestone write rescales milestoneStem (unchanged)",
+      "text": "The V2 updateStalkPerBdvPerSeasonForToken stores milestoneStem = 2e6 x 100 = 2e8, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 2014,
+      "title": "Grown Stalk read now hits the V2 facet",
+      "text": "balanceOfGrownStalk is served by SiloViewFacetV2, which divides the whole untruncated sum by 1e6: stem tip 200, grown Stalk 2e11 = 20 Stalk, the same as before the upgrade."
+    },
+    {
+      "contract": "exploit",
+      "line": 2015,
+      "title": "The PoC's 1e6x assertion fails",
+      "text": "grownStalkAfter (2e11) is not grownStalkBefore x 1e6, so require reverts with \"expected exactly 1e6x over-issuance\". No Stalk is over-issued."
+    }
+  ]
+}

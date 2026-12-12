@@ -5,7 +5,8 @@
   "summary": "`_autoBurn()` now burns only BY held by the token contract itself; when that balance cannot cover the burn it returns, as it already did for `allowPoolBurn = false`. The `_burn(pool, …)` + `pair.sync()` path is gone, so no caller can delete the pair's BY reserve while its WBNB reserve stays.",
   "provenance": {
     "type": "derived",
-    "note": "No official BY post-mortem, fix commit or patched redeploy was found (searched: SlowMist Hacked entry, the TenArmor alert as reported by Crypto Times, general web search). The root cause named by the analyses is the uncompensated burn of pair-held BY followed by sync(). Gating triggerAutoBurn() alone would not remove it: transfer()/transferFrom() also call _autoBurn(true) for any wallet-to-wallet transfer, so a 0-amount self-transfer reaches the same pool burn. The patch removes the pool burn inside _autoBurn() and changes nothing else: no storage layout change, no interface change, no new immutables."
+    "url": "https://www.cryptotimes.io/2026/06/05/by-token-hit-by-bsc-exploit-88-4k-vanishes-in-suspect-drain/",
+    "note": "No official BY post-mortem, fix commit or patched redeploy was found (searched: SlowMist Hacked, the TenArmor alert as reported by Crypto Times, general web search); the URL is the incident report. The fix is ours and follows the write-up's first remediation: the root cause is the uncompensated burn of pair-held BY followed by sync(). Gating triggerAutoBurn() alone would not remove it: transfer()/transferFrom() also call _autoBurn(true) for any wallet-to-wallet transfer, so a 0-amount transfer between two wallets reaches the same pool burn. The patch removes the pool burn inside _autoBurn() and changes nothing else: no storage layout change, no interface change, no new immutables."
   },
   "targets": [
     {
@@ -22,14 +23,48 @@
   "outcome": {
     "type": "no-profit",
     "maxProfitWei": "0",
-    "label": "triggerAutoBurn() burns nothing: the pool keeps its BY, the attacker's sells return far less WBNB than it paid"
+    "label": "triggerAutoBurn() burns nothing, the pair keeps its 67,800 BY, and the five 1-wei sells return dust. The final sell reverts in this replay only because the recorded state has no code at BY's tax distributor; the attacker is left 77,036.6 WBNB down and the LPs keep their 146.6 WBNB"
   },
   "fix": {
     "contract": "0x6f50cffecd4e00ecf7e442774c08c089450b62ca",
     "file": "contracts/core/BYToken.sol",
     "line": 188,
+    "occurrence": 3,
     "title": "Fix: the burn never touches the pool",
-    "text": "The token contract holds 0 BY, so the whole 67,800 BY burn would have to come from the pair. The patched `_autoBurn()` returns here instead: it burns only BY the contract owns and never calls `_burn(pool, …)` or `sync()`. The pair keeps its 67,800 BY reserve next to its 77,183 WBNB."
+    "text": "The token contract holds 0 BY, so `remaining` is the whole 67,800 BY burn and it would have to come from the pair. The patched `_autoBurn()` returns here instead: it burns only BY the contract owns and never calls `_burn(pool, …)` or `sync()`. The pair keeps its 67,800 BY reserve next to its 77,183 WBNB, and `lastBurnTimestamp` stays put, so the burn stays due."
   },
-  "story": []
+  "story": [
+    {
+      "contract": "0x6f50cffecd4e00ecf7e442774c08c089450b62ca",
+      "file": "contracts/core/BYToken.sol",
+      "line": 186,
+      "occurrence": 5,
+      "title": "Anyone can still trigger the burn",
+      "text": "The attack runs as before: the corner buy, the WBNB donation and the second buy leave the pair with 67,800 BY, exactly 1% of supply. `triggerAutoBurn()` is still public, and with the contract holding 0 BY, `remaining` is the full 67,800 BY."
+    },
+    {
+      "contract": "0x6f50cffecd4e00ecf7e442774c08c089450b62ca",
+      "file": "contracts/core/BYToken.sol",
+      "line": 188,
+      "occurrence": 3,
+      "title": "Fix: no burn from the pool",
+      "text": "Where the original code went on to `_burn(pool, remaining)` and `sync()`, the patched `_autoBurn()` returns. Nothing is burned and the pair's reserves stay at 67,800 BY / 77,183 WBNB."
+    },
+    {
+      "contract": "0x6f50cffecd4e00ecf7e442774c08c089450b62ca",
+      "file": "contracts/core/BYToken.sol",
+      "line": 270,
+      "occurrence": 1,
+      "title": "The 1-wei sells get dust",
+      "text": "On the original code this sell met a pool with 1 wei of BY and pulled out half of its WBNB. Against an intact 67,800 BY reserve, 1 wei of BY is worth about 1 wei of WBNB: the five sells return 5 wei in the Foundry run."
+    },
+    {
+      "contract": "0x6f50cffecd4e00ecf7e442774c08c089450b62ca",
+      "file": "contracts/core/BYToken.sol",
+      "line": 285,
+      "occurrence": 1,
+      "title": "The final sell pays tax, then stops here",
+      "text": "The final 62,868 BY sell owes BY's sell tax, which is swapped to BNB and sent to the tax distributor. This page's recorded chain state has no code at that address (the original attack never reached it), so the call reverts and the replay ends. In the Foundry test, with a stand-in distributor, the sell completes and the attacker ends 49,044.5 WBNB down."
+    }
+  ]
 }

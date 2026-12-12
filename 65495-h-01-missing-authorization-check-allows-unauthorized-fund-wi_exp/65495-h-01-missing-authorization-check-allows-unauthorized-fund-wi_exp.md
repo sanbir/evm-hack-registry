@@ -52,6 +52,67 @@ The EVM Playground pins each step to the exact executed source line in `0xce0175
 6. **L228** — Enter withdraw with owner param: `withdraw(assets, receiver, owner)` accepts an arbitrary `owner` to pull from and `receiver` to pay, guarded only by reentrancy/pause.
 7. **L230** — Burn owner's shares — no auth check: Root-cause bug: `_withdraw` runs with no `msg.sender==owner` or allowance check, so any caller burns the victim's shares and sends assets to `receiver`.
 
+## Fix
+
+**Require the caller to be the share owner in withdraw and redeem.** `withdraw()` and `redeem()`
+now start with `if (msg.sender != owner) revert IERC20Errors.ERC20InvalidSender(msg.sender);`, the
+Code4rena report's recommended mitigation. Nothing else changes: same storage layout, same external
+interface, same `_withdraw`. The only other diff line drops the `@>` marker comment from the old
+`_withdraw` call.
+
+```diff
+     function withdraw(uint256 assets, address receiver, address owner) public nonReentrant whenNotPaused returns (uint256 shares) {
++        if (msg.sender != owner) revert IERC20Errors.ERC20InvalidSender(msg.sender); // FIX: only the owner may withdraw its shares
+         shares = previewWithdraw(assets);
+-        _withdraw(assets, shares, receiver, owner); // @> no msg.sender==owner / allowance(owner,msg.sender) check — any caller burns owner's shares and redirects the assets to `receiver`
++        _withdraw(assets, shares, receiver, owner);
+     }
+ 
+     // ── verbatim redeem (WERC7575Vault.sol L464-L467) ───────────────────────
+     function redeem(uint256 shares, address receiver, address owner) public nonReentrant whenNotPaused returns (uint256 assets) {
++        if (msg.sender != owner) revert IERC20Errors.ERC20InvalidSender(msg.sender); // FIX: only the owner may redeem its shares
+         assets = previewRedeem(shares);
+         _withdraw(assets, shares, receiver, owner);
+     }
+```
+
+**Why it stops the exploit.** The attack is a single call, `withdraw(1000e18, ATTACKER, victim)`,
+made by the `Exploit` contract, which is not the owner. `spendSelfAllowance` only consumes the
+victim's standing approval to the *vault*, so on the original code nothing tied the caller to
+`owner`. Now the first line of `withdraw` compares them and reverts with
+`ERC20InvalidSender(<exploit>)` before `_withdraw` runs. No shares are burned, the victim keeps its
+1000 shares, the vault keeps its 1000 STOLEN-ASSET and the attacker receives 0. An owner
+withdrawing or redeeming its own shares, to itself or to any receiver it picks, works as before.
+
+**Provenance.** This is recommendation 1 ("Immediate Mitigation") of
+[Code4rena 2025-11 SukukFi H-01](https://code4rena.com/reports/2025-11-sukukfi), applied to both
+functions as the report says. The published report shows no sponsor response, fix PR or
+mitigation review for H-01, so no shipped fix was found. Recommendation 2 (a new share-token
+`spendAllowance(owner, spender, amount)` so approved third parties can withdraw, as in standard
+ERC-4626) would change the share token's interface and is not part of this minimal patch; with
+the owner-only check, approved-spender withdrawals are simply not supported.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/65495-h-01-missing-authorization-check-allows-unauthorized-fund-wi.sol](patch/src/test/65495-h-01-missing-authorization-check-allows-unauthorized-fund-wi.sol);
+[test/65495-h-01-missing-authorization-check-allows-unauthorized-fund-wi_patch.sol](test/65495-h-01-missing-authorization-check-allows-unauthorized-fund-wi_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 65495-h-01-missing-authorization-check-allows-unauthorized-fund-wi_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_unauthorizedWithdrawal_stealsVictimDeposit` (control, original code) | PASS: attacker receives 1000 STOLEN-ASSET, victim's 1000 shares burned, vault emptied |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ERC20InvalidSender(<exploit>)`; a non-owner `withdraw` and `redeem` on the same position also revert; victim keeps 1000 shares, vault keeps 1000 assets, attacker gets 0 |
+| `test_patched_ownerWithdrawStillWorks` (functionality) | PASS: the owner withdraws 400 to itself and 100 to another receiver; 500 shares burned 1:1 |
+| `test_patched_ownerRedeemStillWorks` (functionality) | PASS: the owner redeems all 1000 shares for 1000 assets |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the new owner check at the top of
+`withdraw`, where the run reverts.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test + negative control):

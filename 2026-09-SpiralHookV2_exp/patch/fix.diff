@@ -1,0 +1,40 @@
+--- a/contracts/canonical_v2/SpiralHookV2.sol
++++ b/contracts/canonical_v2/SpiralHookV2.sol
+@@ -290,6 +290,7 @@
+         external onlyPoolManager returns (bytes4, int128)
+     {
+         lastSwapBlockOf[tx.origin] = uint64(block.number);
++        lastPoolSwapBlock = uint64(block.number);
+ 
+         bool ethIsSpecified = params.zeroForOne == (params.amountSpecified < 0);
+         if (ethIsSpecified) return (IHooks.afterSwap.selector, 0);
+@@ -488,6 +489,8 @@
+         if (!poolInitialized) revert PoolNotInitializedErr();
+         if (!tradingOpen)     revert TradingClosed();
+         if (collateralSpiral == 0) revert CollateralBelowMin();
++        // The spot below must not have been moved by anyone in this block.
++        if (uint64(block.number) <= lastPoolSwapBlock) revert SwapInSameBlock();
+ 
+         require(spiral.transferFrom(msg.sender, address(this), collateralSpiral), "SpiralPullFail");
+ 
+@@ -603,6 +606,8 @@
+ 
+     function unlockCallback(bytes calldata data) external onlyPoolManager returns (bytes memory) {
+         (Action action, bytes memory payload) = abi.decode(data, (Action, bytes));
++        // Hook-internal swaps skip afterSwap; stamp the pool for every action that swaps.
++        if (action != Action.BORROW && action != Action.REPAY && action != Action.SEED_BANDS) lastPoolSwapBlock = uint64(block.number);
+         if (action == Action.SEED_BANDS)           return _doSeedBands(payload);
+         if (action == Action.SPIRAL_LONG_STEP)     return _doSpiralLongStep(payload);
+         if (action == Action.INIT_BUY)             return _doInitBuy(payload);
+--- a/contracts/canonical_v2/SpiralStateV2.sol
++++ b/contracts/canonical_v2/SpiralStateV2.sol
+@@ -301,6 +301,9 @@
+ 
+     uint256 internal _locked = 1;
+ 
++    /// @notice Last block in which any swap (external or hook-internal) moved this pool's price.
++    uint64 internal lastPoolSwapBlock;
++
+     // ─── Events ────────────────────────────────────────────────────────────
+     event PoolReady(PoolId indexed id, uint256 totalSupply);
+     /// @notice Emitted once when the owner opens trading. `atBlock` anchors the

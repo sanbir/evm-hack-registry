@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove RemoraToken's copy of the stablecoin and settle fees in PaymentSettler's own stablecoin",
+  "summary": "`RemoraToken` no longer stores a `stablecoin`, and `PaymentSettler.settleTransferFee` pulls the fee in its own current `stablecoin` instead of comparing it with the token's copy. With one stored address there is nothing to diverge, so `changeStablecoin` can no longer brick fee-bearing transfers.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2025-07-04-cyfrin-remora-pledge-v2.0.md",
+    "note": "Cyfrin recommended keeping both contracts on one stablecoin, most simply by removing stablecoin from RemoraToken. Remora fixed it in commit ced21ba (https://github.com/remora-projects/remora-smart-contracts/commit/ced21ba9758b814eb48a09a5e792aa89cc87e8f5, not publicly reachable; the report's response describes it) by removing stablecoin from RemoraToken, moving the transfer-fee logic into PaymentSettler and having RemoraToken call PaymentSettler::settleTransferFee. The patch applies that shape to this PoC's model: the token-side address and the equality check go, the fee is pulled in PaymentSettler's stablecoin. RemoraToken's constructor keeps its (now unused) stablecoin parameter so the unchanged Exploit still compiles and deploys the same contracts."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61177-paymentsettler-can-change-stablecoin-but-remoratoken-cant-.sol",
+      "patched": "patch/src/test/61177-paymentsettler-can-change-stablecoin-but-remoratoken-cant-.sol"
+    }
+  ],
+  "test": "test/61177-paymentsettler-can-change-stablecoin-but-remoratoken-cant-_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No DoS: the transfer goes through with its 10e18 fee paid in the new stablecoin, so no DOS-MARKER is minted (0 vs 100e18)"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 86,
+    "title": "Fix: the fee is pulled in the settler's current stablecoin",
+    "text": "settleTransferFee no longer takes the token's stablecoin and no longer requires it to equal its own: RemoraToken keeps no copy. It pulls the 10e18 fee in PaymentSettler's current stablecoin, which is the new USDC after changeStablecoin, so the call succeeds instead of reverting with STABLECOIN_MISMATCH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 201,
+      "title": "Same attack: the admin switches the stablecoin",
+      "text": "run() deploys the two stablecoins, PaymentSettler and RemoraToken as before, then calls settler.changeStablecoin(newStable)."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 77,
+      "title": "PaymentSettler.changeStablecoin runs (unchanged)",
+      "text": "The setter is untouched and sets PaymentSettler.stablecoin to USDC (line 78). What changed is that RemoraToken has no stablecoin of its own left to fall out of sync with it."
+    },
+    {
+      "contract": "exploit",
+      "line": 204,
+      "title": "The holder makes a fee-bearing transfer",
+      "text": "run() calls token.transferWithFee(0xBEEF, 100e18), the call that reverted in the vulnerable run. RemoraToken asks PaymentSettler to settle the 10% fee."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 86,
+      "title": "Fix: the fee settles in the current stablecoin",
+      "text": "With no stablecoin comparison left, settleTransferFee pulls 10e18 USDC from the payer. Nothing reverts."
+    },
+    {
+      "contract": "exploit",
+      "line": 204,
+      "title": "The transfer went through: no DoS",
+      "text": "transferWithFee returns normally to the try on line 204, so dosOccurred stays false and the catch branch that mints 100e18 DOS-MARKER to the probe never runs.",
+      "occurrence": 5
+    }
+  ]
+}

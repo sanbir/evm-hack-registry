@@ -186,6 +186,91 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Fence borrow() on any swap of the pool in the same block, not only the caller's tx.origin.**
+The hook gets one new state variable, `lastPoolSwapBlock` (a `uint64` appended after the last
+existing variable, slot 16). It is stamped whenever the pool's price can move: in `afterSwap` for
+external swaps, and in `unlockCallback` for the hook's own swapping actions (leverage buys, long
+closes, liquidations), which V4 runs without calling `afterSwap`. `borrow()` reverts
+`SwapInSameBlock()` while that stamp is the current block. The per-origin `lastSwapBlockOf` guard,
+the other functions, the immutables and the external interface are unchanged.
+
+```diff
+// contracts/canonical_v2/SpiralHookV2.sol — afterSwap
+         lastSwapBlockOf[tx.origin] = uint64(block.number);
++        lastPoolSwapBlock = uint64(block.number);
+
+// borrow
+         if (collateralSpiral == 0) revert CollateralBelowMin();
++        // The spot below must not have been moved by anyone in this block.
++        if (uint64(block.number) <= lastPoolSwapBlock) revert SwapInSameBlock();
+ 
+         require(spiral.transferFrom(msg.sender, address(this), collateralSpiral), "SpiralPullFail");
+
+// unlockCallback
+         (Action action, bytes memory payload) = abi.decode(data, (Action, bytes));
++        // Hook-internal swaps skip afterSwap; stamp the pool for every action that swaps.
++        if (action != Action.BORROW && action != Action.REPAY && action != Action.SEED_BANDS) lastPoolSwapBlock = uint64(block.number);
+
+// contracts/canonical_v2/SpiralStateV2.sol — after `uint256 internal _locked = 1;`
++    /// @notice Last block in which any swap (external or hook-internal) moved this pool's price.
++    uint64 internal lastPoolSwapBlock;
+```
+
+**Why it stops the exploit.** The attack needs the borrows to read `getSlot0` in the same block as
+the 54 ETH pump. The pump's `afterSwap` now also stamps the pool, so each of the six borrows from a
+fresh `tx.origin` reverts `SwapInSameBlock()` (`0x003adfed`) before any SPIRAL is pulled, even
+though `lastSwapBlockOf(origin)` still reads 0 for every one of them. The pump itself still goes
+through (141,059.241329869479115783 SPIRAL for 54 ETH), but the attack contract receives 0 ETH
+instead of 64.707280986613435410 ETH, and the hook's `totalOutstandingDebt`,
+`totalCollateralLocked` and the PoolManager's ETH balance are unchanged. Stamping the hook-internal
+swaps closes the same hole through the leverage path: on the original code a 5 ETH 1.5x
+`spiralLongFromEth` lifts the spot enough that a fresh borrower then gets 0.97 ETH for 10,000
+SPIRAL instead of 0.44 ETH; on the patched code that borrow reverts. A borrow in the next block is
+allowed again, so the fence costs honest borrowers at most one block. It does not make the spot a
+safe oracle across blocks: holding a manipulated price over a block boundary is still possible at
+the cost of arbitrage, which only a TWAP or external price feed would remove.
+
+**Provenance.** No Spiral post-mortem, fix commit or patched redeploy could be found; the cause is
+from [SlowMist's alert](https://x.com/SlowMist_Team/status/2099410818244968850) and the code fix is
+ours. It follows the second point of the Remediation above (key the same-block fence on the pool,
+not on `tx.origin`), extended to the hook's own swaps, which `afterSwap` never sees. Repricing
+collateral with a TWAP or external feed (the first point) would be a redesign, not a minimal patch.
+
+**Verified with Foundry.** The patched files are
+[patch/src/contracts/canonical_v2/SpiralHookV2.sol](patch/src/contracts/canonical_v2/SpiralHookV2.sol)
+and [patch/src/contracts/canonical_v2/SpiralStateV2.sol](patch/src/contracts/canonical_v2/SpiralStateV2.sol)
+([patch/fix.diff](patch/fix.diff)). The hook's verified settings link `SpiralLibV2` under the wrong
+file key, so [patch/build-runtime.py](patch/build-runtime.py) compiles with the library linked to
+the deployed `SpiralLibV2`, first checks that the unpatched source reproduces the deployed runtime
+(metadata hash aside) and that the storage layout only grows at the end, then writes
+[patch/runtime/0x1725577dc9b1ee2d95db49c2193226471594aacc.hex](patch/runtime/0x1725577dc9b1ee2d95db49c2193226471594aacc.hex)
+with the four immutables carried over. [test/SpiralHookV2_patch.sol](test/SpiralHookV2_patch.sol)
+etches it over the hook and replays the same pump and borrows:
+
+```bash
+python3 patch/build-runtime.py
+_shared/run_poc.sh 2026-09-SpiralHookV2_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_sixOriginsDrainLendingBook` (control, original code) | PASS: 54 ETH buys 141,059.24 SPIRAL; six fresh origins pull 64.707280986613435410 ETH, net 10.707280986613435410 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the pump succeeds, all six borrows revert `SwapInSameBlock()`; the attack contract receives 0 ETH, keeps its 141,059.24 SPIRAL, no debt or collateral is booked |
+| `test_patched_honestBorrowsStillWork` (functionality) | PASS: two users borrow in the same block with no swap in it, 0.439931687506935329 ETH each for 10,000 SPIRAL; debt booked for both |
+| `test_patched_borrowAllowedInLaterBlock` (functionality) | PASS: after an ordinary 1 ETH buy a borrow in the same block reverts, the same borrow one block later pays 0.478646420825082032 ETH |
+| `test_patched_internalSwapAlsoFencesBorrow` (functionality) | PASS: a 5 ETH 1.5x `spiralLongFromEth` opens, and a borrow in the same block reverts `SwapInSameBlock()` |
+
+The original `testExploit()` in [test/SpiralHookV2_exp.sol](test/SpiralHookV2_exp.sol) still passes
+(64.707280986613435410 ETH pulled, net 10.707280986613435410 ETH).
+
+The EVM Playground above has no **Patched** mode for this hack: its bundle has no source view for
+the hook (the verified source does not recompile to the deployed bytecode with the explorer's own
+library settings), so the patched hook could not be shown or recompiled there.
+
+---
+
 ## How to reproduce
 
 Offline, from the committed `anvil_state.json` (anvil `--load-state`, no RPC):

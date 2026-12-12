@@ -61,6 +61,83 @@ The EVM Playground pins each step to the exact executed source line in `0xbd4fd5
 6. **L286** — Reward sized from wrong borrows: Root cause: borrowWithInterest sizes the reward from crossChainBorrows (debt originated here, executed elsewhere), not those executed here, so real borrowers accrue 0.
 7. **L311** — Loop credits the non-borrower: borrowWithInterest loops Bob's crossChainBorrows, matches srcEid to this chain, and returns his full 10,000-token borrow, so the non-borrower is rewarded.
 
+## Fix
+
+**Size LEND borrow rewards from the borrows executed on this chain.** `distributeBorrowerLend()`
+now adds a new view, `borrowWithInterestExecutedHere()`, to the same-chain balance instead of
+`borrowWithInterest()`. The new view sums the borrower's `crossChainCollaterals` records whose
+`destEid` is this chain (borrows executed here, collateral elsewhere); `crossChainBorrows` (debt
+originated here, executed elsewhere) is no longer read for rewards. `borrowWithInterest()` itself,
+the storage layout and every existing function signature are unchanged.
+
+```diff
+         uint256 borrowerAmount = div_(
+             add_(
+-                borrowWithInterest(borrower, lToken), // @> VULN: sums crossChainBorrows (borrows ORIGINATED here) not crossChainCollaterals (borrows EXECUTED here) — real borrowers get 0, non-borrowers get rewarded
++                borrowWithInterestExecutedHere(borrower, lToken), // FIX: size the reward from borrows EXECUTED here (crossChainCollaterals), not crossChainBorrows
+                 borrowWithInterestSame(borrower, lToken)
+             ),
+             Exp({mantissa: LTokenInterface(lToken).borrowIndex()})
+ 
+             ? (borrowBalance[borrower][_lToken].amount * uint256(LTokenInterface(_lToken).borrowIndex())) / borrowIndex
+             : 0;
+         return borrowBalanceSameChain;
++    }
++
++    // FIX: cross-chain borrows EXECUTED on this chain (collateral on another chain).
++    // crossChainBorrows (debt originated here, executed elsewhere) is left out.
++    function borrowWithInterestExecutedHere(address borrower, address _lToken) public view returns (uint256) {
++        address _token = lTokenToUnderlying[_lToken];
++        uint256 borrowedAmount;
++
++        Borrow[] memory collaterals = crossChainCollaterals[borrower][_token];
++        for (uint256 i = 0; i < collaterals.length; i++) {
++            if (collaterals[i].destEid == currentEid) {
++                borrowedAmount +=
++                    (collaterals[i].principle * LTokenInterface(_lToken).borrowIndex()) / collaterals[i].borrowIndex;
++            }
++        }
++        return borrowedAmount;
+     }
+ }
+```
+
+**Why it stops the exploit.** The attack relies on `distributeBorrowerLend()` reading Bob's
+`crossChainBorrows` entry (originated here, executed on chain 2) and skipping Alice's
+`crossChainCollaterals` entry (`srcEid 2`, `destEid 1`), which the old collateral branch only
+counted when `srcEid` was also this chain. With the fix Alice's 10,000 borrow counts and Bob has
+nothing executed here: at the run's index delta of one LEND per borrowed token Alice accrues
+10,000 LEND and Bob 0. The PoC's own harm check `require(aliceLend == 0)` therefore reverts with
+`real borrower unexpectedly rewarded`, the run rolls back, and the distributor keeps all 20,000
+LEND. Run outside the PoC's check, the same distribution pays Alice 10,000 and Bob 0.
+
+**Provenance.** The fix follows the finding's Mitigation
+([Sherlock H-12, issue #669](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/669)):
+add a function that aggregates `crossChainCollaterals` for this chain and use only borrows
+executed here, excluding `crossChainBorrows`. The sponsor confirmed the issue and Sherlock links a
+fix commit (`tenfinance/Lend-V2@c01cbec`), but that repository is not public, so the shipped code
+could not be checked; this patch implements the recommendation. `borrowWithInterest()` is left as
+it is because the protocol also uses it for debt and liquidity.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58381-lend-incorrect-lend-reward-distribution-for-cross-chain-borrows.sol](patch/src/test/58381-lend-incorrect-lend-reward-distribution-for-cross-chain-borrows.sol);
+[test/58381-lend-incorrect-lend-reward-distribution-for-cross-chain-borrows_patch.sol](test/58381-lend-incorrect-lend-reward-distribution-for-cross-chain-borrows_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `testFinding58381` (control, original code) | PASS: Alice (real borrower) 0 LEND, Bob (non-borrower) 10,000 LEND |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `real borrower unexpectedly rewarded`; attacker 0 LEND, pool keeps 20,000; the same distribution then pays Alice 10,000 and Bob 0 |
+| `test_patched_rewardsTrackBorrowsExecutedHere` (functionality) | PASS: two borrows executed here (1,000 + 500 at 2x interest) accrue 2,000 LEND; a record executed on another chain and debt executed elsewhere accrue 0; `borrowWithInterest()` still returns 4,000 for the debt view; a repeat distribution at the same index adds nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the line where the reward is now
+sized from `borrowWithInterestExecutedHere()`.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test):

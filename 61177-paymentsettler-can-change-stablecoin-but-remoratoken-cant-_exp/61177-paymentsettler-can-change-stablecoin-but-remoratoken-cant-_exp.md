@@ -93,6 +93,98 @@ Keep `RemoraToken` and `PaymentSettler` on the same stablecoin. The cleanest fix
 
 With the stablecoin read live from `PaymentSettler`, `changeStablecoin` updates both views atomically and the `settleTransferFee` invariant can never be broken. (If a stored copy must be kept, expose a matching setter that only the settler can drive, and account for the fact that swapping to a stablecoin with different decimals corrupts protocol accounting — see Remora's related decimal findings.)
 
+## Fix
+
+**Remove RemoraToken's copy of the stablecoin and settle fees in PaymentSettler's own stablecoin.**
+`RemoraToken` no longer stores a `stablecoin`, and `PaymentSettler.settleTransferFee` drops its
+`tokenStablecoin` argument and the equality check: it pulls the fee in its own current `stablecoin`.
+This is the shape of the fix Remora shipped in commit `ced21ba`, as described in the
+[Cyfrin report](https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2025-07-04-cyfrin-remora-pledge-v2.0.md).
+`changeStablecoin`, `MiniToken` and the `Exploit` are unchanged; `RemoraToken`'s constructor keeps
+its (now unused) stablecoin parameter so the same deployment code still compiles.
+
+```diff
+-    /// @notice Core fee settlement. Requires the caller's (RemoraToken's)
+-    ///         stablecoin to match this settler's stablecoin. Reverts forever
+-    ///         once the two diverge -> DoS on every fee-bearing transfer.
+-    function settleTransferFee(address tokenStablecoin, address payer, uint256 fee) external {
+-        require(tokenStablecoin == stablecoin, "STABLECOIN_MISMATCH"); // reverts once RemoraToken diverges
++    /// @notice Core fee settlement, always in this settler's own stablecoin.
++    ///         RemoraToken keeps no copy of the stablecoin, so there is nothing
++    ///         that can diverge when changeStablecoin() runs.
++    function settleTransferFee(address payer, uint256 fee) external {
++        // FIX: no token-side stablecoin to compare; PaymentSettler is the single source of truth
+         MiniToken(stablecoin).transferFrom(payer, address(this), fee);
+     }
+ }
+ 
+-/// @dev VULNERABLE RemoraToken. Has a `stablecoin` member with the finding's
+-///      exact intent comment, and NO way to update it.
++/// @dev PATCHED RemoraToken. The `stablecoin` member is removed: transfer fees
++///      are settled by PaymentSettler, which owns the only stablecoin address.
+ contract RemoraToken {
+-    address public stablecoin; // make sure same stablecoin is used here that is used in payment settler
++    // FIX: no `stablecoin` member (Remora commit ced21ba); PaymentSettler.stablecoin is the only copy
+     PaymentSettler public settler;
+     mapping(address => uint256) public balanceOf;
+ 
+-    constructor(address _stablecoin, address _settler) {
+-        stablecoin = _stablecoin;
++    constructor(address /* stablecoin: owned by PaymentSettler */, address _settler) {
++        // FIX: the stablecoin argument is no longer stored
+         settler = PaymentSettler(_settler);
+     }
+ 
+     function mint(address to, uint256 amount) external {
+         balanceOf[to] += amount;
+     }
+ 
+     /// @notice Core function: transfer tokens, charging a fee settled in the
+     ///         stablecoin through PaymentSettler. DoS'd once stablecoins diverge.
+     function transferWithFee(address to, uint256 amount) external {
+         uint256 fee = amount / 10;
+-        settler.settleTransferFee(stablecoin, msg.sender, fee);
++        settler.settleTransferFee(msg.sender, fee); // FIX: fee settled in the settler's current stablecoin
+         require(balanceOf[msg.sender] >= amount, "BALANCE");
+```
+
+**Why it stops the exploit.** The DoS needs two stored stablecoin addresses that can drift apart and
+a check that they are equal. With the fix there is one address, in `PaymentSettler`. After the same
+`changeStablecoin(USDC)` call, `transferWithFee(0xBEEF, 100e18)` no longer reverts with
+`STABLECOIN_MISMATCH`: the settler pulls the 10e18 fee in USDC and the 100e18 tokens move. The
+`Exploit`'s catch branch never runs, so `dosOccurred` stays false and 0 DOS-MARKER is minted to the
+probe (100e18 on the original code).
+
+**Provenance.** Cyfrin recommended keeping both contracts on one stablecoin, most simply by removing
+`stablecoin` from `RemoraToken` and having `PaymentSettler` perform the transfers. Remora's response:
+fixed in commit
+[`ced21ba`](https://github.com/remora-projects/remora-smart-contracts/commit/ced21ba9758b814eb48a09a5e792aa89cc87e8f5)
+by removing `stablecoin` from `RemoraToken`, moving the transfer-fee logic into `PaymentSettler` and
+having `RemoraToken` call `PaymentSettler::settleTransferFee`; Cyfrin verified it. The commit is not
+publicly reachable, so the patch follows that description applied to this PoC's model rather than
+the commit's code. The Remediation section above sketches a different variant (a `stablecoin()` view
+that reads the settler); that is the PoC's `FixedRemoraToken` control, not what Remora shipped.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61177-paymentsettler-can-change-stablecoin-but-remoratoken-cant-.sol](patch/src/test/61177-paymentsettler-can-change-stablecoin-but-remoratoken-cant-.sol);
+[test/61177-paymentsettler-can-change-stablecoin-but-remoratoken-cant-_patch.sol](test/61177-paymentsettler-can-change-stablecoin-but-remoratoken-cant-_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_stablecoin_mismatch_dos` (control, original code) | PASS: the transfer reverts on the mismatch; 100e18 blocked and 100e18 DOS-MARKER at the probe |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: no DoS, 0 blocked, 0 DOS-MARKER; recipient gets 100e18 and the settler holds a 10e18 fee in the new stablecoin |
+| `test_patched_transferFeeFollowsStablecoinChange` | PASS: a 100e18 transfer pays 10e18 in the old stablecoin; after `changeStablecoin` a 200e18 transfer pays 20e18 in the new one, with no update to the token |
+| `test_patched_feeStillEnforced` | PASS: `changeStablecoin(0)` still reverts; a payer with no allowance in the current stablecoin cannot transfer |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contracts. "Go to the fix" stops in `settleTransferFee`, which now
+pulls the fee in the settler's current stablecoin instead of reverting.
+
 ## References
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/61177-paymentsettler-can-change-stablecoin-but-remoratoken-cant-re.md

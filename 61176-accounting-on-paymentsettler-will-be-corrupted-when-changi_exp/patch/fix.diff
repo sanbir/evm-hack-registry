@@ -1,0 +1,43 @@
+--- a/test/61176-accounting-on-paymentsettler-will-be-corrupted-when-changi.sol
++++ b/test/61176-accounting-on-paymentsettler-will-be-corrupted-when-changi.sol
+@@ -50,7 +50,7 @@
+ ///      settlement machinery is elided.
+ contract PaymentSettler {
+     address public stablecoin;
+-    // Accounting kept in RAW units of the CURRENTLY-active stablecoin.
++    // FIX: accounting kept in a fixed 18-decimal USD unit, independent of the active stablecoin.
+     uint256 public accruedFees;
+ 
+     constructor(address _stablecoin) {
+@@ -59,22 +59,22 @@
+ 
+     /// @notice Accrue `amount` of fees, expressed in the active stablecoin's raw units.
+     function accrueFee(uint256 amount) external {
+-        accruedFees += amount;
++        accruedFees += amount * 1e18 / (10 ** MiniToken(stablecoin).decimals()); // FIX: normalize at the boundary
+     }
+ 
+     /// @notice Swap the stablecoin used to process payments.
+-    ///         VULNERABLE: `accruedFees` (and every other raw-unit accounting
+-    ///         field) is left untouched, so its decimal interpretation silently
+-    ///         changes when `newStablecoin` has different decimals.
++    ///         FIX: `accruedFees` is stored in 18-decimal USD, not in the
++    ///         stablecoin's raw units, so its meaning does not depend on the
++    ///         decimals of `newStablecoin` and nothing has to be rescaled here.
+     function changeStablecoin(address newStablecoin) external {
+-        stablecoin = newStablecoin; // @> accounting NOT rescaled to new stablecoin's decimals
++        stablecoin = newStablecoin; // stored accounting is decimal-agnostic: no rescale needed
+     }
+ 
+-    /// @notice Read accrued fees normalized to an 18-decimal USD value,
+-    ///         using the CURRENTLY-active stablecoin's decimals.
++    /// @notice Read accrued fees as an 18-decimal USD value. The stored value
++    ///         already is one, so the active stablecoin's decimals are not read.
+     function accruedFeesUsd18() external view returns (uint256) {
+-        uint8 d = MiniToken(stablecoin).decimals();
+-        return accruedFees * 1e18 / (10 ** d);
++        // FIX: normalized once in accrueFee, never re-read against the current token's decimals
++        return accruedFees;
+     }
+ }
+ 

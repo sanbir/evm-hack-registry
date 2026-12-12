@@ -19,7 +19,7 @@
   "outcome": {
     "type": "revert",
     "revertReason": "real borrower unexpectedly rewarded",
-    "label": "Reverts with real borrower unexpectedly rewarded: Alice accrues 10,000 LEND, Bob 0, and the pool keeps all 20,000 LEND"
+    "label": "Reverts with real borrower unexpectedly rewarded: Alice now accrues 10,000 LEND and Bob 0, so the PoC check that Alice got nothing fails and the pool keeps all 20,000 LEND"
   },
   "fix": {
     "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
@@ -27,5 +27,48 @@
     "title": "Fix: the reward is sized from borrows executed here",
     "text": "distributeBorrowerLend now calls borrowWithInterestExecutedHere(), which sums the borrower's crossChainCollaterals entries whose destEid is this chain. Alice's 10,000 borrow (srcEid 2, destEid 1) counts; Bob's crossChainBorrows entry (debt executed on chain 2) is no longer read."
   },
-  "story": []
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 445,
+      "title": "Same run: LEND is distributed to Alice",
+      "text": "run() starts exactly as before and asks LendStorage to distribute LEND to Alice, whose 10,000 borrow was executed on this chain with collateral on chain 2 (a crossChainCollaterals record)."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 274,
+      "title": "First distribution: full index delta applies",
+      "text": "Alice has no borrower index yet, so it is seeded to LEND_INITIAL_INDEX (1e36). Against the market index of 2e36 that is one LEND per borrowed token, unchanged by the fix."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 287,
+      "title": "Fix: reward sized from borrows executed here",
+      "text": "distributeBorrowerLend now calls borrowWithInterestExecutedHere() instead of borrowWithInterest(), so it reads crossChainCollaterals (borrows executed on this chain) and not crossChainBorrows."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 346,
+      "title": "Alice's borrow counts",
+      "text": "Her record has srcEid 2 and destEid 1 = currentEid. The old helper also required srcEid == currentEid and skipped it; the new one counts the full 10,000, so Alice accrues 10,000 LEND."
+    },
+    {
+      "contract": "exploit",
+      "line": 446,
+      "title": "Bob's distribution finds nothing here",
+      "text": "Bob only originated a borrow here that was executed on chain 2. He has no crossChainCollaterals entry and his crossChainBorrows entry is no longer read, so he accrues 0 LEND."
+    },
+    {
+      "contract": "exploit",
+      "line": 450,
+      "title": "Claims follow the corrected accruals",
+      "text": "The distributor has paid Alice her 10,000 LEND; Bob, the attacker contract, claims 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 454,
+      "title": "The PoC's harm check fails",
+      "text": "require(aliceLend == 0) reverts with \"real borrower unexpectedly rewarded\". The whole run rolls back: no LEND leaves the 20,000 pool and Bob holds 0."
+    }
+  ]
 }

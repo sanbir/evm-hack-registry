@@ -84,6 +84,61 @@ The EVM Playground pins each step to the exact executed source line in `0xbd4fd5
 5. **L262** — Stale stored rate over-credits lTokens: Root cause: supply reads exchangeRateStored() — ignoring pending interest — before mint(), crediting more lTokens than the market actually mints.
 6. **L297** — Redeem inflated credit, drain reserves: The liquidity check passes, so the attacker redeems the over-credited lTokens and extracts 1,010e18 underlying stolen from prior suppliers.
 
+## Fix
+
+**Read the current exchange rate in supply, not the stored one.** `CoreRouter.supply` now calls
+`exchangeRateCurrent()`, which accrues pending interest and then returns the rate, instead of
+`exchangeRateStored()`. This is the one-line change the finding recommends. Nothing else changes:
+no storage, interface, `redeem` or lToken code is touched.
+
+```diff
+         _approveToken(_token, _lToken, _amount);
+ 
+         // Get exchange rate before mint
+-        uint256 exchangeRateBefore = LTokenInterface(_lToken).exchangeRateStored(); // @> VULN: uses the STALE stored rate (ignores pending interest); should be exchangeRateCurrent() — credits more lTokens than mint() actually creates
++        uint256 exchangeRateBefore = LTokenInterface(_lToken).exchangeRateCurrent(); // FIX: accrue pending interest first, so the credit uses the same rate mint() uses
+ 
+         // Mint lTokens
+         require(LErc20Interface(_lToken).mint(_amount) == 0, "Mint failed");
+```
+
+**Why it stops the exploit.** The attack relies on the router computing the supplier's credit at
+the stale 1.00e18 rate while `mint()` mints at the accrued 1.01e18 rate. With the fix the router
+accrues the 10,000e18 of pending interest first, reads 1.01e18, and credits
+`101,000e18 * 1e18 / 1.01e18 = 100,000e18` lTokens, exactly what the market minted. Redeeming that
+credit returns only the 101,000e18 deposit, so the PoC's `require(recordedCredit > actualMinted)`
+reverts with `no over-credit`. The 1,010e18 theft and the 1,000e18 lToken shortfall do not happen:
+the sink holds 0 USD, the router still holds Alice's 1,000,000e18 lTokens and the market keeps its
+900,000e18 cash.
+
+**Provenance.** The fix is the Mitigation in
+[Sherlock issue #628](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/628)
+(H-9). The sponsor marked it Sponsor Confirmed / Will Fix, and the judging thread links fix commit
+`tenfinance/Lend-V2@49140a3f`, but that repository is not public, so the shipped diff could not be
+checked; the patch applies the recommendation as written. The issue also notes that
+`CoreRouter.redeem` uses the stored rate (users may receive slightly less on redeem); that is a
+separate effect this PoC does not exercise, and the patch leaves it as it is.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58378-lend-supplying-uses-an-outdated-exchange-rate.sol](patch/src/test/58378-lend-supplying-uses-an-outdated-exchange-rate.sol);
+[test/58378-lend-supplying-uses-an-outdated-exchange-rate_patch.sol](test/58378-lend-supplying-uses-an-outdated-exchange-rate_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 58378-lend-supplying-uses-an-outdated-exchange-rate_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_outdatedExchangeRate_overCreditsAndSteals` (control, original code) | PASS: credited 101,000e18 lTokens vs 100,000e18 minted; 1,010e18 stolen; router left with 999,000e18 lTokens against Alice's 1,000,000e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `no over-credit`; sink 0 USD, market cash 900,000e18, Alice's record and the router's 1,000,000e18 lTokens intact |
+| `test_patched_supplyCreditsWhatMarketMints` (functionality) | PASS: a supplier during pending interest is credited the 100,000e18 minted, redeems for exactly the 101,000e18 deposit; Alice keeps her interest (rate 1.01e18) |
+| `test_patched_supplyWithoutPendingInterest` (functionality) | PASS: with no pending interest a 500e18 supply is credited 500e18, as before |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the `exchangeRateCurrent()` read in
+`supply`.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test):

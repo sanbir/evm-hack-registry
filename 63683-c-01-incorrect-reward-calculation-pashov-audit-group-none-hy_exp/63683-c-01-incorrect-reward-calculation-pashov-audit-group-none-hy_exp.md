@@ -52,6 +52,56 @@ The EVM Playground pins each step to the exact executed source line in `0xce0175
 6. **L140** — Staking contract definition: Setup: the `NFTStakingFixed` staking contract that holds positions and accrues per-user rewards.
 7. **L154** — Wire up the router address: Setup: stores the router address; the router forwards user unstakes, which is exactly how `msg.sender` diverges from the real owner.
 
+## Fix
+
+**Claim the unstaking user's rewards, not the caller's.** `_unstakeNFTs` now calls
+`_claimRewards(_sender)` instead of `claimRewards()`, so the reward is settled for the position
+owner that `unstakeNFTsRouter` passes in, not for `msg.sender`. That one call is the only change:
+storage layout, the external interface and the public `claimRewards()` (which still pays its
+caller) are untouched.
+
+```diff
+     function _unstakeNFTs(address _sender, uint256[] calldata _tokenIds) internal {
+-        claimRewards(); // @> pays _claimRewards(msg.sender)=router, not the delegated _sender; user's accrued reward is then wiped below
++        _claimRewards(_sender); // FIX: pay the position owner `_sender`, not msg.sender (the router when unstaking through it)
+         // clear the user's position and reward checkpoint, and return the NFTs
+         rewards[_sender] = 0;
+         delete stakedTokens[_sender];
+```
+
+**Why it stops the exploit.** When Alice unstakes through `StakingRouter.unstakeNFTs`, the
+router is `msg.sender` inside `NFTStaking`, so the old `claimRewards()` settled the router's
+(empty) balance and the next line wiped Alice's 1000 HYBUX accrual. With the fix the claim uses
+`_sender` (Alice): her 1000 HYBUX is transferred to her before `rewards[_sender] = 0` runs, and
+her NFT is returned as before. The PoC's `run()` requires that Alice received nothing, so on the
+patched code it reverts with `alice unexpectedly paid` and no forfeiture is recorded at the sink.
+
+**Provenance.** This is Pashov Audit Group's recommendation for HYBUX [C-01]
+([report](https://github.com/pashov/audits/blob/master/team/md/HYBUX-security-review_2025-11-11.md)):
+change `claimRewards();` in `_unstakeNFTs` to `_claimRewards(_sender);`. The report marks the
+finding Resolved and names a fixes-review commit (`3834eff`) in `hytopiagg/hybux-staking-audit`,
+but that repository is not public, so the shipped code could not be compared. The PoC's own
+`NFTStakingFixed` control contract applies the same change.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/63683-c-01-incorrect-reward-calculation-pashov-audit-group-none-hy.sol](patch/src/test/63683-c-01-incorrect-reward-calculation-pashov-audit-group-none-hy.sol);
+[test/63683-c-01-incorrect-reward-calculation-pashov-audit-group-none-hy_patch.sol](test/63683-c-01-incorrect-reward-calculation-pashov-audit-group-none-hy_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_routerUnstake_forfeitsUserRewards` (control, original code) | PASS: Alice receives 0 HYBUX, her 1000 HYBUX accrual is wiped, 1000 recorded as forfeited, the pool keeps 1000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `alice unexpectedly paid`, nothing recorded at the sink; the same router unstake pays Alice 1000 HYBUX, the router 0, and returns her NFT |
+| `test_patched_claimAndRouterUnstakeStillWork` (functionality) | PASS: a direct `claimRewards()` pays Alice 300; a router unstake pays Bob 700 and returns his NFT; a second unstake with nothing accrued returns Alice's NFT without paying twice; non-router calls still revert with `Only router` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the `_claimRewards(_sender)`
+call inside `_unstakeNFTs`.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test + negative control):

@@ -30,27 +30,27 @@
   "story": [
     {
       "contract": "exploit",
-      "line": 242,
+      "line": 244,
+      "title": "The attacker calls run()",
+      "text": "The attacker EOA calls run() on its Exploit contract, which deployed the gateway, the router and tSQD (owner 0xBEEF) in its constructor. Nothing about the attack changes on the patched code."
+    },
+    {
+      "contract": "exploit",
+      "line": 248,
       "title": "Same attack: register a dead L2 address",
-      "text": "run() starts exactly as before: the attacker's contract, not the owner, calls registerTokenOnL2 with l2CustomTokenAddress = 0xD00d to front-run the owner's registration."
+      "text": "As before, the Exploit contract (not the owner) calls registerTokenOnL2 with l2CustomTokenAddress = 0xD00d to front-run the owner's one-time registration."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
       "line": 159,
       "title": "The registerTokenOnL2 call begins",
-      "text": "The registration function is entered with the attacker's arguments. Its body is unchanged: the one-shot shouldRegisterGateway flag and the gateway and router calls are the same as in the vulnerable token."
-    },
-    {
-      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 169,
-      "title": "onlyOwner now guards the function",
-      "text": "The only changed line of the function: it now carries the onlyOwner modifier, so the caller check runs before shouldRegisterGateway or the gateway is touched."
+      "text": "The registration function is entered with the attacker's arguments. Its body is unchanged; the only change is the onlyOwner modifier on its declaration, which runs before the body."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
       "line": 186,
       "title": "Fix: the caller is not the owner",
-      "text": "require(msg.sender == owner) fails for the Exploit contract and the call reverts with \"Ownable: caller is not the owner\". The whole run() reverts: no dead address is locked in, the owner's later registration is not blocked, and the 1000 tSQD deposit is never sent to 0xD00d."
+      "text": "require(msg.sender == owner) fails for the Exploit contract and the call reverts with \"Ownable: caller is not the owner\" before shouldRegisterGateway or the gateway is touched. The whole run() reverts: no dead address is locked in, the owner can still register the real L2 token, and no tSQD is ever sent to 0xD00d."
     }
   ]
 }

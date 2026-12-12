@@ -1,0 +1,53 @@
+--- a/test/31275-failure-to-add-modified-facets-and-facets-with-modified-depe.sol
++++ b/test/31275-failure-to-add-modified-facets-and-facets-with-modified-depe.sol
+@@ -1992,22 +1992,43 @@
+         grownStalkBefore = SiloViewFacetV1(address(diamond)).balanceOfGrownStalk(address(this), BEAN); // 2e11
+     }
+ 
+-    /// BIP-39 upgrade that re-cuts WhitelistFacet -> V2 but OMITS re-cutting
+-    /// SiloFacet, then runs the post-upgrade milestone write. The stale V1
+-    /// SiloFacet misreads the freshly-rescaled (untruncated) milestoneStem, so
+-    /// the pre-upgrade deposit's claimable grown Stalk explodes 1e6x.
++    /// BIP-39 upgrade that re-cuts WhitelistFacet -> V2 AND every facet that
++    /// inlines the changed stem math (SiloFacet, the probe), then runs the
++    /// post-upgrade milestone write. The re-cut V2 SiloFacet divides the rescaled
++    /// (untruncated) milestoneStem, so the pre-upgrade deposit keeps 20 Stalk.
+     function run() external {
+         WhitelistFacetV2 w2 = new WhitelistFacetV2();   // CREATE(exploit,6)
+-        IDiamondCut.FacetCut[] memory up = new IDiamondCut.FacetCut[](1);
++        IDiamondCut.FacetCut[] memory up = new IDiamondCut.FacetCut[](3);
+         up[0] = _cut(address(w2), IDiamondCut.FacetCutAction.Replace,
+             _sel1(WhitelistFacetV2.updateStalkPerBdvPerSeasonForToken.selector));
+-        // NOTE: SiloFacet (stemTipForToken / balanceOfGrownStalk) is intentionally NOT re-cut.
++        // FIX: also re-cut every facet that inlines the changed LibTokenSilo stem math.
++        up[1] = _cut(address(new SiloViewFacetV2()), IDiamondCut.FacetCutAction.Replace,
++            _sel2(SiloViewFacetV2.stemTipForToken.selector, SiloViewFacetV2.balanceOfGrownStalk.selector));
++        up[2] = _cut(address(new ProbeFacetV2()), IDiamondCut.FacetCutAction.Replace,
++            _sel1(ProbeFacetV2.balanceOf.selector));
+         IDiamondCut(address(diamond)).diamondCut(up, address(0), "");
+ 
+         // post-upgrade sunrise/gauge step writes milestoneStem via NEW V2 code (UNTRUNCATED)
+         WhitelistFacetV2(address(diamond)).updateStalkPerBdvPerSeasonForToken(BEAN, RATE);
+ 
+-        grownStalkAfter = SiloViewFacetV1(address(diamond)).balanceOfGrownStalk(address(this), BEAN); // 2e17
++        grownStalkAfter = SiloViewFacetV1(address(diamond)).balanceOfGrownStalk(address(this), BEAN); // 2e11 (re-cut V2 facet)
+         require(grownStalkAfter == grownStalkBefore * 1_000_000, "expected exactly 1e6x over-issuance");
+     }
+ }
++
++// ---------------------------------------------------------------------------
++// ProbeFacetV2 — the profit-probe adapter rebuilt against the BIP-39 stem math
++// (LibTokenSiloV2). Like SiloFacet it inlines LibTokenSilo, so the fixed upgrade
++// re-cuts it too.
++// ---------------------------------------------------------------------------
++contract ProbeFacetV2 is ReentrancyGuard {
++    address constant BEAN = 0xBEA0000029AD1c77D3d5D23Ba2D8893dB9d1Efab;
++
++    function balanceOf(address account) external view returns (uint256) {
++        return LibSiloView._balanceOfGrownStalk(
++            s.a[account].mowStatuses[BEAN].lastStem,
++            LibTokenSiloV2.stemTipForToken(BEAN),
++            s.a[account].mowStatuses[BEAN].bdv
++        );
++    }
++}

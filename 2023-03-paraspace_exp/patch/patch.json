@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "etch",
   "title": "Price cAPE from its own tracked stake, not the donatable ApeCoinStaking position",
-  "summary": "AutoCompoundApe keeps a `stakingBalance` that only its own `_compound()` deposits and `_withdrawFromApeCoinStaking()` withdrawals change, and `_getTotalPooledApeBalance()` uses it instead of `apeStaking.addressPosition(cAPE)`. APE that anyone stakes on cAPE's behalf with `depositApeCoin(amount, cAPE)` no longer moves the cAPE exchange rate. The new variable must be initialised once at upgrade time (`rebaseFromApeCoinStaking()`).",
+  "summary": "AutoCompoundApe keeps a `stakingBalance` that only its own `_compound()` deposits and `_withdrawFromApeCoinStaking()` withdrawals change, and `_getTotalPooledApeBalance()` uses it instead of `apeStaking.addressPosition(cAPE)`. APE that anyone stakes on cAPE's behalf with `depositApeCoin(amount, cAPE)` no longer moves the cAPE exchange rate.",
   "provenance": {
     "type": "protocol-fix",
     "url": "https://github.com/para-space/paraspace-core/commit/7ce343c2cc",
-    "note": "ParaSpace's 'Fix cape exchange rate (#352)' commit (2023-03-24). Only the exchange-rate part is adopted: the stakingBalance variable, its updates in _compound/_withdrawFromApeCoinStaking, the new _getTotalPooledApeBalance and the rebaseFromApeCoinStaking migration (gated by the existing onlyOwner instead of the commit's new aclManager immutable, which an etch cannot add). The commit's pause, voting-delegation and harvest changes are left out."
+    "note": "ParaSpace's 'Fix cape exchange rate (#352)' commit (2023-03-24). Adopted verbatim: the stakingBalance variable, its updates in _compound()/_withdrawFromApeCoinStaking() and the new _getTotalPooledApeBalance(). Deviation: ParaSpace initialised stakingBalance once with an admin call, rebaseFromApeCoinStaking() (gated by a new aclManager immutable). An etched runtime cannot run that migration in the Playground, and an uninitialised stakingBalance of 0 would collapse the cAPE rate. So the patch does the same one-time read itself: _initStakingBalance() sets stakingBalance from cAPE's position on the first deposit()/withdraw()/harvestAndCompound(), and cAPE is priced from the live position until then (one appended bool). Like the admin call, this has to run at upgrade time (e.g. harvestAndCompound() in the upgrade transaction), otherwise a donation made before it is still counted. The commit's pause, voting-delegation, harvest and access-control changes are left out."
   },
   "targets": [
     {
@@ -14,24 +14,70 @@
       "address": "0x6e9c04db7d0373e577570e82a847a3ab6781e19a",
       "chainId": 1,
       "contractName": "AutoCompoundApe",
-      "files": ["contracts/misc/AutoCompoundApe.sol"]
+      "files": [
+        "contracts/misc/AutoCompoundApe.sol"
+      ]
     }
   ],
   "test": "test/paraspace_patch.sol",
   "outcome": {
     "type": "revert",
     "revertReason": "36",
-    "label": "The wstETH borrow reverts with 36 (COLLATERAL_CANNOT_COVER_NEW_BORROW): the donated APE no longer raises the cAPE collateral"
+    "label": "The 44,952.8 wstETH borrow reverts with 36 (COLLATERAL_CANNOT_COVER_NEW_BORROW): the donated APE no longer raises the cAPE collateral, so the flash loan cannot be repaid"
   },
   "fix": {
     "contract": "0x6e9c04db7d0373e577570e82a847a3ab6781e19a",
     "file": "contracts/misc/AutoCompoundApe.sol",
-    "line": 100,
+    "line": 99,
+    "occurrence": 201,
     "title": "Fix: cAPE's pooled APE comes from its own bookkeeping",
-    "text": "_getTotalPooledApeBalance() returns stakingBalance + pending rewards + bufferBalance. stakingBalance only changes when cAPE itself stakes or unstakes, so APE donated to cAPE's staking position is ignored."
+    "text": "During the wstETH borrow's health check, _getTotalPooledApeBalance() reads stakingBalance, which only cAPE's own staking changes. The APE the attacker just staked on cAPE's behalf is not in it, so the cAPE collateral is worth what it was before the donation."
   },
   "story": [
-    { "contract": "exploit", "line": 115, "title": "Same attack: flash-loan wstETH", "text": "run() flash-loans 47,352.8 wstETH from Aave as before." },
-    { "contract": "0x6e9c04db7d0373e577570e82a847a3ab6781e19a", "file": "contracts/misc/AutoCompoundApe.sol", "line": 100, "title": "Fix: cAPE is priced from its own stake", "text": "Every cAPE balance and share conversion reads stakingBalance, not the live ApeCoinStaking position." }
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Same attack: flash-loan wstETH",
+      "text": "run() flash-loans 47,352.8 wstETH from Aave as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Slaves still borrow cAPE",
+      "text": "The Slave loop runs unchanged: each Slave supplies wstETH, borrows cAPE and hands it to the attacker, who supplies it back as collateral."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "Unwrap cAPE: the first cAPE write",
+      "text": "cAPE.withdraw() is the first state-changing cAPE call since the upgrade."
+    },
+    {
+      "contract": "0x6e9c04db7d0373e577570e82a847a3ab6781e19a",
+      "file": "contracts/misc/AutoCompoundApe.sol",
+      "line": 168,
+      "title": "stakingBalance is initialised",
+      "text": "_initStakingBalance() copies cAPE's own ApeCoinStaking position into stakingBalance once. From now on only cAPE's own deposits and withdrawals change it."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Donate APE to cAPE's staking position",
+      "text": "depositApeCoin(amount, cAPE) still raises cAPE's position in ApeCoinStaking, but not stakingBalance."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "Borrow wstETH against the cAPE collateral",
+      "text": "The attacker asks ParaSpace for 44,952.8 wstETH."
+    },
+    {
+      "contract": "0x6e9c04db7d0373e577570e82a847a3ab6781e19a",
+      "file": "contracts/misc/AutoCompoundApe.sol",
+      "line": 99,
+      "occurrence": 201,
+      "title": "Fix: the donation does not count",
+      "text": "The health check prices cAPE from stakingBalance. The collateral did not grow, so the borrow reverts with 36 (COLLATERAL_CANNOT_COVER_NEW_BORROW) and the whole flash loan unwinds."
+    }
   ]
 }

@@ -36,9 +36,9 @@
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 141,
+      "line": 138,
       "title": "The request stores its price (unchanged)",
-      "text": "requestRedeem records sharePrice: 1e18 with the request, exactly as in the vulnerable code."
+      "text": "requestRedeem writes the request to _queue.requests with sharePrice = lockedPrice = 1e18, exactly as in the vulnerable code."
     },
     {
       "contract": "exploit",

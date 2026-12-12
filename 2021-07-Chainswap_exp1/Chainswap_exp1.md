@@ -377,6 +377,104 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Give auto-quota only to listed signatories and debit quota with a checked subtraction.**
+`authQuotaOf()` now auto-refills a signer's quota only if the address is on a
+governance-set `isSignatory` list, and `_decreaseAuthQuota()` debits the quota with a checked
+subtraction. The signature check in `receive()` and the storage layout of the existing
+variables are unchanged; the list is a new mapping appended at the end, with a
+governance-only setter. This is the fix ChainSwap shipped in its later bridge contracts: the
+verified `MappingBase` behind
+[MappingAny on Polygon](https://polygonscan.com/address/0x2bb52d4893d3068b3ceec1d034a9a9b11ce0def5#code)
+adds `|| !Factory(factory).isSignatory(signatory)` to the same early return.
+
+The patch applies to the synthetic token that the EVM Playground on this page replays (the
+forged mint above, rebuilt as a standalone contract), not to the verified `TokenMapped`
+source in `sources/`.
+
+```diff
+         quota = _authQuotas[signatory];
+         uint256 ratio = autoQuotaRatio;
+         uint256 period = autoQuotaPeriod;
+-        if (ratio == 0 || period == 0 || period == uint256(-1)) return quota;
++        if (ratio == 0 || period == 0 || period == uint256(-1) || !isSignatory[signatory]) return quota; // FIX: auto-quota only for listed signatories
+         uint256 quotaCap = (cap() * ratio) / 1e18; // 1% of total supply
+ ...
+     function _decreaseAuthQuota(address signatory, uint256 decrement) internal {
+-        // updateAutoQuota modifier inlined: a fresh signatory's quota auto-saturates
++        // updateAutoQuota modifier inlined: only a listed signatory's quota auto-refills
+         uint256 quota = authQuotaOf(signatory);
+         if (_authQuotas[signatory] != quota) {
+             _authQuotas[signatory] = quota;
+             lasttimeUpdateQuotaOf[signatory] = block.timestamp;
+         }
+-        quota = _authQuotas[signatory] - decrement; // fresh signatory has >= 1% cap, so no underflow
+-        _authQuotas[signatory] = quota;
++        require(_authQuotas[signatory] >= decrement, "SafeMath: subtraction overflow"); // FIX: checked debit, as the live .sub()
++        _authQuotas[signatory] = _authQuotas[signatory] - decrement;
+     }
+ ...
++    // ---- FIX: the trusted-signatory list (ChainSwap's post-hack Factory.isSignatory /
++    //      setSignatories_), kept inline like the other Factory config. Set by the
++    //      bridge's governance, never by the deployer/initializer of this token.
++    address public constant GOVERNANCE = 0x0000000000000000000000000000000000006000;
++    mapping(address => bool) public isSignatory;
++
++    function setSignatories_(address[] calldata signatories_, bool listed) external {
++        require(msg.sender == GOVERNANCE, "governance only");
++        for (uint256 i = 0; i < signatories_.length; i++) isSignatory[signatories_[i]] = listed;
++    }
+```
+
+**Why it stops the exploit.** The forged keys still pass `ecrecover == signatory`, but in this
+bridge a signer's quota is what authorizes a release, and every signer must cover the full
+`volume` from its own quota. A key that is not on the list now has a quota of 0 instead of 1%
+of supply, so debiting 19,392.28 CSS from it fails with `SafeMath: subtraction overflow` and
+the whole release reverts: the attacker mints 0 CSS, total supply stays at 100,000,000 CSS and
+the nonce is not consumed. A mix of two listed validators and one forged key reverts the same
+way, so `minSignatures` now counts trusted signers.
+
+**Provenance.** ChainSwap's
+[11 July 2021 post-mortem](https://chain-swap.medium.com/chainswap-exploit-11-july-2021-post-mortem-6e4e346e5a32)
+attributes the attack to the quota code, which let non-whitelisted addresses raise their
+quota (as summarised by SpherEx; this patch did not quote the post-mortem directly). The fix above is taken
+from ChainSwap's later verified `MappingBase`, which gates the auto-refill on
+`Factory.isSignatory` (set by governance through `setSignatories_`) and keeps the signature
+check in `receive`/`recv` as it was. Two deviations: the list lives inline, because the
+synthetic keeps all Factory config inline; and the synthetic had written the quota debit as
+unchecked Solidity 0.6 arithmetic where the live contract used SafeMath `.sub()`, so a 0 quota
+would have wrapped instead of reverting. The patch restores the checked debit with SafeMath's
+message. The Remediation section's first suggestion (an allow-list check in `receive()`
+itself) would also stop the attack; ChainSwap chose the quota gate.
+
+**Verified with Foundry.** The patched synthetic and its test live next to the Playground's
+synthetic file in the crypto.training repository
+(`scripts/poc-configs/synthetic/patched/2021-07-Chainswap_exp1/ChainswapForgeableValidator.sol`
+and `Chainswap_exp1_patch.sol`). The runner stages both into this folder's `test/`, runs the
+folder suite and removes them again:
+
+```bash
+node scripts/run-site-patch-test.mjs 2021-07-Chainswap_exp1 -vv   # from the crypto.training root
+```
+
+| Test | Result |
+|---|---|
+| Playground replay of the original synthetic (control) | mints 19,392.28 CSS to the attacker with three self-signed keys |
+| `test_patched_exploitBlocked` (same attack, patched code, etched at the Playground's address) | PASS: `run()` reverts with `SafeMath: subtraction overflow`; attacker 0 CSS, supply 100,000,000 CSS, nonce unused |
+| `test_patched_freshKeysGetNoAutoQuota` (auto-quota config live) | PASS: three validly signed fresh keys have quota 0; the release reverts, nothing minted |
+| `test_patched_partiallyForgedSetBlocked` | PASS: two listed validators plus one forged key still revert |
+| `test_patched_listedValidatorsStillRelease` (functionality) | PASS: governance lists three validators (quota 1,000,000 CSS each), they sign, the user receives 19,392.28 CSS, quotas are debited, the nonce cannot be replayed, and a non-governance caller cannot list signers |
+
+The folder's original replay test `testExploit()` also passes (it moves no tokens, see *How
+to reproduce*).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the quota debit that now reverts
+for the first forged signatory.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does

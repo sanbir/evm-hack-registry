@@ -371,6 +371,96 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Allow only whitelisted (router, function selector) pairs, not any calldata to a whitelisted
+router.** Both proxy versions get one appended mapping, `availableRouterSelectors[router][selector]`,
+and a manager-only setter. `routerCall()` and `routerCallNative()` now forward `_data` only when
+its first four bytes are an enabled function of `_params.router`; otherwise they revert with the
+existing `RouterNotAvailable()` error. Nothing else changes: the inherited storage layout, the
+`availableRouters` list, the fee logic and the existing functions stay as they were. The same
+change is applied to v1 (`0x3335…3333`) and v2 (`0x3338…3333`). This diff is v1's:
+
+```diff
+     ) external payable nonReentrant whenNotPaused eventEmitter(_params) {
+-        if (!(availableRouters.contains(_params.router) && availableRouters.contains(_gateway))) {
++        if (!(availableRouters.contains(_params.router) && availableRouters.contains(_gateway) && availableRouterSelectors[_params.router][bytes4(_data)])) {
+             revert RouterNotAvailable();
+         }
+ ...
+     {
+-        if (!availableRouters.contains(_params.router)) {
++        if (!availableRouters.contains(_params.router) || !availableRouterSelectors[_params.router][bytes4(_data)]) {
+             revert RouterNotAvailable();
+         }
+ ...
+     function sweepTokens(address _token, uint256 _amount) external onlyAdmin {
+         sendToken(_token, _amount, msg.sender);
+     }
++
++    /// @dev (router, function selector) pairs that routerCall/routerCallNative may forward to:
++    /// whitelisting a router no longer admits arbitrary calldata to it
++    mapping(address => mapping(bytes4 => bool)) public availableRouterSelectors;
++
++    function setAvailableRouterSelector(
++        address _router,
++        bytes4 _selector,
++        bool _available
++    ) external onlyManagerOrAdmin {
++        availableRouterSelectors[_router][_selector] = _available;
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack never needed a bad router. It needed the proxy to call a
+listed address (USDC) with a function of the attacker's choosing,
+`transferFrom(victim, attacker, amount)` (selector `0x23b872dd`). With the patch, USDC still
+passes `availableRouters.contains()`, but `availableRouterSelectors[USDC][0x23b872dd]` is false,
+so the first `routerCallNative` call reverts with `RouterNotAvailable()` before the proxy calls USDC.
+The whole transaction unwinds: the attacker gets 0 USDC and the 26 victims keep their
+1,475,491.811413 USDC. `routerCall()` gets the same check: its `DifferentAmountSpent` test only
+watches the proxy's own balance, so on the original code a zero-amount `routerCall` with
+`router = gateway = USDC` drains an approval the same way (109,025.621338 USDC from victim #8 in
+the test below).
+
+**Provenance.** The two proxies were paused and never repaired
+([revoke.cash](https://revoke.cash/exploits/rubic)). Rubic replaced them with
+[multi-proxy-rubic](https://github.com/Cryptorubic/multi-proxy-rubic/blob/af7da9d885e7c3cc4fb6709f4a90b7c5af313930/src/Facets/GenericCrossChainFacet.sol)
+(repository created January 10, 2023, two weeks after the exploit). Its generic router call forwards calldata only when a manager has enabled that
+`(router, selector)` pair (`selectorToInfo[router][selector].isAvailable`, otherwise
+`UnAuthorized()`), and its swap path checks `LibAllowList.selectorIsAllowed`. The patch ports that
+`(router, selector)` allowlist into the original `RubicProxy` contracts. It leaves out the rest of
+the redesign (the diamond, amount patching by calldata offset) and reuses the existing
+`RouterNotAvailable()` error. Remediation item 3 above describes the same idea.
+
+**Verified with Foundry.** The patched sources
+([v1](patch/src/0x3335a88bb18fd3b6824b59af62b50ce494143333/contracts/RubicProxy.sol),
+[v2](patch/src/0x33388cf69e032c6f60a420b37e44b1f5443d3333/contracts/RubicProxy.sol)) are compiled
+with the on-chain contracts' exact compiler settings (both reproduce the on-chain bytecode) and
+etched over the live proxies at the fork block
+([v1 runtime](patch/runtime/0x3335a88bb18fd3b6824b59af62b50ce494143333.hex),
+[v2 runtime](patch/runtime/0x33388cf69e032c6f60a420b37e44b1f5443d3333.hex)).
+[test/Rubic_patch.sol](test/Rubic_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-12-Rubic_exp --match-path test/Rubic_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsApprovals` (control, original code) | PASS: attacker ends with 1,475,491.811413 USDC; the 26 victims lose the same amount |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `RouterNotAvailable()`; attacker 0 USDC, victims keep 1,475,491.811413 USDC |
+| `test_patched_v2ExploitBlocked` (victims 8-25 through v2 only) | PASS: reverts with `RouterNotAvailable()`; no v2 victim loses USDC |
+| `test_vulnerable_routerCallAlsoDrains` (control, ERC-20 entry point, original code) | PASS: a zero-amount `routerCall` on v2 moves victim #8's 109,025.621338 USDC to the attacker |
+| `test_patched_routerCallBlocked` (same call, patched code) | PASS: reverts with `RouterNotAvailable()`; victim #8 keeps its USDC |
+| `test_patched_allowedRouterCallsStillWork` (functionality) | PASS: after a manager enables a router function, a native bridge through v1 forwards 0.997 ETH of 1 ETH and a 1,000 USDC bridge through v2 delivers 997 USDC (the integrator's 0.3% fee stays in the proxy), and the gateway allowance is reset to 0. A function of the same router that was not enabled reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed proxies. "Go to the fix" opens `routerCallNative` in RubicProxy v1,
+where the new selector check rejects `USDC.transferFrom` on the first victim.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

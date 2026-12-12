@@ -73,6 +73,7 @@ contract BYTokenPatchTest is Test {
         uint256 byReserveBeforeBurn;
         uint256 byReserveAfterBurn;
         uint256 wbnbBefore;
+        uint256 wbnbFromDustSells; // WBNB the five 1-wei sells returned
         uint256 wbnbAfter;
     }
 
@@ -102,9 +103,11 @@ contract BYTokenPatchTest is Test {
         BY.triggerAutoBurn();
         (r.byReserveAfterBurn,) = _reserves();
 
+        uint256 wbnbBeforeDust = WBNBT.balanceOf(address(this));
         for (uint256 i; i < 5; i++) {
             ROUTER.swapExactTokensForTokensSupportingFeeOnTransferTokens(1, 0, byToW, address(this), dl);
         }
+        r.wbnbFromDustSells = WBNBT.balanceOf(address(this)) - wbnbBeforeDust;
         uint256 byBal = BY.balanceOf(address(this));
         if (byBal > 0) {
             ROUTER.swapExactTokensForTokensSupportingFeeOnTransferTokens(byBal, 0, byToW, address(this), dl);
@@ -117,6 +120,7 @@ contract BYTokenPatchTest is Test {
         Run memory r = _attack();
         emit log_named_decimal_uint("vulnerable: pair BY reserve before burn", r.byReserveBeforeBurn, 18);
         emit log_named_decimal_uint("vulnerable: pair BY reserve after burn ", r.byReserveAfterBurn, 18);
+        emit log_named_decimal_uint("vulnerable: WBNB returned by the five 1-wei sells", r.wbnbFromDustSells, 18);
         emit log_named_decimal_uint("vulnerable: attacker WBNB profit", r.wbnbAfter - r.wbnbBefore, 18);
         emit log_named_decimal_uint("vulnerable: pair WBNB left", WBNBT.balanceOf(address(PAIR)), 18);
         assertLt(r.byReserveAfterBurn, 1e18, "burn should empty the pool's BY");
@@ -131,11 +135,13 @@ contract BYTokenPatchTest is Test {
         uint256 loss = r.wbnbBefore > r.wbnbAfter ? r.wbnbBefore - r.wbnbAfter : 0;
         emit log_named_decimal_uint("patched: pair BY reserve before burn", r.byReserveBeforeBurn, 18);
         emit log_named_decimal_uint("patched: pair BY reserve after burn ", r.byReserveAfterBurn, 18);
+        emit log_named_uint("patched: WBNB wei returned by the five 1-wei sells", r.wbnbFromDustSells);
         emit log_named_decimal_uint("patched: attacker WBNB loss", loss, 18);
         emit log_named_decimal_uint("patched: pair WBNB before attack", r.pairWbnbBefore, 18);
         emit log_named_decimal_uint("patched: pair WBNB after attack ", WBNBT.balanceOf(address(PAIR)), 18);
         assertEq(r.byReserveAfterBurn, r.byReserveBeforeBurn, "burn must not touch the pair's BY");
         assertEq(BY.lastBurnTimestamp(), lastBurnBefore, "no burn was settled");
+        assertLt(r.wbnbFromDustSells, 1e15, "1-wei sells no longer pull WBNB out of the pair");
         assertLe(r.wbnbAfter, r.wbnbBefore, "attacker must not profit");
         assertGe(WBNBT.balanceOf(address(PAIR)), r.pairWbnbBefore, "LPs' WBNB must stay in the pair");
     }

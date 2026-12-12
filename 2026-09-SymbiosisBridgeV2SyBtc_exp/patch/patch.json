@@ -5,8 +5,8 @@
   "summary": "`metaMintSyntheticTokenBTC` now calls `_requireMintCap(syntReprAddr, amount)` before minting: the synt's total supply plus the signed `amount` must stay within `mintCap[synt]`, and an unset cap allows no mint. An MPC signature alone can no longer decide how much syBTC is printed, so the 2^62 + 330 mint reverts.",
   "provenance": {
     "type": "protocol-fix",
-    "url": "https://bscscan.com/address/0x92114294e42a96c9ef3163da18ee7efdba6cc661#code",
-    "note": "After the incident Symbiosis upgraded the Synthesis proxy (0x6B1bbd30…) to implementation 0x92114294…, which adds `mapping(address => uint256) public mintCap` right after `syntToMinFeeBTC`, an owner setter `setMintCap`, and a `_requireMintCap(syntReprAddr)` check at the end of every mint path (plus a chain-wide safe-mode pause on Synthesis and BridgeV2, which is operational and not adopted). The patch takes only the cap for the BTC mint path of this PoC, with the same storage slot, setter and event. Two deviations: (1) Symbiosis treats a zero cap as 'no cap', and an eth_call on BSC (Dec 2026) still returns mintCap(syBTC) = 0, so the shipped check does not bound syBTC at all; here an unset cap allows no BTC mint. (2) The check runs before the mint as `totalSupply + amount <= cap` instead of `totalSupply <= cap` after it; the result is the same, without restructuring the function's two exits. No public post-mortem text was found (web search was unavailable); the upgraded implementation was read from the proxy's EIP-1967 slot."
+    "url": "https://sourcify.dev/server/v2/contract/56/0x92114294e42a96c9ef3163da18ee7efdba6cc661",
+    "note": "After the incident Symbiosis upgraded the Synthesis proxy (0x6B1bbd30…) to implementation 0x92114294… (EIP-1967 slot read on BSC; verified source on Sourcify, linked). That version adds `mapping(address => uint256) public mintCap` after `syntToMinFeeBTC`, an owner setter `setMintCap` with a `SetMintCap` event, and a `_requireMintCap(syntReprAddr)` check at the end of every mint path, plus a chain-wide safe-mode pause, which is operational and not adopted. The patch takes only the cap, for the BTC mint path this PoC uses, with the same slot, setter and event. Two deviations: (1) the shipped check treats a zero cap as 'no cap', and mintCap(syBTC) on BSC still reads 0 (Dec 2026), so the shipped code does not bound syBTC; here an unset cap allows no BTC mint. (2) The check runs before the mint as `totalSupply + amount <= cap` instead of `totalSupply <= cap` after it; same result, without restructuring the function's two exits. Symbiosis's post-mortem, as reported (e.g. https://crypto-economy.com/?p=333548), puts the root cause in its off-chain Bitcoin-side software: attacker-controlled sender decoding plus a negative minimum fee that was added instead of subtracted, so a 330-satoshi deposit was signed as 2^62 + 330. The mint cap is the on-chain bound that the signed amount lacked."
   },
   "targets": [
     {
@@ -14,7 +14,9 @@
       "address": "0x24f6f8ee4af3a1a277ec1648133df87b1b582dd9",
       "chainId": 56,
       "contractName": "Synthesis",
-      "files": ["contracts/synth-core/Synthesis.sol"]
+      "files": [
+        "contracts/synth-core/Synthesis.sol"
+      ]
     }
   ],
   "test": "test/SymbiosisBridgeV2SyBtc_patch.sol",
@@ -26,7 +28,7 @@
   "fix": {
     "contract": "0x24f6f8ee4af3a1a277ec1648133df87b1b582dd9",
     "file": "contracts/synth-core/Synthesis.sol",
-    "line": 962,
+    "line": 963,
     "title": "Fix: the signed amount must fit under the synt's mint cap",
     "text": "`_requireMintCap` reads `mintCap[syBTC]` before anything is minted. The cap is unset at this block, so no BTC mint is allowed; with a cap configured, `totalSupply + 4,611,686,018,427,388,234` would still have to fit under it. The call reverts with \"Symb: mint cap\", BridgeV2 re-raises the message, and the serial and `externalID` updates roll back with it."
   },
@@ -61,9 +63,9 @@
     {
       "contract": "0x24f6f8ee4af3a1a277ec1648133df87b1b582dd9",
       "file": "contracts/synth-core/Synthesis.sol",
-      "line": 962,
+      "line": 963,
       "title": "Fix: no cap, no mint",
-      "text": "`mintCap[syBTC]` is 0, so the require fails with \"Symb: mint cap\". SyntFabric is never called: no syBTC is minted and the attacker's balance stays at 46,116,860,184.27388234."
+      "text": "`mintCap[syBTC]` is 0, so the require fails with \"Symb: mint cap\". SyntFabric is never called: no syBTC is minted, and the attacker keeps only the 46,116,860,184.27388234 syBTC from the earlier mint."
     }
   ]
 }

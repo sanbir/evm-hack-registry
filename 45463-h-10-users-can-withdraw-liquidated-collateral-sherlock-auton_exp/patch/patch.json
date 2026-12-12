@@ -30,6 +30,7 @@
   "fix": {
     "contract": "exploit",
     "line": 273,
+    "occurrence": 10,
     "title": "Fix: the Type-2 liquidation now records the position as liquidated",
     "text": "Inside this call, the patched liquidationType2 sets depositDetail.liquidated = true and stores it with treasury.updateDepositDetails before opening the Synthetix short, as liquidationType1 does. BorrowLiquidation is created by the exploit and has no source view here; the change is in the View the fix dialog."
   },
@@ -49,6 +50,7 @@
     {
       "contract": "exploit",
       "line": 273,
+      "occurrence": 10,
       "title": "Fix: the Type-2 liquidation is recorded",
       "text": "The admin liquidates via LiquidationType.TWO. The Synthetix short is opened as before, but the patched liquidationType2 first sets liquidated = true and writes the deposit back to the Treasury."
     },

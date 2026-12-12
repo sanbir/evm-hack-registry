@@ -6,7 +6,7 @@
   "provenance": {
     "type": "protocol-fix",
     "url": "https://github.com/superform-xyz/v2-periphery/commit/3eaca3306572873f38fd25dfab5ab5c9e4580076",
-    "note": "Spearbit (MiloTruck) recommended storing the pre-request accumulator values in a separate pending struct and restoring them on cancel. Superform instead replaced the `delete` in `_handleCancelRedeem` with targeted resets of the two pending-request fields (commit 3eaca330, \"fix(#45): safe cancel\"), since a redeem request does not touch the accumulators until it is fulfilled. The patch applies that shipped change verbatim (including its comment line), so the lines after the cancel shift down by 2."
+    "note": "Spearbit (MiloTruck) recommended storing the pre-request accumulator values in a separate pending struct and restoring them on cancel. Superform instead replaced the `delete` in `_handleCancelRedeem` with targeted resets of the two pending-request fields (commit 3eaca330, \"fix(#45): safe cancel \u2014 clear pending fields only; preserve accumulators and claimable\"), so the accumulators and the claimable fields are never touched by a cancel. The patch applies that shipped change verbatim (including its comment line), so the lines after the cancel shift down by 2."
   },
   "targets": [
     {

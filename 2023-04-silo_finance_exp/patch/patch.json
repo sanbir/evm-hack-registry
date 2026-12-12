@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "etch",
   "title": "Cap utilization at 100% and bound compounded interest to 10,000% APR",
-  "summary": "The interest rate model now caps utilization (`totalBorrowAmount / totalDeposits`) at 100% and limits `rcomp` to the per-second 10,000% APR rate times the elapsed time. A donation-inflated 1e13 utilization can no longer saturate `rcomp` to `RCOMP_MAX`, so a dust deposit cannot be re-valued into enough collateral to borrow the XAI market.",
+  "summary": "The interest rate model now caps utilization (`totalBorrowAmount / totalDeposits`) at 100% and limits `rcomp` to the per-second rate of 10,000% APR times the elapsed time. A donation-inflated utilization of ~1e13 can no longer drive `rcomp` to `RCOMP_MAX`, so the attacker's dust WETH deposit is not re-valued into enough collateral to borrow the XAI market.",
   "provenance": {
     "type": "protocol-fix",
     "url": "https://github.com/silo-finance/silo-core-v1/blob/master/contracts/InterestRateModelV2.sol",
-    "note": "Silo replaced the vulnerable InterestRateModel with InterestRateModelV2 (CHANGELOG 1.47.1, 2023-04-28: 'merging two IRM models into one, optimizing model behavior'; released in silo-core-v1 1.51.0). V2 computes utilization with EasyMathV2.calculateUtilization ('fixed version', capped at 100%) and adds _compoundInterestRateCAP (rcomp <= 3170979198376 * T, i.e. 10,000% APR). The patch applies exactly those two changes in place to the deployed model; V2's display-only rcur cap, its config-migration helper and its unchecked gas tweaks are left out."
+    "note": "Silo's post-incident fix (Immunefi bugfix review, https://immunefi.com/blog/bug-fix-reviews/silo-finance-logic-error/): a new InterestRateModelV2 that caps utilization at 100% and limits the compounded rate to 10,000% APR (silo-core-v1 CHANGELOG 1.47.1, 2023-04-28). In V2 the utilization cap is EasyMathV2.calculateUtilization ('fixed version', capped at 100%) and the rate cap is _compoundInterestRateCAP (rcomp <= 3170979198376 * T). The patch applies exactly those two changes in place to the deployed model (EasyMath is an internal library compiled into it); V2's display-only rcur cap, its config-migration code and its unchecked gas tweaks are left out."
   },
   "targets": [
     {
@@ -29,9 +29,63 @@
   "fix": {
     "contract": "0x7e9e7ea94e1ff36e216a703d6d66ece356a5fd44",
     "file": "contracts/lib/EasyMath.sol",
-    "line": 101,
+    "line": 100,
+    "occurrence": 1,
     "title": "Fix: utilization is capped at 100%",
-    "text": "calculateUtilization() still computes totalBorrowAmount * 1e18 / totalDeposits = 1e18 * 1e18 / 1e5 (about 1e31, a 1e13x utilization) for the primed WETH market, but now clamps it to 1e18 (100%). The rate model then works with a fully utilized market instead of an impossible one, and the compounded rate over the 24 seconds stays tiny."
+    "text": "calculateUtilization() still computes totalBorrowAmount * 1e18 / totalDeposits = 1e18 * 1e18 / 1e5 = 1e31 for the primed WETH market (a utilization of 1e13 = 1,000,000,000,000,000%), but now clamps it to 1e18 (100%). The model then prices a fully utilized market instead of an impossible one."
   },
-  "story": []
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "Same attack: accrue the primed WETH market",
+      "text": "drain() opens with accrueInterest(WETH), exactly as before. The market was primed in block 1: 1e5 wei deposited, 1 WETH donated, 1 WETH borrowed, so totalDeposits = 1e5 and totalBorrowAmount = 1e18, and 24 seconds have passed."
+    },
+    {
+      "contract": "0xcb3b879ab11f825885d5add8bf3672596d35197c",
+      "file": "contracts/BaseSilo.sol",
+      "line": 688,
+      "occurrence": 1,
+      "title": "The Silo asks the (patched) model for rcomp",
+      "text": "_accrueInterest calls getCompoundInterestRateAndUpdate on the WETH model. The Silo itself is unchanged; the fix is inside the interest rate model it calls."
+    },
+    {
+      "contract": "0x7e9e7ea94e1ff36e216a703d6d66ece356a5fd44",
+      "file": "contracts/lib/EasyMath.sol",
+      "line": 100,
+      "occurrence": 1,
+      "title": "Fix: utilization clamped to 100%",
+      "text": "The raw ratio is 1e31 (1e13 x 100%). The new cap sets it to 1e18. On the original model this 1e31 fed the rate formula and pushed rcomp straight to RCOMP_MAX = 6.5536e22."
+    },
+    {
+      "contract": "0x7e9e7ea94e1ff36e216a703d6d66ece356a5fd44",
+      "file": "contracts/InterestRateModel.sol",
+      "line": 398,
+      "occurrence": 1,
+      "title": "rcomp is now an ordinary rate",
+      "text": "With u = 100%, x stays far below X_MAX, so rcomp = exp(x) - 1 instead of the saturated RCOMP_MAX. In the Foundry run of the same attack it is 826,106,861,706 (about 0.00008% over the 24 seconds)."
+    },
+    {
+      "contract": "0x7e9e7ea94e1ff36e216a703d6d66ece356a5fd44",
+      "file": "contracts/InterestRateModel.sol",
+      "line": 354,
+      "occurrence": 1,
+      "title": "Second guard: rcomp at most 10,000% APR over T",
+      "text": "_compoundInterestRateCAP limits rcomp to 3170979198376 * 24 = 7.6e13 for this 24-second window. Here rcomp is already below it, so the cap is not needed; it bounds any other path to an extreme rate."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "The XAI borrow is attempted",
+      "text": "drain() still asks to borrow the Silo's whole 450,000 XAI. The attacker's collateral is the 1e5-wei WETH deposit plus a negligible amount of interest, not 6.55e27."
+    },
+    {
+      "contract": "0xcb3b879ab11f825885d5add8bf3672596d35197c",
+      "file": "contracts/BaseSilo.sol",
+      "line": 767,
+      "occurrence": 1,
+      "title": "Borrow rejected: MaximumLTVReached()",
+      "text": "_validateBorrowAfter compares the debt with the real collateral and reverts with MaximumLTVReached(). Nothing is borrowed and the Silo keeps its 450,000 XAI."
+    }
+  ]
 }

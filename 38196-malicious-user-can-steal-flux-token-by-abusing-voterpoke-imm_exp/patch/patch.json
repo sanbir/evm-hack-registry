@@ -25,7 +25,7 @@
     "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
     "file": "test/38196-malicious-user-can-steal-flux-token-by-abusing-voterpoke-imm.sol",
     "line": 129,
-    "occurrence": 2,
+    "occurrence": 3,
     "title": "Fix: the second poke in the epoch credits nothing",
     "text": "accrueFlux finds fluxAccrued[1][epochStart] already set by the first poke of this epoch and returns before reading claimableFlux. unclaimedFlux stays at 1 FLUX; the third poke returns the same way."
   },
@@ -47,7 +47,7 @@
       "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
       "file": "test/38196-malicious-user-can-steal-flux-token-by-abusing-voterpoke-imm.sol",
       "line": 129,
-      "occurrence": 2,
+      "occurrence": 3,
       "title": "Fix: the second poke credits nothing",
       "text": "The epoch is already marked for token 1, so accrueFlux returns before reading claimableFlux. The third poke does the same."
     },

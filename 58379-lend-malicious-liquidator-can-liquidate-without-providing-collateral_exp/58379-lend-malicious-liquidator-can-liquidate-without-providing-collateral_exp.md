@@ -63,6 +63,79 @@ The EVM Playground pins each step to the exact executed source line in `0xaf38a9
 5. **L324** — Bound repay by close factor: _prepareLiquidationValues accrues interest and applies the 50% close factor to bound repayAmount, still pulling no repayment from the liquidator.
 6. **L371** — Dispatch seize to Chain A: _send encodes the seize payload and forwards it to Chain A as an independent message, so the collateral is seized while the liquidator escrows nothing.
 
+## Fix
+
+**Escrow the liquidator's repayment before dispatching the cross-chain seize.** `liquidateCrossChain`
+now pulls `repayAmount` of the borrowed asset from the liquidator into the router before
+`_executeLiquidation` sends the seize message to Chain A, and the `LiquidationSuccess` handler
+repays from that escrow instead of pulling from the liquidator a second time. No state variable,
+function signature or other code path changes.
+
+```diff
+         _validateAndPrepareLiquidation(params);
+-        _executeLiquidation(params); // @> VULN: liquidation is executed (collateral-seize dispatched to the source chain) with NO transfer/escrow of the repayment token from the liquidator (msg.sender)
++        MiniToken(borrowedAsset).transferFrom(msg.sender, address(this), repayAmount); // FIX: escrow the repayment before the seize is dispatched
++        _executeLiquidation(params);
+     }
+```
+
+```diff
+     function deliverLiquidationSuccess(bytes calldata payload) external {
+-        (uint256 amount,,, address sender,, address liquidator,,) =
++        (uint256 amount,,, address sender,,,,) =
+             abi.decode(payload, (uint256, uint256, uint256, address, address, address, address, uint8));
+ 
+-        // Transfer tokens from the liquidator to the contract (repayment).
+-        borrowToken.transferFrom(liquidator, address(this), amount);
++        // FIX: the repayment was escrowed in liquidateCrossChain; repay from it
++        // instead of pulling it from the liquidator a second time.
+ 
+-        // Only reached on a successful pull: deduct the borrower's debt.
++        // Deduct the borrower's debt (the escrow already holds the repayment).
+         borrowerDebt[sender] -= amount;
+     }
+```
+
+(The comment block above `deliverLiquidationSuccess` is updated to match; see
+[patch/fix.diff](patch/fix.diff).)
+
+**Why it stops the exploit.** The attack relies on the Chain-A seize being dispatched while the
+repayment is only collected later, by a separate message the liquidator can make fail. With the
+fix the repayment has to be in the router before any seize message exists. The exploit holds no
+BRW and approved nothing, so the escrow `transferFrom` underflows on the zero allowance
+(Panic 0x11) and `liquidateCrossChain` reverts: no seize is sent, Chain A keeps its 50e18 COL, the
+liquidator gets 0 instead of 48.6e18, and the borrower's 100e18 debt stays in place. Because the
+repayment is already escrowed, the `LiquidationSuccess` message no longer depends on the
+liquidator's allowance and always deducts the debt.
+
+**Provenance.** The auditors' mitigation is to escrow the liquidator's repayment before the
+liquidation starts. The Sherlock issue
+([#636](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/636), Sponsor
+Confirmed) links the team's fix, commit `8df0853` in `tenfinance/Lend-V2`, but that repository is
+private, so the shipped diff could not be read; this patch implements the recommendation. The issue
+also points out that the `LiquidationFailure` path already refunds the liquidator from the router's
+own balance, which presumes such an escrow. Leaving the `transferFrom` in the success handler would
+charge an honest liquidator twice, so the handler repays from the escrow.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58379-lend-malicious-liquidator-can-liquidate-without-providing-collateral.sol](patch/src/test/58379-lend-malicious-liquidator-can-liquidate-without-providing-collateral.sol);
+[test/58379-lend-malicious-liquidator-can-liquidate-without-providing-collateral_patch.sol](test/58379-lend-malicious-liquidator-can-liquidate-without-providing-collateral_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 58379-lend-malicious-liquidator-can-liquidate-without-providing-collateral_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_liquidateWithoutProvidingCollateral` (control, original code) | PASS: liquidator receives 48.6e18 COL, pays 0, borrower debt stays 100e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with Panic 0x11; liquidator 0 COL, Chain A keeps 50e18 COL, no seize message, debt 100e18 |
+| `test_patched_honestLiquidationRepaysOnceAndDeductsDebt` (honest liquidator) | PASS: 50e18 BRW escrowed once, 48.6e18 COL received, `LiquidationSuccess` lowers the debt from 100e18 to 50e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the new escrow pull in
+`liquidateCrossChain`, the call that now reverts.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test):

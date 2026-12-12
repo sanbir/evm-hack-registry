@@ -378,6 +378,64 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Credit the receiver's live balance instead of the pre-debit snapshot.** `_update()` now
+credits `_balances[to] += amountAfterTax` instead of writing back the `toBalance` snapshot it
+read before the sender was debited. This is option (b) of remediation item 1 above, and nothing
+more: one line changes; no storage layout, constructor, immutable or interface change, and the
+per-account limit check in `_postCheck()` still runs on `toBalance`.
+
+```diff
+         _balances[from] = fromBalanceBeforeTransfer - amount;
+-        _balances[to] = toBalance;
++        _balances[to] += amountAfterTax; // credit the live balance (already debited when from == to), not the stale toBalance snapshot
+```
+
+**Why it stops the exploit.** The attack's key step is `transfer(self, balanceOf(self))`: line
+124 debits the whole balance to 0, and the old line 125 then overwrote it with the pre-debit
+balance plus the amount, doubling it. With the fix the credit is added to the live, already
+debited balance, so a self-transfer leaves the balance where it was. The exploit's 7.15×10²⁸ raw
+units never grow toward the ~4.94×10³³ target, the doubling loop repeats until the call runs out
+of gas, and the whole attack reverts: the attacker gets 0 WETH and the pair keeps all
+1,423.30 WETH. For ordinary transfers (`from != to`) the new line gives exactly the old result,
+so buys, sells, the 2% tax and the limits behave as before.
+
+**Provenance.** Public analyses name the cause (the Coffee thread quoted by
+[Decrypt](https://decrypt.co/222833/ethereum-game-blast-suffers-4-6-million-hack-white-hat):
+sending your whole balance to yourself doubles it; CertiK: the balance update does not handle
+transfers to the same address). The SSS team's response was operational (removing the remaining
+liquidity and recovering funds with the white hat); we found no fix commit, fixed redeploy or
+post-mortem with a code change, so the code change is ours. It uses the in-place credit that
+OpenZeppelin's ERC20 `_update` uses (`_balances[to] += value`). A `require(from != to)` guard
+would also stop the attack, but would make ordinary self-transfers revert. A correction to the
+walkthrough above: the seed buy yields 71,467,647,611,014,028,815,578,607,679 raw units, i.e.
+about 71.5 billion SSS (18 decimals), not "71,467 SSS".
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/SSS.sol](patch/src/contracts/SSS.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live SSS token at the fork block
+([patch/runtime/](patch/runtime/0xdfdcdbc789b56f99b0d0692d14dbc61906d9deed.hex)).
+[test/SSS_patch.sol](test/SSS_patch.sol) runs the same attack (with the Playground's 8M gas
+limit) against both versions:
+
+```bash
+_shared/run_poc.sh 2024-03-SSS_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker profit 1,393.206960661228599440 WETH; pair WETH 1,423.30 → 30.09 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack reverts (out of gas); attacker 0 WETH and 0 SSS; pair WETH, pair SSS and total supply unchanged (pair keeps 1,423.30 WETH) |
+| `test_patched_selfTransferIsNoOp` (the attack's key step) | PASS: 17 self-transfers leave a 1 WETH buy's 7.15×10²⁸ raw units unchanged |
+| `test_patched_transfersAndSellTaxStillWork` (normal use) | PASS: a holder-to-holder transfer moves exactly the amount; a sell pays the 2% tax to the token and returns 0.4775 WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the first self-transfer, where the
+credit lands on the debited balance and the balance stays the same.
+
+---
+
 ## How to reproduce
 
 The PoC lives in a standalone Foundry project (the umbrella DeFiHackLabs repo has

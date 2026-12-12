@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Arm the same-block flash-vote guard for the lock that merge() pays into",
+  "summary": "merge() now sets `ownershipChange[_to] = block.number` after crediting `_to` with the moved stake, exactly as an NFT transfer does. `balanceOfNFT(_to)` then returns 0 for the rest of that block, so a lock that has just received a merged stake cannot vote again with it and the vote-merge-vote chain counts the stake once.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_competition_zerolend_jan2024.pdf",
+    "note": "The finding's recommendation writes `ownershipChange[_to] = block.timestamp`, but balanceOfNFT compares the mapping against block.number, so that value never trips the guard and the attack still works; the patch uses block.number. ZeroLend did not ship this one-line change: its current governance repo (zerolend/governance, contracts/locker/BaseLocker.sol at 60d255a) dropped the ownershipChange guard and the decaying balanceOfNFT altogether and moved voting weight to checkpointed ERC20Votes in OmnichainStakingBase, a redesign too large to apply to this PoC."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40818-a-malicious-user-can-inflate-his-voting-power-via-merge-cant.sol",
+      "patched": "patch/src/test/40818-a-malicious-user-can-inflate-his-voting-power-via-merge-cant.sol"
+    }
+  ],
+  "test": "test/40818-a-malicious-user-can-inflate-his-voting-power-via-merge-cant_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no inflation",
+    "label": "Reverts with \"no inflation\": the whale stake is tallied once, no veVOTE is minted"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 221,
+    "occurrence": 1,
+    "title": "Fix: merge() arms the flash-vote guard for _to",
+    "text": "Right after _depositFor credits lock #2 with the whale stake, merge() now records `ownershipChange[_to] = block.number`, the same write an NFT transfer makes. For the rest of this block balanceOfNFT(#2) returns 0, so the stake that lock #1 just voted with cannot be voted again through lock #2."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 276,
+      "title": "Same attack: one 100-ZERO whale lock + 9 dust locks",
+      "text": "run() starts exactly as before: the attacker locks 100 ZERO in lock #1 and 100 wei in nine more locks that serve only as extra vote slots."
+    },
+    {
+      "contract": "exploit",
+      "line": 285,
+      "title": "Honest baseline: the weight actually owned",
+      "text": "The honest tally across the attacker's locks is unchanged by the fix: essentially just the whale lock's weight."
+    },
+    {
+      "contract": "exploit",
+      "line": 295,
+      "title": "Vote with lock #1, then merge it into lock #2",
+      "text": "The attack loop counts lock #1's weight, then calls merge(#1, #2) to shove the whale stake forward, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 221,
+      "occurrence": 1,
+      "title": "Fix: merge() arms the guard for lock #2",
+      "text": "`ownershipChange[_to] = block.number` is the line the vulnerable merge() was missing. Lock #2's weight moved this block, so it may not vote this block."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 225,
+      "occurrence": 11,
+      "title": "Lock #2 now votes with 0",
+      "text": "On the next loop iteration balanceOfNFT(#2) hits the guard `ownershipChange[_tokenId] == block.number` and returns 0 instead of the inflated weight. The same happens for every later lock in the chain."
+    },
+    {
+      "contract": "exploit",
+      "line": 301,
+      "title": "No inflation: the attack reverts",
+      "text": "The attack tally equals the honest weight (the whale stake counted once), so the exploit's own check `inflated > honest * 3` fails with \"no inflation\" and no veVOTE is minted."
+    }
+  ]
+}

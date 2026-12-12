@@ -1,0 +1,18 @@
+--- a/test/40817-zlrewardscontroller-contract-is-incompatible-with-zerolend-s.sol
++++ b/test/40817-zlrewardscontroller-contract-is-incompatible-with-zerolend-s.sol
+@@ -77,6 +77,15 @@
+         _handleActionAfterForToken(msg.sender, _user, _balance, _totalSupply);
+     }
+ 
++    // FIX: implement the hook ZeroLend's aTokens call (Aave's argument order) and accrue as handleActionAfter does
++    function handleAction(address _user, uint256 _totalSupply, uint256 _userBalance) external {
++        if (!validRTokens[msg.sender] && msg.sender != address(streamedVesting)) revert NotRTokenOrMfd();
++
++        if (_user == address(streamedVesting)) return;
++
++        _handleActionAfterForToken(msg.sender, _user, _userBalance, _totalSupply);
++    }
++
+     function _handleActionAfterForToken(address, address user, uint256 balance, uint256 totalSupply_) internal {
+         if (totalSupply_ == 0 || balance == 0) return;
+         uint256 share = reward.balanceOf(address(this)) * balance / totalSupply_;

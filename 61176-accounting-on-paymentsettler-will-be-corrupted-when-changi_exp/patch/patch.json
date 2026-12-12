@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Book fees in a fixed 18-decimal unit instead of the active stablecoin's raw units",
+  "summary": "accrueFee() converts each fee from the active stablecoin's decimals to an 18-decimal amount when it is booked, and accruedFeesUsd18() returns the stored value without reading the current token's decimals. The stored accounting no longer depends on which stablecoin is active, so changeStablecoin() can swap a 6-decimal token for an 8-decimal one without changing what the books are worth.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/61173-distribution-of-payouts-will-revert-due-to-overflow-when-pay.md",
+    "note": "Finding 61176's Recommended Mitigation is 'See recommendation for C-2' (AuditVault 61173): normalize the internal accounting to a fixed number of decimals and have PaymentSettler convert to and from the active stablecoin's decimals at the boundary. Remora reports the issue fixed in commits a0b277f and ced21ba, but the remora-smart-contracts repository is not public, so the shipped code could not be checked; the patch implements the recommendation in this PoC's model. The rescale-on-swap alternative (the PoC's PaymentSettlerFixed control) was not used because it would have to rescale every raw-unit field on each swap."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61176-accounting-on-paymentsettler-will-be-corrupted-when-changi.sol",
+      "patched": "patch/src/test/61176-accounting-on-paymentsettler-will-be-corrupted-when-changi.sol"
+    }
+  ],
+  "test": "test/61176-accounting-on-paymentsettler-will-be-corrupted-when-changi_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "The attack completes but the books still read 100 USD after the swap: 0 CORRUPT-USD minted to the probe (was 99)"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 62,
+    "title": "Fix: the fee is converted to 18 decimals when it is booked",
+    "text": "accrueFee(100e6) runs while the 6-decimal USDC is active, so it stores 100e6 * 1e18 / 1e6 = 100e18. From here on the stored number means 100 USD whatever stablecoin is active, so the later swap to the 8-decimal token has nothing to corrupt.",
+    "occurrence": 2
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "Same attack: 100 USD of fees accrue at 6 decimals",
+      "text": "run() deploys the 6- and 8-decimal stablecoins and the settler exactly as before, then accrues a 100e6 fee while the 6-decimal token is active."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 62,
+      "title": "Fix: the fee is booked as 100e18",
+      "text": "accrueFee reads the active token's decimals (6) once, at the boundary, and stores 100e6 * 1e18 / 1e6 = 100e18, an amount that no longer depends on the stablecoin.",
+      "occurrence": 2
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "The stablecoin is swapped to the 8-decimal token",
+      "text": "The exploit calls changeStablecoin(usdc8), as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 77,
+      "occurrence": 2,
+      "title": "After the swap the stored value is returned as is",
+      "text": "changeStablecoin still only rewrote the token address. accruedFeesUsd18() no longer reads the new token's 8 decimals: it returns the stored 100e18, where the vulnerable code computed 100e6 * 1e18 / 1e8 = 1e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "The books still read 100 USD",
+      "text": "Back in run(), corruptedUsd18 = 100e18 (it was 1e18 on the vulnerable code), so errorUsd18 = 100e18 - 100e18 = 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "Nothing to mint: no accounting error",
+      "text": "The probe mints errorUsd18 = 0 CORRUPT-USD to the sink, instead of the 99e18 the vulnerable run produced."
+    }
+  ]
+}

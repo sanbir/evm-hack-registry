@@ -170,6 +170,81 @@ sequenceDiagram
 4. **Gate upgrades behind a timelock + multisig.** A privileged, delayed, observable upgrade path would have surfaced an unexpected `upgradeTo` before the drain block.
 5. **Minimize standing approvals / custody roles.** ZooKeeper correctly trusts its role-holders, but the blast radius was every outstanding WETH approval plus the hub balance. Pull funds just-in-time, cap per-call transfer amounts, or require per-season escrow rather than open approvals to a long-lived hub.
 
+## Fix
+
+**Stop the public forwarder from relaying admin calls.** `forwardRequest()` in the router
+implementation now refuses calldata whose selector is one of the role-gated admin entry points
+every TRV service inherits: `upgradeTo` and `upgradeToAndCall` (UUPS) and `setCoreRegistry`
+(`BaseUpgradeable`). Nothing else changes: no new state, no constructor or immutable change, the
+same external interface, and ordinary forwarded calls still go through.
+
+```diff
+   function forwardRequest(string memory _serviceName, string memory _serviceId, bytes calldata _funcEncodeWithSignature) external {
+     address service = IPolygonTRVRegistry(coreRegistry).getServiceInstance(_serviceName, _serviceId);
+     require(service != address(0), "Service not implemented");
++    require(!_isAdminCall(_funcEncodeWithSignature), "Admin call not forwardable");
+ 
+     (bool success, ) = service.call(_funcEncodeWithSignature);
+ 
+...
++
++  // The router holds roles on the services it reaches: never relay their role-gated admin entry points
++  function _isAdminCall(bytes calldata _data) internal pure returns (bool) {
++    if (_data.length < 4) return false;
++    bytes4 selector = bytes4(_data[:4]);
++    return selector == UUPSUpgradeable.upgradeTo.selector || selector == UUPSUpgradeable.upgradeToAndCall.selector || selector == BaseUpgradeable.setCoreRegistry.selector;
++  }
+ }
+```
+
+**Why it stops the exploit.** The attack needs the router to call `SeasonService.upgradeTo(evilImpl)`
+so that `_authorizeUpgrade` sees the router, which holds the `_authorizeUpgrade` role, as the
+caller. With the fix the router reverts with `Admin call not forwardable` before it calls
+`SeasonService`, so the role is never used on the attacker's behalf. `SeasonService` keeps its
+implementation `0x23f1…fCAa`, the malicious code never runs behind the proxy, and the 299 players
+keep their 31.350379502001367982 WETH (ZooKeeper keeps its 0.075638972516 WETH). `setCoreRegistry`
+is in the list because forwarding it would let anyone point a service at a fake registry and so
+at a fake access-control provider, the same takeover by another route.
+
+**Provenance.** No post-mortem was found; the only public source is the
+[DefimonAlerts alert](https://x.com/DefimonAlerts/status/2107824971867119886). The protocol's
+response was operational: at block 94,241,212 the owner EOA `0xCD3b…dF3F` upgraded the router proxy
+([tx](https://polygonscan.com/tx/0xbcc4f570b362d7bea112c573f3b7ab94ce1da652af4a5382e443941b1ecb9015))
+to an unverified 462-byte implementation (`0x7babf2638eadd2bc41d62ba632d2948ba1efb8a1`) whose only
+readable string is `stopped`: the router was retired, not fixed. The code fix is ours and applies
+remediation item 1 above inside the router, where every forwarded call passes, so it also
+protects any other service on which the router holds an admin role. Item 3 (revoke the router's
+`_authorizeUpgrade` role) is a role change, not code, and item 2 would change the role-based
+`_authorizeUpgrade` guard of every service separately. Correction to the sections above: only the two
+*proxies* are unverified. The router's implementation at the fork block,
+`PolygonTRVRouter` [`0xad0c7d70c99a07f99ef24dfbb645dc5e251b0b60`](https://polygonscan.com/address/0xad0c7d70c99a07f99ef24dfbb645dc5e251b0b60),
+is verified (its `forwardRequest` matches the reconstruction: resolve the service through the
+registry, `call` it with the calldata as given, emit `Forwarded`), and so are the SeasonService
+implementation `PolygonTRVSeasonService` (`0x23f1…fCAa`) and the `AccessControl` provider.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/trv_v3.2/polygon/system/router/TRVRouter.sol](patch/src/contracts/trv_v3.2/polygon/system/router/TRVRouter.sol))
+is compiled with the on-chain contract's exact compiler settings (0.8.21, istanbul), immutables
+carried over, and etched over the router implementation at the fork block
+([patch/runtime/](patch/runtime/0xad0c7d70c99a07f99ef24dfbb645dc5e251b0b60.hex)).
+[test/TheRedVillage_patch.sol](test/TheRedVillage_patch.sol) runs the PoC's `TRVExploit` against
+both versions on the same online Polygon fork (block 94,200,340) as the PoC:
+
+```bash
+_shared/run_poc.sh 2026-09-TheRedVillage_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPlayers` (control, original code) | PASS: SeasonService implementation `0x23f1…fCAa` → attacker code, players lose 31.350379502001367982 WETH, attacker receives 31.426018474517367982 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `Admin call not forwardable`; implementation unchanged, the 299 players' WETH (44.0487 WETH) and ZooKeeper's 0.075638972516 WETH unchanged, attacker 0 WETH |
+| `test_patched_adminSelectorsNotForwardable` | PASS: `upgradeTo`, `upgradeToAndCall` and `setCoreRegistry` are all refused |
+| `test_patched_forwardsUserRequests` (router still works) | PASS: a real signed `burnChampions` request (tx `0x78f694e9…add4`) forwarded through the patched router moves champions #32975 and #32974 to the burn target |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the new `require` in
+`forwardRequest()`, where the `upgradeTo` payload is refused.
+
 ## How to reproduce
 
 Online fork against real Polygon state (no committed `anvil_state.json`).

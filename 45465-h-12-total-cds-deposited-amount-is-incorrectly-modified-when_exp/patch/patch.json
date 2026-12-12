@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Lower the CDS deposit aggregates by the whole deposit on a lossy withdrawal",
-  "summary": "`CDS.withdraw` records the depositor's loss (`lossOnDeposit`) before it overwrites `depositedAmount` with the loss-adjusted value, and takes that loss out of `totalCdsDepositedAmount`, `totalCdsDepositedAmountWithOptionFees` and their omnichain copies after `CDSLib.withdrawUser`. A depositor who leaves at a loss now lowers the aggregates by their full deposit, so they keep matching the deposits that remain; the payout is unchanged.",
+  "summary": "`CDS.withdraw` remembers the depositor's loss before it overwrites `depositedAmount` with the loss-adjusted value and, after `CDSLib.withdrawUser`, takes that loss out of `totalCdsDepositedAmount`, `totalCdsDepositedAmountWithOptionFees` and their omnichain copies, so a lossy withdrawal lowers them by the whole deposit. The loss is held as a reserve that pays the borrower's downside first when `updateDownsideProtected` records it, so that downside is not deducted from the remaining depositors a second time; the payout is unchanged.",
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/738",
-    "note": "The finding's mitigation is to keep totalCdsDepositedAmount equal to the sum of the individual deposits. Autonomint confirmed it (Will Fix) and the Sherlock bot links the fix as Autonomint/Blockchain PR 15, but that repository is private (GitHub returns 404), so the shipped code could not be read. The cause is that CDS.withdraw overwrites depositedAmount with the loss-adjusted value before CDSLib deducts it. CDSLib is a linked library that the Playground pre-deploys, so the correction is made in CDS.withdraw of the CDSTest copy the PoC deploys: the loss is remembered before the overwrite and subtracted from the four aggregates after the library call. The with-option-fees totals get the same subtraction so that their difference (the option-fee pool) is unchanged. The payout path (returnAmount, the 10% option-fee cut, cdsPoolValue) is not touched. The patched files re-point their relative imports at the original sources so the copies compile from patch/src; those lines change no code."
+    "note": "The finding's mitigation is to keep totalCdsDepositedAmount equal to the sum of the individual deposits. Autonomint confirmed it (Will Fix) and the Sherlock bot links the fix as Autonomint/Blockchain PR 15, but that repository is private (GitHub returns 404), so the shipped code could not be read; the code here is ours. The cause is that CDS.withdraw overwrites depositedAmount with the loss-adjusted value before CDSLib deducts it, so the fix remembers the loss before the overwrite and subtracts it from the four aggregates (this chain and omnichain, with and without option fees) after the library call; CDSLib is a linked library that the Playground pre-deploys, so the change is made in CDS.withdraw of the CDSTest copy the PoC deploys. Subtracting the whole loss alone is not enough: the loss is the depositor's share of the borrower's downside, which the protocol deducts from the aggregates again once the borrower withdraws, so the remaining depositor could no longer withdraw (the underflow in step 6 of the finding). The patch therefore keeps the deducted loss in a reserve (two appended storage slots) that pays new downside first in updateDownsideProtected (CDS is a core contract, so it may adjust the omnichain downsideProtected through setOmniChainData), and a loss already explained by recorded downside is not deducted twice. The payout path (returnAmount, option fees, cdsPoolValue) is not touched. The patched files re-point their relative imports at the original sources so the copies compile from patch/src; those lines change no code."
   },
   "targets": [
     {
@@ -31,44 +31,51 @@
     "contract": "exploit",
     "line": 277,
     "title": "Fix: the lossy withdrawal lowers the aggregate by the whole 4,000 deposit",
-    "text": "Inside this call the patched CDS.withdraw remembers the depositor's loss before overwriting depositedAmount, and after CDSLib.withdrawUser subtracts that loss from totalCdsDepositedAmount, totalCdsDepositedAmountWithOptionFees and their omnichain copies. The depositor is paid the same as before; the aggregate drops from 10,000 to 6,000. CDSTest is created by the exploit and has no source view here; the change is in the View the fix dialog."
+    "text": "Inside this call the patched CDS.withdraw remembers the depositor's 120 USDT loss before overwriting depositedAmount and, after CDSLib.withdrawUser, subtracts it from totalCdsDepositedAmount, totalCdsDepositedAmountWithOptionFees and their omnichain copies, keeping it as a reserve for the borrower's downside. The depositor is paid the same 3,962.94 USDa as before; the aggregate drops from 10,000 to 6,000. CDSTest is created by the exploit and has no source view here; the change is in the View the fix dialog.",
+    "occurrence": 9
   },
   "story": [
     {
       "contract": "exploit",
       "line": 253,
       "title": "Same run: first CDS depositor deposits 4,000 USDT",
-      "text": "run() starts as before: the exploit, as CDS depositor 1, deposits 4,000 USDT into the CDS."
+      "text": "run() starts as before: the exploit, as CDS depositor 1, deposits 4,000 USDT into the CDS.",
+      "occurrence": 1
     },
     {
       "contract": "exploit",
       "line": 258,
       "title": "Second CDS depositor deposits 6,000 USDT",
-      "text": "A second depositor joins; the pool records 10,000."
+      "text": "A second depositor joins; the pool records 10,000.",
+      "occurrence": 1
     },
     {
       "contract": "exploit",
       "line": 261,
       "title": "Borrower deposits 3 ETH",
-      "text": "A borrower deposits 3 ETH at 1,000, so a price drop gives the CDS a loss."
+      "text": "A borrower deposits 3 ETH at 1,000, so a price drop gives the CDS a loss.",
+      "occurrence": 10
     },
     {
       "contract": "exploit",
       "line": 273,
       "title": "ETH price drops 10%",
-      "text": "The price moves from 1,000 to 900; the CDS now covers the borrower's downside."
+      "text": "The price moves from 1,000 to 900; the CDS now covers the borrower's downside.",
+      "occurrence": 1
     },
     {
       "contract": "exploit",
       "line": 277,
       "title": "Fix: the withdrawal removes the whole deposit from the aggregate",
-      "text": "Depositor 1 withdraws at a loss and is paid as on the original code. The patched CDS.withdraw also takes the loss out of the aggregates, so totalCdsDepositedAmount falls by the full 4,000."
+      "text": "Depositor 1 withdraws at a 120 USDT loss and is paid 3,962.94 USDa (3,880 plus option fees), as on the original code. The patched CDS.withdraw also takes the 120 loss out of the aggregates and reserves it for the borrower's downside, so totalCdsDepositedAmount falls by the full 4,000.",
+      "occurrence": 9
     },
     {
       "contract": "exploit",
       "line": 285,
       "title": "The run's check fails: no over-count",
-      "text": "aggregateAfter is exactly 6,000, the deposit of the only remaining depositor. The PoC needs the over-count, so require(aggregateAfter > 6000e6) reverts with aggregate not corrupted."
+      "text": "aggregateAfter is exactly 6,000, the deposit of the only remaining depositor. The PoC needs the over-count, so require(aggregateAfter > 6000e6) reverts with aggregate not corrupted.",
+      "occurrence": 1
     }
   ]
 }

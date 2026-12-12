@@ -6,7 +6,7 @@
   "provenance": {
     "type": "derived",
     "url": "https://polygonscan.com/tx/0xbcc4f570b362d7bea112c573f3b7ab94ce1da652af4a5382e443941b1ecb9015",
-    "note": "No post-mortem was found (the only public source is the DefimonAlerts alert). The protocol's on-chain response, 40,872 blocks after the drain, was to upgrade the router proxy to an unverified 462-byte implementation (0x7babf2638eadd2bc41d62ba632d2948ba1efb8a1) whose only readable string is 'stopped': the router was retired, not fixed. The code fix is ours: it removes the cause named in the write-up's remediation item 1 (a generic forwarder reaching privileged selectors) in the verified router implementation, without new state or interface changes, so ordinary forwarded calls (the users' burnChampions requests) keep working."
+    "note": "No post-mortem was found (the only public source is the DefimonAlerts alert). The protocol's on-chain response was operational: at block 94,241,212 (about 40,300 blocks after the drain) the owner EOA 0xCD3b\u2026dF3F upgraded the router proxy (this tx) to an unverified 462-byte implementation (0x7babf2638eadd2bc41d62ba632d2948ba1efb8a1) whose only readable string is 'stopped': the router was retired, not fixed. The code fix is ours: it removes the cause named in the write-up's remediation item 1 (a generic forwarder reaching privileged selectors) in the verified router implementation, without new state or interface changes, so ordinary forwarded business calls keep working."
   },
   "targets": [
     {
@@ -14,7 +14,9 @@
       "address": "0xad0c7d70c99a07f99ef24dfbb645dc5e251b0b60",
       "chainId": 137,
       "contractName": "PolygonTRVRouter",
-      "files": ["contracts/trv_v3.2/polygon/system/router/TRVRouter.sol"]
+      "files": [
+        "contracts/trv_v3.2/polygon/system/router/TRVRouter.sol"
+      ]
     }
   ],
   "test": "test/TheRedVillage_patch.sol",
@@ -47,7 +49,8 @@
       "contract": "exploit",
       "line": 147,
       "title": "Call the public forwardRequest",
-      "text": "attack() calls `PolygonTRVRouter.forwardRequest(\"Season\", \"SeasonService\", upgradeTo(evilImpl))`. The router proxy delegatecalls the patched implementation."
+      "text": "attack() calls `PolygonTRVRouter.forwardRequest(\"Season\", \"SeasonService\", upgradeTo(evilImpl))`. The router proxy delegatecalls the patched implementation.",
+      "occurrence": 3
     },
     {
       "contract": "0xad0c7d70c99a07f99ef24dfbb645dc5e251b0b60",
@@ -61,7 +64,7 @@
       "file": "contracts/trv_v3.2/polygon/system/router/TRVRouter.sol",
       "line": 29,
       "title": "Fix: admin calls are not forwarded",
-      "text": "The payload's selector is `upgradeTo`, so `require(!_isAdminCall(...))` reverts with 'Admin call not forwardable'. SeasonService is never called, its implementation slot stays 0x23f1…fCAa, and the drain never starts: the 299 players keep their WETH and ZooKeeper its 0.0756 WETH."
+      "text": "The payload's selector is `upgradeTo`, so `require(!_isAdminCall(...))` reverts with 'Admin call not forwardable'. SeasonService is never called, its implementation slot stays 0x23f1\u2026fCAa, and the drain never starts: the 299 players keep their WETH and ZooKeeper its 0.0756 WETH."
     }
   ]
 }

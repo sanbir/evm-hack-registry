@@ -1,0 +1,27 @@
+--- a/test/61177-paymentsettler-can-change-stablecoin-but-remoratoken-cant-re.sol
++++ b/test/61177-paymentsettler-can-change-stablecoin-but-remoratoken-cant-re.sol
+@@ -55,12 +55,11 @@
+ }
+ 
+ contract RemoraToken {
+-    address public stablecoin; // make sure same stablecoin is used here that is used in payment settler
++    function stablecoin() public view returns (address) { return settler.stablecoin(); } // FIX: no stored copy; PaymentSettler's coin is the only one
+     PaymentSettler public settler;
+     mapping(address => uint256) public dividendOwed;
+ 
+-    constructor(address _stablecoin, PaymentSettler _settler) {
+-        stablecoin = _stablecoin;
++    constructor(address, PaymentSettler _settler) { // FIX: the coin argument is no longer stored
+         settler = _settler;
+     }
+ 
+@@ -69,9 +68,6 @@
+     }
+ 
+     function claimDividend(address user) external {
+-        address tokenCoin = stablecoin;
+-        address settlerCoin = settler.stablecoin();
+-        if (tokenCoin != settlerCoin) revert("stablecoin mismatch");
+         uint256 amount = dividendOwed[user];
+         dividendOwed[user] = 0;
+         settler.pay(user, amount);

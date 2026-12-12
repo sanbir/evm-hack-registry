@@ -1,0 +1,61 @@
+--- a/contracts/synth-core/Synthesis.sol
++++ b/contracts/synth-core/Synthesis.sol
+@@ -39,6 +39,9 @@
+     mapping(address => BtcSerial) public realToBurnSerialBTC;
+     mapping(address => uint256) public syntToMinFeeBTC;
+ 
++    /// @notice max total supply per synt; a BTC synt cannot be minted until its cap is set
++    mapping(address => uint256) public mintCap;
++
+     /// ** STRUCTS **
+ 
+     struct TonAddress {
+@@ -140,6 +143,8 @@
+ 
+     event SetMinFeeBTC(uint256 minFee);
+ 
++    event SetMintCap(address stoken, uint256 cap);
++
+     /// ** MODIFIERs **
+ 
+     modifier onlyBridge() {
+@@ -319,6 +324,7 @@
+         require(syntReprAddr != address(0), "Symb: There is no synt representation for this token");
+         require(realToMintSerialBTC[_metaMintTransaction.tokenReal] == _metaMintTransaction.serial, "Symb: nonsequential mint serial");
+         realToMintSerialBTC[_metaMintTransaction.tokenReal] = realToMintSerialBTC[_metaMintTransaction.tokenReal].inc();
++        _requireMintCap(syntReprAddr, _metaMintTransaction.amount);
+ 
+         ISyntFabric(fabric).synthesize(
+             address(this),
+@@ -935,9 +941,31 @@
+     function setMinFeeBTC(address _synt, uint256 _minFee) external onlyOwner {
+         syntToMinFeeBTC[_synt] = _minFee;
+         emit SetMinFeeBTC(_minFee);
++    }
++
++    /**
++     * @notice Sets the total supply a synt may never exceed
++     * @param _stoken Address of the synt to set the cap for
++     * @param _cap Cap to set
++     */
++    function setMintCap(address _stoken, uint256 _cap) external onlyOwner {
++        mintCap[_stoken] = _cap;
++        emit SetMintCap(_stoken, _cap);
+     }
+ 
+     /**
++     * @dev Reverts unless minting `_amount` keeps the total supply of `_stoken` within its cap.
++     * An unset (zero) cap allows no mint: the MPC-signed amount is never the only bound
++     */
++    function _requireMintCap(address _stoken, uint256 _amount) internal view {
++        uint256 cap = mintCap[_stoken];
++        require(
++            cap != 0 && IERC20(_stoken).totalSupply() + _amount <= cap,
++            "Symb: mint cap"
++        );
++    }
++
++    /**
+      * @notice Sets minimal price for token
+      * @param _token Address of token to set threshold
+      * @param _threshold threshold to set

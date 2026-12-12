@@ -47,10 +47,10 @@
       "text": "It calls `receiveFromDepositPool(asset)` with the same selector and argument as before. In the vulnerable run this call credited 0."
     },
     {
-      "contract": "exploit",
-      "line": 181,
-      "title": "Fix: the call reverts",
-      "text": "The patched vault takes the transferred `amount` as an argument, so the one-argument function is gone and the call reverts. The whole run is rolled back: the vault holds 0 WHYPE, `claimableAssets` is 0 and the sink holds 0 LOCKED-WHYPE. A pool that passes the amount gets the full 10e18 credited and paid out (see the patch test)."
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 68,
+      "title": "Fix: the vault has no such function",
+      "text": "The patched vault only has `receiveFromDepositPool(asset, amount)`, which credits the `amount` the pool transferred. Its dispatcher finds no function for the old one-argument selector and there is no fallback, so the call reverts with empty data. The whole run is rolled back: the vault holds 0 WHYPE, `claimableAssets` is 0 and the sink holds 0 LOCKED-WHYPE."
     }
   ]
 }

@@ -1,0 +1,18 @@
+--- a/test/66364-h-23-feecollector-will-be-dos-pashov-audit-group-none-regnum.sol
++++ b/test/66364-h-23-feecollector-will-be-dos-pashov-audit-group-none-regnum.sol
+@@ -124,13 +124,13 @@
+     {
+         if (!isTokenSupported[token]) revert TokenNotSupported();
+         if (amount == 0) revert InvalidFeeAmount();
+-
++        uint256 balanceBefore = Token(token).balanceOf(address(this)); // FIX: measure what the target really sends
+         (bool success,) = target.call(
+             abi.encodeWithSelector(bytes4(keccak256("withdrawUnderlying(address,address,uint256)")), token, address(this), amount)
+         );
+ 
+         if (!success) revert ClaimCollectorUnderlyingFailed();
+-
++        if (Token(token).balanceOf(address(this)) < balanceBefore + amount) revert ClaimCollectorUnderlyingFailed(); // FIX: book only tokens that arrived
+         _updateCollectedFees(token, feeType, amount);
+         emit CollectorUnderlyingClaimed(token, target, amount);
+         return true;

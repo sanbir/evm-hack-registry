@@ -1,0 +1,21 @@
+--- a/test/61230-future-epoch-cache-manipulation-via-calcandcachestakes-allow.sol
++++ b/test/61230-future-epoch-cache-manipulation-via-calcandcachestakes-allow.sol
+@@ -67,9 +67,9 @@
+     }
+ 
+     function calcAndCacheStakes(uint48 epoch, uint96 assetClassId) public returns (uint256 totalStake) {
+-        uint48 epochStartTs = getEpochStartTs(epoch); // No validation of epoch timing
++        if (epoch > getCurrentEpoch()) revert AvalancheL1Middleware__CannotCacheFutureEpoch(epoch); // FIX: no future epochs
++        uint48 epochStartTs = getEpochStartTs(epoch);
+         lastEpochStart = epochStartTs;
+-        // @> VULN: epoch is not checked against getCurrentEpoch, so today's stake is stored for a future epoch
+         totalStakeCached[epoch][assetClassId] = true;
+         operatorStakeCache[epoch][assetClassId][operatorA] = stakeOf[operatorA];
+         operatorStakeCache[epoch][assetClassId][operatorB] = stakeOf[operatorB];
+@@ -207,3 +207,6 @@
+         require(reward.balanceOf(address(this)) == paid, "balance");
+     }
+ }
++
++// FIX: the error Suzaku added to IAvalancheL1Middleware, declared at file level so no line above moves.
++error AvalancheL1Middleware__CannotCacheFutureEpoch(uint48 epoch);

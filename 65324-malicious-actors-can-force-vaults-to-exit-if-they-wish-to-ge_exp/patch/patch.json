@@ -42,6 +42,12 @@
     },
     {
       "contract": "exploit",
+      "line": 525,
+      "title": "A vault naming the victim as owner",
+      "text": "A `StakeVaultDouble` is deployed with the victim as `owner()`. Anyone can deploy this bytecode, so it carries the trusted codehash; the attacker's 1,200 spam vaults are built the same way."
+    },
+    {
+      "contract": "exploit",
       "line": 526,
       "title": "Fix: self-registration reverts",
       "text": "The vault calls the old `registerVault()`, which the patched manager no longer exposes. The call reverts, `run()` reverts, no vault is attached to the victim and no LOCKED-REWARD is minted."

@@ -1,0 +1,125 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pin each pair's Yearn registry once it is set",
+  "summary": "`YapePair.updateRegistry()` now refuses to replace a registry the pair already uses (`Yapeswap: REGISTRY LOCKED`). Whoever holds the factory's `feeToSetter` can still change `factory.registry`, but the pairs keep depositing into the vaults of the Yearn registry they were set up with, so a fake registry's `latestVault()` never receives their reserves.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/SlowMist_Team/status/2114290073546219799",
+    "note": "SlowMist's incident analysis (also reported by Odaily and Phemex) names the chain: WorkersUnion's zero quorum let a dust proposal hand YapeFactory.feeToSetter to the attacker, who installed a malicious Registry whose latestVault() returned fake vaults, so YapePair booked the diverted deposits as farming without receiving redeemable shares. No fix commit, redeploy or team statement was found; the code fix is ours. We fix the pair, not the quorum: in this PoC 0.001 WETH buys 364M YAPE, about 27% of all ve voting power after the lock (362.9M of 1,343M), so no reasonable quorum would stop the same proposal. The pin follows the Yearn BaseWrapper that YapeWrapper forks (contracts/helpers/yearn/BaseWrapper.sol in the pairs' verified source), whose setRegistry requires msg.sender == registry.governance(), so only Yearn's registry governance may replace the registry; Yapeswap replaced that with a permissionless updateRegistry() that copies whatever the factory's feeToSetter sets. Calling the Yearn registry's governance() from the pair cannot be replayed here (the Yearn contracts are not in the PoC state), so the patch pins the registry instead: a pair can set it once and then only refresh it to the same address."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x23c1653e9e13eefe2e1b5954bfef00a2db0483b6",
+      "chainId": 1,
+      "contractName": "YapePair",
+      "files": [
+        "./contracts/core/YapePair.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0x670120d4833633466c7db4b515c53fa8c5b33b97",
+      "chainId": 1,
+      "contractName": "YapePair",
+      "files": [
+        "./contracts/core/YapePair.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0x8e5b9d85c8bbd309f571dba0c82ddacaca897805",
+      "chainId": 1,
+      "contractName": "YapePair",
+      "files": [
+        "./contracts/core/YapePair.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0xe3b43be5ab96629493f948229efbee2c0787ed25",
+      "chainId": 1,
+      "contractName": "YapePair",
+      "files": [
+        "./contracts/core/YapePair.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0xec5ed926ed8cfe13dae06ed5649d0c497f2216b6",
+      "chainId": 1,
+      "contractName": "YapePair",
+      "files": [
+        "./contracts/core/YapePair.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0x0415af9f90a1f774edc426047d945b474417c0aa",
+      "chainId": 1,
+      "contractName": "YapePair",
+      "files": [
+        "./contracts/core/YapePair.sol"
+      ]
+    }
+  ],
+  "test": "test/Yapeswap_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Yapeswap: REGISTRY LOCKED",
+    "label": "Reverts with Yapeswap: REGISTRY LOCKED at the first pair: governance is still captured, but no reserve leaves the six pairs (163.74 DAI, 805.88 USDT, 0.4263 WETH, etc. stay put)"
+  },
+  "fix": {
+    "contract": "0x23c1653e9e13eefe2e1b5954bfef00a2db0483b6",
+    "file": "./contracts/core/YapePair.sol",
+    "line": 60,
+    "title": "Fix: the pair keeps the Yearn registry it already has",
+    "text": "updateRegistry() now reads the factory's registry and requires the pair's current one to be unset or equal to it. The DAI/USDC pair already uses Yearn's registry 0x50c1\u20263804, and capture() has just pointed the factory at the attacker's MaliciousRegistry, so the call reverts with Yapeswap: REGISTRY LOCKED. The revert unwinds the whole capture() call: setOperator, setRegistry and the fake vaults go with it, and no rebalance ever runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "Same attack: buy YAPE with 0.001 WETH",
+      "text": "acquireVotes() swaps the dealt WETH on the YAPE/WETH pair exactly as in the vulnerable run. Swaps go through the patched pair unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "Propose setFeeToSetter(attacker)",
+      "text": "proposeTx targets YapeFactory. The patch does not touch WorkersUnion, so the zero-quorum rule still accepts the dust lock."
+    },
+    {
+      "contract": "exploit",
+      "line": 198,
+      "title": "Cast the only vote",
+      "text": "After the warp into the voting window, manualVote votes for the proposal with the ve lock. Nobody votes against."
+    },
+    {
+      "contract": "exploit",
+      "line": 208,
+      "title": "Execute: feeToSetter still moves to the attacker",
+      "text": "After the voting period and the 1-day timelock delay, DAO.execute runs setFeeToSetter. The governance capture succeeds on the patched code too."
+    },
+    {
+      "contract": "exploit",
+      "line": 228,
+      "title": "Point the factory at the malicious registry",
+      "text": "capture() calls setOperator and setRegistry on the unpatched factory, which accepts both. factory.registry() now returns the attacker's MaliciousRegistry."
+    },
+    {
+      "contract": "exploit",
+      "line": 235,
+      "title": "Ask the DAI/USDC pair to follow",
+      "text": "The attack needs each pair to copy the new registry with updateRegistry() before rebalance() will deposit into the fake vaults."
+    },
+    {
+      "contract": "0x23c1653e9e13eefe2e1b5954bfef00a2db0483b6",
+      "file": "./contracts/core/YapePair.sol",
+      "line": 60,
+      "title": "Fix: the pair refuses the new registry",
+      "text": "The pair's registry is already Yearn's, so the require fails with Yapeswap: REGISTRY LOCKED. capture() reverts as a whole; no setFarmingRatio or rebalance runs and every pair keeps its reserves."
+    }
+  ]
+}

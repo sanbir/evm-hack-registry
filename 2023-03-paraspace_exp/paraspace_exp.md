@@ -466,6 +466,117 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Price cAPE from its own tracked stake, not the donatable ApeCoinStaking position.**
+`AutoCompoundApe` gets a `stakingBalance` that only its own `_compound()` deposits and
+`_withdrawFromApeCoinStaking()` withdrawals change, and `_getTotalPooledApeBalance()` uses it
+instead of `apeStaking.addressPosition(cAPE)`. Two state variables are appended after
+`bufferBalance` (`stakingBalance` and a one-time `stakingBalanceInitialized` flag). The
+constructor and the external interface are unchanged. The `stakingBalance` bookkeeping is the
+fix ParaSpace shipped one week after the hack
+([`7ce343c2cc`, "Fix cape exchange rate (#352)"](https://github.com/para-space/paraspace-core/commit/7ce343c2cc)).
+
+```diff
+     uint256 public bufferBalance;
++    uint256 public stakingBalance;
++    bool private stakingBalanceInitialized;
+ 
+     function deposit(address onBehalf, uint256 amount) external override {
+         require(amount > 0, "zero amount");
++        _initStakingBalance();
+         uint256 amountShare = getShareByPooledApe(amount);
+ 
+     function withdraw(uint256 amount) external override {
+         require(amount > 0, "zero amount");
++        _initStakingBalance();
+ 
+     function harvestAndCompound() external {
++        _initStakingBalance();
+         _harvest();
+         _compound();
+     }
+ 
+     {
+-        (uint256 stakedAmount, ) = apeStaking.addressPosition(address(this));
++        uint256 stakedAmount = stakingBalance;
++        if (!stakingBalanceInitialized) {
++            (stakedAmount, ) = apeStaking.addressPosition(address(this));
++        }
+         uint256 rewardAmount = apeStaking.pendingRewards(
+             APE_COIN_POOL_ID,
+             address(this),
+@@
+         uint256 realWithdraw = balanceAfter - balanceBefore;
++        stakingBalance -= amount;
+         bufferBalance += realWithdraw;
+@@
+             apeStaking.depositSelfApeCoin(_bufferBalance);
++            stakingBalance += _bufferBalance;
+             bufferBalance = 0;
+@@
++
++    function _initStakingBalance() internal {
++        if (!stakingBalanceInitialized) {
++            (stakingBalance, ) = apeStaking.addressPosition(address(this));
++            stakingBalanceInitialized = true;
++        }
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack raises cAPE's position in ApeCoinStaking with
+`depositApeCoin(2.33M APE, cAPE)` and then borrows against cAPE collateral that the higher
+position makes look more valuable. On the patched code that position is no longer an input to
+the price. `stakingBalance` was set from cAPE's own stake on the attacker's earlier
+`cAPE.withdraw()`, and the donation does not change it. The cAPE rate stays at
+1.2324 APE per share (the donation alone would have raised it to 2.3002), so the
+44,952.8 wstETH borrow fails ParaSpace's health check with `36`
+(`COLLATERAL_CANNOT_COVER_NEW_BORROW`). The flash loan unwinds: no wstETH, USDC or WETH is
+borrowed, and the attacker ends with 0 WETH instead of 2,906.39 WETH.
+
+**Provenance.** Adopted verbatim from ParaSpace's commit: the `stakingBalance` variable, its
+updates in `_compound()` and `_withdrawFromApeCoinStaking()`, and the new
+`_getTotalPooledApeBalance()`. One deviation: ParaSpace initialised `stakingBalance` once with
+an admin call, `rebaseFromApeCoinStaking()` (gated by a new `aclManager` immutable). An etched
+runtime cannot run that migration, and a `stakingBalance` of 0 would collapse the cAPE rate.
+So the patch does the same one-time read itself: `_initStakingBalance()` copies cAPE's
+position on the first `deposit()`, `withdraw()` or `harvestAndCompound()`, and until then cAPE
+is priced as before. Like the admin call, it has to run at upgrade time (for example with
+`harvestAndCompound()` in the upgrade transaction); a donation made before it would still be
+counted. The commit's pause, voting-delegation, harvest-accounting and access-control changes
+are left out. Secure3 reviewed this fix ([ParaSpaceCApeP2 report](https://content.gitbook.com/content/qLyt1dwQXdURWrvJ7vFw/blobs/WOR7sGOljKVNQi5JbNQH/ParaSpaceCApeP2_final_Secure3_Audit_Report.pdf)).
+A correction to the sections above: para-space PR #368, merged 2023-04-20, is
+"Timelock support weth/wpunk". It extends ParaSpace's withdrawal timelock to WETH and WPUNK,
+and it is not a same-transaction supply→borrow lock. The fix for this exploit's root cause is
+the cAPE exchange-rate commit above.
+
+**Verified with Foundry.** Patched source: [patch/src/contracts/misc/AutoCompoundApe.sol](patch/src/contracts/misc/AutoCompoundApe.sol)
+(full diff: [patch/fix.diff](patch/fix.diff)). Test: [test/paraspace_patch.sol](test/paraspace_patch.sol).
+It etches the patched runtime over the cAPE implementation `0x6E9C04dB…E19A` and replays the
+Playground's copy of the attack.
+
+```bash
+_shared/run_poc.sh 2023-03-paraspace_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_borrowsAgainstDonatedApe` (control, original code) | PASS: attacker ends with 2,906.39 WETH and leaves 44,952.82 wstETH + 7,200,000 USDC of debt |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `36`; attacker WETH 0; wstETH/USDC/WETH debt totals unchanged; cAPE rate unchanged at 1.2324 APE/share |
+| `test_patched_donationDoesNotMoveRate` (functionality) | PASS: a 2,332,214 APE donation lifts the original rate 1.2324 → 2.3002. On the patched code the upgrade and the first `harvestAndCompound()` keep the rate, and the same donation leaves it unchanged |
+| `test_patched_depositWithdrawStillWork` (functionality) | PASS: a 1,000 APE deposit is staked (`stakingBalance` equals cAPE's position) and withdrawing returns 999.999999999999999999 APE |
+
+The PoC's own `testExploit()` also passes, but it shows no profit (every log is 0). Its
+low-level calls swallow the failure and nothing is drained, so the control above uses the
+Playground's copy of the attack instead.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the health check during the wstETH
+borrow, where `_getTotalPooledApeBalance()` reads `stakingBalance` and the donated APE does not count.
+
+---
+
 ## How to reproduce
 
 The PoC runs offline via the shared harness, which serves the fork from a local

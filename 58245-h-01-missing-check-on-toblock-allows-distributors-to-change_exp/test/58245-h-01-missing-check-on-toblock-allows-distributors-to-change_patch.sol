@@ -3,9 +3,10 @@ pragma solidity ^0.8.20;
 
 import "forge-std/Test.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): commit() rejects a block span
-// whose toBlock is before its fromBlock, the check Subsquid shipped in the fixes review
-// commit 4bcd8ee. Everything else is byte-for-byte the vulnerable file, including the
-// Exploit and the attack it runs.
+// whose toBlock is before its fromBlock (the check Subsquid shipped in the fixes review
+// commit 4bcd8ee) and a span ending at block 0 (our hardening: with only the shipped line,
+// [0, 0] still resets lastBlockRewarded to its 0 sentinel and can be replayed). Everything
+// else is byte-for-byte the vulnerable file, including the Exploit and the attack it runs.
 import "../patch/src/test/58245-h-01-missing-check-on-toblock-allows-distributors-to-change.sol";
 
 // Patch verification for finding 58245 (Subsquid H-01, missing toBlock >= fromBlock check).
@@ -75,5 +76,50 @@ contract Finding58245PatchTest is Test {
         assertEq(paid, 3 * R, "claim pays the legitimate total");
         assertEq(sqd.balanceOf(address(0xBEEF)), 3 * R, "worker received 3000 SQD");
         assertEq(sqd.balanceOf(address(dist)), RESERVE - 3 * R, "reserve pays exactly once per span");
+    }
+
+    /// The degenerate span [0, 0] passes `toBlock >= fromBlock` but would reset
+    /// lastBlockRewarded to 0 (the "nothing distributed yet" sentinel), so it could be
+    /// committed again and again with a fresh hash. The patched commit() refuses it,
+    /// while an honest first span that starts at block 0 still works.
+    function test_patched_zeroSpanReplayRefused() public {
+        RewardToken sqd = new RewardToken();
+        Staking staking = new Staking();
+        DistributedRewardsDistribution dist = new DistributedRewardsDistribution(new Router(staking), sqd);
+        sqd.mint(address(dist), RESERVE);
+        dist.addDistributor(address(this));
+        vm.roll(100);
+
+        uint256[] memory recipients = new uint256[](1);
+        recipients[0] = WORKER_ID;
+        uint256[] memory workerRewards = new uint256[](1);
+        workerRewards[0] = R;
+        uint256[] memory stakerRewards = new uint256[](1);
+
+        // Five attempts at [0, 0], each with a different staker leg (fresh commitment hash):
+        // on the shipped-line-only code all five pass and credit 5000 SQD.
+        for (uint256 i; i < 5; i++) {
+            stakerRewards[0] = i;
+            vm.expectRevert(bytes("Zero toBlock"));
+            dist.commit(0, 0, recipients, workerRewards, stakerRewards);
+        }
+        assertEq(dist.claimable(WORKER_ID), 0, "[0, 0] credits nothing");
+        assertEq(dist.lastBlockRewarded(), 0, "no distribution recorded");
+        assertEq(sqd.balanceOf(address(dist)), RESERVE, "reserve intact");
+
+        // A real first span starting at block 0 is still accepted, exactly once.
+        stakerRewards[0] = 9;
+        dist.commit(0, 5, recipients, workerRewards, stakerRewards);
+        assertEq(dist.lastBlockRewarded(), 5, "first span recorded");
+        stakerRewards[0] = 10;
+        vm.expectRevert(bytes("Zero toBlock"));
+        dist.commit(0, 0, recipients, workerRewards, stakerRewards);
+        vm.expectRevert(bytes("Not all blocks covered"));
+        dist.commit(0, 5, recipients, workerRewards, stakerRewards);
+
+        uint256 paid = dist.claim(WORKER_ID, address(0xBEEF));
+        assertEq(paid, R, "one reward for one span");
+        assertEq(sqd.balanceOf(address(dist)), RESERVE - R, "reserve paid exactly once");
+        emit log_named_uint("reserve after [0,0] attempts + one honest span (wei)", sqd.balanceOf(address(dist)));
     }
 }

@@ -6,7 +6,7 @@
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/636",
-    "note": "Sherlock issue #636 says the team fixed this in tenfinance/Lend-V2 commit 8df0853, but that repository is private (GitHub 404), so the shipped diff could not be read. The patch follows the auditors' recommendation (escrow the liquidator's repayment before the liquidation starts). The issue itself notes that the LiquidationFailure path already refunds the liquidator from the router, which assumes such an escrow. The LiquidationSuccess handler therefore repays from the escrow instead of pulling from the liquidator a second time."
+    "note": "Sherlock issue #636 (Sponsor Confirmed) links the team's fix, tenfinance/Lend-V2 commit 8df0853, but that repository is private (GitHub API 404), so the shipped diff could not be read. The patch follows the auditors' mitigation: escrow the liquidator's repayment before the liquidation is started. The issue notes that the LiquidationFailure path already refunds the liquidator from the router's own balance, which presumes such an escrow; so the LiquidationSuccess handler of this reproduction repays from the escrow instead of pulling from the liquidator a second time (otherwise an honest liquidator would pay twice)."
   },
   "targets": [
     {
@@ -19,27 +19,38 @@
   "outcome": {
     "type": "revert",
     "revertReason": "Panic(0x11)",
-    "label": "Reverts with an arithmetic underflow (Panic 0x11): the liquidator has no BRW and no allowance, so the escrow pull fails before any seize is sent. Chain A keeps the 50e18 COL and the borrower's 100e18 debt is untouched"
+    "label": "Reverts with an arithmetic underflow (Panic 0x11): the liquidator has no BRW and gave no allowance, so the escrow pull fails before any seize is sent. Chain A keeps its 50e18 COL, the liquidator gets 0 instead of 48.6e18, and the borrower's 100e18 debt is untouched"
   },
   "fix": {
     "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
     "line": 270,
     "title": "Fix: the repayment is pulled into escrow first",
-    "text": "PLACEHOLDER"
+    "text": "Before `_executeLiquidation` may dispatch the seize to Chain A, the router calls `transferFrom(msg.sender, router, 50e18)` on the borrowed asset. The liquidator holds no BRW and approved nothing, so the allowance subtraction underflows (Panic 0x11) and the whole call reverts: no seize message is ever sent."
   },
   "story": [
     {
       "contract": "exploit",
-      "line": 478,
-      "title": "Same attack",
-      "text": "PLACEHOLDER"
+      "line": 479,
+      "title": "Same attack: liquidate with nothing in hand",
+      "text": "`run()` calls `router.liquidateCrossChain(borrower, 50e18, 1, COL, BRW)` exactly as before. The exploit holds no BRW and has granted the router no allowance."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 269,
+      "title": "The position checks still pass",
+      "text": "`_validateAndPrepareLiquidation` is unchanged: the liquidator is not the borrower, the amount is non-zero, BRW maps to its lToken and the borrower's cross-chain position on endpoint 1 is found."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 310,
+      "title": "50e18 is within the close factor",
+      "text": "The requested 50e18 equals the maximum the 50% close factor allows on the 100e18 debt, so validation returns. In the vulnerable code the seize would be dispatched right after this."
     },
     {
       "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
       "line": 270,
-      "title": "Fix",
-      "text": "PLACEHOLDER"
+      "title": "Fix: no escrow, no seize",
+      "text": "The new escrow pull runs before `_executeLiquidation`. `transferFrom` underflows on the zero allowance (Panic 0x11) and the transaction reverts. Chain A keeps its 50e18 COL, the liquidator receives 0 instead of 48.6e18, and the borrower's 100e18 debt stays on the books for an honest liquidator to repay."
     }
-  ],
-  "_draft": "BLOCKED: fix/story locators not set. scripts/lib/solidity-sourcemap.mjs makeLineLookup treats UTF-16 char indices as byte offsets, so in this file's pc->line map every line is shifted by about 14-27 lines (761 non-ASCII chars)."
+  ]
 }

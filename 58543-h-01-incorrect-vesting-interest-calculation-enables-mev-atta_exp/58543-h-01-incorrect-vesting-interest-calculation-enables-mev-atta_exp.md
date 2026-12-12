@@ -65,6 +65,56 @@ The EVM Playground pins each step to the exact executed source line in `0x671d35
 6. **L150** — Harvest jumps the share price: harvest() adds the new interest to lastTotalAssets and resets lastUpdate to now, making the share price jump instantly instead of drifting up over the window.
 7. **L171** — Attacker sandwich capital sized: Setup: `ATTACKER_DEPOSIT = 1000e18` sizes the MEV bot's sandwich; matching the victim's stake, it captures half the harvested yield.
 
+## Fix
+
+**Lock the remaining share of harvested interest, not the elapsed share.** One line changes:
+`_vestingInterest()` now multiplies by the time *left* in the vesting window instead of the time
+already elapsed, so it returns the full harvested interest right after an update and falls
+linearly to 0 at `vestingDuration`. The storage layout, the external interface and the rest of
+the vault are unchanged.
+
+```diff
+     function _vestingInterest() internal view returns (uint256) {
+         if (block.timestamp - lastUpdate >= vestingDuration) return 0;
+ 
+-        uint256 __vestingInterest = (block.timestamp - lastUpdate) * vestingInterest / vestingDuration; // @> VULN: inverted vesting — returns 0 right after an update (dt=0) instead of the full interest, so freshly harvested interest is counted in totalAssets() immediately and is MEV-extractable
++        uint256 __vestingInterest = (vestingDuration - (block.timestamp - lastUpdate)) * vestingInterest / vestingDuration; // FIX: still-locked interest = the REMAINING share of the window, full amount right after an update, 0 at vestingDuration
+         return __vestingInterest;
+     }
+```
+
+**Why it stops the exploit.** The sandwich depends on the bot's same-block redeem seeing the
+harvest in `totalAssets()`. With the fix, `block.timestamp == lastUpdate` gives
+`_vestingInterest() = (1 day - 0) * 100e18 / 1 day = 100e18`, so `totalAssets()` is
+`2100e18 - 100e18 = 2000e18`, the pre-harvest value. The bot's `1000e18` shares redeem for
+exactly `1000e18`, its profit is 0, and the exploit's own `require(profit > 0)` reverts with
+`no MEV profit (vesting would be correct)`, rolling the whole run back. The `100e18` of yield
+stays locked and vests to the honest holder over the day.
+
+**Provenance.** This is Pashov Audit Group's recommendation for H-01, applied verbatim to the
+vulnerable line ([report](https://github.com/pashov/audits/blob/master/team/md/LoopVaults-security-review_2025-04-30.md)).
+The report names a fixes-review commit (`spacegliderrrr/loopedVault@5818614c`), but that
+repository is not public, so the code LoopVaults shipped could not be checked.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58543-h-01-incorrect-vesting-interest-calculation-enables-mev-atta.sol](patch/src/test/58543-h-01-incorrect-vesting-interest-calculation-enables-mev-atta.sol);
+[test/58543-h-01-incorrect-vesting-interest-calculation-enables-mev-atta_patch.sol](test/58543-h-01-incorrect-vesting-interest-calculation-enables-mev-atta_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_invertedVesting_mevSandwich` (control, original code) | PASS: bot deposits `1000e18`, redeems `1050e18` in the same block; profit `50e18`, honest holder short `50e18` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `no MEV profit (vesting would be correct)`; step by step, the same-block redeem returns exactly `1000e18` and the holder ends with `1100e18` after vesting |
+| `test_patched_interestVestsLinearly` (functionality) | PASS: `totalAssets()` unlocks the `100e18` at 0 / 25% / 50% / 100% of the day; the holder redeems `1100e18` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on `_vestingInterest()` during the
+bot's redeem, where the fresh harvest is now fully locked.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test):

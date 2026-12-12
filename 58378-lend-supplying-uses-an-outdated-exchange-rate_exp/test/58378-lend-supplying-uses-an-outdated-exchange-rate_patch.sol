@@ -18,8 +18,8 @@ contract Finding58378PatchTest is Test {
     address internal constant SINK = 0x000000000000000000000000000000000000D00d;
 
     /// Same attack, patched router: the credit is computed at the accrued 1.01 rate, so it
-    /// equals what the market minted and the run's over-credit check reverts. Nothing is
-    /// redeemed: Alice's backing and the market's cash are untouched.
+    /// equals what the market minted; the redeem inside run() returns only the deposit and the
+    /// run's over-credit check reverts. Alice's backing and the market's cash are untouched.
     function test_patched_exploitBlocked() public {
         Exploit e = new Exploit();
         MiniToken token = e.token();

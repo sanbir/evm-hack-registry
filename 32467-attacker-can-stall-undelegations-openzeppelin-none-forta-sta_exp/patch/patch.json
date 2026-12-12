@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Take the undelegated amount from FortaStaking.withdraw's return value, not the distributor's balance",
+  "summary": "`InactiveSharesDistributor.undelegate()` now sets `assetsReceived` to the amount `_staking.withdraw()` returns instead of `_token.balanceOf(address(this))`. FORT donated to the distributor no longer counts as undelegated stake, so the vault receives exactly the 100 FORT it tracked in `_assetsPerSubject` and the subtraction cannot underflow.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/NethermindEth/forta-staking-vault/pull/24",
+    "note": "OpenZeppelin recommended using the amount returned by FortaStaking.withdraw instead of the distributor's FORT balance; Forta shipped exactly that in PR #24 (merge commit df074d0, 'Distributor: Use withdraw result as assetsReceived when undelegate'). The patch applies that change verbatim to the Playground's synthetic copy of InactiveSharesDistributor; the two lines become one, so later lines move up by one."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "siteFile": "32467-attacker-can-stall-undelegations-openzeppelin-none-forta-sta.sol"
+    }
+  ],
+  "test": "site:32467-attacker-can-stall-undelegations-openzeppelin-none-forta-sta_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stall not reproduced",
+    "label": "Reverts with stall not reproduced: undelegate() completes despite the 1-wei donation, so the vault gets its 100 FORT back and nothing stays trapped"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 524,
+    "title": "Fix: assetsReceived is what withdraw() returned",
+    "text": "undelegate() now stores the amount FortaStaking.withdraw() released, 100 FORT. The attacker's 1 wei sitting in the distributor's balance is ignored, so the distributor forwards exactly the tracked stake to the vault."
+  },
+  "story": [
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 228,
+      "title": "Operator opens the undelegation (unchanged)",
+      "text": "initiateUndelegate clones a fresh InactiveSharesDistributor, moves the vault's 100 FORT of active shares to it and arms the FortaStaking withdrawal."
+    },
+    {
+      "contract": "exploit",
+      "line": 784,
+      "title": "Attacker donates 1 wei of FORT",
+      "text": "As before, 1 wei of FORT is transferred straight to the distributor before anyone completes the undelegation."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 524,
+      "title": "Fix: the withdraw return value is used",
+      "text": "assetsReceived = _staking.withdraw(...) = 100 FORT. The distributor's balance (100 FORT + 1 wei) is no longer read, so the donation stays behind and only 100 FORT is sent to the vault."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 278,
+      "title": "The subtraction no longer underflows",
+      "text": "The vault's balance grew by exactly 100 FORT, the amount _assetsPerSubject[55] tracked, so the subtraction leaves 0 and the subject is removed."
+    },
+    {
+      "contract": "exploit",
+      "line": 796,
+      "title": "undelegate() completed: nothing is trapped",
+      "text": "The permissionless completion step returned normally. The run reads the pending withdrawal for the distributor: 0, because the 100 FORT went back to the vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 797,
+      "title": "The stall cannot be reproduced",
+      "text": "proven requires a stalled undelegation, an empty vault and 100 FORT still trapped in FortaStaking. None of that holds, so require(proven) reverts with stall not reproduced and the run is rolled back."
+    }
+  ]
+}

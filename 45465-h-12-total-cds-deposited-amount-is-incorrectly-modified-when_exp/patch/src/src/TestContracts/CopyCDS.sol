@@ -78,8 +78,8 @@ contract CDSTest is
     bytes32 private hashedAdminTwo;
     BasePriceOracle private oracle; // tokenToPriceFeed
     // FIX (H-12): [0] this chain's aggregates, [1] the omnichain aggregates
-    uint256[2] private lossReserve; // losses withdrawn depositors left for downside not yet applied
-    uint256[2] private appliedDownside; // downside applied but not yet charged to a withdrawn depositor
+    uint256[2] private lossReserve; // losses withdrawn depositors left for downside not yet recorded
+    uint256[2] private netDownside; // downside recorded but not yet charged to a withdrawn depositor
 
     /**
      * @dev initialize function to initialize the contract with initializer modifier
@@ -212,7 +212,6 @@ contract CDSTest is
 
         // Check the eth price is non zero
         if (ethPrice == 0) revert CDS_ETH_PriceFeed_Failed();
-        _applyOmniDownsideBeforeDeposit(); // FIX (H-12)
 
         DepositResult memory result = CDSLib.deposit(
             DepositUserParams(
@@ -366,7 +365,6 @@ contract CDSTest is
         _updateCurrentTotalCdsDepositedAmount();
 
         // updating global data
-        omniChainData.downsideProtected = _applyDownside(omniChainData.downsideProtected, 1); // FIX (H-12)
         if (omniChainData.downsideProtected > 0) {
             omniChainData.totalCdsDepositedAmount -= omniChainData
                 .downsideProtected;
@@ -445,9 +443,9 @@ contract CDSTest is
         totalCdsDepositedAmount = withdrawResult.totalCdsDepositedAmount;
         totalCdsDepositedAmountWithOptionFees = withdrawResult
             .totalCdsDepositedAmountWithOptionFees;
-        // FIX (H-12): CDSLib deducted only the loss-adjusted deposit (both withdraw paths). The
-        // part of the loss that no applied downside accounts for leaves the aggregates as well
-        // (they fall by the whole deposit) and is kept to pay that downside when it is applied.
+        // FIX (H-12): CDSLib deducted only the loss-adjusted deposit. The part of the loss that no
+        // recorded downside accounts for leaves the aggregates too (they fall by the whole deposit)
+        // and is kept to pay that downside when the borrower's withdrawal records it.
         uint256 lossLocal = _chargeLoss(lossOnDeposit, 0);
         totalCdsDepositedAmount -= lossLocal;
         totalCdsDepositedAmountWithOptionFees -= lossLocal;
@@ -948,37 +946,33 @@ contract CDSTest is
     }
 
     function updateDownsideProtected(uint128 downsideProtectedAmount) external {
-        downsideProtected += downsideProtectedAmount;
+        downsideProtected += _recordDownside(downsideProtectedAmount, 0); // FIX (H-12): reserve first
+        // FIX (H-12): same for the omnichain downside that BorrowLib.withdraw has just recorded
+        uint256 fromReserve = downsideProtectedAmount - _recordDownside(downsideProtectedAmount, 1);
+        if (fromReserve > 0) {
+            IGlobalVariables.OmniChainData memory omniChainData = globalVariables.getOmniChainData();
+            omniChainData.downsideProtected -= fromReserve;
+            globalVariables.setOmniChainData(omniChainData);
+        }
     }
 
-    // FIX (H-12): a withdrawn depositor's loss pays for downside first; returns what is left to deduct
-    function _applyDownside(uint256 amount, uint256 level) private returns (uint256 rest) {
+    // FIX (H-12): withdrawn depositors' losses pay for new downside first; returns what is left
+    function _recordDownside(uint256 amount, uint256 level) private returns (uint256 rest) {
         uint256 fromReserve = amount < lossReserve[level] ? amount : lossReserve[level];
         lossReserve[level] -= fromReserve;
         rest = amount - fromReserve;
-        appliedDownside[level] += rest;
+        netDownside[level] += rest;
     }
 
-    // FIX (H-12): the part of a withdrawal loss not covered by applied downside; it is reserved
+    // FIX (H-12): the part of a withdrawal loss not explained by recorded downside; it is reserved
     function _chargeLoss(uint256 loss, uint256 level) private returns (uint256 uncovered) {
-        uint256 covered = loss < appliedDownside[level] ? loss : appliedDownside[level];
-        appliedDownside[level] -= covered;
+        uint256 covered = loss < netDownside[level] ? loss : netDownside[level];
+        netDownside[level] -= covered;
         uncovered = loss - covered;
         lossReserve[level] += uncovered;
     }
 
-    // FIX (H-12): CDSLib.deposit deducts the pending omnichain downside; draw it from the reserve first
-    function _applyOmniDownsideBeforeDeposit() private {
-        IGlobalVariables.OmniChainData memory data = globalVariables.getOmniChainData();
-        if (data.downsideProtected == 0) return;
-        uint256 rest = _applyDownside(data.downsideProtected, 1);
-        if (rest == data.downsideProtected) return;
-        data.downsideProtected = rest;
-        globalVariables.setOmniChainData(data);
-    }
-
     function _updateCurrentTotalCdsDepositedAmount() private {
-        downsideProtected = _applyDownside(downsideProtected, 0); // FIX (H-12)
         if (downsideProtected > 0) {
             totalCdsDepositedAmount -= downsideProtected;
             totalCdsDepositedAmountWithOptionFees -= downsideProtected;

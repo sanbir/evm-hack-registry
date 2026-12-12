@@ -6,7 +6,7 @@
   "provenance": {
     "type": "protocol-fix",
     "url": "https://github.com/moondance-labs/tanssi-symbiotic/commit/ca1374b6ae85",
-    "note": "Pashov recommended a role (e.g. FORWARDER_ROLE), an epoch-based rate limit, or a fee. Tanssi chose the rate limit: commit ca1374b (branch fix/h-01-permissionless-sending-operator-keys) added lastExecutionBlock and a 50-block interval that reverted with Middleware__CallTooFrequent; commit bd4252a (https://github.com/moondance-labs/tanssi-symbiotic/commit/bd4252afdef8) renamed the constant to MIN_INTERVAL_TO_SEND_OPERATOR_KEYS and replaced the revert with an early return of empty keys, which is the version on main. The patch applies that final version; the real code keeps lastExecutionBlock in its ERC-7201 storage struct, the PoC's Middleware has plain state, so the new variable is appended after the last one."
+    "note": "Pashov recommended a role (e.g. FORWARDER_ROLE), an epoch-based rate limit, or a fee. Tanssi chose the rate limit: commit ca1374b added lastExecutionBlock and a 50-block MAX_BLOCK_INTERVAL that reverted with Middleware__CallTooFrequent; commit 5d57302 renamed the constant to MIN_INTERVAL_TO_SEND_OPERATOR_KEYS; commit bd4252a (https://github.com/moondance-labs/tanssi-symbiotic/commit/bd4252afdef8) replaced the revert with an early return of empty keys, which is the code on main today. The patch applies that final version verbatim; the real code keeps lastExecutionBlock in its ERC-7201 storage struct, the PoC Middleware has plain state variables, so the new variable is appended after the last one. The fee-less ticket (Costs(0, 0)) is unchanged, as in the real fix."
   },
   "targets": [
     {
@@ -23,9 +23,10 @@
   },
   "fix": {
     "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-    "line": 187,
+    "line": 186,
+    "occurrence": 4,
     "title": "Fix: the second call in the window sends nothing",
-    "text": "The first call set lastExecutionBlock to the current block. On the second call block.number is below lastExecutionBlock + 50, so sendCurrentOperatorsKeys() returns empty keys without calling the Gateway: no outbound message, no nonce increment. The other 98 calls in the loop end here too."
+    "text": "The first call set lastExecutionBlock to the current block. On the second call block.number is below lastExecutionBlock + 50, so the check takes the early return: sendCurrentOperatorsKeys() hands back empty keys without calling the Gateway, so no outbound message and no nonce increment. The other 98 calls in the loop stop here too."
   },
   "story": [
     {
@@ -49,13 +50,14 @@
     {
       "contract": "exploit",
       "line": 233,
-      "occurrence": 2,
+      "occurrence": 7,
       "title": "Second call, same block",
       "text": "The loop calls sendCurrentOperatorsKeys() again in the same transaction, hoping for a second free message."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 187,
+      "line": 186,
+      "occurrence": 4,
       "title": "Fix: early return, no message",
       "text": "block.number < lastExecutionBlock + 50, so the function returns empty keys and never reaches the Gateway. Calls 3 to 100 return here as well."
     },

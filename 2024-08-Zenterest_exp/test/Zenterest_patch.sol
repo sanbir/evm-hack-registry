@@ -63,6 +63,13 @@ contract ZenterestAttacker {
     }
 }
 
+interface IComptrollerLiquidity {
+    function getHypotheticalAccountLiquidity(address account, address cTokenModify, uint256 redeemTokens, uint256 borrowAmount)
+        external
+        view
+        returns (uint256, uint256, uint256);
+}
+
 contract ZenterestPatchTest is Test {
     string constant PATCHED_RUNTIME = "patch/runtime/0x47d748c9babd5cca642f9f98e07442c0b5b04d2f.hex";
 
@@ -123,7 +130,14 @@ contract ZenterestPatchTest is Test {
     }
 
     /// Fresh prices still work: after the reporter pushes current prices an honest user can
-    /// supply MPH and borrow WHITE within the limit; a day later the price expires again.
+    /// supply MPH and borrow against it; the Comptroller also values a WHITE borrow with the fresh
+    /// prices. A day later, without a new update, the price expires and borrowing stops again.
+    /// Precondition unrelated to the patch: at this block both markets' accrueInterest() reverts
+    /// with "borrow rate is absurdly high" (cash is tiny next to borrows: zenMPH 130 MPH vs 13,728
+    /// MPH borrowed, zenWHITE 4.9 WHITE vs 1,527 WHITE), so mint/borrow/repay are stuck with or
+    /// without the patch. The attack gets past this by donating 2,000 MPH to zenMPH; the test does
+    /// the same so the honest borrow path can run. zenWHITE stays stuck, so its borrow is checked
+    /// with the Comptroller's getHypotheticalAccountLiquidity() (the same price reads as borrowAllowed).
     function test_patched_freshPricesStillServeBorrows() public {
         _applyPatch();
 
@@ -140,7 +154,11 @@ contract ZenterestPatchTest is Test {
         assertEq(ORACLE.getUnderlyingPrice(address(ZEN_WHITE)), 66_570_137_662_599_764, "fresh WHITE price served");
         assertEq(ORACLE.getUnderlyingPrice(address(ZEN_MPH)), 944_836_858_607_953, "fresh MPH price served");
 
-        // An honest user: supply 10,000 MPH (~$9.45 at this price, ~$2.83 limit at 30% CF), borrow 1 WHITE (~$0.067).
+        // Unstick zenMPH's interest accrual (see above), as the attack does.
+        vm.prank(MPH_WHALE);
+        MPH.transfer(address(ZEN_MPH), 2000 ether);
+
+        // An honest user supplies 10,000 MPH as collateral.
         address alice = makeAddr("alice");
         vm.prank(MPH_WHALE);
         MPH.transfer(alice, 10_000 ether);
@@ -150,13 +168,26 @@ contract ZenterestPatchTest is Test {
         UNITROLLER.enterMarkets(cTokens);
         MPH.approve(address(ZEN_MPH), type(uint256).max);
         assertEq(ZEN_MPH.mint(10_000 ether), 0, "mint ok");
-        assertEq(ZEN_WHITE.borrow(1 ether), 0, "borrow ok");
-        vm.stopPrank();
-        assertEq(WHITE.balanceOf(alice), 1 ether, "alice received 1 WHITE");
 
-        // One day + 1 s later, without a new update, the oracle refuses the price again.
+        // The Comptroller prices a 1 WHITE borrow with the fresh prices: no error, no shortfall.
+        (uint256 err, uint256 liquidity, uint256 shortfall) =
+            IComptrollerLiquidity(address(UNITROLLER)).getHypotheticalAccountLiquidity(alice, address(ZEN_WHITE), 0, 1 ether);
+        assertEq(err, 0, "liquidity check ok");
+        assertEq(shortfall, 0, "no shortfall for a 1 WHITE borrow");
+        assertGt(liquidity, 0, "headroom left after a 1 WHITE borrow");
+        emit log_named_decimal_uint("patched: alice liquidity after a hypothetical 1 WHITE borrow (oracle units, zenETH = 1)", liquidity, 18);
+
+        // A real borrow through borrowAllowed() (which reads the oracle) succeeds.
+        assertEq(ZEN_MPH.borrow(100 ether), 0, "borrow ok");
+        vm.stopPrank();
+        assertEq(MPH.balanceOf(alice), 100 ether, "alice received 100 MPH");
+
+        // One day + 1 s later, without a new update, the oracle refuses the price and borrowing stops.
         vm.warp(block.timestamp + 1 days + 1);
         vm.expectRevert(bytes("Price is stale"));
         ORACLE.getUnderlyingPrice(address(ZEN_WHITE));
+        vm.prank(alice);
+        vm.expectRevert(bytes("Price is stale"));
+        ZEN_MPH.borrow(1 ether);
     }
 }

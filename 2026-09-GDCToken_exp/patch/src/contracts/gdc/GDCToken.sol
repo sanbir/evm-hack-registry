@@ -721,7 +721,7 @@ contract GDCToken is ERC20, Ownable {
             } else if (from == uniswapPair) {
                 if (hasDepositRecord) {
                     uint256 removeLPLiquidity = _isRemoveLiquidity(amount);
-                    if (removeLPLiquidity > 0 || hasDepositRecord) {
+                    if (removeLPLiquidity > 0) {
                         isRemove = true;
                     }
                 }
@@ -873,7 +873,7 @@ contract GDCToken is ERC20, Ownable {
         }
 
         _trackQualifiedSell(user, amount);
-        _burnSellAgainstPair(user, userGW);
+        _burnSellAgainstPair(user, amount);
 
         userPower[user] = userPower[user] + powerToAdd;
         totalPower = totalPower + powerToAdd;

@@ -174,6 +174,69 @@ but the guard compares against **`block.number`** — the timestamp value does n
 satisfy the guard and leaves the exploit working. The effective fix is
 `block.number`.
 
+## Fix
+
+**Arm the same-block flash-vote guard for the lock that merge() pays into.** After `_depositFor`
+credits `_to` with the moved stake, `merge()` now writes `ownershipChange[_to] = block.number`,
+the same write an NFT transfer makes. The storage layout, the interface and every other function
+are unchanged; the comment above `merge()` is updated to match.
+
+```diff
+-    // @> merge() moves _from's whole stake into _to and burns _from, but never
+-    // @> arms the same-block flash-vote guard for _to (missing
+-    // @> `ownershipChange[_to] = block.number;`). The inflated _to can vote now.
++    // merge() moves _from's whole stake into _to and burns _from. PATCHED: it
++    // now arms the same-block flash-vote guard for _to
++    // (`ownershipChange[_to] = block.number;`), as an NFT transfer does.
+     function merge(uint256 _from, uint256 _to) external {
+         require(_from != _to);
+         require(_isApprovedOrOwner(msg.sender, _from));
+@@
+         _checkpoint(_from, _locked0, LockedBalance(0, 0));
+         _burn(_from);
+         _depositFor(_to, value0, end, _locked1, DepositType.MERGE_TYPE);
+-        // BUG: no `ownershipChange[_to] = block.number;` — see Recommendation.
++        ownershipChange[_to] = block.number; // FIX: _to's weight moved this block, so it cannot vote this block
+     }
+```
+
+**Why it stops the exploit.** The attack votes with lock #1, merges it into lock #2 and votes
+again with lock #2 in the same block. With the fix, `balanceOfNFT(#2)` hits
+`ownershipChange[_tokenId] == block.number` and returns 0, and so does every later lock in the
+chain. The vote-merge-vote tally comes out at 8,150,684,138,760,870,806, exactly the honest weight
+(the whale stake counted once) instead of 73.36e18. The Playground exploit's own check
+`require(inflated > honest * 3, "no inflation")` then reverts, and no veVOTE is minted. A merged
+lock votes normally again from the next block.
+
+**Provenance.** This is the finding's recommendation, with one correction: the recommendation
+writes `ownershipChange[_to] = block.timestamp`, but `balanceOfNFT` compares the mapping against
+`block.number`, so that value never trips the guard and the attack keeps working. The patch uses
+`block.number`. ZeroLend did not ship this one-line change: its current governance repository
+([`contracts/locker/BaseLocker.sol` at 60d255a](https://github.com/zerolend/governance/blob/60d255aca56f46fe9b26f012eee683e1aede2b33/contracts/locker/BaseLocker.sol))
+dropped the `ownershipChange` guard and the decaying `balanceOfNFT` altogether and moved voting
+weight to checkpointed `ERC20Votes` in `OmnichainStakingBase`, a redesign too large to apply to
+this PoC.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/40818-a-malicious-user-can-inflate-his-voting-power-via-merge-cant.sol](patch/src/test/40818-a-malicious-user-can-inflate-his-voting-power-via-merge-cant.sol);
+[test/40818-a-malicious-user-can-inflate-his-voting-power-via-merge-cant_patch.sol](test/40818-a-malicious-user-can-inflate-his-voting-power-via-merge-cant_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_votingPowerInflationViaMerge` (control, original code) | PASS: inflated 73,356,157,248,847,837,254 vs real 8,150,684,138,760,870,806 (9.00×) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `no inflation`; no veVOTE minted, nothing persists |
+| `test_patched_voteMergeChainCountsStakeOnce` (same chain, 3 weeks in) | PASS: attack tally 8,150,684,138,760,870,806 = honest weight; every merged-into lock votes 0 in that block |
+| `test_patched_mergeCombinesLocksAndVotesNextBlock` (functionality) | PASS: 60 + 40 ZERO merged into one 100-ZERO lock, `_from` burned; 0 weight in the merge block, 9.59e18 from the next block (vs 7.67e18 for the two locks before) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `ZeroLocker`. "Go to the fix" stops on the new
+`ownershipChange[_to] = block.number` write in the first `merge()`.
+
 ## How to reproduce
 
 ```bash

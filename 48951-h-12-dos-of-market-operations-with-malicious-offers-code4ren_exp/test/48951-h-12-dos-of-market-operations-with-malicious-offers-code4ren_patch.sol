@@ -3,8 +3,9 @@ pragma solidity ^0.8.24;
 
 import "forge-std/Test.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): RubiconMarket.offer() rejects an
-// offer whose owner or recipient is address(0), the audit's first mitigation step. Everything
-// else is byte-for-byte the vulnerable file, including the Exploit.
+// offer whose owner or recipient is address(0), the check Rubicon shipped in its deployed
+// RubiconMarket (`require(owner != address(0), "Zero owner address")` and the same for the
+// recipient). Everything else is byte-for-byte the vulnerable file, including the Exploit.
 import "../patch/src/test/48951-h-12-dos-of-market-operations-with-malicious-offers-code4ren.sol";
 
 // Patch verification for finding 48951 (Rubicon H-12, DoS of buyAllAmount via an unfillable offer).
@@ -13,16 +14,18 @@ import "../patch/src/test/48951-h-12-dos-of-market-operations-with-malicious-off
 //
 // Run offline: forge test --offline -vv
 contract RubiconZeroRecipientPatchTest is Test {
-    /// Same attack, patched market: the zero-owner/zero-recipient offer the Exploit posts while
-    /// it sets up is rejected, so the Exploit cannot be deployed and the book never holds it.
+    /// Same attack, patched market: the Exploit posts its owner=recipient=0 offer while it sets
+    /// up, and offer() now rejects it, so the whole Exploit deployment reverts and nothing exists.
     function test_patched_exploitBlocked() public {
-        vm.expectRevert(bytes("zero owner/recipient"));
+        address predicted = vm.computeCreateAddress(address(this), vm.getNonce(address(this)));
+        vm.expectRevert(bytes("Zero owner address"));
         new Exploit();
+        assertEq(predicted.code.length, 0, "no Exploit deployed");
     }
 
-    /// The same setup step by step: the attacker's unfillable best-priced offer is rejected
-    /// (its 1e18 BUY stays with the attacker), the honest offer becomes the best, and the
-    /// victim's buyAllAmount fills from it.
+    /// The attacker's offer step by step on the patched market: zero owner and zero recipient
+    /// are each rejected (the attacker keeps its 1e18 BUY), the honest offer becomes the best,
+    /// and the victim's buyAllAmount fills from it.
     function test_patched_victimBuyFillsFromHonestOffer() public {
         MockERC20 payToken = new MockERC20("Pay", "PAY");
         MockERC20 buyToken = new MockERC20("Buy", "BUY");
@@ -33,10 +36,13 @@ contract RubiconZeroRecipientPatchTest is Test {
         buyToken.mint(attacker, 1e18);
         vm.startPrank(attacker);
         buyToken.approve(address(market), 1e18);
-        vm.expectRevert(bytes("zero owner/recipient"));
+        vm.expectRevert(bytes("Zero owner address"));
         market.offer(1e18, address(buyToken), 1, address(payToken), address(0), address(0));
+        vm.expectRevert(bytes("Zero recipient address"));
+        market.offer(1e18, address(buyToken), 1, address(payToken), attacker, address(0));
         vm.stopPrank();
-        assertEq(buyToken.balanceOf(attacker), 1e18, "rejected offer escrowed nothing");
+        assertEq(buyToken.balanceOf(attacker), 1e18, "rejected offers escrowed nothing");
+        assertEq(market.last_offer_id(), 0, "no offer stored");
 
         address maker = makeAddr("maker");
         buyToken.mint(maker, 50e18);

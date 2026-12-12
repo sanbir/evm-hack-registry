@@ -63,6 +63,71 @@ sequenceDiagram
     SV1-->>U: 2e17  (20,000,000 Stalk, 1e6x over-issued)
 ```
 
+## Fix
+
+**Re-cut SiloFacet (and every facet inlining the changed stem math) in the BIP-39 upgrade.**
+The upgrade's `diamondCut` gains a `Replace` that points `stemTipForToken` / `balanceOfGrownStalk`
+at a freshly deployed BIP-39 `SiloViewFacetV2`, so no live facet still runs the old
+`LibTokenSilo.stemTipForToken` that adds `milestoneStem` without dividing by `1e6`. No library,
+storage slot or facet body changes. This is the fix Beanstalk shipped
+([commit 2dde6da](https://github.com/BeanstalkFarms/Beanstalk/commit/2dde6da10ee3a59a048847981e12cbfd898430e0),
+"Q9": `bipSeedGauge` now lists `SiloFacet`, `ConvertFacet`, `ConvertGetterFacet`, `WhitelistFacet`,
+`MetadataFacet`, `BDVFacet` and `FieldFacet`). In this reproduction the Playground driver's
+`Exploit.run()` plays the upgrade script, so the patch is in its cut list:
+
+```diff
+     function run() external {
+         WhitelistFacetV2 w2 = new WhitelistFacetV2();   // CREATE(exploit,6)
+-        IDiamondCut.FacetCut[] memory up = new IDiamondCut.FacetCut[](1);
++        IDiamondCut.FacetCut[] memory up = new IDiamondCut.FacetCut[](3);
+         up[0] = _cut(address(w2), IDiamondCut.FacetCutAction.Replace,
+             _sel1(WhitelistFacetV2.updateStalkPerBdvPerSeasonForToken.selector));
+-        // NOTE: SiloFacet (stemTipForToken / balanceOfGrownStalk) is intentionally NOT re-cut.
++        // FIX: also re-cut every facet that inlines the changed LibTokenSilo stem math.
++        up[1] = _cut(address(new SiloViewFacetV2()), IDiamondCut.FacetCutAction.Replace,
++            _sel2(SiloViewFacetV2.stemTipForToken.selector, SiloViewFacetV2.balanceOfGrownStalk.selector));
++        up[2] = _cut(address(new ProbeFacetV2()), IDiamondCut.FacetCutAction.Replace,
++            _sel1(ProbeFacetV2.balanceOf.selector));
+         IDiamondCut(address(diamond)).diamondCut(up, address(0), "");
+```
+
+`ProbeFacetV2` (appended to the file) is the Playground's grown-Stalk probe rebuilt on
+`LibTokenSiloV2`; the original probe also inlines the V1 stem math, so by the same rule it is
+re-cut. The patched copy also updates the comments of `run()` to match.
+
+**Why it stops the exploit.** The harm needs the V2 milestone write (`milestoneStem` = 2e8,
+untruncated) to be read by a facet that still adds it undivided. After the fixed cut the read
+goes to `SiloViewFacetV2`, which divides the whole sum by `1e6`: stem tip 200, grown Stalk
+2e11 = 20 Stalk, the same as before the upgrade. The PoC's own check
+`require(grownStalkAfter == grownStalkBefore * 1_000_000)` therefore reverts with
+`expected exactly 1e6x over-issuance`, and no Stalk is over-issued (Playground profit 0 instead of
+199,999,800,000,000,000 units).
+
+**Provenance.** Cyfrin recommended cutting every modified facet and every facet whose library
+dependencies changed; Beanstalk did that in commit 2dde6da for `bipSeedGauge`. The patch adds
+exactly the facets of this model that inline the changed `LibTokenSilo` math (the Silo view
+facet and the probe adapter); `WhitelistFacet` was already re-cut, and the remaining facets
+(diamond cut/loupe, `SetupFacet`) do not use the changed libraries.
+
+**Verified with Foundry.** The vulnerable code of this reproduction lives in the Playground's
+single-file synthetic, so the patched copy and its test sit next to it in the crypto.training
+repository: `scripts/poc-configs/synthetic/patched/31275-failure-to-add-modified-facets-and-facets-with-modified-depe/31275-failure-to-add-modified-facets-and-facets-with-modified-depe.sol`
+and `…/31275-failure-to-add-modified-facets-and-facets-with-modified-depe_patch.sol`. The runner
+stages both into this folder's `test/`, runs the folder suite and removes them again.
+
+```bash
+node scripts/run-site-patch-test.mjs 31275-failure-to-add-modified-facets-and-facets-with-modified-depe -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_31275_facet_omission_inflates_grown_stalk` (control, original code) | PASS: grown Stalk 2e11 → 2e17 after the buggy cut (excess 199,999,800,000,000,000 = ~20M Stalk) |
+| `test_patched_exploitBlocked` (same `Exploit`, patched upgrade) | PASS: `run()` reverts with `expected exactly 1e6x over-issuance`; grown Stalk and probe stay at 2e11 |
+| `test_patched_fixedUpgradeKeepsGrownStalk` (fixed upgrade works) | PASS: Silo selectors re-routed to V2, `milestoneStem` 2e8, stem tip 200, grown Stalk 2e11; 100 seasons later 4e11 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same upgrade against the fixed cut list. "Go to the fix" stops on the new `SiloViewFacetV2` cut.
+
 ## Reproduction
 
 ```bash

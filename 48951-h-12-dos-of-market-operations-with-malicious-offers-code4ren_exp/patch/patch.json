@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject offers whose owner or recipient is the zero address",
+  "summary": "offer() now requires a non-zero `owner` and a non-zero `recipient`, the checks Rubicon added to its deployed RubiconMarket. An offer that pays its proceeds to address(0) can no longer enter the book, so no unfillable offer can sit at the head and make every buyAllAmount revert.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://arbiscan.io/address/0xd4DCB4E92B0F434f1297D5239A3AaD875E25F675#code",
+    "note": "The Code4rena finding recommends (1) rejecting a zero owner in offer() and (2) skipping unfillable offers in the buyAllAmount loop with try/catch. The C4 issue thread links no fix PR, but Rubicon's verified RubiconMarket on Arbitrum (0xd4DCB4E9…F675, v0.8.17) adds `require(owner != address(0), \"Zero owner address\")` and `require(recipient != address(0), \"Zero recipient address\")` to offer(); its buyAllAmount has no try/catch. The patch applies those two lines verbatim in place of the two comment lines at 85-86, so no line number moves."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48951-h-12-dos-of-market-operations-with-malicious-offers-code4ren.sol",
+      "patched": "patch/src/test/48951-h-12-dos-of-market-operations-with-malicious-offers-code4ren.sol"
+    }
+  ],
+  "test": "test/48951-h-12-dos-of-market-operations-with-malicious-offers-code4ren_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Zero owner address",
+    "label": "Reverts with Zero owner address: the unfillable offer is never stored, so it cannot block buyAllAmount"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 85,
+    "title": "Fix: offer() rejects owner = address(0)",
+    "text": "The attacker's offer names address(0) as owner and recipient. The new check reverts it with \"Zero owner address\", so the 1 wei-priced offer never reaches the head of the book."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 193,
+      "title": "Same attack: post the unfillable best-priced offer",
+      "text": "The Exploit offers 1e18 BUY for 1 wei of PAY with owner = recipient = address(0), exactly as before."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 85,
+      "title": "Fix: offer() rejects owner = address(0)",
+      "text": "require(owner != address(0)) fails and the offer reverts with \"Zero owner address\"."
+    }
+  ]
+}

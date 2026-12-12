@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Give auto-quota only to listed signatories and debit quota with a checked subtraction",
+  "summary": "authQuotaOf() now auto-refills quota only for addresses on a governance-set `isSignatory` list, as in ChainSwap's post-hack MappingBase, and `_decreaseAuthQuota()` debits with a checked subtraction like the live contract's SafeMath `.sub()`. A self-signed key passes the signature check but has 0 quota, so the release reverts and nothing is minted.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://polygonscan.com/address/0x2bb52d4893d3068b3ceec1d034a9a9b11ce0def5#code",
+    "note": "ChainSwap's 11 July 2021 post-mortem (https://chain-swap.medium.com/chainswap-exploit-11-july-2021-post-mortem-6e4e346e5a32; not readable here, Medium returns 403) is summarised by SpherEx as blaming the quota code, which let non-whitelisted addresses raise their quota. Its later verified MappingBase (MappingAny, linked) adds `|| !Factory(factory).isSignatory(signatory)` to authQuotaOf()'s early return, backed by a governance-set Factory.isSignatory list (setSignatories_), and leaves the ecrecover == signatory check in receive/recv unchanged. The patch applies that fix; the list lives inline with a governance-only setter because this synthetic keeps all Factory config inline. The synthetic also wrote the quota debit as unchecked 0.6 arithmetic (the live contract used SafeMath .sub()), so without restoring the check a 0 quota would wrap instead of reverting; the patch restores it with SafeMath's revert message."
+  },
+  "targets": [
+    { "kind": "synthetic", "siteFile": "ChainswapForgeableValidator.sol" }
+  ],
+  "test": "site:Chainswap_exp1_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SafeMath: subtraction overflow",
+    "label": "Reverts with SafeMath: subtraction overflow: the forged signatories have no quota, the attacker mints 0 CSS"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/ChainswapForgeableValidator.sol",
+    "line": 150,
+    "title": "Fix: the forged signatory has no quota to spend",
+    "text": "The first self-signed signatory reaches the quota debit with a stored quota of 0: authQuotaOf() no longer hands auto-quota to an address that is not on the governance-set isSignatory list. The checked debit `require(_authQuotas[signatory] >= decrement)` fails with SafeMath: subtraction overflow, the same message the live contract's .sub() gives, and the whole release reverts. No CSS is minted and the nonce is not consumed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/ChainswapForgeableValidator.sol",
+      "line": 163,
+      "title": "Same attack: three self-signed \"validators\"",
+      "text": "run() is unchanged: it builds the same three Signature tuples, each signed by a fresh key and listing that key as its own signatory, for a release of 19,392.28 CSS to the attacker."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/ChainswapForgeableValidator.sol",
+      "line": 185,
+      "title": "releaseCrossChain() is called as before",
+      "text": "The public release entry point is still callable by anyone; the fix does not add an owner or role to it."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/ChainswapForgeableValidator.sol",
+      "line": 136,
+      "title": "The signature check still passes (unchanged)",
+      "text": "ChainSwap's fix leaves `ecrecover == signatory` as it was, so the forged key passes it. What a signer may authorize is decided by its quota, and that is where the fix sits."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/ChainswapForgeableValidator.sol",
+      "line": 96,
+      "title": "No auto-quota for an unlisted key",
+      "text": "authQuotaOf() returns the stored quota, 0 for this key. In this replay the auto-quota config is unset (the token is etched, so its constructor never ran) and the early return fires on ratio == 0; on a configured token the new `!isSignatory[signatory]` term returns 0 for the forged key instead of a full 1% of supply (forge test test_patched_freshKeysGetNoAutoQuota)."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/ChainswapForgeableValidator.sol",
+      "line": 150,
+      "title": "Fix: the quota debit reverts",
+      "text": "Debiting 19,392.28 CSS from a quota of 0 fails the checked subtraction with SafeMath: subtraction overflow. The release reverts: the attacker mints 0 CSS and total supply stays at 100,000,000."
+    }
+  ]
+}

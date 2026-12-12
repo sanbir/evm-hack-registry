@@ -29,9 +29,9 @@
     "contract": "0x8581433150f2c48ff2efe5a22b17c7d405054509",
     "file": "contracts/CrowdRingCircle.sol",
     "line": 188,
-    "occurrence": 3,
+    "occurrence": 5,
     "title": "Fix: the sale is credited with no pair burn and no sync",
-    "text": "The patched `_update()` goes straight from the 10% fee to crediting the pair with the remaining 40,629.6 CRC. Nothing is burned out of the pair and `sync()` is not called, so the pair's cached CRC reserve (40,629.6) still matches its real balance when the router prices the sale."
+    "text": "The patched `_update()` goes straight from the 10% fee to crediting the pair with the remaining 40,629.6 CRC. Nothing is burned out of the pair and `sync()` is not called, so the pair's cached CRC reserve stays at 40,629.6 (its balance before the sale) and the router sees exactly the 40,629.6 CRC that were paid in."
   },
   "story": [
     {
@@ -51,7 +51,7 @@
       "contract": "0x8581433150f2c48ff2efe5a22b17c7d405054509",
       "file": "contracts/CrowdRingCircle.sol",
       "line": 188,
-      "occurrence": 3,
+      "occurrence": 5,
       "title": "Fix: no burn from the pair, no sync",
       "text": "The 40,629.6 CRC go to the pair as a normal transfer. The pair now holds 81,259.2 CRC and its cached reserve is still 40,629.6, so the router sees exactly 40,629.6 CRC paid in. It pays the constant-product price, 92,486,571.41 USDT, not the whole pool; the attacker then cannot repay its loans and the attack reverts."
     }

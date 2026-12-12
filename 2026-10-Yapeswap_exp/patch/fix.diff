@@ -1,0 +1,102 @@
+--- a/./contracts/core/YapePair.sol
++++ b/./contracts/core/YapePair.sol
+@@ -55,7 +55,13 @@
+     }
+ 
+     function updateRegistry() public {
+-        _registry = IYapeFactory(factory).registry();
++        address newRegistry = IYapeFactory(factory).registry();
++        // Once set, the pair's vault registry is pinned: the factory admin cannot repoint it.
++        require(
++            _registry == address(0) || newRegistry == _registry,
++            "Yapeswap: REGISTRY LOCKED"
++        );
++        _registry = newRegistry;
+     }
+ 
+     function setFarmingRatio(uint256 min, uint256 max) external onlyOperator {
+--- a/./contracts/core/YapePair.sol
++++ b/./contracts/core/YapePair.sol
+@@ -55,7 +55,13 @@
+     }
+ 
+     function updateRegistry() public {
+-        _registry = IYapeFactory(factory).registry();
++        address newRegistry = IYapeFactory(factory).registry();
++        // Once set, the pair's vault registry is pinned: the factory admin cannot repoint it.
++        require(
++            _registry == address(0) || newRegistry == _registry,
++            "Yapeswap: REGISTRY LOCKED"
++        );
++        _registry = newRegistry;
+     }
+ 
+     function setFarmingRatio(uint256 min, uint256 max) external onlyOperator {
+--- a/./contracts/core/YapePair.sol
++++ b/./contracts/core/YapePair.sol
+@@ -55,7 +55,13 @@
+     }
+ 
+     function updateRegistry() public {
+-        _registry = IYapeFactory(factory).registry();
++        address newRegistry = IYapeFactory(factory).registry();
++        // Once set, the pair's vault registry is pinned: the factory admin cannot repoint it.
++        require(
++            _registry == address(0) || newRegistry == _registry,
++            "Yapeswap: REGISTRY LOCKED"
++        );
++        _registry = newRegistry;
+     }
+ 
+     function setFarmingRatio(uint256 min, uint256 max) external onlyOperator {
+--- a/./contracts/core/YapePair.sol
++++ b/./contracts/core/YapePair.sol
+@@ -55,7 +55,13 @@
+     }
+ 
+     function updateRegistry() public {
+-        _registry = IYapeFactory(factory).registry();
++        address newRegistry = IYapeFactory(factory).registry();
++        // Once set, the pair's vault registry is pinned: the factory admin cannot repoint it.
++        require(
++            _registry == address(0) || newRegistry == _registry,
++            "Yapeswap: REGISTRY LOCKED"
++        );
++        _registry = newRegistry;
+     }
+ 
+     function setFarmingRatio(uint256 min, uint256 max) external onlyOperator {
+--- a/./contracts/core/YapePair.sol
++++ b/./contracts/core/YapePair.sol
+@@ -55,7 +55,13 @@
+     }
+ 
+     function updateRegistry() public {
+-        _registry = IYapeFactory(factory).registry();
++        address newRegistry = IYapeFactory(factory).registry();
++        // Once set, the pair's vault registry is pinned: the factory admin cannot repoint it.
++        require(
++            _registry == address(0) || newRegistry == _registry,
++            "Yapeswap: REGISTRY LOCKED"
++        );
++        _registry = newRegistry;
+     }
+ 
+     function setFarmingRatio(uint256 min, uint256 max) external onlyOperator {
+--- a/./contracts/core/YapePair.sol
++++ b/./contracts/core/YapePair.sol
+@@ -55,7 +55,13 @@
+     }
+ 
+     function updateRegistry() public {
+-        _registry = IYapeFactory(factory).registry();
++        address newRegistry = IYapeFactory(factory).registry();
++        // Once set, the pair's vault registry is pinned: the factory admin cannot repoint it.
++        require(
++            _registry == address(0) || newRegistry == _registry,
++            "Yapeswap: REGISTRY LOCKED"
++        );
++        _registry = newRegistry;
+     }
+ 
+     function setFarmingRatio(uint256 min, uint256 max) external onlyOperator {

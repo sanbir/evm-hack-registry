@@ -214,6 +214,81 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Pin each pair's Yearn registry once it is set.** `YapePair.updateRegistry()` now refuses to
+replace a registry the pair already uses (`Yapeswap: REGISTRY LOCKED`). It can still set a
+registry on a pair that has none and refresh one to the same address. Nothing else changes: same
+storage layout, same interface, and `WorkersUnion` and `YapeFactory` are untouched. All six pairs
+run the same code and get the same patch.
+
+```diff
+     function updateRegistry() public {
+-        _registry = IYapeFactory(factory).registry();
++        address newRegistry = IYapeFactory(factory).registry();
++        // Once set, the pair's vault registry is pinned: the factory admin cannot repoint it.
++        require(
++            _registry == address(0) || newRegistry == _registry,
++            "Yapeswap: REGISTRY LOCKED"
++        );
++        _registry = newRegistry;
+     }
+```
+
+**Why it stops the exploit.** The governance capture still works on the patched code:
+`feeToSetter` moves to the attacker, and the unpatched factory accepts `setOperator` and
+`setRegistry(MaliciousRegistry)`. The theft, though, needs every pair to copy that registry with
+`updateRegistry()` before `rebalance()` sends reserves to `latestVault()`. At the fork all six
+pairs already use Yearn's registry `0x50c1a2eA…2E053804`, so the first `updateRegistry()` (the
+DAI/USDC pair) reverts with `Yapeswap: REGISTRY LOCKED`. That revert unwinds all of `capture()`,
+and no `setFarmingRatio` or `rebalance` runs. The pairs keep their liquid reserves (163.743781027207428308 DAI,
+805.879296 USDT, 0.426300217673777164 WETH and the rest), and the attacker gets nothing.
+
+**Provenance.** SlowMist's analysis (reference below, also carried by Odaily and Phemex) names
+the chain. The zero quorum hands `feeToSetter` to the attacker. A malicious registry's
+`latestVault()` then returns fake vaults, and `YapePair` books the diverted deposits as farming
+without getting redeemable shares. No fix commit, redeploy or team statement was found, so the
+code fix is ours. We fix the pair, not the quorum. In this PoC, 0.001 WETH buys 364M YAPE, which
+is about 27% of all ve voting power once locked (362.9M of 1,343M votes, measured on the fork),
+so no reasonable quorum would block the same proposal. The pin follows the Yearn `BaseWrapper`
+that `YapeWrapper` forks (it ships in the pairs' verified source as
+`contracts/helpers/yearn/BaseWrapper.sol`). There, `setRegistry` requires
+`msg.sender == registry.governance()` before and after the change, so only Yearn's own registry
+governance may replace the registry.
+Yapeswap swapped that for a permissionless `updateRegistry()` that copies whatever the factory's
+`feeToSetter` sets. A check against the Yearn registry's `governance()` cannot be replayed here
+because the Yearn contracts are not in the PoC state, so the patch pins the registry instead. The
+Remediation section above also suggests pinning `latestVault` to "a fixed registry the operator
+cannot swap". The zero quorum is still a real flaw. The fix limits what a captured `feeToSetter`
+can take: it can no longer redirect reserves to a fake vault.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/core/YapePair.sol](patch/src/contracts/core/YapePair.sol))
+is compiled with the pairs' exact on-chain settings (solc 0.8.6, 999,999 runs; the original
+recompiles byte for byte) and etched over all six pairs at the fork block
+([patch/runtime/](patch/runtime/0x23c1653e9e13eefe2e1b5954bfef00a2db0483b6.hex)).
+[test/Yapeswap_patch.sol](test/Yapeswap_patch.sol) runs the PoC's `Attacker`, with the same calls and
+warps, against both versions:
+
+```bash
+_shared/run_poc.sh 2026-10-Yapeswap_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsPairReserves` (control, original code) | PASS: attacker takes 163.743781027207428308 DAI, 148.578005 USDC, 805.879296 USDT, 0.426300217673777164 WETH, 0.00119509 WBTC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: governance still captured; `capture()` reverts with `Yapeswap: REGISTRY LOCKED`; pair reserves and farming unchanged, attacker holds 0 DAI/USDC/USDT/WETH/WBTC, all six pairs keep Yearn's registry |
+| `test_patched_registryPinnedRefreshAndInitStillWork` | PASS: a same-address refresh works for anyone; even the real `feeToSetter`'s new registry is refused; a pair with no registry still initialises from the factory |
+| `test_patched_swapStillWorks` | PASS: an honest 0.0005 WETH → YAPE swap through the patched pair pays the constant-product 218,133,097.378372536338287481 YAPE |
+
+The PoC's own `testExploit()` still passes in the same run (5 passed, 0 failed).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pairs. "Go to the fix" jumps to the `require` in
+`updateRegistry()` where the DAI/USDC pair refuses the attacker's registry. The walkthrough follows
+the governance capture to that revert.
+
+---
+
 ## How to reproduce
 
 Offline, from the registry root. Anvil loads `anvil_state.json` and the test forks `http://127.0.0.1:8545` at block **26,202,000**:

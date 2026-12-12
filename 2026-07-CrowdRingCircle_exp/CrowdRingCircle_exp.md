@@ -305,6 +305,79 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop burning CRC out of the pair and syncing it inside a sell.** `_update()` no longer burns
+CRC from the DEX pair's own balance or calls `pair.sync()` before the sold tokens are credited.
+A sell is now the unchanged 10% fee plus an ordinary transfer to the pair. Nothing else changes:
+same storage layout (the `sellDestroyEnabled` flag stays in storage but no longer does anything),
+same external interface.
+
+```diff
+             super._update(from, feeReceiver, fee);  
+         }
+ 
+-        if (isDexPair[to] && sellDestroyEnabled && !isExemptFromRestriction[from]) {
+-            if (amount == 0) return;
+-            uint256 pairBalanceBefore = balanceOf(to);
+-            uint256 burnAmount = _safeDeductBalance(to, amount);
+-            if (burnAmount == 0) return;
+-            super._update(to, address(0), burnAmount);
+-            try IUniswapV2Pair(to).sync() {} catch {}
+-            uint256 pairBalanceAfter = balanceOf(to);
+-            emit BurnFromPair(
+-                burnAmount,
+-                pairBalanceBefore,
+-                pairBalanceAfter,
+-                "sellTaxBurn"
+-            );
+-        }
++        // FIX: no "sell destroy" here. Burning CRC out of the pair and calling sync() before the
++        // sale is credited let every sell trade against a shrunken reserve and drain the pair.
+         
+         super._update(from, to, amount);
+```
+
+**Why it stops the exploit.** The attack needs the sell to burn the pair's remaining 40,629.6
+CRC and `sync()` its cached reserve to ~0 before the 40,629.6 CRC sale is credited. With the fix
+that step is gone. After the 10% fee, the 40,629.6 CRC arrive as a normal transfer, the pair's
+cached CRC reserve stays at 40,629.6, and the router pays the constant-product price for exactly
+that input: 92,486,571.41 USDT out of 185.2M, not the whole pool. That is far short of what the
+attacker borrowed, so a flash-loan repayment fails (`BEP20: transfer amount exceeds balance`) and
+the whole attack reverts. The pair keeps its 209,061.63 USDT and the attacker gains nothing.
+
+**Provenance.** No project post-mortem, fix commit or patched redeploy was found. AML Crypto's
+incident analysis ([amlcrypto.io](https://amlcrypto.io/blog/vzlom-crowdringcircle)) attributes the
+drain to reserve manipulation through CRC's `sync()` call. The code fix is ours. It applies item 5
+of the Remediation above (remove "sell destroy"). Item 1 (burn after the principal is credited,
+then sync) is not a working fix: the burn would take back exactly the amount just credited, so
+the router would see zero input and honest sells would revert or get nothing.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/CrowdRingCircle.sol](patch/src/contracts/CrowdRingCircle.sol)) is compiled
+with the on-chain contract's exact compiler settings (v0.8.34, optimizer off), immutables carried
+over, and etched over the live CRC token at the fork block
+([patch/runtime/](patch/runtime/0x8581433150f2c48ff2efe5a22b17c7d405054509.hex)).
+[test/CrowdRingCircle_patch.sol](test/CrowdRingCircle_patch.sol) runs the same historical attack
+bytecode (through the Playground's `CrowdRingCircleDrain` wrapper) against both versions:
+
+```bash
+_shared/run_poc.sh 2026-07-CrowdRingCircle_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsPairUsdt` (control, original code) | PASS: attacker profit 201,359.44 USDT; pair USDT 209,061.63 → 0.00000046 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `attacker contract deployment failed`; attacker gains 0 USDT, the pair keeps 209,061.63 USDT and all its CRC, no CRC burned |
+| `test_patched_sellPaysFeeAndFairPrice` (functionality) | PASS: a 10,000 CRC router sell pays the 1,000 CRC fee, credits 9,000 CRC to the pair (cached reserve equals its balance) and pays exactly `getAmountOut`: 52.262 USDT |
+| `test_patched_walletTransferUnchanged` (functionality) | PASS: a wallet-to-wallet transfer moves 400 of 1,000 CRC unchanged |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_update()`. "Go to the fix" jumps to the sale being credited with
+no burn and no `sync()`. The walkthrough follows the attack until it reverts.
+
+---
+
 ## How to reproduce
 
 The PoC replays the exact BSC on-chain state at the fork block from a local anvil snapshot (`anvil_state.json`) — no live RPC is used:

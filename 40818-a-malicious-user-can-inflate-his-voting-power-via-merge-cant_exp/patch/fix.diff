@@ -1,0 +1,24 @@
+--- a/test/40818-a-malicious-user-can-inflate-his-voting-power-via-merge-cant.sol
++++ b/test/40818-a-malicious-user-can-inflate-his-voting-power-via-merge-cant.sol
+@@ -201,9 +201,9 @@
+         VULNERABLE CODE (verbatim from ZeroLocker.sol)
+     //////////////////////////////////////////////////////////////////////*/
+ 
+-    // @> merge() moves _from's whole stake into _to and burns _from, but never
+-    // @> arms the same-block flash-vote guard for _to (missing
+-    // @> `ownershipChange[_to] = block.number;`). The inflated _to can vote now.
++    // merge() moves _from's whole stake into _to and burns _from. PATCHED: it
++    // now arms the same-block flash-vote guard for _to
++    // (`ownershipChange[_to] = block.number;`), as an NFT transfer does.
+     function merge(uint256 _from, uint256 _to) external {
+         require(_from != _to);
+         require(_isApprovedOrOwner(msg.sender, _from));
+@@ -218,7 +218,7 @@
+         _checkpoint(_from, _locked0, LockedBalance(0, 0));
+         _burn(_from);
+         _depositFor(_to, value0, end, _locked1, DepositType.MERGE_TYPE);
+-        // BUG: no `ownershipChange[_to] = block.number;` — see Recommendation.
++        ownershipChange[_to] = block.number; // FIX: _to's weight moved this block, so it cannot vote this block
+     }
+ 
+     function balanceOfNFT(uint256 _tokenId) external view returns (uint256) {

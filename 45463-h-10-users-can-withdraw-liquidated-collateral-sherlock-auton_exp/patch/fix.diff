@@ -1,0 +1,87 @@
+--- a/src/Core_logic/borrowLiquidation.sol
++++ b/src/Core_logic/borrowLiquidation.sol
+@@ -5,15 +5,15 @@
+ import "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+ import "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
+ import "@openzeppelin/contracts-upgradeable/utils/ReentrancyGuardUpgradeable.sol";
+-import "../interface/ITreasury.sol";
+-import "../interface/IBorrowing.sol";
+-import "../interface/CDSInterface.sol";
+-import "../interface/IUSDa.sol";
+-import "../interface/IBorrowLiquidation.sol";
+-import "../interface/IGlobalVariables.sol";
+-import "../interface/Synthetix/IPerpsV2MarketConsolidated.sol";
+-import "../interface/IWETH9.sol";
+-import {BorrowLib} from "../lib/BorrowLib.sol";
++import "src/interface/ITreasury.sol";
++import "src/interface/IBorrowing.sol";
++import "src/interface/CDSInterface.sol";
++import "src/interface/IUSDa.sol";
++import "src/interface/IBorrowLiquidation.sol";
++import "src/interface/IGlobalVariables.sol";
++import "src/interface/Synthetix/IPerpsV2MarketConsolidated.sol";
++import "src/interface/IWETH9.sol";
++import {BorrowLib} from "src/lib/BorrowLib.sol";
+ import {OptionsBuilder} from "@layerzerolabs/lz-evm-oapp-v2/contracts/oapp/libs/OptionsBuilder.sol";
+ 
+ interface IWrapper {
+@@ -335,6 +335,11 @@
+         uint128 ratio = BorrowLib.calculateEthPriceRatio(depositDetail.ethPriceAtDeposit, currentEthPrice);
+         require(ratio <= 8000, "You cannot liquidate, ratio is greater than 0.8");
+ 
++        // FIX: mark the position liquidated and store it, as liquidationType1 does,
++        // so BorrowLib.withdraw reverts with Borrow_AlreadyLiquidated for this index
++        depositDetail.liquidated = true;
++        treasury.updateDepositDetails(user, index, depositDetail);
++
+         uint256 amount = BorrowLib.calculateHalfValue(depositDetail.depositedAmountInETH);
+ 
+         // Convert the ETH into WETH
+--- a/test/45463-h-10-users-can-withdraw-liquidated-collateral-sherlock-auton.sol
++++ b/test/45463-h-10-users-can-withdraw-liquidated-collateral-sherlock-auton.sol
+@@ -13,26 +13,26 @@
+ // totalCdsDepositedAmount by the loss-adjusted return amount instead of the original
+ // deposit, leaving the pool aggregate above the sum of the remaining real deposits.
+ 
+-import {BorrowingTest} from "../src/TestContracts/CopyBorrowing.sol";
+-import {CDSTest} from "../src/TestContracts/CopyCDS.sol";
+-import {TestUSDaStablecoin} from "../src/TestContracts/CopyUSDa.sol";
+-import {TestABONDToken} from "../src/TestContracts/Copy_Abond_Token.sol";
+-import {TestUSDT} from "../src/TestContracts/CopyUsdt.sol";
+-import {WEETH} from "../src/TestContracts/MockWeETH.sol";
+-import {RSETH} from "../src/TestContracts/MockRsETH.sol";
+-import {EndpointV2Mock} from "../src/TestContracts/EndpointV2Mock.sol";
+-import {Treasury} from "../src/Core_logic/Treasury.sol";
+-import {GlobalVariables} from "../src/Core_logic/GlobalVariables.sol";
+-import {Options} from "../src/Core_logic/Options.sol";
+-import {MultiSign} from "../src/Core_logic/multiSign.sol";
+-import {BorrowLiquidation} from "../src/Core_logic/borrowLiquidation.sol";
+-import {MasterPriceOracle} from "../src/oracles/MasterPriceOracle.sol";
+-import {IBorrowing} from "../src/interface/IBorrowing.sol";
+-import {IOptions} from "../src/interface/IOptions.sol";
+-import {ITreasury} from "../src/interface/ITreasury.sol";
+-import {IGlobalVariables} from "../src/interface/IGlobalVariables.sol";
++import {BorrowingTest} from "src/TestContracts/CopyBorrowing.sol";
++import {CDSTest} from "src/TestContracts/CopyCDS.sol";
++import {TestUSDaStablecoin} from "src/TestContracts/CopyUSDa.sol";
++import {TestABONDToken} from "src/TestContracts/Copy_Abond_Token.sol";
++import {TestUSDT} from "src/TestContracts/CopyUsdt.sol";
++import {WEETH} from "src/TestContracts/MockWeETH.sol";
++import {RSETH} from "src/TestContracts/MockRsETH.sol";
++import {EndpointV2Mock} from "src/TestContracts/EndpointV2Mock.sol";
++import {Treasury} from "src/Core_logic/Treasury.sol";
++import {GlobalVariables} from "src/Core_logic/GlobalVariables.sol";
++import {Options} from "src/Core_logic/Options.sol";
++import {MultiSign} from "src/Core_logic/multiSign.sol";
++import {BorrowLiquidation} from "../src/Core_logic/borrowLiquidation.sol"; // FIX: the patched copy, patch/src/src/Core_logic/borrowLiquidation.sol
++import {MasterPriceOracle} from "src/oracles/MasterPriceOracle.sol";
++import {IBorrowing} from "src/interface/IBorrowing.sol";
++import {IOptions} from "src/interface/IOptions.sol";
++import {ITreasury} from "src/interface/ITreasury.sol";
++import {IGlobalVariables} from "src/interface/IGlobalVariables.sol";
+ import {OptionsBuilder} from "@layerzerolabs/lz-evm-oapp-v2/contracts/oapp/libs/OptionsBuilder.sol";
+-import {WETH9Double, IonicDouble, SynthetixWrapperDouble, SynthetixExchangeDouble, PerpsV2Double, RedstoneOracleDouble} from "../src/testmocks/ExternalDoubles.sol";
++import {WETH9Double, IonicDouble, SynthetixWrapperDouble, SynthetixExchangeDouble, PerpsV2Double, RedstoneOracleDouble} from "src/testmocks/ExternalDoubles.sol";
+ 
+ /// @dev Generic actor: lets the Exploit act as a distinct msg.sender (co-owner,
+ /// second depositor, borrower) without cheatcodes.

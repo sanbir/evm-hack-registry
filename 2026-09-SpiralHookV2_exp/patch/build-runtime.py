@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Build patch/runtime/<hook>.hex: the patched SpiralHookV2 runtime that test/SpiralHookV2_patch.sol etches.
 
-Why this script exists (instead of crypto-training's build-poc-patch.mjs): the verified source's
-standard-json settings link the external library under the wrong file key
+Why this script exists (this patch is forge-only, there is no Playground overlay): the verified
+source's standard-json settings link the external library under the wrong file key
 ("contracts/canonical_v2/SpiralHookV2.sol" instead of the file that defines SpiralLibV2), so a
 plain recompile leaves the `__$...$__` library placeholder in the runtime and never matches the
-deployed code. Linked to the deployed SpiralLibV2 (0x64fa317a...) the ORIGINAL source reproduces
-the deployed runtime byte-for-byte apart from the CBOR metadata hash; this script asserts that,
-then compiles the patched copy with the very same settings and carries the four immutables
-(poolManager, spiral, owner, feeCollector) over from the deployed code.
+deployed code (the Playground bundle has no source view for the hook either). Linked to the
+deployed SpiralLibV2 (0x64fa317a...), the ORIGINAL source reproduces the deployed runtime
+byte-for-byte apart from the CBOR metadata hash. This script asserts that, compiles the patched
+copy with the very same settings, checks that the storage layout only grows at the end, and
+carries the four immutables (poolManager, spiral, owner, feeCollector) over from the deployed code.
 
 Inputs (all in this folder): sources/SpiralHookV2_172557/ (the verified sources, flattened names),
 patch/src/contracts/canonical_v2/{SpiralHookV2,SpiralStateV2}.sol, anvil_state.json (deployed code).
@@ -39,7 +40,7 @@ SETTINGS = {
         MAIN: {"SpiralLibV2": "0x" + LIB},
     },
     "outputSelection": {
-        "*": {"*": ["evm.deployedBytecode.object", "evm.deployedBytecode.immutableReferences"], "": ["ast"]}
+        "*": {"*": ["evm.deployedBytecode.object", "evm.deployedBytecode.immutableReferences", "storageLayout"], "": ["ast"]}
     },
 }
 
@@ -71,7 +72,10 @@ def compile_hook(sources):
     errs = [e["formattedMessage"] for e in out.get("errors", []) if e["severity"] == "error"]
     if errs:
         raise SystemExit("\n".join(errs))
-    c = out["contracts"][MAIN]["SpiralHookV2"]["evm"]["deployedBytecode"]
+    contract = out["contracts"][MAIN]["SpiralHookV2"]
+    c = contract["evm"]["deployedBytecode"]
+    # type ids embed AST ids (t_struct(Band)1234_storage), which shift when lines are added
+    layout = [(v["label"], v["slot"], v["offset"], re.sub(r"\)\d+", ")", v["type"])) for v in contract["storageLayout"]["storage"]]
     obj = c["object"]
     assert "__$" not in obj, "library placeholder left unlinked"
     names = {}
@@ -89,7 +93,7 @@ def compile_hook(sources):
     for s in out["sources"].values():
         walk(s.get("ast"))
     refs = {names[i]: r for i, r in c["immutableReferences"].items()}
-    return bytes.fromhex(obj), refs
+    return bytes.fromhex(obj), refs, layout
 
 
 def strip_cbor(code):
@@ -102,7 +106,8 @@ def main():
     onchain = bytes.fromhex(state["accounts"][HOOK]["code"][2:])
     sources = load_sources()
 
-    orig, orig_refs = compile_hook(sources)
+    orig, orig_refs, orig_layout = compile_hook(sources)
+    assert len(orig) == len(onchain), (len(orig), len(onchain))
     a, b = bytearray(strip_cbor(orig)), bytearray(onchain[: len(strip_cbor(orig))])
     for refs in orig_refs.values():
         for r in refs:
@@ -115,7 +120,9 @@ def main():
         p = open(os.path.join(HERE, "src", f), encoding="utf-8", newline="").read()
         assert p != sources[f], f
         sources[f] = p
-    patched, new_refs = compile_hook(sources)
+    patched, new_refs, new_layout = compile_hook(sources)
+    assert new_layout[: len(orig_layout)] == orig_layout, "patched storage layout must extend the original"
+    print(f"storage layout kept; appended: {[v[0] + ' @ slot ' + v[1] for v in new_layout[len(orig_layout):]]}")
     out = bytearray(patched)
     for name, refs in new_refs.items():
         r0 = orig_refs[name][0]

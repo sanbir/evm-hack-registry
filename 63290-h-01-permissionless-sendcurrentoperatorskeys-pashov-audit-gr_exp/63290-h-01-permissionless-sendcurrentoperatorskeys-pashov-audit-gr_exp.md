@@ -66,6 +66,80 @@ The EVM Playground pins each step to the exact executed source line in `0xce0175
 5. **L213** — Exploit constructor wires contracts: Setup: the unprivileged exploit contract's constructor begins wiring the marker, gateway, and vulnerable middleware together.
 6. **L214** — Marker token deployed: Setup: deploys the MiniToken marker so each forced outbound message can mint one griefing unit to the sink address.
 
+## Fix
+
+**Rate-limit sendCurrentOperatorsKeys() to one message per 50 blocks.** `sendCurrentOperatorsKeys()`
+stays permissionless, but it records the block of its last message in a new `lastExecutionBlock`
+variable and, until `MIN_INTERVAL_TO_SEND_OPERATOR_KEYS` (50) blocks have passed, returns empty
+keys without calling the Gateway. The new variable is appended after the last state variable;
+the interface, the Gateway and the fee-less ticket are unchanged. This is the fix Tanssi shipped
+([commit bd4252a](https://github.com/moondance-labs/tanssi-symbiotic/commit/bd4252afdef8), on
+top of [ca1374b](https://github.com/moondance-labs/tanssi-symbiotic/commit/ca1374b6ae85)).
+
+```diff
+     address internal gateway;
+     uint48 internal currentEpoch;
+     bytes32[] internal operatorKeys; // faithful stand-in for the operator set
++    uint256 internal lastExecutionBlock; // FIX: block of the last operator-keys message (new slot, appended)
++    uint256 public constant MIN_INTERVAL_TO_SEND_OPERATOR_KEYS = 50; // FIX: 50 blocks of ~12 seconds each ≈ 10 minutes
+ 
+     error Middleware__GatewayNotSet();
+ 
+@@
+     function sendCurrentOperatorsKeys() external returns (bytes32[] memory sortedKeys) { // @> VULN: permissionless — no role/owner check, anyone can trigger a fee-less outbound bridge message
++        if (block.number < lastExecutionBlock + MIN_INTERVAL_TO_SEND_OPERATOR_KEYS) { // FIX: at most one message per 50 blocks
++            return sortedKeys;
++        }
++
+         address gateway = getGateway();
+         if (gateway == address(0)) {
+             revert Middleware__GatewayNotSet();
+         }
+ 
++        lastExecutionBlock = block.number; // FIX: start the cooldown
+         uint48 epoch = getCurrentEpoch();
+         sortedKeys = IOBaseMiddlewareReader(address(this)).sortOperatorsByPower(epoch);
+         IOGateway(gateway).sendOperatorsData(sortedKeys, epoch);
+```
+
+**Why it stops the exploit.** The attack is 100 back-to-back calls in one transaction, each meant
+to push one fee-less outbound message. With the fix only the first call sends: it sets
+`lastExecutionBlock` to the current block, and calls 2 to 100 hit the early return, so the
+outbound nonce grows by 1 instead of 100. The exploit's own check
+`require(nonceInflation == 100)` then reverts with `outbound nonce not inflated by spam` and the
+run is rolled back: no message, nonce 0, 0 GRIEF at the sink. Without that check, the same 100
+calls send exactly 1 message, and any caller can force at most one message per 50-block window.
+
+**Provenance.** Pashov recommended a role (e.g. `FORWARDER_ROLE`), an epoch-based rate limit or a
+small fee. Tanssi chose a block-based rate limit: [ca1374b](https://github.com/moondance-labs/tanssi-symbiotic/commit/ca1374b6ae85)
+added `lastExecutionBlock` and a 50-block interval that reverted with `Middleware__CallTooFrequent`,
+5d57302 renamed the constant to `MIN_INTERVAL_TO_SEND_OPERATOR_KEYS`, and
+[bd4252a](https://github.com/moondance-labs/tanssi-symbiotic/commit/bd4252afdef8) replaced the
+revert with an early return of empty keys, which is the code on `main`. The patch applies that
+final version verbatim. The real contract keeps `lastExecutionBlock` in its ERC-7201 storage
+struct; the PoC's `Middleware` uses plain state variables, so the variable is appended after the
+last one. Like the real fix, the patch leaves the zero-cost ticket (`Costs(0, 0)`) as is.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/63290-h-01-permissionless-sendcurrentoperatorskeys-pashov-audit-gr.sol](patch/src/test/63290-h-01-permissionless-sendcurrentoperatorskeys-pashov-audit-gr.sol);
+[test/63290-h-01-permissionless-sendcurrentoperatorskeys-pashov-audit-gr_patch.sol](test/63290-h-01-permissionless-sendcurrentoperatorskeys-pashov-audit-gr_patch.sol)
+runs the same `Exploit` against it at the Playground's block (18,357,507).
+
+```bash
+cd 63290-h-01-permissionless-sendcurrentoperatorskeys-pashov-audit-gr_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_permissionlessOutboundSpam_griefsBridge` (control, original code) | PASS: 100 free outbound messages forced, outbound nonce +100, 100 GRIEF at the sink |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `outbound nonce not inflated by spam`; nonce 0, 0 GRIEF; the same 100 calls without the check send 1 message (nonce +1) |
+| `test_patched_sendsKeysOncePerInterval` (functionality) | PASS: the first call sends the 3 operator keys, a call 49 blocks later sends nothing, a call 50 blocks later sends again |
+| `test_patched_gatewayStillMiddlewareOnly` (functionality) | PASS: the Gateway still rejects `sendOperatorsData` from anyone but the Middleware |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Middleware. "Go to the fix" stops on the cooldown check of the
+second call, which returns without sending a message.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test):

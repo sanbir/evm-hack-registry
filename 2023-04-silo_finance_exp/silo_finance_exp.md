@@ -298,6 +298,102 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Cap utilization at 100% and bound compounded interest to 10,000% APR.** Two changes inside the
+`InterestRateModel` that prices the WETH market: `EasyMath.calculateUtilization` clamps
+`totalBorrowAmount / totalDeposits` to 100%, and `calculateCompoundInterestRateWithOverflowDetection` limits `rcomp` to
+the per-second rate of 10,000% APR times the elapsed time. The Silo, the storage layout and the
+external interface are unchanged. This is the fix Silo shipped in its new
+[`InterestRateModelV2`](https://github.com/silo-finance/silo-core-v1/blob/master/contracts/InterestRateModelV2.sol).
+
+```diff
+     function calculateUtilization(uint256 _dp, uint256 _totalDeposits, uint256 _totalBorrowAmount)
+         internal
+         pure
+-        returns (uint256)
++        returns (uint256 utilization)
+     {
+         if (_totalDeposits == 0 || _totalBorrowAmount == 0) return 0;
+ 
+-        return _totalBorrowAmount * _dp / _totalDeposits;
++        utilization = _totalBorrowAmount * _dp / _totalDeposits;
++
++        // cap at 100%
++        if (utilization > _dp) utilization = _dp;
+     }
+```
+
+```diff
+         (rcomp, overflow) = _calculateRComp(_totalDeposits, _totalBorrowAmount, _l.x);
+ 
+-        if (overflow) {
++        // limit compounded interest to the maximum allowed rate (10,000% APR) over the elapsed time T
++        bool capApplied;
++        (rcomp, capApplied) = _compoundInterestRateCAP(rcomp, _l.T.toUint256());
++
++        if (overflow || capApplied) {
+             ri = 0;
+             Tcrit = 0;
+         }
+ ...
++    function _compoundInterestRateCAP(uint256 _rcomp, uint256 _t)
++        internal
++        pure
++        returns (uint256 updatedRcomp, bool capApplied)
++    {
++        uint256 cap = 3170979198376 * _t;
++        return _rcomp > cap ? (cap, true) : (_rcomp, false);
++    }
+```
+
+**Why it stops the exploit.** The attack needs `rcomp` to saturate: the 1 WETH donation lets a
+1 WETH borrow sit on top of 1e5 wei of deposits, a utilization of 1e13 × 100%, and over 24 seconds
+the original model turns that into `RCOMP_MAX` = 6.5536e22, which re-values the dust deposit as
+~6.55e27 of collateral. With the fix the raw ratio (1e31) is clamped to 1e18 (100%), and `rcomp`
+for the same 24 seconds is 826,106,861,706 (about 0.00008%), already under the new
+10,000%-APR ceiling of 7.6e13. The dust deposit stays dust, so `borrow(XAI, 450,000e18)` fails
+`_validateBorrowAfter` with `MaximumLTVReached()` and the Silo keeps its 450,000 XAI.
+
+**Provenance.** Silo fixed the bug by deploying a new interest rate model, `InterestRateModelV2`
+([Immunefi bugfix review](https://immunefi.com/blog/bug-fix-reviews/silo-finance-logic-error/);
+silo-core-v1 CHANGELOG 1.47.1, 2023-04-28). V2 caps utilization in
+`EasyMathV2.calculateUtilization` and caps compounded interest in `_compoundInterestRateCAP`. The
+patch applies exactly those two changes in place to the deployed model (`EasyMath` is an internal
+library compiled into it). V2's display-only `rcur` cap, its config-migration code and its
+`unchecked` gas changes are left out. Of the Remediation items above, this is item 1 together
+with a utilization cap; Silo did not change how utilization or collateral are measured (items
+2 and 3).
+
+**Verified with Foundry.** The patched sources
+([patch/src/contracts/lib/EasyMath.sol](patch/src/contracts/lib/EasyMath.sol),
+[patch/src/contracts/InterestRateModel.sol](patch/src/contracts/InterestRateModel.sol)) are compiled
+with the on-chain model's exact compiler settings and etched over the deployed `InterestRateModel`
+([patch/runtime/](patch/runtime/0x7e9e7ea94e1ff36e216a703d6d66ece356a5fd44.hex)).
+[test/silo_finance_exp_patch.sol](test/silo_finance_exp_patch.sol) runs the PoC's two-block attack
+(`run()`, then one block / 24 seconds later `run2()`) against both versions. The offline state is
+served at block 17,139,471, so the test forks that block and applies the same state fix-ups as the
+Playground (WETH market active, WETH/XAI price providers, token balances).
+
+```bash
+_shared/run_poc.sh 2023-04-silo_finance_exp --match-path test/silo_finance_exp_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsXaiMarket` (control, original code) | PASS: WETH `rcomp` over 24 s = 6.5536e22 (`RCOMP_MAX`); attacker borrows all 450,000 XAI |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `rcomp` = 826,106,861,706; `run2()` reverts with `MaximumLTVReached()`; attacker 0 XAI, Silo keeps 450,000 XAI |
+| `test_patched_normalUtilizationAccruesSameInterest` (model unchanged below 100%) | PASS: a 10 WETH market at 50% utilization accrues 562,653,964,565,585 wei over one day on both versions; the borrower can repay |
+
+The original `testAttack` fails offline before and after this change (its fork block 17,139,470 is
+not served by `anvil_state.json`).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed model. "Go to the fix" stops on the line that clamps the 1e31
+utilization to 100%; the walkthrough ends at the `MaximumLTVReached()` revert.
+
+---
+
 ## How to reproduce
 
 The PoC lives in a standalone Foundry project:

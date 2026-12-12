@@ -87,6 +87,77 @@ In the non-permit path, enforce that the caller is the account being spent (or, 
 
 Remora fixed this in commit [`e3bda7c`](https://github.com/remora-projects/remora-smart-contracts/commit/e3bda7c78321febb0e2f37b29912ba24c9e04343) by always using `msg.sender` and removing the permit method entirely.
 
+## Fix
+
+**Always pledge from msg.sender instead of the caller-supplied signer.** `pledge()` sets
+`signer = msg.sender` and no longer reads `data.signer`; the token pull and the `pledgedOf`
+credit both use that value. Everything else is unchanged: the `PledgeData` struct, the external
+interface, the storage layout and the rest of the file. This is the approach Remora shipped
+(commit [`e3bda7c`](https://github.com/remora-projects/remora-smart-contracts/commit/e3bda7c78321febb0e2f37b29912ba24c9e04343), verified by Cyfrin).
+
+```diff
+-    // VULNERABLE: never enforces msg.sender == data.signer in the non-permit
+-    // path, so anyone can pledge on behalf of any account with an open approval.
++    // FIXED: the pledger is always msg.sender (Remora's fix), so a caller can
++    // only spend an approval it gave itself; data.signer is no longer read.
+     function pledge(PledgeData calldata data) external {
+-        address signer = data.signer;
++        address signer = msg.sender; // FIX: always pledge from the caller, never from data.signer
+         uint256 finalStablecoinAmount = data.stablecoinAmount;
+ 
+         if (data.usePermit) {
+             // permit path binds the signature to `signer` (nonce/deadline/domain)
+             // (omitted in this synthetic double; the bug is in the else path)
+         }
+-        // @> MISSING: else if (msg.sender != signer) revert MsgSenderNotSigner();
++        // FIX: signer == msg.sender on every path, so no separate caller check is needed
+ 
+-        // Pull the signer's stablecoin using their standing approval. Because
+-        // the caller is never checked, an attacker triggers this spend.
+-        MiniToken(stablecoin).transferFrom(signer, address(this), finalStablecoinAmount); // @>
++        // Pull the caller's own stablecoin using the caller's own approval.
++        // Another account's open approval can no longer be spent from here.
++        MiniToken(stablecoin).transferFrom(signer, address(this), finalStablecoinAmount);
+ 
+         pledgedOf[signer] += finalStablecoinAmount;
+     }
+```
+
+**Why it stops the exploit.** The attack names the victim in `data.signer` so that
+`transferFrom(signer, ...)` spends the victim's open approval. With the fix the field is ignored:
+`signer` is the `Exploit` contract that called `pledge()`, which holds no USDX and never approved
+the manager, so `MiniToken.transferFrom` reverts with `ERC20: insufficient allowance`. The whole
+`run()` is rolled back: the victim keeps its 1,000 USDX and its approval, nothing is pledged in its
+name, and the attacker gets 0 instead of 1,000 USDX.
+
+**Provenance.** Cyfrin's recommended mitigation was `else if (msg.sender != signer) revert
+MsgSenderNotSigner();` in the non-permit path, with "always use `msg.sender`" as the alternative.
+Remora took the alternative and also removed the permit method (AuditVault finding 61175 and the
+Cyfrin report). The Remora repository is not public, so the commit itself could not be read; the
+patch applies the described change to this PoC's `pledge()`. The synthetic's permit branch is an
+empty stub with no effect, so it is left in place rather than deleted, which keeps `PledgeData`,
+the exploit's call and all line numbers unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61175-attacker-can-make-pledge-on-behalf-of-users-if-those-users.sol](patch/src/test/61175-attacker-can-make-pledge-on-behalf-of-users-if-those-users.sol);
+[test/61175-attacker-can-make-pledge-on-behalf-of-users-if-those-users_patch.sol](test/61175-attacker-can-make-pledge-on-behalf-of-users-if-those-users_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 61175-attacker-can-make-pledge-on-behalf-of-users-if-those-users_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_attacker_pledges_on_behalf_of_victim` (control, original code) | PASS: victim 1,000e6 → 0 USDX, attacker ends with 1,000e6 USDX |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ERC20: insufficient allowance`; by hand, the victim keeps 1,000e6 USDX and its max approval, `pledgedOf(victim)` = 0, attacker 0 |
+| `test_patched_honestPledgeStillWorks` (functionality) | PASS: a user pledges 500e6 of its own USDX; `pledgedOf(user)` = 500e6, manager holds 500e6 |
+| `test_patched_signerFieldIgnored` (functionality) | PASS: a user naming the victim pledges 200e6 from its own balance; the credit goes to the caller, the victim's 1,000e6 stay put |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `PledgeManager`. "Go to the fix" stops on the line that takes the
+pledger from `msg.sender`; the walkthrough ends on the token pull that now reverts.
+
 ## References
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/61175-attacker-can-make-pledge-on-behalf-of-users-if-those-users-h.md

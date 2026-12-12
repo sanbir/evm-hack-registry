@@ -253,6 +253,65 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Count a pair-to-depositor transfer as an LP removal only when it really is one.** In
+`_update`, a GDC transfer out of the pair to an address with a deposit record is marked
+`isRemove` only if `_isRemoveLiquidity()` says it is a removal; the `|| hasDepositRecord`
+short-circuit, which made that check dead code, is dropped. One condition changes; storage
+layout, interface, deposits, the sell tax and the stage-one sell burn are untouched.
+
+```diff
+             } else if (from == uniswapPair) {
+                 if (hasDepositRecord) {
+                     uint256 removeLPLiquidity = _isRemoveLiquidity(amount);
+-                    if (removeLPLiquidity > 0 || hasDepositRecord) {
++                    if (removeLPLiquidity > 0) {
+                         isRemove = true;
+                     }
+                 }
+```
+
+**Why it stops the exploit.** Every value-moving step of the attack is a buy from the pair by a
+helper with a deposit record: the 6.5 WBNB seed buy and the 365 WBNB injection buy inside the
+referral callback. A buy sends WBNB into the pair before the pair sends GDC out, so
+`_isRemoveLiquidity()` returns 0, `isRemove` stays false, and `_update` reaches
+`revert BuyingProhibited()`. In the patched run the seed buy reverts, the pair reports
+`Pancake: TRANSFER_FAILED`, and the whole flash-loan transaction reverts before any sell, burn or
+`sync()`: the pair keeps its 51.257477451742533534 WBNB and 1,974,050,757.418 GDC, and the
+attacker gains nothing.
+
+**Provenance.** Derived. No post-mortem, fix commit or redeployed contract was found; the only
+public source is the [ExVul alert](https://x.com/exvulsec/status/2098391015954809048). The fix is
+item 4 of the Remediation list above and restores the check the code already computes. Item 1
+alone (burn only the 30% `userGW` in `_burnSellAgainstPair`) was tested against the same attack
+and is not enough: the pair still loses 4.953798289081245132 WBNB and the attacker nets
+2.031663413426778201 WBNB. The 1:1 stage-one sell burn is documented in the source as intended
+(`仅阶段一卖出 1:1 销毁`); its safety rests on `BuyingProhibited`, which this bug switched off for
+every depositor. The removal test itself (`_isRemoveLiquidity`, which compares the pair's WBNB
+balance with its reserve) is the protocol's own and is not changed here.
+
+**Verified with Foundry.** Patched source: [patch/src/contracts/gdc/GDCToken.sol](patch/src/contracts/gdc/GDCToken.sol)
+([patch/fix.diff](patch/fix.diff)); test: [test/GDCToken_patch.sol](test/GDCToken_patch.sol). The
+test etches `patch/runtime/0xe3342358e7ccbaebdd1139ad0274c53c5b3ef822.hex`, the patched source
+compiled with the on-chain settings (0.8.22, via-IR, 1 run), at the PoC's fork block 121,253,213.
+
+```bash
+_shared/run_poc.sh 2026-09-GDCToken_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_pairDrained` (control, original code) | PASS: pair drained 38.075473326480291171 WBNB, attacker profit 35.153338226531554776 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `Pancake: TRANSFER_FAILED` (GDC `BuyingProhibited`); pair WBNB and GDC unchanged, attacker WBNB unchanged |
+| `test_patched_depositorCanRemoveLiquidityAndSell_butNotBuy` (functionality) | PASS: an EOA deposits 0.1 BNB, removes its LP dust (105.588 GDC + 0.0000027 WBNB out), sells that GDC (sell tax applied: 31.676 GDC reaches the pair, WBNB paid out); a 1 WBNB market buy by the same depositor still reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the patched condition in `_update`
+during the seed buy, right before `BuyingProhibited` reverts the transaction.
+
+---
+
 ## How to reproduce
 
 ```bash

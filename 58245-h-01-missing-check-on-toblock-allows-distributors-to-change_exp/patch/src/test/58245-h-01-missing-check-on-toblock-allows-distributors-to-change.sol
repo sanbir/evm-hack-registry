@@ -171,6 +171,7 @@ contract DistributedRewardsDistribution {
         require(recipients.length == workerRewards.length, "Recipients and worker amounts length mismatch");
         require(recipients.length == _stakerRewards.length, "Recipients and staker amounts length mismatch");
         require(toBlock >= fromBlock, "toBlock before fromBlock"); // FIX: reject inverted spans such as [1, 0]
+        require(toBlock > 0, "Zero toBlock"); // FIX: lastBlockRewarded must never return to its 0 sentinel (span [0, 0])
 
         require(currentDistributor() == msg.sender, "Not a distributor");
         require(toBlock < block.number, "Future block");

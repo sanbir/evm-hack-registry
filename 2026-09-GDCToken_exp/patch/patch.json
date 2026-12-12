@@ -1,11 +1,12 @@
 {
   "schema": 1,
   "kind": "etch",
-  "title": "Burn from the pair only what the sell credits to it",
-  "summary": "draft",
+  "title": "Count a pair-to-depositor transfer as an LP removal only when it really is one",
+  "summary": "In `_update`, `if (removeLPLiquidity > 0 || hasDepositRecord)` was always true for a depositor, so every GDC transfer out of the pair to a depositor was treated as an LP removal and `BuyingProhibited` never fired. The patched check uses only `_isRemoveLiquidity()`: the attacker's helpers can no longer buy GDC from the pair, so the attack reverts on its first buy.",
   "provenance": {
     "type": "derived",
-    "note": "draft"
+    "url": "https://x.com/exvulsec/status/2098391015954809048",
+    "note": "No post-mortem, fix commit or redeploy found (only the ExVul alert). The fix restores the check the code already computes: the `|| hasDepositRecord` short-circuit made `_isRemoveLiquidity()` dead code. Burning only the 30% user share in `_burnSellAgainstPair` (the write-up's first remediation bullet) was tested and is not enough: the same attack still drains 4.95 WBNB from the pair and nets 2.03 WBNB. The 1:1 stage-one sell burn is documented in the source as intended tokenomics."
   },
   "targets": [
     {
@@ -21,18 +22,48 @@
   "test": "test/GDCToken_patch.sol",
   "outcome": {
     "type": "revert",
-    "revertReason": "",
-    "label": "draft"
+    "revertReason": "Pancake: TRANSFER_FAILED",
+    "label": "Reverts on the seed buy (GDC: BuyingProhibited, surfaced by the pair as Pancake: TRANSFER_FAILED): no flash loan taken, the pair keeps its 51.26 WBNB and 1.974B GDC"
   },
   "fix": {
     "contract": "0xe3342358e7ccbaebdd1139ad0274c53c5b3ef822",
     "file": "contracts/gdc/GDCToken.sol",
-    "line": 876,
-    "title": "Fix: draft",
-    "text": "draft"
+    "line": 724,
+    "title": "Fix: a deposit record no longer means \"removing liquidity\"",
+    "text": "The helper bought GDC by pushing 6.5 WBNB into the pair first, so `_isRemoveLiquidity()` returns 0 (the pair's WBNB balance is above its reserve, which is a buy, not a removal). Without the `|| hasDepositRecord` short-circuit, `isRemove` stays false."
   },
   "story": [
-    { "contract": "exploit", "line": 118, "title": "draft", "text": "draft" },
-    { "contract": "0xe3342358e7ccbaebdd1139ad0274c53c5b3ef822", "file": "contracts/gdc/GDCToken.sol", "line": 876, "title": "draft", "text": "draft" }
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Flash-borrow 400 WBNB",
+      "text": "GDCExploit.attack() flash-borrows 400 WBNB from the Pancake V3 USDT/WBNB pool, as in the original attack."
+    },
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "Constructor deposits still succeed",
+      "text": "GDCReferrer and GDCBuyer deposit 0.1 BNB each from their constructors and get deposit records. The patch does not change deposits."
+    },
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Seed buy: 6.5 WBNB into the pair, swap out GDC",
+      "text": "GDCBuyer sends 6.5 WBNB to the pair and calls swap() for ~221M GDC. The pair transfers GDC to the buyer, which runs GDC's _update."
+    },
+    {
+      "contract": "0xe3342358e7ccbaebdd1139ad0274c53c5b3ef822",
+      "file": "contracts/gdc/GDCToken.sol",
+      "line": 724,
+      "title": "Not an LP removal any more",
+      "text": "The buyer has a deposit record, but `_isRemoveLiquidity()` returns 0 because WBNB came into the pair first. With the patched check, `isRemove` stays false."
+    },
+    {
+      "contract": "0xe3342358e7ccbaebdd1139ad0274c53c5b3ef822",
+      "file": "contracts/gdc/GDCToken.sol",
+      "line": 767,
+      "title": "BuyingProhibited: the whole attack reverts",
+      "text": "A transfer out of the pair that is not an LP removal reverts BuyingProhibited. The pair reports Pancake: TRANSFER_FAILED and the transaction reverts: the burn-against-pair, the WBNB injection and the tax-free dump never run, and the pair keeps its 51.26 WBNB."
+    }
   ]
 }

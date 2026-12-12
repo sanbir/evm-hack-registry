@@ -79,6 +79,63 @@ FeeCollector holds 100 RAAC and a treasury payable of 500 RAAC. The payout rever
 
 After the call, require `balanceOf(address(this))` to increase by `amount`, and allow only known pool targets. Do not credit a bucket for tokens that did not arrive.
 
+## Fix
+
+**Book claimed fees only after the tokens have arrived.** `claimNFTUnderlying` reads the
+collector's token balance before calling `target` and reverts with the existing
+`ClaimCollectorUnderlyingFailed` error unless the balance rose by at least `amount`. Two blank
+lines become these two statements, so no other line moves; the storage layout, the interface and
+the errors are unchanged.
+
+```diff
+         if (!isTokenSupported[token]) revert TokenNotSupported();
+         if (amount == 0) revert InvalidFeeAmount();
+-
++        uint256 balanceBefore = Token(token).balanceOf(address(this)); // FIX: measure what the target really sends
+         (bool success,) = target.call(
+             abi.encodeWithSelector(bytes4(keccak256("withdrawUnderlying(address,address,uint256)")), token, address(this), amount)
+         );
+ 
+         if (!success) revert ClaimCollectorUnderlyingFailed();
+-
++        if (Token(token).balanceOf(address(this)) < balanceBefore + amount) revert ClaimCollectorUnderlyingFailed(); // FIX: book only tokens that arrived
+         _updateCollectedFees(token, feeType, amount);
+```
+
+**Why it stops the exploit.** The attack relies on the fake pool's empty success being taken as
+delivery of 1000 RAAC. With the fix the collector sees its balance still at 100 after the call,
+short of 1100, so the claim reverts before `_updateCollectedFees` books 500 RAAC for the treasury.
+`run()` reverts with `ClaimCollectorUnderlyingFailed`: no fee bucket is inflated and the
+collector never owes more than it holds. Repeating the call to push a bucket toward overflow (the
+finding's other impact) fails the same way, since every credit now needs real tokens.
+
+**Provenance.** Pashov's recommendation for H-23 is a sanity check on the input `target`; no fix
+commit or fix log is published for this finding. The patch checks what the target actually did,
+which is what the Remediation above and the PoC's own `FeeCollectorFixed` control describe. A
+target allowlist was not used: in this PoC the `Exploit` deploys the `FeeCollector`, so a
+deployer-managed list would be managed by the attacker, and the balance check holds no matter who
+deploys the collector.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66364-h-23-feecollector-will-be-dos-pashov-audit-group-none-regnum.sol](patch/src/test/66364-h-23-feecollector-will-be-dos-pashov-audit-group-none-regnum.sol);
+[test/66364-h-23-feecollector-will-be-dos-pashov-audit-group-none-regnum_patch.sol](test/66364-h-23-feecollector-will-be-dos-pashov-audit-group-none-regnum_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_inflated_fees_lock_100_raac` (control, original code) | PASS: collector holds 100 RAAC, treasury booked 500, `distribute` reverts |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ClaimCollectorUnderlyingFailed`; treasury book 0, nothing stuck |
+| `test_patched_fakeClaimRefusedRealFeesFlow` (functionality) | PASS: with 100 real RAAC held, the 1000 fake claim is refused and books 0; an honest 100 RAAC claim then books 50 for the treasury and `distribute` pays it |
+| `test_patched_honestPoolClaimsShortPoolRefused` (functionality) | PASS: a pool sending a tenth of 1000 is refused; an honest pool's 1000 RAAC claim books 500 and `distribute` pays 500 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the balance check that refuses the
+fake pool's claim.
+
 ## How to reproduce
 
 ```bash

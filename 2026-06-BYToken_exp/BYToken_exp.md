@@ -396,6 +396,79 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Never burn BY out of the liquidity pool.** `_autoBurn()` now burns only BY held by the token
+contract itself; when that balance cannot cover the burn it returns, as it already did for
+`allowPoolBurn = false`, and the burn stays due. The `_burn(pool, …)` + `pair.sync()` path is
+removed. Nothing else changes: same storage layout, same external interface (including
+`triggerAutoBurn()`), no new immutables.
+
+```diff
+             ? contractBalance
+             : burnAmount;
+         uint256 remaining = burnAmount - fromContract;
+-        if (remaining > 0) {
+-            if (!allowPoolBurn) return;
+-            if (balanceOf(pool) < remaining) return;
+-        }
++        // Never burn BY held by the AMM pair: _burn(pool) + sync() breaks x*y=k.
++        if (remaining > 0) return;
+ 
+         if (fromContract > 0) {
+             _burn(address(this), fromContract);
+-        }
+-        if (remaining > 0) {
+-            _burn(pool, remaining);
+-            IUniswapV2Pair(pool).sync();
+         }
+ 
+         lastBurnTimestamp += intervalsPassed * BURN_INTERVAL;
+```
+
+**Why it stops the exploit.** The attack still corners the pool, donates WBNB and buys until the
+pair holds 67,800 BY, exactly the 1% burn. With the token contract holding 0 BY, the whole burn
+would have to come from the pair; the patched `_autoBurn()` returns instead, so the pair keeps
+67,800 BY against 77,183 WBNB. The five 1-wei sells that drained 64,272.6 WBNB on the original
+code now return 5 wei in total, and the final 62,868 BY sell trades against an intact pool. In the
+Foundry run the attacker ends **49,044.5 WBNB down** instead of 146.6 WBNB up, and the pair holds
+40,101.3 WBNB (it started with 146.6).
+
+**Provenance.** Derived. No BY post-mortem, fix commit or patched redeploy was found (searched
+SlowMist Hacked, the TenArmor alert as reported by
+[Crypto Times](https://www.cryptotimes.io/2026/06/05/by-token-hit-by-bsc-exploit-88-4k-vanishes-in-suspect-drain/),
+general web search). The fix is ours and implements the first item of the Remediation section
+above. Gating `triggerAutoBurn()` (Remediation item 2) would not be enough on its own:
+`transfer()`/`transferFrom()` call `_autoBurn(_canAutoBurnPool(to))`, and `_canAutoBurnPool()`
+returns `true` whenever neither `msg.sender` nor `to` is the pair or the router, so per the source
+a plain wallet-to-wallet transfer (even of 0 BY) also takes the pool-burn path with
+`allowPoolBurn = true`. The protection described under "The vulnerable code" only covers transfers
+that involve the pair or the router.
+
+**Verified with Foundry.** Patched source: [patch/src/contracts/core/BYToken.sol](patch/src/contracts/core/BYToken.sol);
+test: [test/BYToken_patch.sol](test/BYToken_patch.sol). The test etches the builder's patched
+runtime (the verified source recompiled with the on-chain settings) over the BY token at the fork
+block. The local fork state has no code at BY's tax distributor (the original attack never
+called it), so the patched tests etch an empty payable stand-in there for the final sell's tax
+payment.
+
+```bash
+_shared/run_poc.sh 2026-06-BYToken_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poolBurnDrainsPair` (control, original code) | PASS: pair BY reserve 67,800 → 1 wei after the burn; attacker profit 146.60 WBNB; pair WBNB left 2 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: pair BY reserve stays 67,800; the 1-wei sells return 5 wei; attacker loses 49,044.54 WBNB; pair WBNB 146.60 → 40,101.33 |
+| `test_patched_autoBurnFromContractBalanceStillWorks` (functionality) | PASS: with 67,800 BY in the token contract, `triggerAutoBurn()` burns it, supply drops by 67,800, `lastBurnTimestamp` advances one interval, pair reserves unchanged |
+| `test_patched_insufficientContractBalanceSkipsBurn` (functionality) | PASS: with too little BY in the contract nothing is burned, the pair balance is untouched and the burn stays due |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops in `_autoBurn()` during
+`triggerAutoBurn()`, at the `return` that replaces the pool burn. The replay's final sell reverts
+when BY pays its sell tax, because the recorded state has no code at the tax distributor; by then
+the attacker has spent 77,036.6 WBNB and the pair still holds its BY.
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

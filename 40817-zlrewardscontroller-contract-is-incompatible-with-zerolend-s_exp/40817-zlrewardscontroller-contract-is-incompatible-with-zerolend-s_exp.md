@@ -88,6 +88,73 @@ The holder is owed the reward that was deposited for the aToken supply and recei
 
 Implement `handleAction(address user, uint256 totalSupply, uint256 userBalance)` on `ZLRewardsController`, and accrue inside it the way `handleActionAfter` already does. The aToken's existing call then updates the user, and `claim` can pay.
 
+## Fix
+
+**Add the handleAction hook that ZeroLend's aTokens call to ZLRewardsController.** The controller
+gains `handleAction(address user, uint256 totalSupply, uint256 userBalance)`, the Aave hook the
+aToken already calls. It runs the same `validRTokens` / `streamedVesting` checks as
+`handleActionAfter` and accrues through the same `_handleActionAfterForToken`, with the arguments
+reordered into the accrual's order. Nothing else changes: the aToken, `handleActionAfter`, `claim`,
+the storage layout and the existing interface are as before.
+
+```diff
+         _handleActionAfterForToken(msg.sender, _user, _balance, _totalSupply);
+     }
+ 
++    // FIX: implement the hook ZeroLend's aTokens call (Aave's argument order) and accrue as handleActionAfter does
++    function handleAction(address _user, uint256 _totalSupply, uint256 _userBalance) external {
++        if (!validRTokens[msg.sender] && msg.sender != address(streamedVesting)) revert NotRTokenOrMfd();
++
++        if (_user == address(streamedVesting)) return;
++
++        _handleActionAfterForToken(msg.sender, _user, _userBalance, _totalSupply);
++    }
++
+     function _handleActionAfterForToken(address, address user, uint256 balance, uint256 totalSupply_) internal {
+```
+
+**Why it stops the exploit.** The harm comes from the aToken's `handleAction(holder, 100e18, 100e18)`
+call hitting a function the controller does not have: the transfer reverts, nothing is accrued, and
+`claim` pays 0 while 1,000 ZERO sits in the controller. With the fix the call succeeds and
+`accrued[holder]` becomes 1,000 ZERO. The PoC's check that the hook reverted
+(`require(hookReverted)`) then fails with `handleAction did not revert`, and the whole run is rolled
+back: the holder keeps its 1,000 ZERO and the controller holds none. Run by an honest holder on the
+patched code, the same deposit, transfer and claim pay out all 1,000 ZERO and leave the controller
+at 0.
+
+**Provenance.** Cantina finding 3.1.2 recommends updating the hook in `ZLRewardsController`. The
+report records no fix commit for this finding, and the scoped `zerolend/incentive-contracts`
+repository is no longer public. ZeroLend took the same approach for its aToken incentive gauge in
+[zerolend/governance commit 10d68b6](https://github.com/zerolend/governance/commit/10d68b66928b1b925176fa3114f11cc4eb0749a3)
+("Made the incentive gauge compatible with the aTOkens"): `Gauge.handleAction(user, totalSupply,
+userBalance)`, callable only by the aToken. The patch adds that hook to the controller and reuses its
+existing guard and accrual. One caveat beyond this reduction: Aave's aToken passes the balance
+*before* the change, while the full Radiant-derived controller stores the balance it is given as the
+user's new amount, so a production port should read the post-action (scaled) balance from the token.
+In this PoC the accrual is a snapshot of the holder's share, and the pre-transfer balance is the
+share the 1,000 ZERO was deposited against.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/40817-zlrewardscontroller-contract-is-incompatible-with-zerolend-s.sol](patch/src/test/40817-zlrewardscontroller-contract-is-incompatible-with-zerolend-s.sol);
+[test/40817-zlrewardscontroller-contract-is-incompatible-with-zerolend-s_patch.sol](test/40817-zlrewardscontroller-contract-is-incompatible-with-zerolend-s_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_claim_pays_0_while_1000_sits_in_the_controller` (control, original code) | PASS: the hook reverts, claim pays 0, 1,000 ZERO stays in the controller |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `handleAction did not revert`; the controller holds 0 ZERO, the holder keeps 1,000 ZERO and its 100e18 aTokens |
+| `test_patched_holderClaimsFullReward` (functionality) | PASS: the transfer of 1 aToken succeeds, `accrued` is 1,000 ZERO and `claim` pays 1,000 ZERO; the controller ends at 0 |
+| `test_patched_twoHoldersAccrueProRata` (functionality) | PASS: 60/40 holders accrue and claim 600 and 400 ZERO, the whole pot |
+| `test_patched_handleActionStillGuarded` (functionality) | PASS: an unregistered caller reverts with `NotRTokenOrMfd`; `handleActionAfter` still accrues |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed controller. "Go to the fix" stops on the new `handleAction` that the
+aToken's call now reaches.
+
 ## How to reproduce
 
 ```bash

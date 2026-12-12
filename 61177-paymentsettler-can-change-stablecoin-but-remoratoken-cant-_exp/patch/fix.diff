@@ -1,0 +1,46 @@
+--- a/test/61177-paymentsettler-can-change-stablecoin-but-remoratoken-cant-.sol
++++ b/test/61177-paymentsettler-can-change-stablecoin-but-remoratoken-cant-.sol
+@@ -78,24 +78,24 @@
+         stablecoin = newStablecoin; // @> changes PaymentSettler.stablecoin; RemoraToken.stablecoin has no setter -> permanent mismatch
+     }
+ 
+-    /// @notice Core fee settlement. Requires the caller's (RemoraToken's)
+-    ///         stablecoin to match this settler's stablecoin. Reverts forever
+-    ///         once the two diverge -> DoS on every fee-bearing transfer.
+-    function settleTransferFee(address tokenStablecoin, address payer, uint256 fee) external {
+-        require(tokenStablecoin == stablecoin, "STABLECOIN_MISMATCH"); // reverts once RemoraToken diverges
++    /// @notice Core fee settlement, always in this settler's own stablecoin.
++    ///         RemoraToken keeps no copy of the stablecoin, so there is nothing
++    ///         that can diverge when changeStablecoin() runs.
++    function settleTransferFee(address payer, uint256 fee) external {
++        // FIX: no token-side stablecoin to compare; PaymentSettler is the single source of truth
+         MiniToken(stablecoin).transferFrom(payer, address(this), fee);
+     }
+ }
+ 
+-/// @dev VULNERABLE RemoraToken. Has a `stablecoin` member with the finding's
+-///      exact intent comment, and NO way to update it.
++/// @dev PATCHED RemoraToken. The `stablecoin` member is removed: transfer fees
++///      are settled by PaymentSettler, which owns the only stablecoin address.
+ contract RemoraToken {
+-    address public stablecoin; // make sure same stablecoin is used here that is used in payment settler
++    // FIX: no `stablecoin` member (Remora commit ced21ba); PaymentSettler.stablecoin is the only copy
+     PaymentSettler public settler;
+     mapping(address => uint256) public balanceOf;
+ 
+-    constructor(address _stablecoin, address _settler) {
+-        stablecoin = _stablecoin;
++    constructor(address /* stablecoin: owned by PaymentSettler */, address _settler) {
++        // FIX: the stablecoin argument is no longer stored
+         settler = PaymentSettler(_settler);
+     }
+ 
+@@ -107,7 +107,7 @@
+     ///         stablecoin through PaymentSettler. DoS'd once stablecoins diverge.
+     function transferWithFee(address to, uint256 amount) external {
+         uint256 fee = amount / 10;
+-        settler.settleTransferFee(stablecoin, msg.sender, fee);
++        settler.settleTransferFee(msg.sender, fee); // FIX: fee settled in the settler's current stablecoin
+         require(balanceOf[msg.sender] >= amount, "BALANCE");
+         balanceOf[msg.sender] -= amount;
+         balanceOf[to] += amount;

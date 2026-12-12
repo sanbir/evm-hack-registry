@@ -454,6 +454,75 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse public-offer sales priced below the LP's treasury backing.** `Shop.buyPublicOffer()`
+now checks, before it takes payment or mints, that the offer `rate` covers the DAO's balance of
+the offer currency per LP token (`rate * lp.totalSupply() >= balance * 1e18`; an LP with zero
+supply is exempt). A mis-set offer such as UF DAO's 1:1 USDC offer becomes unusable instead of
+selling treasury claims below cost. Only `buyPublicOffer()` changes: no storage, constructor,
+immutable or interface change; `LP` and `Dao` are untouched.
+
+```diff
+         require(publicOffer.isActive, "Shop: this offer is disabled");
+ 
++        // LP.burn() redeems a share of the DAO's WHOLE balance, so never sell
++        // LP below the treasury it already backs: rate >= balance per LP.
++        uint256 lpSupply = IERC20(IDao(_dao).lp()).totalSupply();
++        require(
++            lpSupply == 0 ||
++                publicOffer.rate * lpSupply >=
++                IERC20(publicOffer.currency).balanceOf(_dao) * 1e18,
++            "Shop: offer rate below LP backing"
++        );
++
+         IERC20(publicOffer.currency).safeTransferFrom(
+             msg.sender,
+             _dao,
+```
+
+**Why it stops the exploit.** The attack depends on buying UFT at the offer's 1 USDC each while
+every UFT already redeems `treasury / totalSupply` of the DAO's USDC. At the fork block 6.8 UFT
+back 90,000.668 USDC, about 13,235.39 USDC per UFT, so `1e18 * 6.8e18` is far below
+`90,000.668e18 * 1e18` and the attacker's first `buyPublicOffer(UF, 111.62e18)` reverts with
+`Shop: offer rate below LP backing`. No UFT is minted, nothing is burned, and the DAO keeps all
+90,000.668 USDC (vulnerable run: the treasury falls to 41.70 USDC and the attacker ends with
+90,070.59 USDC). An offer priced at or above the backing still sells, and redeeming what was
+bought returns no more than was paid.
+
+**Provenance.** DeFiHackLabs, citing BlockSec's analysis, classifies the incident as an
+*incorrect parameter setting*
+([entry](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2023/README.md#20230111---ufdao---incorrect-parameter-setting)):
+the UF DAO's public offer was priced far below its treasury backing. No post-mortem with a code
+fix and no patched redeploy of `Shop` were found, so the code change is ours: an on-chain sanity
+check that makes a mis-set offer unusable (remediation items 1 and 3 above). It only sees the
+DAO's balance of the offer currency, so with other treasury assets (or BNB) it is a lower bound
+of the true backing. Correction to the tables above: the trace's 90,112.29 USDC is the DAO's
+balance *after* the first 111.62 USDC purchase; the treasury held 90,000.668 USDC at the fork
+block (the burn's 94.258% share of 90,112.29 gives the 84,937.90 USDC payout).
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/core/Shop.sol](patch/src/contracts/core/Shop.sol))
+is compiled with the on-chain `Shop`'s exact compiler settings (v0.8.6, optimizer 200 runs; the
+original source reproduces the deployed bytecode) and etched over the live `Shop` at the fork
+block ([patch/runtime/](patch/runtime/0xca49ecf7e7bb9bbc9d1d295384663f6ba5c0e366.hex)).
+[test/UFDao_patch.sol](test/UFDao_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-01-UFDao_exp --match-path test/UFDao_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsTreasury` (control, original code) | PASS: DAO USDC 90,000.668 → 41.702; attacker ends with 90,070.588320368098073575 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Shop: offer rate below LP backing` (offer rate 1 vs backing 13,235.39 USDC per UFT); DAO keeps 90,000.668 USDC, UFT supply unchanged, attacker holds 0 USDC and 0 UFT |
+| `test_patched_fairlyPricedOfferStillSells` (functionality) | PASS: with the offer re-priced to the backing, 1 UFT costs 13,235.39 USDC and burning it returns 13,235.39 USDC (no more than paid) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Shop`. "Go to the fix" jumps to the new `require` in
+`buyPublicOffer()`, where the first purchase reverts.
+
+---
+
 ## How to reproduce
 
 The PoC forks BSC state **offline** from a local anvil node. `setUp` calls

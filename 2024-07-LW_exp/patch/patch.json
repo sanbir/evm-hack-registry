@@ -46,6 +46,5 @@
       "title": "Fix: no allowance, no transfer",
       "text": "The patched `transferFrom` checks `_allowances[LW][attacker]` (0) against 1e33 and reverts with `allowanceNotEnough`. The attacker gets no LW, so none of the 300 sells happen and the LW/BUSDT pool keeps all its BUSDT."
     }
-  ],
-  "_draft": "BLOCKED: scripts/lib/solidity-sourcemap.mjs makeLineLookup indexes the source as a JS (UTF-16) string but solc source-map offsets are UTF-8 bytes. contracts/LW.sol has Chinese comments, so the patched require at real line 245 is mapped to line 264 (`bool isSell;`) and the fix locator (line 245) cannot resolve. Locators here use the real patched-file lines; rebuild and re-verify once the shared mapper counts bytes."
+  ]
 }

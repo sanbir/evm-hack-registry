@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove RemoraToken's own stablecoin and use PaymentSettler's",
+  "summary": "`RemoraToken` no longer stores a stablecoin. Its `stablecoin()` reads `PaymentSettler.stablecoin()`, and `claimDividend` drops the two-coin comparison and leaves the transfer to `PaymentSettler`. After `changeStablecoin` there is one coin, so no claim is bricked on a mismatch.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2025-07-04-cyfrin-remora-pledge-v2.0.md",
+    "note": "Cyfrin recommended that RemoraToken and PaymentSettler always refer to the same stablecoin, most simply by removing stablecoin from RemoraToken. Remora did that in commit ced21ba (stablecoin removed from RemoraToken, transfers moved into PaymentSettler), and Cyfrin verified it. The commit is in a repository that is not publicly reachable, so the report's description of it is the source. The patch applies the same change to this model: the stored slot and the mismatch check go. A one-line view stablecoin() that forwards to PaymentSettler replaces the public getter, so the token's existing interface (and the PoC's Exploit) still compile. The constructor keeps its coin parameter unnamed and unused. Removing the slot changes RemoraToken's layout, as the real fix did; the model deploys fresh contracts."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61177-paymentsettler-can-change-stablecoin-but-remoratoken-cant-re.sol",
+      "patched": "patch/src/test/61177-paymentsettler-can-change-stablecoin-but-remoratoken-cant-re.sol"
+    }
+  ],
+  "test": "test/61177-paymentsettler-can-change-stablecoin-but-remoratoken-cant-re_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "token coin stuck",
+    "label": "Reverts with token coin stuck: RemoraToken now reports PaymentSettler's new coin, so the two can no longer disagree; the run is rolled back and nothing is left in PaymentSettler"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 58,
+    "title": "Fix: RemoraToken's coin is PaymentSettler's coin",
+    "text": "RemoraToken has no stored stablecoin any more. stablecoin() asks PaymentSettler, so right after changeStablecoin it returns the new USDC, not the old one. The exploit's check that the token is stuck on the old coin fails and run() reverts with \"token coin stuck\"."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Same run: 1000 old-USDC dividends are funded",
+      "text": "run() starts as before. The settler receives 1000 old USDC and the holder is owed 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "The restricted role changes the settler's stablecoin",
+      "text": "Same call as in the vulnerable run: changeStablecoin(new USDC)."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 47,
+      "title": "changeStablecoin stores the new coin (unchanged)",
+      "text": "PaymentSettler is not touched by the fix: it still replaces its stablecoin. The difference is that RemoraToken has no second copy of the address that could fall behind."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 73,
+      "title": "The claim no longer compares two coins",
+      "text": "claimDividend clears the 1000 owed and goes straight to settler.pay. The mismatch check that blocked every claim in the original is gone."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 53,
+      "title": "pay sends the settler's current coin",
+      "text": "pay transfers new USDC, the coin the settler now uses. The run funded only the old coin, so the settler holds no new USDC and this transfer fails; the try/catch records a revert. Unlike the original, funding the settler in its coin is enough for the claim to pay."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 58,
+      "title": "Fix: the token reports the settler's new coin",
+      "text": "The exploit checks that token.stablecoin() is still the old USDC. It now returns PaymentSettler's new USDC, so the check fails with \"token coin stuck\" and the whole run is rolled back."
+    }
+  ]
+}

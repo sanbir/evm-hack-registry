@@ -60,7 +60,6 @@ contract Middleware {
         for (uint256 i = 0; i < 2; i++) {
             uint256 beforeW = nodes[i].weight();
             uint256 afterW = nodes[i].weight();
-            // An update that does not change weight at the 1e12 scale is skipped.
             if (beforeW != afterW) {
                 // FIX: pending is set only when the update changes the node's weight.
                 nodes[i].setPending(true);

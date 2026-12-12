@@ -1,0 +1,74 @@
+--- a/contracts/RubicProxy.sol
++++ b/contracts/RubicProxy.sol
+@@ -63,7 +63,7 @@
+         address _gateway,
+         bytes calldata _data
+     ) external payable nonReentrant whenNotPaused eventEmitter(_params) {
+-        if (!(availableRouters.contains(_params.router) && availableRouters.contains(_gateway))) {
++        if (!(availableRouters.contains(_params.router) && availableRouters.contains(_gateway) && availableRouterSelectors[_params.router][bytes4(_data)])) {
+             revert RouterNotAvailable();
+         }
+         IERC20Upgradeable(_params.srcInputToken).safeTransferFrom(msg.sender, address(this), _params.srcInputAmount);
+@@ -100,7 +100,7 @@
+         whenNotPaused
+         eventEmitter(_params)
+     {
+-        if (!availableRouters.contains(_params.router)) {
++        if (!availableRouters.contains(_params.router) || !availableRouterSelectors[_params.router][bytes4(_data)]) {
+             revert RouterNotAvailable();
+         }
+ 
+@@ -120,4 +120,16 @@
+     function sweepTokens(address _token, uint256 _amount) external onlyAdmin {
+         sendToken(_token, _amount, msg.sender);
+     }
++
++    /// @dev (router, function selector) pairs that routerCall/routerCallNative may forward to:
++    /// whitelisting a router no longer admits arbitrary calldata to it
++    mapping(address => mapping(bytes4 => bool)) public availableRouterSelectors;
++
++    function setAvailableRouterSelector(
++        address _router,
++        bytes4 _selector,
++        bool _available
++    ) external onlyManagerOrAdmin {
++        availableRouterSelectors[_router][_selector] = _available;
++    }
+ }
+--- a/contracts/RubicProxy.sol
++++ b/contracts/RubicProxy.sol
+@@ -66,7 +66,7 @@
+         address _gateway,
+         bytes calldata _data
+     ) external payable nonReentrant whenNotPaused eventEmitter(_params, _providerInfo) {
+-        if (!(availableRouters.contains(_params.router) && availableRouters.contains(_gateway))) {
++        if (!(availableRouters.contains(_params.router) && availableRouters.contains(_gateway) && availableRouterSelectors[_params.router][bytes4(_data)])) {
+             revert RouterNotAvailable();
+         }
+ 
+@@ -104,7 +104,7 @@
+         BaseCrossChainParams calldata _params,
+         bytes calldata _data
+     ) external payable nonReentrant whenNotPaused eventEmitter(_params, _providerInfo) {
+-        if (!availableRouters.contains(_params.router)) {
++        if (!availableRouters.contains(_params.router) || !availableRouterSelectors[_params.router][bytes4(_data)]) {
+             revert RouterNotAvailable();
+         }
+ 
+@@ -124,4 +124,16 @@
+     function sweepTokens(address _token, uint256 _amount) external onlyAdmin {
+         sendToken(_token, _amount, msg.sender);
+     }
++
++    /// @dev (router, function selector) pairs that routerCall/routerCallNative may forward to:
++    /// whitelisting a router no longer admits arbitrary calldata to it
++    mapping(address => mapping(bytes4 => bool)) public availableRouterSelectors;
++
++    function setAvailableRouterSelector(
++        address _router,
++        bytes4 _selector,
++        bool _available
++    ) external onlyManagerOrAdmin {
++        availableRouterSelectors[_router][_selector] = _available;
++    }
+ }

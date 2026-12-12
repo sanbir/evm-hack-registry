@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a future epoch in calcAndCacheStakes",
+  "summary": "`calcAndCacheStakes` now reverts with `AvalancheL1Middleware__CannotCacheFutureEpoch(epoch)` when `epoch > getCurrentEpoch()`, as Suzaku shipped. Today's stake can no longer be frozen into an epoch that has not started, so the epoch's reward is not paid from a stale snapshot.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/suzaku-network/suzaku-core/pull/155/commits/32b1a6c55c1ab436c557114939afb3163cc9ec8f",
+    "note": "Cyfrin recommended require(epoch <= currentEpoch, \"Cannot cache future epochs\"). Suzaku shipped the same check as a custom-error revert (suzaku-core commit 32b1a6c, error added to IAvalancheL1Middleware). The patch applies that check verbatim to the PoC's Middleware; the error is declared at file level at the end so no other line moves."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61230-future-epoch-cache-manipulation-via-calcandcachestakes-allow.sol",
+      "patched": "patch/src/test/61230-future-epoch-cache-manipulation-via-calcandcachestakes-allow.sol"
+    }
+  ],
+  "test": "test/61230-future-epoch-cache-manipulation-via-calcandcachestakes-allow_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AvalancheL1Middleware__CannotCacheFutureEpoch(5)",
+    "label": "Reverts with CannotCacheFutureEpoch(5): epoch 5 is never cached and no RWD is paid"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 70,
+    "title": "Fix: caching epoch 5 is rejected while the current epoch is 1",
+    "text": "calcAndCacheStakes first compares the epoch with getCurrentEpoch(). Epoch 5 is greater than the current epoch 1, so the call reverts with AvalancheL1Middleware__CannotCacheFutureEpoch(5) before anything is written. No stake of 100 is frozen into epoch 5, and the whole attack transaction rolls back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "Same attack: two operators",
+      "text": "run() starts exactly as before. The attacker and an honest operator are registered as the two stake accounts."
+    },
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "Attacker stake is 100",
+      "text": "The attacker's live stake is set to 100, the value it wants to lock in before dropping to 20."
+    },
+    {
+      "contract": "exploit",
+      "line": 186,
+      "title": "Honest stake is 100",
+      "text": "The honest operator is set to 100. The live total is 200."
+    },
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "Try to cache epoch 5 while the current epoch is 1",
+      "text": "The exploit calls calcAndCacheStakes(5) to snapshot today's 100 into an epoch that has not started."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 70,
+      "title": "Fix: the future epoch is rejected",
+      "text": "5 > getCurrentEpoch() = 1, so the call reverts with AvalancheL1Middleware__CannotCacheFutureEpoch(5). Nothing is cached, the stake drop and the claims never run, and the attacker is paid 0 RWD."
+    }
+  ]
+}

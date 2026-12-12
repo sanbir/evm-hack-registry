@@ -1,0 +1,19 @@
+--- a/test/61229-dust-limit-attack-on-forceupdatenodes-allows-dos-of-rebalanc.sol
++++ b/test/61229-dust-limit-attack-on-forceupdatenodes-allows-dos-of-rebalanc.sol
+@@ -55,13 +55,13 @@
+     }
+ 
+     function forceUpdateNodes(uint256 limitStake) external {
++        require(limitStake == 0 || limitStake >= 1e12, "LimitStakeTooLow"); // FIX: below 1e12 no weight can change
+         Node[2] memory nodes = [n0, n1];
+         for (uint256 i = 0; i < 2; i++) {
+             uint256 beforeW = nodes[i].weight();
+             uint256 afterW = nodes[i].weight();
+-            // 1 wei does not change weight at the 1e12 scale, but the vuln still flags the node.
+-            if (!ignoreDust || beforeW != afterW) {
+-                // @> VULN: pending is set even when the dust update does not change weight.
++            if (beforeW != afterW) {
++                // FIX: pending is set only when the update changes the node's weight.
+                 nodes[i].setPending(true);
+             }
+             limitStake;

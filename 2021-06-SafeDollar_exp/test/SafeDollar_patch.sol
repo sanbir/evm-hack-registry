@@ -16,7 +16,9 @@ import "./../interface.sol";
 // (patch/src/SdoRewardPool.sol) compiled with the on-chain contract's exact compiler
 // settings; it is built by crypto-training's scripts/build-poc-patch.mjs.
 //
-// Run offline: _shared/run_poc.sh 2021-06-SafeDollar_exp --match-path test/SafeDollar_patch.sol -vv
+// Run offline: _shared/run_poc.sh 2021-06-SafeDollar_exp --disable-block-gas-limit -vv
+// (the 299-round grind needs ~41M gas; without the flag forge caps the test at Polygon's
+// ~20.8M block gas limit and the control tests, including the original testExploit, run out of gas)
 
 interface ISdoRewardPool {
     function deposit(uint256 _pid, uint256 _amount) external;

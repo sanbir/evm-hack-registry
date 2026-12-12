@@ -14,7 +14,9 @@
       "address": "0xb12ce0a21f67a9fc3c8ad1c7dbc4b017b7e67319",
       "chainId": 56,
       "contractName": "JoeAgentToken",
-      "files": ["contracts/JoeAgentToken.sol"]
+      "files": [
+        "contracts/JoeAgentToken.sol"
+      ]
     }
   ],
   "test": "test/JoeAgent_patch.sol",
@@ -61,16 +63,17 @@
       "contract": "0xb12ce0a21f67a9fc3c8ad1c7dbc4b017b7e67319",
       "file": "contracts/JoeAgentToken.sol",
       "line": 1072,
-      "occurrence": 2,
+      "occurrence": 6,
       "title": "The re-entrant withdraw is refused",
-      "text": "`require(lpInfo[user].lpAmount >= liquidity)` now reads 0, not the stale ~434.9 LP, and reverts with `insufficient lp units`. The revert propagates out of receive()."
+      "text": "The re-entrant call (one level deeper) runs the same check, `require(lpInfo[user].lpAmount >= liquidity)`. The credit now reads 0, not the stale ~434.9 LP, so it reverts with `insufficient lp units`, and the revert propagates out of receive()."
     },
     {
       "contract": "0xb12ce0a21f67a9fc3c8ad1c7dbc4b017b7e67319",
       "file": "contracts/JoeAgentToken.sol",
-      "line": 1107,
+      "line": 1106,
       "title": "The outer withdraw reverts too",
-      "text": "The BNB call returned false, so `require(ok, \"eth transfer failed\")` reverts the first withdraw as well. The whole drain() unwinds: no custodied LP is burned, the attacker receives no BNB or JOE, and its own ~434.9 LP credit stays as it was."
+      "text": "Back in the first withdraw, the BNB `call` returned false, so the `require(ok, \"eth transfer failed\")` right below reverts it as well. The whole drain() unwinds: no custodied LP is burned, the attacker receives no BNB or JOE, and its own ~434.9 LP credit stays as it was.",
+      "occurrence": 3
     }
   ]
 }

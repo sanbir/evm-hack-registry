@@ -225,6 +225,45 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Ignore a Fulcrum venue that does not lend the vault's own token.** yUSDT's `fulcrum` address points at bZx iUSDC, a USDC market, in a USDT vault. `balanceFulcrum()` now returns 0 unless `Fulcrum(fulcrum).loanTokenAddress() == token`, and the internal `_balanceFulcrum()` returns `balanceFulcrum()`, so every read of the Fulcrum position goes through the same check. Nothing else changes: no storage, constructor or external-interface change (one getter is added to the local `Fulcrum` interface), and the patched runtime is 24,303 bytes, still under the EIP-170 limit.
+
+```diff
+     function assetBalanceOf(address _owner) external view returns (uint256 balance);
++    function loanTokenAddress() external view returns (address);
+ }
+ ...
+   function balanceFulcrum() public view returns (uint256) {
++    if (Fulcrum(fulcrum).loanTokenAddress() != token) return 0; // only a venue that lends `token` is part of the pool
+     return IERC20(fulcrum).balanceOf(address(this));
+   }
+ ...
+   function _balanceFulcrum() internal view returns (uint256) {
+-    return IERC20(fulcrum).balanceOf(address(this));
++    return balanceFulcrum(); // the same check: only a venue that lends `token` is part of the pool
+   }
+```
+
+**Why it stops the exploit.** The attack relies on the vault valuing iUSDC as if it were USDT. After the donation, `getPricePerFullShare()` → `calcPoolValueInToken()` → `balanceFulcrumInToken()` now gets 0 from `balanceFulcrum()`, so the share price stays at **1.0918** instead of jumping to **1.2618**. The attacker's withdrawal, sized as the vault's whole Aave + idle USDT divided by that price, asks for far more yUSDT than the ~824k shares its 900,000 USDT deposit bought, and `withdraw()` reverts with `insufficient balance`. The flash-loan transaction unwinds: the vault keeps its 832,327.32 USDT of value, the price per share is unchanged, and the later steps of the attack (burning the iUSDC into uncounted USDC in `rebalance()`, minting ~1.28 quadrillion yUSDT for 10,000 USDT from the emptied pool, draining the Curve Y pool) never happen. Profit: 0 USDC instead of 1,964,642.66 USDC.
+
+**Provenance.** The root cause is a misconfiguration, as the post-mortems explain ([Halborn](https://www.halborn.com/blog/post/explained-the-yearn-finance-hack-april-2023); samczsun, PeckShield and SlowMist say the same): the immutable yUSDT contract's `fulcrum` was set to Fulcrum iUSDC instead of Fulcrum iUSDT, a copy-paste error present since deployment. Yearn shipped no code fix; the iEarn v1 vault was deprecated and immutable. The configuration fix would be `fulcrum = iUSDT`, but a patched runtime cannot change a stored address, so the code change here is ours: it removes the named cause by refusing to count a Fulcrum position in an asset other than `token`. Note that the Aave V1 repayments above only steer `recommend()`; they are not themselves the bug, and most of the profit comes from the yUSDT minted from the emptied pool and sold into the Curve Y pool, not from the inflated-price withdrawal alone; that withdrawal empties the vault's USDT and leaves only the iUSDC that `rebalance()` then burns.
+
+**Verified with Foundry.** Patched source: [patch/src/yUSDT.sol](patch/src/yUSDT.sol) (diff: [patch/fix.diff](patch/fix.diff)); tests: [test/YearnFinance_patch.sol](test/YearnFinance_patch.sol). The ~33M-gas attack exceeds the fork block's 30M gas limit that forge 1.x applies by default, hence `--disable-block-gas-limit` (the original `testExploit` needs it too).
+
+```bash
+_shared/run_poc.sh 2023-04-YearnFinance_exp --disable-block-gas-limit -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_yUSDTInflatedAndCurveDrained` (control, original code) | PASS: price per share 1.2618 after the donation; yUSDT supply 762,337.68 → 1,279,040,996,067,904.10; attacker ends with 1,964,642.66 USDC and 1,780,391.61 DAI |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `insufficient balance`; price per share stays 1.0918; pool value 832,327.32 USDT, yUSDT supply and the Curve Y pool's yUSDT unchanged; attacker 0 USDC |
+| `test_patched_donatedIUSDCDoesNotMovePrice` (functionality) | PASS: the patch leaves an honest vault's price unchanged; donating 966,138.13 iUSDC does not move it |
+| `test_patched_depositWithdrawRoundTrip` (functionality) | PASS: a 100,000 USDT deposit mints 91,591.09 yUSDT and withdraws back 99,999.999999 USDT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" jumps to `balanceFulcrum()` returning 0 for the iUSDC venue while the attacker reads the share price right after its donation.
+
 ## How to reproduce
 
 The PoC lives in a standalone Foundry project:

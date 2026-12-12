@@ -4,9 +4,9 @@
   "title": "Accept only KITTEN in RebaseReward.incentivize()",
   "summary": "`incentivize()` now requires the reward token to be KITTEN, the only token `getReward()` can pay out (it always calls `veKitten.deposit_for`). A token0 incentive is refused up front, so it can neither be paid out with other users' KITTEN nor get locked in the contract.",
   "provenance": {
-    "type": "audit-recommendation",
-    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-06-12.md",
-    "note": "Pashov's first recommendation: override incentivize() in RebaseReward to allow only Kitten rewards (the alternative was to make _getReward() handle other tokens). The report names a fixes commit (Kittenswap/contracts 83798b6), but that repository is not public (GitHub 404), so the shipped code could not be checked; the patch implements the recommendation as a one-line require."
+    "type": "protocol-fix",
+    "url": "https://hyperevmscan.io/address/0xDd002E8DF80ccB7A8964BFef6e15ee36D414fC36",
+    "note": "Pashov (C-01) recommends overriding incentivize() in RebaseReward to allow only Kitten rewards (alternative: make _getReward() pay other tokens correctly). The report's fixes review commit (Kittenswap/contracts 83798b6) is in a private repository, and the deployed implementation behind the live RebaseReward proxy (0xDd00…fC36 on HyperEVM, = Voter.rebaseReward(); implementation 0xdcb9efb0339e13c8febe85b13d6270175f770214) is not verified. An eth_call to the live proxy shows the shipped behaviour: incentivize(WHYPE, 1e18) reverts with NotKitten() (0x31cc46a2) before any transfer, while incentivize(KITTEN, 1e18) passes the check and fails later in transferFrom (ERC20InsufficientAllowance). The patch applies the same Kitten-only check to incentivize() as a require string (the synthetic contract has no custom errors). Storage layout and interface are unchanged."
   },
   "targets": [
     {

@@ -62,3 +62,72 @@ forge test -vvv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **With protocol fees on, a full/last redeem sets amountOut=baseTokenSupply (== the full baseSupply, since the accrued fee is never excluded), **. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Remove the accrued protocol fee from baseTokenSupply before redeem uses it.** After
+`_calculateMarketState` accrues the fee into `protocolFeeGrowth`, it now also subtracts it from
+the in-memory `baseTokenSupply`, so everything downstream (here: the full-redeem payout) works with
+the supply net of the fee. Only that function changes (plus comments); storage layout and
+interface are unchanged, and the redeem state-update expression is unchanged (only its comment is updated). This is the line
+Covenant shipped in `LatentSwapLogic._calculateMarketState`
+([Code4rena 2025-10 Covenant code](https://github.com/code-423n4/2025-10-covenant/blob/main/src/lex/latentswap/libraries/LatentSwapLogic.sol#L865-L870)).
+
+```diff
+     /// @dev Minimal faithful reconstruction of the fee accrual in _calculateMarketState.
+-    ///      Fee is added to protocolFeeGrowth but is NOT excluded from the
+-    ///      baseTokenSupply value used by downstream operations (the root cause).
++    ///      Fee is added to protocolFeeGrowth and excluded from the
++    ///      baseTokenSupply value used by downstream operations.
+     function _calculateMarketState(uint256 marketId)
+         internal
+         view
+@@
+         // Accrue fee based on baseTokenSupply.
+         protocolFees = (marketStateMem.baseTokenSupply * protocolFeeRate) / FEE_DENOM;
+         marketStateMem.protocolFeeGrowth += protocolFees;
+-        // ROOT CAUSE: accrued protocolFees is NOT excluded from baseTokenSupply here,
+-        //    so downstream operations use the fee-inclusive (full) baseTokenSupply.
++        // FIX: remove the accrued fee from baseTokenSupply for all calculations going forward.
++        marketStateMem.baseTokenSupply -= protocolFees;
+     }
+```
+
+**Why it stops the exploit.** The lock needs the full redeem to pay out the whole
+`baseTokenSupply` (1,000,000) and then subtract the 10,000 fee again from a base supply of
+1,000,000, which underflows. With the fix the full-redeem branch pays
+`baseTokenSupply = 1,000,000 - 10,000 = 990,000`, so the state update is
+`1,000,000 - 990,000 - 10,000 = 0`: the last redeemer is paid and the market is emptied. The PoC's
+`run()` requires the full redeem to revert; it no longer does, so `run()` reverts with
+`full redeem must underflow-revert when fees are on` and no LOCKED-BASE is marked at the sink.
+
+**Provenance.** Pashov Audit Group recommended decreasing `baseTokenSupply` by the calculated fee
+before using it in later operations and marks H-01 _Resolved_ (fixes review commit `a4521cd` in
+the private `covenant-labs/covenant-core` repository). Covenant's code as later published for the
+Code4rena audit does exactly that: `marketState.baseTokenSupply -= vars.fee; // remove fee from
+baseTokenSupply for all calculations going fwd`. The patch applies that line to this PoC's reduced
+`_calculateMarketState`. Covenant additionally caps the fee at 12.5% of `baseTokenSupply` and
+subtracts in an `unchecked` block; this model sets the fee rate directly, so the subtraction stays
+checked. The PoC models only the full-redeem underflow, not the finding's eTWAP and
+`maxDebtValue` sub-issues, which the same line also addresses in the real code.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62822-h-01-not-excluding-accruedprotocolfee-from-state-update-oper.sol](patch/src/test/62822-h-01-not-excluding-accruedprotocolfee-from-state-update-oper.sol);
+[test/62822-h-01-not-excluding-accruedprotocolfee-from-state-update-oper_patch.sol](test/62822-h-01-not-excluding-accruedprotocolfee-from-state-update-oper_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 62822-h-01-not-excluding-accruedprotocolfee-from-state-update-oper_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_fullRedeemUnderflows_baseSupplyLocked` (control, original code) | PASS: full redeem reverts, 1,000,000 base supply stays locked and is marked at the sink |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with its own check, nothing marked; the same full redeem then pays 990,000 and leaves base supply 0 |
+| `test_patched_fullRedeemPaysSupplyNetOfFee` (functionality) | PASS: for fee rates 0, 1, 100 and 1,250 bp the full redeem pays `baseSupply - fee` and empties the market |
+| `test_patched_partialRedeemAccruesFeeOnce` (functionality) | PASS: a partial redeem takes the 10,000 fee out of the base supply exactly once |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the line that removes the 10,000 fee
+from `baseTokenSupply` before the full-redeem payout is computed.

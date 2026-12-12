@@ -28,6 +28,7 @@ contract AutoCompoundApe is
     IERC20 public immutable apeCoin;
     uint256 public bufferBalance;
     uint256 public stakingBalance;
+    bool private stakingBalanceInitialized;
 
     constructor(address _apeCoin, address _apeStaking) {
         apeStaking = ApeCoinStaking(_apeStaking);
@@ -43,6 +44,7 @@ contract AutoCompoundApe is
     /// @inheritdoc IAutoCompoundApe
     function deposit(address onBehalf, uint256 amount) external override {
         require(amount > 0, "zero amount");
+        _initStakingBalance();
         uint256 amountShare = getShareByPooledApe(amount);
         if (amountShare == 0) {
             amountShare = amount;
@@ -63,6 +65,7 @@ contract AutoCompoundApe is
     /// @inheritdoc IAutoCompoundApe
     function withdraw(uint256 amount) external override {
         require(amount > 0, "zero amount");
+        _initStakingBalance();
 
         uint256 amountShare = getShareByPooledApe(amount);
         _burn(msg.sender, amountShare);
@@ -82,6 +85,7 @@ contract AutoCompoundApe is
 
     /// @inheritdoc IAutoCompoundApe
     function harvestAndCompound() external {
+        _initStakingBalance();
         _harvest();
         _compound();
     }
@@ -92,12 +96,16 @@ contract AutoCompoundApe is
         override
         returns (uint256)
     {
+        uint256 stakedAmount = stakingBalance;
+        if (!stakingBalanceInitialized) {
+            (stakedAmount, ) = apeStaking.addressPosition(address(this));
+        }
         uint256 rewardAmount = apeStaking.pendingRewards(
             APE_COIN_POOL_ID,
             address(this),
             0
         );
-        return stakingBalance + rewardAmount + bufferBalance;
+        return stakedAmount + rewardAmount + bufferBalance;
     }
 
     function _withdrawFromApeCoinStaking(uint256 amount) internal {
@@ -155,7 +163,10 @@ contract AutoCompoundApe is
         emit RescueERC20(token, to, amount);
     }
 
-    function rebaseFromApeCoinStaking() external onlyOwner {
-        (stakingBalance, ) = apeStaking.addressPosition(address(this));
+    function _initStakingBalance() internal {
+        if (!stakingBalanceInitialized) {
+            (stakingBalance, ) = apeStaking.addressPosition(address(this));
+            stakingBalanceInitialized = true;
+        }
     }
 }

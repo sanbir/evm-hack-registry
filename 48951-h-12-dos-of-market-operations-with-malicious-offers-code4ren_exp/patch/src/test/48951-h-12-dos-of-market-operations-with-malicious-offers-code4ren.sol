@@ -82,8 +82,8 @@ contract RubiconMarket {
         address recipient
     ) external returns (uint256 id) {
         require(pay_amt > 0 && buy_amt > 0, "dust");
-        require(owner != address(0) && recipient != address(0), "zero owner/recipient"); // FIX: reject unfillable offers
-        // FIX: require(owner != address(0) && recipient != address(0));
+        require(owner != address(0), "Zero owner address");
+        require(recipient != address(0), "Zero recipient address");
         MockERC20(pay_gem).transferFrom(msg.sender, address(this), pay_amt);
         id = ++last_offer_id;
         offers[id] = OfferInfo({

@@ -75,6 +75,90 @@ The EVM Playground pins each step to the exact executed source line in `Validato
 7. **L153** — Oracle batches every validator: Setup: OracleManager.generatePerformance loops all validators and calls reportSlashingEvent inside the loop, so one revert dooms the whole hourly batch.
 8. **L171** — Previously-accounted slash is zero: Setup: prevSlash holds the previously-accounted slash; with prevSlash=0 the averaged 110e18 becomes the full newSlashAmount fed to the reverting check.
 
+## Fix
+
+**Record the slash without checking it against the stale stored balance.**
+`reportSlashingEvent` no longer requires `val.balance >= amount` and no longer subtracts the
+slash from `val.balance` and `totalBalance`. It adds the slash to two new totals,
+`totalSlashing` and `validatorSlashing[validator]`, the way rewards are recorded. The
+zero-amount check, the unknown-validator revert and the oracle-manager-only access stay. The two
+new state variables are declared after the last existing one, so the storage layout is kept, and
+no existing function signature changes. This is the shape Kinetiq shipped: its later public
+`ValidatorManager` ([Code4rena 2025-04 snapshot, L427-L438](https://github.com/code-423n4/2025-04-kinetiq/blob/a3913ca2b9d021df45a428e0185ee4f4f45509ae/src/ValidatorManager.sol#L427-L438))
+only adds the amount to `totalSlashing` and `validatorSlashing`.
+
+```diff
+         require(amount > 0, "Invalid slash amount");
+ 
+-        Validator storage val = _validators[_validatorIndexes.get(validator)];
+-        require(val.balance >= amount, "Insufficient stake for slashing"); // @> VULN: compares the new slash against the STALE previously-reported val.balance; when the real balance has grown past the stored one this reverts, and (called inside generatePerformance's loop) reverts the whole hourly oracle update -> DoS
+-
+-        // Update balances
+-        unchecked {
+-            // These operations cannot overflow:
+-            // - val.balance >= amount (checked above)
+-            // - totalBalance >= val.balance (invariant maintained by the contract)
+-            val.balance -= amount;
+-            totalBalance -= amount;
+-        }
++        _validatorIndexes.get(validator); // unknown validators still revert
++        // FIX: no comparison with the stale stored val.balance (the oracle's balance
++        // report refreshes it); the slash is recorded the way rewards are.
++        totalSlashing += amount;
++        validatorSlashing[validator] += amount;
+ 
+         emit SlashingReported(validator, amount);
+     }
+ // ...
+     function balanceOfValidator(address validator) external view returns (uint256) {
+         return _validators[_validatorIndexes.get(validator)].balance;
+     }
++
++    // FIX: slashing totals, appended after the last state variable (layout kept)
++    uint256 public totalSlashing;
++    mapping(address => uint256) public validatorSlashing;
+ }
+```
+
+**Why it stops the exploit.** The DoS needs `reportSlashingEvent(valA, 110e18)` to revert inside
+`generatePerformance`'s loop, because valA's stored balance is a stale 100e18. On the original
+code `require(100e18 >= 110e18)` reverts with `Insufficient stake for slashing` and the whole
+hourly update reverts. On the patched code there is no such comparison: the 110e18 slash is
+booked in `totalSlashing` and `validatorSlashing[valA]`, and `generatePerformance` returns
+`true`. The PoC's own check that the update was bricked then fails, so `run()` reverts with
+`no DoS: generatePerformance did not revert` and no unrecordable slash is marked at the sink.
+
+**Provenance.** Pashov's recommendation was to handle slashing like rewards, or to compare the
+slash with the validator's up-to-date balance. The report names a fixes commit
+(`kinetiq-research/lst` 48cfade), but that repository is not public. Kinetiq's later public code,
+the Code4rena 2025-04 audit snapshot linked above, shows the first option: `reportSlashingEvent`
+only records the amount, and the validator's stored balance is overwritten with the oracle's
+reported balance in `updateValidatorPerformance`. The patch applies that change to the PoC's
+`ValidatorManager`. The PoC has no balance report, so `val.balance` and `totalBalance` stay as
+stored. The real contract's `validatorActive` check is modelled by the existing
+unknown-validator lookup.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58612-h-04-reportslashingevent-reverts-if-outdated-balance-is-belo.sol](patch/src/test/58612-h-04-reportslashingevent-reverts-if-outdated-balance-is-belo.sol);
+[test/58612-h-04-reportslashingevent-reverts-if-outdated-balance-is-belo_patch.sol](test/58612-h-04-reportslashingevent-reverts-if-outdated-balance-is-belo_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 58612-h-04-reportslashingevent-reverts-if-outdated-balance-is-belo_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_slashingRevertBricksGeneratePerformance` (control, original code) | PASS: stale stored balance 100e18, slash 110e18, `generatePerformance` reverts with `Insufficient stake for slashing`; 110e18 marked at the sink |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `no DoS: generatePerformance did not revert`; 0 marked at the sink, no DoS recorded |
+| `test_patched_generatePerformanceRecordsSlash` (hourly update works) | PASS: the update completes for both validators; valA 110e18 and valB 5e18 recorded (`totalSlashing` 115e18); a second round adds only valA's 40e18 increment (150e18, total 155e18) |
+| `test_patched_guardsStillHold` (guards kept) | PASS: zero slash, unknown validator and non-oracle caller still revert; a valid 1e18 slash is recorded |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `ValidatorManager`. "Go to the fix" stops on the line in
+`reportSlashingEvent` that now books the slash instead of reverting.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test):

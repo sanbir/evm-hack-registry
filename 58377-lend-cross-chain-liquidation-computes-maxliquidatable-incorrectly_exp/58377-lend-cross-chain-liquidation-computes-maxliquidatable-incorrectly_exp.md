@@ -69,6 +69,81 @@ The EVM Playground pins each step to the exact executed source line in `0xce0175
 6. **L153** — Close factor multiplies zero: closeFactorMantissa (50%) is read, but maxRepay = currentBorrow * closeFactor / 1e18 multiplies zero, so the cap stays 0.
 7. **L164** — Router reverts valid liquidation: The router's require(repayAmount <= maxLiquidationAmount) checks 500e18 against 0 and reverts, permanently blocking a valid liquidation of real debt.
 
+## Fix
+
+**Size the cross-chain liquidation cap from the debt whose destination is this chain.** A new
+view, `borrowWithInterestDest()`, sums with interest every `crossChainCollaterals` record whose
+`destEid` is the current chain, and `getMaxLiquidationRepayAmount` calls it instead of
+`borrowWithInterest()` when `isSameChain` is false. `borrowWithInterest()` itself, the same-chain
+path, the storage layout and the existing interface are unchanged; the helper is appended after
+`getMaxLiquidationRepayAmount` so the verbatim lines above it keep their numbers.
+
+```diff
+         // Calculate same-chain borrows with interest
+-        currentBorrow += isSameChain ? borrowWithInterestSame(borrower, lToken) : borrowWithInterest(borrower, lToken); // @> VULN: cross-chain (dest-chain) borrows return 0 from borrowWithInterest, so maxRepay is 0 and valid liquidations revert
++        currentBorrow += isSameChain ? borrowWithInterestSame(borrower, lToken) : borrowWithInterestDest(borrower, lToken); // FIX: size the cap from the cross-chain borrows whose destination is this chain
+ 
+         // Get close factor from lendtroller (typically 0.5 or 50%)
+         uint256 closeFactorMantissa = LendtrollerInterfaceV2(lendtroller).closeFactorMantissa();
+ 
+         // Calculate max repay amount (currentBorrow * closeFactor)
+         uint256 maxRepay = (currentBorrow * closeFactorMantissa) / 1e18;
+ 
+         return maxRepay;
++    }
++
++    // FIX: sum, with interest, every cross-chain collateral record whose destination is this chain,
++    // i.e. the cross-chain debt that is owed (and liquidated) here, wherever it originated.
++    function borrowWithInterestDest(address borrower, address _lToken) public view returns (uint256) {
++        address _token = lTokenToUnderlying[_lToken];
++        uint256 borrowedAmount;
++
++        Borrow[] memory collaterals = crossChainCollaterals[borrower][_token];
++        for (uint256 i = 0; i < collaterals.length; i++) {
++            if (collaterals[i].destEid == currentEid) {
++                borrowedAmount +=
++                    (collaterals[i].principle * LTokenInterface(_lToken).borrowIndex()) / collaterals[i].borrowIndex;
++            }
++        }
++        return borrowedAmount;
+     }
+```
+
+**Why it stops the exploit.** The block came from `borrowWithInterest()` skipping Alice's
+inbound record (`srcEid` 1, `destEid` 2 on chain 2), so the cap was `0`. The new helper keeps
+that record because its destination is this chain: `1000e18 * 1e18 / 1e18 = 1000e18`, so the cap
+is `1000e18 * 0.5e18 / 1e18 = 500e18`. The router's check `500e18 <= 500e18` passes and the valid
+liquidation is no longer rejected; a repay of `500e18 + 1` is still refused by the close factor.
+The same `run()` then reverts with `cap not miscalculated to zero`, and nothing is marked at the
+harm sink.
+
+**Provenance.** This follows the Sherlock issue's mitigation
+([#578](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/578)): a new
+function that aggregates the cross-chain collaterals whose destination is the current chain, used
+instead of `borrowWithInterest()` for the cross-chain cap. LEND confirmed the issue and Sherlock
+lists fix commit `tenfinance/Lend-V2@81c6354`, but that repository is private, so the shipped code
+could not be compared; the patch implements the recommendation. `borrowWithInterest()` is left as
+it is because its other callers rely on its local-origin semantics.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58377-lend-cross-chain-liquidation-computes-maxliquidatable-incorrectly.sol](patch/src/test/58377-lend-cross-chain-liquidation-computes-maxliquidatable-incorrectly.sol);
+[test/58377-lend-cross-chain-liquidation-computes-maxliquidatable-incorrectly_patch.sol](test/58377-lend-cross-chain-liquidation-computes-maxliquidatable-incorrectly_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_crossChainLiquidationBlocked` (control, original code) | PASS: real debt 1000e18, cap 0, the 500e18 liquidation is blocked, 500e18 marked at the sink |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `cap not miscalculated to zero`; cap 500e18, the 500e18 liquidation passes, 500e18 + 1 is rejected, sink balance 0 |
+| `test_patched_crossChainCapCountsDestChainDebt` (functionality) | PASS: no debt gives cap 0; an inbound 1000e18 debt at borrow index 1.1e18 gives 1100e18 owed and cap 550e18; a record for another destination chain is ignored; `borrowWithInterest()` and the same-chain path are unchanged |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `LendStorage`. "Go to the fix" stops on the cap line that now calls
+`borrowWithInterestDest`.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test):

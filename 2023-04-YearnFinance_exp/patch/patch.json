@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "etch",
   "title": "Ignore a Fulcrum venue that does not lend the vault's own token",
-  "summary": "yUSDT's `fulcrum` address points at bZx iUSDC, a USDC market, in a USDT vault. `balanceFulcrum()` / `_balanceFulcrum()` now return 0 unless `Fulcrum(fulcrum).loanTokenAddress() == token`, and `supplyFulcrum()` requires it. Donated iUSDC no longer counts as USDT in the share price, and `rebalance()` can no longer burn it into USDC that the vault never counts again.",
+  "summary": "yUSDT's `fulcrum` address points at bZx iUSDC, a USDC market, in a USDT vault. `balanceFulcrum()` now returns 0 unless `Fulcrum(fulcrum).loanTokenAddress() == token`, and `_balanceFulcrum()` goes through it, so donated iUSDC no longer counts as USDT in the share price and `rebalance()` no longer burns it into USDC the vault never counts again.",
   "provenance": {
     "type": "postmortem",
     "url": "https://www.halborn.com/blog/post/explained-the-yearn-finance-hack-april-2023",
-    "note": "Halborn's analysis (and DeFiHackLabs' classification, 'Misconfiguration') give the root cause: the immutable yUSDT contract's Fulcrum address was a copy-paste error pointing at the Fulcrum USDC token instead of Fulcrum USDT. No code fix was shipped (the iEarn v1 contracts were legacy and immutable). The configuration fix is fulcrum = iUSDT, but an etched runtime cannot change the stored address, so the code fix is ours: every read of the Fulcrum position and the only Fulcrum deposit check that the venue lends `token`. No storage, constructor or external interface change."
+    "note": "Halborn (and samczsun, PeckShield, SlowMist) give the root cause: the immutable yUSDT contract's `fulcrum` address was a copy-paste error pointing at Fulcrum iUSDC instead of Fulcrum iUSDT. Yearn shipped no code fix (the iEarn v1 vault was deprecated and immutable). The configuration fix would be fulcrum = iUSDT, but an etched runtime cannot change a stored address, so the code fix is ours: the Fulcrum position counts only if the venue lends `token`. Every read of the position goes through balanceFulcrum() (_balanceFulcrum() now returns it), which keeps the runtime at 24,303 bytes, under the EIP-170 limit. No storage, constructor or external interface change."
   },
   "targets": [
     {
@@ -14,21 +14,65 @@
       "address": "0x83f798e925bcd4017eb265844fddabb448f1707d",
       "chainId": 1,
       "contractName": "yUSDT",
-      "files": ["yUSDT.sol"]
+      "files": [
+        "yUSDT.sol"
+      ]
     }
   ],
   "test": "test/YearnFinance_patch.sol",
   "outcome": {
     "type": "revert",
     "revertReason": "insufficient balance",
-    "label": "Reverts with insufficient balance: the donated iUSDC does not move the share price, so the attacker's sized withdrawal exceeds its shares; no yUSDT minted from an empty pool, no Curve Y pool drain"
+    "label": "Reverts with insufficient balance: the donated iUSDC is not counted, so the share price stays 1.0918 (not 1.2618) and the withdrawal sized for the whole vault exceeds the attacker's shares; 0 USDC profit, no yUSDT minted from an emptied pool"
   },
   "fix": {
     "contract": "0x83f798e925bcd4017eb265844fddabb448f1707d",
     "file": "yUSDT.sol",
     "line": 583,
+    "occurrence": 49,
     "title": "Fix: the iUSDC position is not counted as USDT",
-    "text": "TBD"
+    "text": "`getPricePerFullShare()` sums `balanceFulcrumInToken()`, which starts with `balanceFulcrum()`. The vault's `fulcrum` is iUSDC, whose `loanTokenAddress()` is USDC, not the vault's `token` (USDT), so the patched `balanceFulcrum()` returns 0 and the iUSDC the attacker just donated adds nothing to the pool. The share price stays at 1.0918 instead of jumping to 1.2618."
   },
-  "story": []
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 503,
+      "title": "Flash-loan 5M DAI + 5M USDC + 2M USDT from Balancer",
+      "text": "Same start as the original attack: Balancer lends the three stablecoins and calls back into `receiveFlashLoan()`, which swaps DAI and USDC into USDT through the Curve Y pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 519,
+      "title": "Repay ~400 Aave V1 USDT debts",
+      "text": "Repaying the small Aave V1 USDT borrows drives the Aave APR that `recommend()` reads from 3,272,452,489,817,760 to 0, exactly as on the vulnerable code."
+    },
+    {
+      "contract": "exploit",
+      "line": 522,
+      "title": "Deposit 900,000 USDT into yUSDT",
+      "text": "The deposit still works: at a share price of 1.0918 the attacker receives about 824,316 yUSDT."
+    },
+    {
+      "contract": "exploit",
+      "line": 530,
+      "title": "Mint iUSDC and donate it to the vault",
+      "text": "The attacker mints bZx iUSDC sized to 114% of the vault's Aave balance and transfers it straight to yUSDT, hoping it is counted as USDT."
+    },
+    {
+      "contract": "0x83f798e925bcd4017eb265844fddabb448f1707d",
+      "file": "yUSDT.sol",
+      "line": 583,
+      "occurrence": 49,
+      "title": "The patched vault ignores the iUSDC",
+      "text": "Pricing the shares, `balanceFulcrum()` sees that the configured venue lends USDC, not USDT, and returns 0. The donation does not move the share price: 1.0918 instead of the 1.2618 the vulnerable vault reports."
+    },
+    {
+      "contract": "0x83f798e925bcd4017eb265844fddabb448f1707d",
+      "file": "yUSDT.sol",
+      "line": 450,
+      "occurrence": 3,
+      "title": "Withdraw reverts: insufficient balance",
+      "text": "The attacker sizes its withdrawal as the vault's whole Aave + idle USDT divided by the share price. Without the inflated price that is far more yUSDT than its ~824k shares, so `withdraw()` reverts with `insufficient balance` and the whole flash-loan transaction unwinds: no pool collapse, no 1.28-quadrillion-yUSDT mint, no Curve drain."
+    }
+  ]
 }

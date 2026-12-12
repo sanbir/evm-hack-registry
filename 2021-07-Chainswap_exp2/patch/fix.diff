@@ -1,0 +1,39 @@
+--- a/test/ChainswapExp2Forge.sol
++++ b/test/ChainswapExp2Forge.sol
+@@ -100,7 +100,7 @@
+             _authQuotas[signatory] = quota;
+             lasttimeUpdateQuotaOf[signatory] = block.timestamp;
+         }
+-        if (quota < decrement) decrement = quota; // saturate (SafeMath guard)
++        require(quota >= decrement, "SafeMath: subtraction overflow"); // FIX: checked debit, as the live .sub(decrement)
+         _authQuotas[signatory] -= decrement;
+     }
+ 
+@@ -108,7 +108,7 @@
+         quota = _authQuotas[signatory];
+         uint256 ratio = autoQuotaRatio;
+         uint256 period = autoQuotaPeriod;
+-        if (ratio == 0 || period == 0 || period == type(uint256).max) return quota;
++        if (ratio == 0 || period == 0 || period == type(uint256).max || !isSignatory[signatory]) return quota; // FIX
+         uint256 quotaCap = (CAP * ratio) / 1e18; // 1% of supply cap
+         // ⚠️ for a fresh signatory, lasttimeUpdateQuotaOf == 0, so (now - 0) is huge
+         uint256 delta = (quotaCap * (block.timestamp - lasttimeUpdateQuotaOf[signatory])) / period;
+@@ -153,4 +153,18 @@
+         });
+         release(FROM_CHAIN_ID, ATTACKER, 0, VOLUME, sigs);
+     }
++
++    // ---- FIX: the bridge's trusted signatory list (Factory.isSignatory / setSignatories_
++    //      in ChainSwap's post-hack code), kept inline like the other bridge config.
++    //      Only the bridge's governance can set it, not whoever deploys this token. ----
++    address public constant GOVERNANCE = 0x0000000000000000000000000000000000006000;
++    mapping(address => bool) public isSignatory;
++    address[] public signatories;
++
++    function setSignatories_(address[] calldata signatories_) external {
++        require(msg.sender == GOVERNANCE, "governance only");
++        for (uint256 i = 0; i < signatories.length; i++) isSignatory[signatories[i]] = false;
++        signatories = signatories_;
++        for (uint256 i = 0; i < signatories.length; i++) isSignatory[signatories[i]] = true;
++    }
+ }

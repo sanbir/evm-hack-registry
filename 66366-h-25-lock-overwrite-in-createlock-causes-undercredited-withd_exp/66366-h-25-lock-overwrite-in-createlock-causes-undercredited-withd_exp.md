@@ -75,6 +75,60 @@ The user paid 2000 RAAC and can withdraw 1000. The other 1000 sits in veRAAC wit
 
 At the start of `lock`, read `locks[msg.sender]` and revert with `LockFound` when `amount` is not zero. That is the diff in the report. Do not write a new struct over a live one.
 
+## Fix
+
+**Revert in createLock when the user already has a lock.** `createLock` reads
+`locks[user].amount` before the assignment and reverts with `LockFound` when it is nonzero. That
+is the only change: the storage layout, the interface, `lock`, `withdraw` and the
+`guardSecondLock` flag are as before.
+
+```diff
+         Lock memory newLock = Lock({amount: amount, start: start, end: end, exists: true});
+-        _lockState.locks[user] = newLock; // @> VULN: replaces any existing lock instead of adding to it
+-        // FIX: if (_lockState.locks[user].amount != 0) revert LockFound();
++        if (_lockState.locks[user].amount != 0) revert("LockFound"); // FIX: never write a new lock over a live one
++        _lockState.locks[user] = newLock;
+         _lockState.totalLocked += amount; // @beat:total
+     }
+```
+
+**Why it stops the exploit.** The harm needs a second `lock` to replace the first record while
+both debits stay in veRAAC. With the fix the first `lock(1000, 0)` is recorded as before, and the
+second call reverts with `LockFound` inside `createLock`. The revert undoes the second
+`transferFrom`, and because `run()` does not catch it, the whole run: veRAAC holds 0 RAAC,
+`totalLocked` is 0 and no lock is recorded. Doing the same two locks directly, the second one
+reverts, veRAAC holds exactly the one 1000 RAAC debit, and `withdraw` returns all of it.
+
+**Provenance.** Pashov Audit Group's recommendation for H-25: disallow multiple locks per user by
+reverting with `LockFound` when `locks[msg.sender].amount != 0`. The report puts the check at the
+top of `veRAACToken.lock()`; the patch puts the same check in `createLock`, the function the
+finding blames, right before the write it protects. In the audited code `createLock` is an
+internal `LockManager` function called only from `lock()`, so the two placements are equivalent;
+in this PoC `createLock` is public, so the check there covers every path. No fix commit for this
+finding is public (the audited repository is not public). The Pashov report linked under Sources
+has since been removed from pashov/audits and returns 404 (the repository now holds only later
+Regnum Aurum reviews); the finding text is preserved in AuditVault. Finding 66187 is the same H-25
+ingested twice and has the same patch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66366-h-25-lock-overwrite-in-createlock-causes-undercredited-withd.sol](patch/src/test/66366-h-25-lock-overwrite-in-createlock-causes-undercredited-withd.sol);
+[test/66366-h-25-lock-overwrite-in-createlock-causes-undercredited-withd_patch.sol](test/66366-h-25-lock-overwrite-in-createlock-causes-undercredited-withd_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_second_lock_overwrites_and_withdraw_underpays` (control, original code) | PASS: 2000 RAAC debited, withdraw returns 1000, 1000 RAAC stuck |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `LockFound`; veRAAC holds 0 RAAC, `totalLocked` 0; a direct second lock also reverts and withdraw returns the full 1000, 0 left behind |
+| `test_patched_lockWithdrawRelockStillWork` (functionality) | PASS: two users lock, the timed lock withdraws only after 30 days, relock after withdraw works, `totalLocked` matches the balance, everyone gets their RAAC back |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed veRAAC. "Go to the fix" stops on the check in `createLock` that
+refuses the second lock.
+
 ## How to reproduce
 
 ```bash

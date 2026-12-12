@@ -6,7 +6,7 @@
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/628",
-    "note": "Sherlock issue #628 (H-9) recommends replacing exchangeRateStored() with exchangeRateCurrent() on this line. The sponsor labelled it Will Fix and the judging thread links fix commit tenfinance/Lend-V2@49140a3, but that repository is not public (404), so the shipped diff could not be checked; the patch applies the recommendation as written, a one-line change. CoreRouter.redeem's use of the stored rate, which the issue also mentions, is left as it is."
+    "note": "Sherlock issue #628 (H-9) recommends replacing exchangeRateStored() with exchangeRateCurrent() on this line. The sponsor labelled it Sponsor Confirmed / Will Fix and Sherlock's judging bot links the fix commit tenfinance/Lend-V2@49140a3f, but that repository is private (GitHub 404), so the shipped diff could not be checked; the patch applies the recommendation as written, a one-line change. CoreRouter.redeem's use of the stored rate, which the issue also mentions, is left as it is (its redeem-side loss is not part of this PoC)."
   },
   "targets": [
     {
@@ -19,7 +19,7 @@
   "outcome": {
     "type": "revert",
     "revertReason": "no over-credit",
-    "label": "Reverts with no over-credit: the attacker is credited the 100,000e18 lTokens the market minted, nothing is redeemed, the sink holds 0 USD"
+    "label": "Reverts with no over-credit: the attacker is credited the 100,000e18 lTokens the market minted, redeeming them returns only the 101,000e18 deposit, and the sink holds 0 USD"
   },
   "fix": {
     "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
@@ -54,9 +54,15 @@
     },
     {
       "contract": "exploit",
+      "line": 405,
+      "title": "Redeem returns only the deposit",
+      "text": "The attacker redeems its 100,000e18 credit at the accrued 1.01e18 rate and gets back 101,000e18, exactly what it supplied. Nothing of Alice's pending interest is taken and the router still holds her 1,000,000e18 lTokens."
+    },
+    {
+      "contract": "exploit",
       "line": 415,
-      "title": "No over-credit to redeem",
-      "text": "The run requires the credit to exceed the minted lTokens. Both are 100,000e18, so require(recordedCredit > actualMinted) reverts with no over-credit. The redeem never runs, the sink holds 0 USD and Alice's backing is untouched."
+      "title": "No over-credit: the run reverts",
+      "text": "The run requires the credit to exceed the minted lTokens. Both are 100,000e18, so require(recordedCredit > actualMinted) reverts with no over-credit. The sink holds 0 USD and Alice's backing is untouched."
     }
   ]
 }

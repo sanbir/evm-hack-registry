@@ -1,29 +1,51 @@
 --- a/contracts/misc/AutoCompoundApe.sol
 +++ b/contracts/misc/AutoCompoundApe.sol
-@@ -27,6 +27,7 @@
+@@ -27,6 +27,8 @@
      ApeCoinStaking public immutable apeStaking;
      IERC20 public immutable apeCoin;
      uint256 public bufferBalance;
 +    uint256 public stakingBalance;
++    bool private stakingBalanceInitialized;
  
      constructor(address _apeCoin, address _apeStaking) {
          apeStaking = ApeCoinStaking(_apeStaking);
-@@ -91,13 +92,12 @@
+@@ -42,6 +44,7 @@
+     /// @inheritdoc IAutoCompoundApe
+     function deposit(address onBehalf, uint256 amount) external override {
+         require(amount > 0, "zero amount");
++        _initStakingBalance();
+         uint256 amountShare = getShareByPooledApe(amount);
+         if (amountShare == 0) {
+             amountShare = amount;
+@@ -62,6 +65,7 @@
+     /// @inheritdoc IAutoCompoundApe
+     function withdraw(uint256 amount) external override {
+         require(amount > 0, "zero amount");
++        _initStakingBalance();
+ 
+         uint256 amountShare = getShareByPooledApe(amount);
+         _burn(msg.sender, amountShare);
+@@ -81,6 +85,7 @@
+ 
+     /// @inheritdoc IAutoCompoundApe
+     function harvestAndCompound() external {
++        _initStakingBalance();
+         _harvest();
+         _compound();
+     }
+@@ -91,7 +96,10 @@
          override
          returns (uint256)
      {
 -        (uint256 stakedAmount, ) = apeStaking.addressPosition(address(this));
++        uint256 stakedAmount = stakingBalance;
++        if (!stakingBalanceInitialized) {
++            (stakedAmount, ) = apeStaking.addressPosition(address(this));
++        }
          uint256 rewardAmount = apeStaking.pendingRewards(
              APE_COIN_POOL_ID,
              address(this),
-             0
-         );
--        return stakedAmount + rewardAmount + bufferBalance;
-+        return stakingBalance + rewardAmount + bufferBalance;
-     }
- 
-     function _withdrawFromApeCoinStaking(uint256 amount) internal {
-@@ -105,6 +105,7 @@
+@@ -105,6 +113,7 @@
          apeStaking.withdrawSelfApeCoin(amount);
          uint256 balanceAfter = apeCoin.balanceOf(address(this));
          uint256 realWithdraw = balanceAfter - balanceBefore;
@@ -31,7 +53,7 @@
          bufferBalance += realWithdraw;
      }
  
-@@ -122,6 +123,7 @@
+@@ -122,6 +131,7 @@
          uint256 _bufferBalance = bufferBalance;
          if (_bufferBalance >= MIN_OPERATION_AMOUNT) {
              apeStaking.depositSelfApeCoin(_bufferBalance);
@@ -39,12 +61,15 @@
              bufferBalance = 0;
          }
      }
-@@ -152,4 +154,8 @@
+@@ -152,4 +162,11 @@
          IERC20(token).safeTransfer(to, amount);
          emit RescueERC20(token, to, amount);
      }
 +
-+    function rebaseFromApeCoinStaking() external onlyOwner {
-+        (stakingBalance, ) = apeStaking.addressPosition(address(this));
++    function _initStakingBalance() internal {
++        if (!stakingBalanceInitialized) {
++            (stakingBalance, ) = apeStaking.addressPosition(address(this));
++            stakingBalanceInitialized = true;
++        }
 +    }
  }

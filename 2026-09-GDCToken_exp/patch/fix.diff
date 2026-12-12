@@ -1,11 +1,11 @@
 --- a/contracts/gdc/GDCToken.sol
 +++ b/contracts/gdc/GDCToken.sol
-@@ -873,7 +873,7 @@
-         }
- 
-         _trackQualifiedSell(user, amount);
--        _burnSellAgainstPair(user, amount);
-+        _burnSellAgainstPair(user, userGW); // FIX: burn only what this sell credits to the pair (30%), not the full nominal
- 
-         userPower[user] = userPower[user] + powerToAdd;
-         totalPower = totalPower + powerToAdd;
+@@ -721,7 +721,7 @@
+             } else if (from == uniswapPair) {
+                 if (hasDepositRecord) {
+                     uint256 removeLPLiquidity = _isRemoveLiquidity(amount);
+-                    if (removeLPLiquidity > 0 || hasDepositRecord) {
++                    if (removeLPLiquidity > 0) {
+                         isRemove = true;
+                     }
+                 }

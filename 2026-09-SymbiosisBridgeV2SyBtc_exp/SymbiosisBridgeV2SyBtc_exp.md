@@ -224,6 +224,105 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Bound every BTC mint by a per-synt supply cap.** `metaMintSyntheticTokenBTC` now calls
+`_requireMintCap(syntReprAddr, amount)` before anything is minted: the synt's total supply plus
+the signed `amount` must stay within `mintCap[synt]`, which the owner sets with `setMintCap`, and
+an unset cap allows no BTC mint. The new `mintCap` mapping is appended after the last state
+variable, so the storage layout is unchanged; `BridgeV2` and the other mint paths are untouched.
+This is the mint cap Symbiosis shipped in its post-incident Synthesis implementation
+([0x92114294…](https://sourcify.dev/server/v2/contract/56/0x92114294e42a96c9ef3163da18ee7efdba6cc661)),
+applied to the BTC path with one stricter default (see Provenance).
+
+```diff
+     mapping(address => uint256) public syntToMinFeeBTC;
+ 
++    /// @notice max total supply per synt; a BTC synt cannot be minted until its cap is set
++    mapping(address => uint256) public mintCap;
++
+...
++    event SetMintCap(address stoken, uint256 cap);
++
+...
+         require(realToMintSerialBTC[_metaMintTransaction.tokenReal] == _metaMintTransaction.serial, "Symb: nonsequential mint serial");
+         realToMintSerialBTC[_metaMintTransaction.tokenReal] = realToMintSerialBTC[_metaMintTransaction.tokenReal].inc();
++        _requireMintCap(syntReprAddr, _metaMintTransaction.amount);
+ 
+         ISyntFabric(fabric).synthesize(
+...
++    function setMintCap(address _stoken, uint256 _cap) external onlyOwner {
++        mintCap[_stoken] = _cap;
++        emit SetMintCap(_stoken, _cap);
++    }
++
++    /**
++     * @dev Reverts unless minting `_amount` keeps the total supply of `_stoken` within its cap.
++     * An unset (zero) cap allows no mint: the MPC-signed amount is never the only bound
++     */
++    function _requireMintCap(address _stoken, uint256 _amount) internal view {
++        uint256 cap = mintCap[_stoken];
++        require(
++            cap != 0 && IERC20(_stoken).totalSupply() + _amount <= cap,
++            "Symb: mint cap"
++        );
++    }
+```
+
+**Why it stops the exploit.** The attack still passes every check it passed before: the MPC
+signature over the request hash verifies, `BridgeV2` forwards the calldata to Synthesis, the
+`externalID` is unused and serial 7923 is the next one. What changes is that the signed amount
+(`2^62 + 330` = 4,611,686,018,427,388,234 raw syBTC) is no longer the only bound on the mint.
+`mintCap[syBTC]` is unset at block 121,198,121, so the call reverts with `Symb: mint cap` before
+`SyntFabric` is reached; `BridgeV2` re-raises the message and the serial and `externalID` writes
+roll back. No syBTC is minted. With a cap configured (the test sets the current supply plus
+100 BTC), the 4.6e18-unit mint still does not fit and reverts the same way.
+
+**Provenance.** After the incident Symbiosis upgraded the Synthesis proxy to implementation
+`0x92114294…` (read from the proxy's EIP-1967 slot on BSC; verified source on Sourcify). That
+version adds `mintCap` after `syntToMinFeeBTC`, `setMintCap` with a `SetMintCap` event, and a
+`_requireMintCap` check at the end of every mint path, plus a chain-wide safe-mode pause that is
+operational and not adopted here. The patch keeps the same slot, setter and event and applies the
+check to the BTC mint path this PoC uses. Two deviations: (1) the shipped check treats a zero cap
+as "no cap", and `mintCap(syBTC)` on BSC still reads 0 (December 2026), so the shipped code does
+not bound syBTC at all; here an unset cap allows no BTC mint, so the owner must set a cap before
+BTC mints resume. (2) The check runs before the mint as `totalSupply + amount <= cap` rather than
+`totalSupply <= cap` after it; the result is the same without restructuring the function's two
+exits. Symbiosis's post-mortem, as reported in the press
+([example](https://crypto-economy.com/?p=333548)), places the root cause in its off-chain
+Bitcoin-side software (attacker-controlled sender decoding plus a negative minimum fee that was
+added instead of subtracted, so a 330-satoshi deposit was signed as `2^62 + 330`). That software
+is not on chain and is not patched here; the mint cap is the on-chain bound the signed amount
+lacked.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/synth-core/Synthesis.sol](patch/src/contracts/synth-core/Synthesis.sol))
+is compiled with the on-chain implementation's exact compiler settings (0.8.19, via-IR) and
+etched over the Synthesis implementation `0x24f6f8Ee…` at the fork block
+([patch/runtime/](patch/runtime/0x24f6f8ee4af3a1a277ec1648133df87b1b582dd9.hex)).
+[test/SymbiosisBridgeV2SyBtc_patch.sol](test/SymbiosisBridgeV2SyBtc_patch.sol) replays the same
+signed receive against both versions. The fork snapshot does not hold the Synthesis owner slot,
+so the owner-side tests restore the on-chain owner (`0x60b9be4F…76EA`, slot 51) with `vm.store`.
+
+```bash
+_shared/run_poc.sh 2026-09-SymbiosisBridgeV2SyBtc_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_unboundedMint` (control, original code) | PASS: 46,116,860,184.27388234 syBTC (4,611,686,018,427,388,234 raw) minted to the attacker; serial 7923 consumed |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Symb: mint cap`; attacker balance, syBTC supply and serial 7923 unchanged |
+| `test_patched_configuredCapStillBlocksHugeMint` (cap = supply + 100 BTC) | PASS: the same signed mint still reverts with `Symb: mint cap` |
+| `test_patched_honestMintUnderCapWorks` (functionality) | PASS: a 0.5 syBTC bridge mint succeeds under a 1 BTC cap headroom, 0.6 more reverts and leaves the serial unchanged, the remaining 0.5 fits; `setMintCap` is owner-only |
+
+The original `testExploit` still passes on the unpatched code.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Synthesis. "Go to the fix" jumps to the `require` in
+`_requireMintCap` where the unset cap stops the mint.
+
+---
+
 ## How to reproduce
 
 ```bash

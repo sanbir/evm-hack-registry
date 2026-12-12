@@ -29,12 +29,6 @@
   },
   "story": [
     {
-      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 196,
-      "title": "Baseline: the manager's shares are worth 1000",
-      "text": "During setup the manager deposits 1000 collateral and records `lastTotalAssets` as the value of the shares it owns (1000), the same measure the revenue check now uses."
-    },
-    {
       "contract": "exploit",
       "line": 362,
       "title": "Same attack: a third party deposits 1000 into the vault",
@@ -45,6 +39,12 @@
       "line": 371,
       "title": "The collector asks for 1000 of revenue",
       "text": "The collector calls `withdrawRevenue(collateral, 1000)`, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 219,
+      "title": "Revenue is realized before the cap check",
+      "text": "`withdrawRevenue` calls `_realizeRevenue`, which asks `_computeNewRevenue` how much the vault position has grown since the baseline. The baseline recorded at setup is 1000, the value of the manager's own shares, measured the same way the patched check now measures."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",

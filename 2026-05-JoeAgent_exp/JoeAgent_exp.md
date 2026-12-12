@@ -391,6 +391,84 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Debit the LP credit before removing liquidity and sending BNB.** `_removeLiquidityViaContract()`
+now writes `lpInfo[user].lpAmount` and `lpPrincipalValue[user]` right after its checks, before the
+router burn and the BNB `call`, instead of after them (Checks-Effects-Interactions). The three
+bookkeeping lines move up unchanged; nothing else changes: no storage layout change, no interface
+change, no new modifier or event.
+
+```diff
+         uint256 ethBefore = address(this).balance;
+         uint256 lpAmountBefore = lpInfo[user].lpAmount;
+         uint256 principalBefore = lpPrincipalValue[user];
++
++        uint256 principalReduction = lpAmountBefore == 0 ? 0 : (principalBefore * liquidity) / lpAmountBefore;
++        lpInfo[user].lpAmount = lpAmountBefore - liquidity;
++        lpPrincipalValue[user] = principalBefore > principalReduction ? principalBefore - principalReduction : 0;
+ 
+         uniswapV2Router.removeLiquidityETHSupportingFeeOnTransferTokens(
+             address(this),
+ ...
+             require(ok, "eth transfer failed");
+         }
+ 
+-        uint256 principalReduction = lpAmountBefore == 0 ? 0 : (principalBefore * liquidity) / lpAmountBefore;
+-        lpInfo[user].lpAmount = lpAmountBefore - liquidity;
+-        lpPrincipalValue[user] = principalBefore > principalReduction ? principalBefore - principalReduction : 0;
+         _syncLPWeight(user);
+         emit ProtocolLpPositionUpdated(user, lpInfo[user].lpAmount, quoteLPValue(user));
+     }
+```
+
+**Why it stops the exploit.** The attack works because the BNB `call` hands control to the
+attacker's `receive()` while `lpInfo[attacker].lpAmount` still holds the full ~434.9 LP, so every
+nested `removeLiquidityViaContract` passes `lpInfo[user].lpAmount >= liquidity` and burns another
+~434.9 LP of the pooled custody. With the fix the credit is already 0 when the BNB arrives, so the
+first re-entrant call fails `insufficient lp units`; the outer call's `require(ok, "eth transfer
+failed")` then reverts too and the whole `drain(25)` unwinds. The JOE contract keeps all
+16,633.07 LP it custodies, the attacker gets no BNB and no JOE, and its own ~434.9 LP credit is
+untouched (it can still withdraw that position once, with a contract that does not re-enter).
+
+**Provenance.** The only public reference is SlowMist's incident alert
+(<https://x.com/SlowMist_Team/status/2059887450663551352>); no post-mortem, fix commit or fixed
+redeploy was found, and the JOE proxy's EIP-1967 implementation slot still points at the
+vulnerable `0xb12ce0…7319` (read on BSC on 11 December 2026). The patch is our derived fix:
+remediation item 1 above, as the minimal Checks-Effects-Interactions reorder. Writing the cached
+`lpAmountBefore - liquidity` is safe here because the write now happens before any external call.
+A `nonReentrant` guard (item 2) would also block the loop but needs a new storage slot in an
+upgradeable token, and `lockTheSwap` on the entry point is only a tax-bypass flag that never
+reverts.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/JoeAgentToken.sol](patch/src/contracts/JoeAgentToken.sol)) is compiled with
+the on-chain implementation's exact compiler settings (v0.8.28, via-IR, the runtime bytecode of the
+original source matches the chain), immutables carried over, and etched over the implementation
+behind the JOE proxy at the fork block
+([patch/runtime/](patch/runtime/0xb12ce0a21f67a9fc3c8ad1c7dbc4b017b7e67319.hex)).
+[test/JoeAgent_patch.sol](test/JoeAgent_patch.sol) runs the same attack contract against both
+versions:
+
+```bash
+_shared/run_poc.sh 2026-05-JoeAgent_exp --match-path test/JoeAgent_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reentrancyDrainsPooledLp` (control, original code) | PASS: 25 withdrawals of one 434.93 LP position; attacker EOA ends with 62.499999999999999999 BNB from a 5 BNB seed; 10,873.23 custodied LP burned |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `drain(25)` reverts with `eth transfer failed`; custodied LP stays 16,633.07; attacker EOA 0 BNB and 0 JOE; its credit stays 434.93 LP |
+| `test_patched_honestWithdrawStillWorks` (functionality) | PASS: a 2 BNB zap withdrawn in two halves pays BNB and JOE each time, reduces the credit and principal pro rata to 0, burns exactly the user's LP; a further withdraw reverts `insufficient lp units` |
+
+The folder's original `test/JoeAgent_exp.sol` fails with `CreateCollision` on this fork state
+with or without the patch test, which is why the patch test deploys the attacker with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_removeLiquidityViaContract()`. "Go to the fix" jumps to the
+`lpInfo[user].lpAmount` write that now happens before the router burn and the BNB transfer.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

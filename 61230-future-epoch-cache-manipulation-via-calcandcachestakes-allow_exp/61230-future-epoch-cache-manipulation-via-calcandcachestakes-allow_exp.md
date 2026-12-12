@@ -108,6 +108,65 @@ The attacker receives **600 RWD** from a **1200 RWD** reward. The fair share aft
 
 Require `epoch <= getCurrentEpoch()` at the start of `calcAndCacheStakes`, and return without setting `totalStakeCached` when the epoch is still in the future. Suzaku did this in commit `32b1a6c`.
 
+## Fix
+
+**Reject a future epoch in calcAndCacheStakes.** `calcAndCacheStakes` now reverts with
+`AvalancheL1Middleware__CannotCacheFutureEpoch(epoch)` when `epoch > getCurrentEpoch()`. Nothing
+else changes: same storage layout, same functions; the new error is declared at the end of the
+file. This is the fix Suzaku shipped
+([suzaku-core@32b1a6c](https://github.com/suzaku-network/suzaku-core/pull/155/commits/32b1a6c55c1ab436c557114939afb3163cc9ec8f)).
+
+```diff
+     function calcAndCacheStakes(uint48 epoch, uint96 assetClassId) public returns (uint256 totalStake) {
+-        uint48 epochStartTs = getEpochStartTs(epoch); // No validation of epoch timing
++        if (epoch > getCurrentEpoch()) revert AvalancheL1Middleware__CannotCacheFutureEpoch(epoch); // FIX: no future epochs
++        uint48 epochStartTs = getEpochStartTs(epoch);
+         lastEpochStart = epochStartTs;
+-        // @> VULN: epoch is not checked against getCurrentEpoch, so today's stake is stored for a future epoch
+         totalStakeCached[epoch][assetClassId] = true;
+         operatorStakeCache[epoch][assetClassId][operatorA] = stakeOf[operatorA];
+         operatorStakeCache[epoch][assetClassId][operatorB] = stakeOf[operatorB];
+```
+
+```diff
++
++// FIX: the error Suzaku added to IAvalancheL1Middleware, declared at file level so no line above moves.
++error AvalancheL1Middleware__CannotCacheFutureEpoch(uint48 epoch);
+```
+
+**Why it stops the exploit.** The attack needs `calcAndCacheStakes(5, 1)` to snapshot the
+attacker's stake of 100 while the current epoch is 1. With the fix that call reverts with
+`AvalancheL1Middleware__CannotCacheFutureEpoch(5)` before any cache slot is written, and the whole
+`run()` rolls back: epoch 5 is not cached and the attacker is paid 0 RWD. If the stake drop and the
+claim happen without the cache, epoch 5 reads the live stakes and pays the fair split, 200 RWD to
+the attacker and 1000 RWD to the honest operator. The current and past epochs can still be cached.
+
+**Provenance.** Cyfrin recommended `require(epoch <= currentEpoch, "Cannot cache future epochs")`;
+Suzaku shipped the same check as a custom-error revert in commit `32b1a6c` (the error was added
+to `IAvalancheL1Middleware`), and the patch copies that check. The Remediation section above says
+the function should "return without setting `totalStakeCached`". The shipped fix reverts instead.
+(The PoC's own `MiddlewareFixed` control models the return-0 variant.)
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61230-future-epoch-cache-manipulation-via-calcandcachestakes-allow.sol](patch/src/test/61230-future-epoch-cache-manipulation-via-calcandcachestakes-allow.sol);
+[test/61230-future-epoch-cache-manipulation-via-calcandcachestakes-allow_patch.sol](test/61230-future-epoch-cache-manipulation-via-calcandcachestakes-allow_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_cached_future_epoch_pays_600_instead_of_200` (control, original code) | PASS: epoch 5 keeps the cached 100; attacker paid 600 RWD against a fair 200, honest operator gets 600 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `AvalancheL1Middleware__CannotCacheFutureEpoch(5)`; epoch 5 not cached, attacker and honest operator hold 0 RWD |
+| `test_patched_futureEpochClaimUsesLiveStake` (functionality) | PASS: the future cache is refused; after the drop to 20 the epoch 5 claim pays 200 RWD to the attacker and 1000 RWD to the honest operator |
+| `test_patched_currentAndPastEpochsStillCache` (functionality) | PASS: epochs 1 and 0 cache a total of 200 and keep it after the stake changes; an uncached epoch reads the live 20 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed middleware. "Go to the fix" stops on the new epoch check in
+`calcAndCacheStakes`, where the call for epoch 5 reverts.
+
 ## Sources
 
 - [AuditVault finding 61230](https://github.com/Auditware/AuditVault/blob/main/findings/61230-future-epoch-cache-manipulation-via-calcandcachestakes-allow.md)

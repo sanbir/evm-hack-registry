@@ -6,7 +6,7 @@
   "provenance": {
     "type": "derived",
     "url": "https://decrypt.co/222833/ethereum-game-blast-suffers-4-6-million-hack-white-hat",
-    "note": "Public analyses (Coffee's X thread quoted by Decrypt: transferring your entire balance to yourself doubles it; dot_pengun's analysis) name the cause. The SSS team's statements cover the white-hat fund return; we found no published post-mortem with a code fix, no fix commit and no fixed redeploy. The code change is ours: line 125 credits live storage, the pattern OpenZeppelin's ERC20 `_update` uses (`_balances[to] += value`). A `require(from != to)` guard would also stop the attack but would make ordinary self-transfers revert. No storage, constructor, immutable or interface change; the `toBalance` per-account limit check in `_postCheck` is unchanged."
+    "note": "Public analyses name the cause (Coffee's X thread quoted by Decrypt: sending your whole balance to yourself doubles it; CertiK: the balance update does not handle transfers to the same address). The SSS team's response was operational (pulling the remaining liquidity and recovering funds with the white hat); we found no fix commit, no fixed redeploy and no post-mortem with a code change. The code change is ours and is option (b) of this write-up's Remediation: line 125 credits live storage, the pattern OpenZeppelin's ERC20 `_update` uses (`_balances[to] += value`). A `require(from != to)` guard would also stop the attack but would make ordinary self-transfers revert. No storage, constructor, immutable or interface change; `_postCheck`'s per-account limit check on `toBalance` is unchanged."
   },
   "targets": [
     {
@@ -29,30 +29,59 @@
     "contract": "0xdfdcdbc789b56f99b0d0692d14dbc61906d9deed",
     "file": "contracts/SSS.sol",
     "line": 125,
-    "occurrence": 2,
+    "occurrence": 4,
     "title": "Fix: the self-transfer credits the debited balance",
-    "text": "Line 124 debits the sender, and line 125 now adds the amount to the live `_balances[to]` instead of writing the snapshot read before the debit. With `from == to` that is the already-debited balance, so `transfer(self, balance)` ends where it started: 71,467 SSS stays 71,467 SSS instead of doubling."
+    "text": "Line 124 has just debited the exploit's whole balance (7.15e28 raw units, about 71.5 billion SSS) to 0. Line 125 now adds the amount to the live `_balances[to]` instead of writing the `toBalance` snapshot read before the debit. With `from == to` that is the debited balance, so the balance goes back to 7.15e28: unchanged instead of doubled."
   },
   "story": [
     {
       "contract": "exploit",
       "line": 79,
       "title": "Same attack: wrap the 1 ETH seed",
-      "text": "run() starts exactly as in the vulnerable run: it wraps the 1 ETH flash-loan stand-in and buys 71,467 SSS (after the 2% buy tax) through the Thruster router. Buying is not affected by the fix."
+      "text": "run() starts exactly as in the vulnerable run: it wraps the 1 ETH flash-loan stand-in into WETH."
     },
     {
       "contract": "exploit",
-      "line": 97,
-      "title": "The exploit self-transfers its whole balance",
-      "text": "transfer(self, balanceOf(self)) is the call that doubled the balance 17 times in the vulnerable run."
+      "line": 85,
+      "title": "Buy the SSS seed",
+      "text": "It buys SSS with the 1 WETH through the Thruster router and receives 7.15e28 raw units (about 71.5 billion SSS) after the 2% buy tax, the same amount as in the vulnerable run."
     },
     {
       "contract": "0xdfdcdbc789b56f99b0d0692d14dbc61906d9deed",
       "file": "contracts/SSS.sol",
       "line": 125,
-      "occurrence": 2,
+      "occurrence": 1,
+      "title": "Ordinary transfers are credited as before",
+      "text": "The pair's transfer to the exploit goes through the patched line too. With `from != to`, `_balances[to] += amountAfterTax` gives the same result the old snapshot write did, so buying is not affected by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "The exploit self-transfers its whole balance",
+      "text": "transfer(self, balanceOf(self)) is the call that doubled the balance 17 times in the vulnerable run, until it passed the ~4.94e33 target."
+    },
+    {
+      "contract": "0xdfdcdbc789b56f99b0d0692d14dbc61906d9deed",
+      "file": "contracts/SSS.sol",
+      "line": 124,
+      "occurrence": 5,
+      "title": "The sender is debited",
+      "text": "_update debits the sender: `_balances[from] = fromBalanceBeforeTransfer - amount`, so the exploit's balance is 0 for a moment. This line is unchanged."
+    },
+    {
+      "contract": "0xdfdcdbc789b56f99b0d0692d14dbc61906d9deed",
+      "file": "contracts/SSS.sol",
+      "line": 125,
+      "occurrence": 4,
       "title": "Fix: the credit lands on the debited balance",
-      "text": "_balances[to] += amountAfterTax adds the amount back to the balance line 124 just debited. Net change: zero. The balance never grows toward the ~4.94e33 SSS target, so the while loop keeps self-transferring until the attack runs out of gas and the whole call reverts; the pair keeps its WETH."
+      "text": "`_balances[to] += amountAfterTax` adds the amount back to the balance line 124 just set to 0. Net change: zero. The vulnerable code wrote the pre-debit snapshot plus the amount here, which doubled the balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "occurrence": 6,
+      "title": "The loop never reaches its target",
+      "text": "The balance is still 7.15e28, far below the ~4.94e33 target, so the while loop self-transfers again and again until the call runs out of gas. The whole run() reverts and the pair keeps its 1,423.30 WETH."
     }
   ]
 }

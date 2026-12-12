@@ -52,6 +52,72 @@ The EVM Playground pins each step to the exact executed source line in `0x671d35
 6. **L123** — Owner state variable: Setup: the privileged `owner` that finalize should have been restricted to but never is.
 7. **L128** — Per-buyer accepted allocations: Setup: tracks each buyer's accepted allocation, frozen at whatever block the attacker chose to finalize.
 
+## Fix
+
+**Remove the public testFinalizeSettlement() hook.** The leftover test function
+`testFinalizeSettlement()` is deleted from `HarTokenSale`, as Shieldify recommended for H-01
+("Remove `testFinalizeSettlement()` in production"; Harmonix's response: Fixed). The internal
+`_finalizeSettlement()`, `purchase()`, the storage layout and the rest of the interface are
+unchanged. The deleted lines are replaced by comments, so the line numbers stay the same.
+
+```diff
+-    // ── VERBATIM vulnerable function from the finding (contracts/token_sales/
+-    //    HarTokenSale.sol#L182-L185). External, no owner check, no time check. ──
+-    function testFinalizeSettlement() external { // @> unprotected public finalize: any EOA flips settlementFinalized and permanently freezes purchase()
+-        require(!settlementFinalized, "Settlement: finalized");
+-        _finalizeSettlement();
+-    }
++    // ── FIX: the leftover test hook testFinalizeSettlement() (contracts/token_sales/
++    //    HarTokenSale.sol#L182-L185) is removed, as the audit recommended. ──
++    // FIX: no external function lets an arbitrary caller flip settlementFinalized,
++    //    so nobody can close the sale early and purchase() stays open to buyers.
++    //    The real HarTokenSale settles only via finalizeSettlement() (onlyOwner,
++    //    after saleConfig.settleTime), which keeps using _finalizeSettlement().
+```
+
+The patched copy of the PoC's `Exploit` still sends the same `testFinalizeSettlement()` calldata.
+It goes through a one-function interface declared at the end of the file, because the patched
+sale no longer has that function:
+
+```diff
+-        sale.testFinalizeSettlement();
++        IHarTokenSaleV1(address(sale)).testFinalizeSettlement();
+```
+
+**Why it stops the exploit.** The attack is a single call: an account with no role calls
+`testFinalizeSettlement()` and flips `settlementFinalized`, after which every `purchase()` reverts.
+With the fix, the sale has no function for that selector and no fallback, so the call reverts
+with empty data and `run()` reverts with it. `settlementFinalized` stays `false`, both buyers can
+keep purchasing, and no FROZEN-SALE harm marker reaches the sink (0 instead of 1000e18).
+
+**Provenance.** Shieldify's recommendation for H-01, which the team marked Fixed (fixes review
+commit `67d060f`). The `harmonixfi/core-contracts` repository is not public, so the shipped diff
+could not be inspected; the same report's H-02 quotes the post-fix `HarTokenSale` (commit
+`979b550`), where settlement goes through `finalizeSettlement()` with `onlyOwner` and a
+`settleTime` check. The patch only removes the hook. An owner check on the hook (what the PoC's
+own `HarTokenSaleFixed` control contract does) would not block this PoC's model: the `Exploit`
+deploys the sale itself and would be its owner.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/63976-h-01-anyone-can-finalize-the-sale-early-via-testfinalizesett.sol](patch/src/test/63976-h-01-anyone-can-finalize-the-sale-early-via-testfinalizesett.sol);
+[test/63976-h-01-anyone-can-finalize-the-sale-early-via-testfinalizesett_patch.sol](test/63976-h-01-anyone-can-finalize-the-sale-early-via-testfinalizesett_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_anyoneFinalizesSettlement_freezesPurchases` (control, original code) | PASS: alice buys 1000e18, the exploit flips `settlementFinalized`, bob's and alice's next purchases revert, 1000e18 marked at the sink |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; flag not set, no buyer blocked, 0 marked at the sink |
+| `test_patched_outsiderCannotFreezeSale` | PASS: an outside account's call to the old selector fails with empty data; the flag stays `false`; bob and alice buy again (3000e18 accepted and held by the sale) |
+| `test_patched_purchaseStillWorks` | PASS: two purchases add up to 1000e18 and the payment is pulled; a zero amount reverts with `Sale: zero amount` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed sale. "Go to the fix" stops on the exploit's finalize call, which
+now reverts.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test + negative control):

@@ -24,7 +24,7 @@
   "fix": {
     "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
     "line": 108,
-    "occurrence": 2,
+    "occurrence": 5,
     "title": "Fix: the fresh harvest is fully locked",
     "text": "In the attacker's redeem, block.timestamp == lastUpdate, so _vestingInterest() returns (1 day - 0) * 100e18 / 1 day = 100e18. totalAssets() is 2100e18 - 100e18 = 2000e18, the pre-harvest value, and the attacker's 1000e18 shares are worth exactly 1000e18."
   },
@@ -50,14 +50,14 @@
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "line": 108,
-      "occurrence": 2,
+      "occurrence": 5,
       "title": "Fix: the fresh harvest is fully locked",
       "text": "_vestingInterest() returns (1 day - 0) * 100e18 / 1 day = 100e18, so totalAssets() is 2100e18 - 100e18 = 2000e18: the pre-harvest value."
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "line": 120,
-      "occurrence": 2,
+      "occurrence": 7,
       "title": "The shares are worth exactly the deposit",
       "text": "_convertToAssets() pays 1000e18 * 2000e18 / 2000e18 = 1000e18, not the 1050e18 of the vulnerable run."
     },

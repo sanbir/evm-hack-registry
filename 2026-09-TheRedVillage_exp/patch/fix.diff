@@ -1,0 +1,22 @@
+--- a/contracts/trv_v3.2/polygon/system/router/TRVRouter.sol
++++ b/contracts/trv_v3.2/polygon/system/router/TRVRouter.sol
+@@ -26,6 +26,7 @@
+   function forwardRequest(string memory _serviceName, string memory _serviceId, bytes calldata _funcEncodeWithSignature) external {
+     address service = IPolygonTRVRegistry(coreRegistry).getServiceInstance(_serviceName, _serviceId);
+     require(service != address(0), "Service not implemented");
++    require(!_isAdminCall(_funcEncodeWithSignature), "Admin call not forwardable");
+ 
+     (bool success, ) = service.call(_funcEncodeWithSignature);
+ 
+@@ -53,4 +54,11 @@
+ 
+     return (success, message);
+   }
++
++  // The router holds roles on the services it reaches: never relay their role-gated admin entry points
++  function _isAdminCall(bytes calldata _data) internal pure returns (bool) {
++    if (_data.length < 4) return false;
++    bytes4 selector = bytes4(_data[:4]);
++    return selector == UUPSUpgradeable.upgradeTo.selector || selector == UUPSUpgradeable.upgradeToAndCall.selector || selector == BaseUpgradeable.setCoreRegistry.selector;
++  }
+ }

@@ -1,0 +1,13 @@
+--- a/test/50682-unlimited-minting-by-reusing-failed-hyperlane-messages-halbo.sol
++++ b/test/50682-unlimited-minting-by-reusing-failed-hyperlane-messages-halbo.sol
+@@ -39,8 +39,8 @@
+ 
+         // The audited implementation's retry body is preserved verbatim.
+         try DPrimeLike(address(dPrimeContract)).mint(_recipient, amount) {
+-            // @> VULN: no `delete failedMessages[_origin][_recipient][_nonce]` after successful mint.
+-            // FIX: delete the failed-message entry before (or atomically with) the successful retry.
++            // FIX (DAM Finance commit cfc13a8): a successful retry consumes its failed message.
++            delete failedMessages[_origin][_recipient][_nonce];
+             emit ReceivedTransferRemote(_origin, _recipient, amount);
+         } catch {
+             emit FailedTransferRemote(_origin, _recipient, _nonce, amount);

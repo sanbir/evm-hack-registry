@@ -45,13 +45,7 @@
       "contract": "exploit",
       "line": 371,
       "title": "The attacker calls withdraw for the victim",
-      "text": "The Exploit contract, which is not the owner, calls `withdraw(1000e18, ATTACKER, victim)`, the same call that drained the victim in the vulnerable run."
-    },
-    {
-      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 228,
-      "title": "withdraw is entered",
-      "text": "The reentrancy and pause modifiers pass as before. Nothing in them looks at who the caller is."
+      "text": "The Exploit contract, which is not the owner, calls `withdraw(1000e18, ATTACKER, victim)`, the same call that drained the victim in the vulnerable run. The reentrancy and pause modifiers pass as before; neither looks at who the caller is."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",

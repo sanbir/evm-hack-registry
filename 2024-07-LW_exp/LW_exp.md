@@ -366,6 +366,78 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Check the allowance in transferFrom and stop debiting fees from the token contract.** Two lines
+change in `contracts/LW.sol`. `transferFrom` now requires `_allowances[sender][msg.sender] >= amount`
+before it moves any tokens, and `_internalSwap` no longer subtracts the fee from the token
+contract's own balance. Storage layout, constructor and external interface stay the same.
+
+```diff
+     ) public override returns (bool) {
++        require(_allowances[sender][msg.sender] >= amount, "allowanceNotEnough");
+         _transfer(sender, recipient, amount);
+         if (_allowances[sender][msg.sender] != MAX) {
+             _allowances[sender][msg.sender] =
+
+     function _internalSwap(uint swapAmount, address account) private {
+         // 完成转账
+-        _balances[address(this)] -= swapAmount;
++        // fee already debited from the sender in _tokenTransfer
+         _balances[_mainPair] += swapAmount;
+```
+
+**Why it stops the exploit.** The attack starts with
+`Lw.transferFrom(address(Lw), attacker, 1e33)`. The original `transferFrom` moves the tokens first
+and only then runs `_allowances[sender][msg.sender] - amount`. On Solidity 0.7.6 that subtraction
+is unchecked, so `0 - 1e33` wraps around instead of reverting. In effect `transferFrom` never
+enforced an allowance for any sender. The token contract never approved the attacker, so the
+patched check reverts with `allowanceNotEnough`. No LW is pulled, none of the 9,999 sells happen,
+and the pool keeps all 13,256.43 BUSDT.
+
+The second change removes the cause of the contract's ~2^256 self-balance. `_tokenTransfer`
+already debits the full `tAmount` from the seller, and the recipient gets `tAmount - feeAmount`.
+`_internalSwap` then credited the fee to the pair and debited it a second time from
+`_balances[address(this)]`. With that balance at 0, the second debit wrapped to ~2^256. After the
+fix, every fee LW the seller pays ends up in the pair, and the token contract's own balance is no
+longer touched. Etching new code does not rewrite storage, so in the fork state the self-balance is
+still ~2^256. The allowance check is what blocks this run.
+
+**Provenance.** Derived. No post-mortem, fix commit or patched redeploy of LW was found. The
+[DeFiHackLabs entry](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md#20240708-lw---integer-underflow)
+calls the incident an "Integer Underflow" and its reference link is still pending. The patch
+removes the two unchecked underflows the attack depends on. Remediation item 1 (checked arithmetic
+everywhere) would also block it, but it means recompiling under 0.8, which changes far more than
+these two lines. One correction to the sections above: the free pull does not depend on
+`sender == address(this)`, and the allowance line is not irrelevant. The wrapping allowance
+subtraction is the reason `transferFrom` never checked allowances for any sender. Also,
+`_balances[_mainPair]` is the pair's real LW balance (`balanceOf` returns `_balances`), so
+`amountInput = _balances[_mainPair] - reserveInput` is the standard fee-on-transfer input
+computation. The pool is drained by selling the free ~1e33 LW, not by that formula.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/LW.sol](patch/src/contracts/LW.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.7.6, optimizer off; the
+unpatched source reproduces the on-chain bytecode) and etched over the live `DexToken` at the fork block
+([patch/runtime/](patch/runtime/0xabc6e5a63689b8542dbdc4b4f39a7e00d4ac30c8.hex)).
+[test/LW_patch.sol](test/LW_patch.sol) runs the original 9,999-sell attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-07-LW_exp --match-path test/LW_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: pool BUSDT 13,256.43 → 1.35, attacker gets 7,395.94 BUSDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `allowanceNotEnough`; attacker 0 BUSDT, pool keeps 13,256.43 BUSDT and its LW, token self-balance unchanged |
+| `test_patched_transferFromRespectsAllowance` (functionality) | PASS: an approved spend works and decrements the allowance; spends over the allowance or without approval revert; a `MAX` approval is kept |
+| `test_patched_sellStillPaysFees` (functionality) | PASS: an honest 1M LW taxed sell pays the seller 11.14 BUSDT and both marketing wallets (3.00 / 2.50 BUSDT); every LW paid lands in the pair; reserves stay in sync |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the new `require` in `transferFrom`,
+where the attacker's first call reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

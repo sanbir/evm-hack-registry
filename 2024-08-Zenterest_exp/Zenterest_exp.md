@@ -372,6 +372,67 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Refuse to serve prices older than one day.** `assetPrices()` now requires
+`block.timestamp - updatedAt <= MAX_PRICE_AGE` (a new 1-day constant) before it returns a price.
+`getUnderlyingPrice()` reads every non-zenETH price through it, so the Comptroller can no longer be
+handed a frozen price. This is remediation item 1 above, and nothing more: one constant and one
+`require`, with no storage layout, constructor or interface change.
+
+```diff
+     bytes32 internal constant CORROBORATIVE_ETH_SYMBOL_COMPORATOR = keccak256(abi.encodePacked("zenETH"));
++    uint256 internal constant MAX_PRICE_AGE = 1 days; // FIX: oldest price the read path will serve
+ 
+     struct Price {
+@@
+     function assetPrices(address token) public view returns (uint256 price) {
++        require(block.timestamp - _prices[token].updatedAt <= MAX_PRICE_AGE, "Price is stale"); // FIX
+         return _prices[token].value.mantissa;
+     }
+```
+
+**Why it stops the exploit.** The borrow is approved only because `borrowAllowed()` values the
+21,200 MPH of collateral and the 89.91 WHITE borrow at prices frozen since January 2023 (MPH ~566 days
+old, WHITE ~581 days). With the fix, the first price read of that check (`getUnderlyingPrice(zenWHITE)`)
+reverts with `Price is stale`. The revert unwinds the borrow, the flash-loan callback and the flash
+loan: zenWHITE keeps its 4.909548652799303712 WHITE of cash, no debt is booked, and the attacker
+gets 0 WHITE (the vulnerable run keeps 4.901048652799303712 WHITE and leaves 89.9095 WHITE of bad debt).
+
+**Provenance.** No Zenterest post-mortem, fix commit or patched oracle redeploy was found. The
+DeFiHackLabs entry ([2024 list](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md))
+gives only "Price Out Of Date". The patch is a derived fix: it uses the `updatedAt` the oracle already
+stores, as remediation item 1 suggests. The 1-day bound is our choice, because the reporter's intended
+update cadence is not public; any bound shorter than the 566-day gap stops this attack. A missing price
+(`updatedAt == 0`) now reverts instead of returning 0, and the Comptroller's borrow check fails either way.
+
+**Verified with Foundry.** The patched source
+([patch/src/…/ZenterestPriceFeed.sol](patch/src/home/nicklatkovich/pixelplex/riochain/zenterest-price-feed/contracts/contracts/ZenterestPriceFeed.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.6.12, matching the deployed
+bytecode) and etched over the live `ZenterestPriceFeed` at the fork block
+([patch/runtime/](patch/runtime/0x47d748c9babd5cca642f9f98e07442c0b5b04d2f.hex)).
+[test/Zenterest_patch.sol](test/Zenterest_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-08-Zenterest_exp --match-path test/Zenterest_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_staleOracleDrainsZenWhite` (control, original code) | PASS: zenWHITE cash 4.9095 → 0 WHITE; attacker keeps 4.901048652799303712 WHITE with 89.9095 WHITE of debt |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Price is stale`; zenWHITE keeps 4.9095 WHITE, no debt, attacker 0 WHITE, flash loan and MPH deposit rolled back |
+| `test_patched_freshPricesStillServeBorrows` (functionality) | PASS: once the reporter pushes fresh prices, both prices are served, an honest user supplies 10,000 MPH and borrows 100 MPH, and the Comptroller allows a 1 WHITE borrow (2.8345 of liquidity left); a day later the price is refused and the borrow reverts |
+
+The functionality test first donates 2,000 MPH to zenMPH, as the attack does. At this block both
+markets' `accrueInterest()` reverts with `borrow rate is absurdly high` (very little cash against large
+borrows), with or without the patch.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed oracle. "Go to the fix" jumps to the new `require` in `assetPrices()`,
+which reverts on the borrow check's first price read.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several unrelated

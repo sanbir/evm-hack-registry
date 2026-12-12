@@ -56,6 +56,74 @@ sequenceDiagram
     T-->>B: 0.505 ETH collateral (already liquidated!)
 ```
 
+## Fix
+
+**Mark a Type-2 liquidated position as liquidated and store it in the Treasury.**
+`liquidationType2` now sets `depositDetail.liquidated = true` and writes the deposit back with
+`treasury.updateDepositDetails`, the same two steps `liquidationType1` performs. No other
+function changes, and no state variable or interface changes.
+
+```diff
+         uint128 ratio = BorrowLib.calculateEthPriceRatio(depositDetail.ethPriceAtDeposit, currentEthPrice);
+         require(ratio <= 8000, "You cannot liquidate, ratio is greater than 0.8");
+ 
++        // FIX: mark the position liquidated and store it, as liquidationType1 does,
++        // so BorrowLib.withdraw reverts with Borrow_AlreadyLiquidated for this index
++        depositDetail.liquidated = true;
++        treasury.updateDepositDetails(user, index, depositDetail);
++
+         uint256 amount = BorrowLib.calculateHalfValue(depositDetail.depositedAmountInETH);
+```
+
+**Why it stops the exploit.** The attack relies on the position still reading as active after
+the Type-2 liquidation. With the fix, `getBorrowing(...).liquidated` is `true` straight after
+`liquidate(..., LiquidationType.TWO)`. A `withDraw` by the borrower then reverts in
+`BorrowLib.withdraw` with `Borrow_AlreadyLiquidated`, so the Treasury keeps its 0.5 ETH. On the
+original code that withdrawal paid 0.505 ETH to the borrower's payout address. The Playground
+run has its own check that needs the bug (`require(!liquidatedFlag)`). On the patched code that
+check reverts with `type2 unexpectedly marked liquidated` before the withdrawal, so the payout
+address gets nothing. A second liquidation of the same index is now refused with
+`Already Liquidated`, the guard both liquidation types already had.
+
+**Provenance.** The fix follows the finding's recommendation
+([Sherlock #696](https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/696)):
+"perform the appropriate state changes when `liquidationType2` gets called". Its stated root
+cause is that `depositDetail.liquidated` is never set. Autonomint confirmed the issue ("Will
+Fix"), and the judging thread links the fix as `Autonomint/Blockchain` PR 15. That repository
+is private, so the shipped code could not be read and this patch is not claimed to be it. The
+patch applies only the part that removes the stated root cause, copied from `liquidationType1`
+(set the flag, store the deposit). It does not change the other totals `liquidationType1`
+updates (omnichain and collateral volumes, CDS amounts): the report does not say how a
+Synthetix-hedged liquidation should move them. The patched copies live under `patch/src/`, so
+their relative imports are re-pointed at the original sources (`../src/...` and `../interface/...`
+become root-relative `src/...` paths). Those import lines change no code. In the patched copy
+of the PoC, the only import that changes target is `BorrowLiquidation`, which now resolves to the
+patched contract.
+
+**Verified with Foundry.** The patched contract is
+[patch/src/src/Core_logic/borrowLiquidation.sol](patch/src/src/Core_logic/borrowLiquidation.sol),
+and the patched copy of the PoC that deploys it is
+[patch/src/test/45463-h-10-users-can-withdraw-liquidated-collateral-sherlock-auton.sol](patch/src/test/45463-h-10-users-can-withdraw-liquidated-collateral-sherlock-auton.sol).
+[test/45463-h-10-users-can-withdraw-liquidated-collateral-sherlock-auton_patch.sol](test/45463-h-10-users-can-withdraw-liquidated-collateral-sherlock-auton_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `testType2LiquidatedUserStillWithdrawsCollateral` (control, original code) | PASS: `liquidated` is still `false` after the Type-2 liquidation; the borrower withdraws, and the Treasury's ETH goes from 0.5 ETH to 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `type2 unexpectedly marked liquidated`; the payout address gains 0 |
+| `test_patched_liquidatedBorrowerCannotWithdraw` (the harm) | PASS: after a Type-2 liquidation `withDraw` reverts with `Borrow_AlreadyLiquidated`; the Treasury keeps 0.5 ETH |
+| `test_patched_type2LiquidationStillRunsOnce` (liquidation still works) | PASS: the Synthetix hedge opens; liquidating the same index again reverts with `Already Liquidated` |
+| `test_patched_healthyBorrowerStillWithdraws` (honest withdrawal) | PASS: a borrower who was not liquidated repays and gets 0.505 ETH back |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the `liquidate` call, where the
+patched `liquidationType2` now records the liquidation. `BorrowLiquidation` has no source view
+on this page, so the change itself is in the "View the fix" dialog.
+
 ## Reproduction
 
 ```bash

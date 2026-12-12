@@ -6,7 +6,7 @@
   "provenance": {
     "type": "protocol-fix",
     "url": "https://github.com/status-im/status-network-monorepo/commit/6697432b862ee515d1783941a78d07e9a91991eb",
-    "note": "Cyfrin recommended a sensible per-account vault limit (e.g. 10); StatusL2 fixed it in 6697432 by checking `vaults[owner].length >= maxVaultsPerUser` at the top of registerVault() and reverting with StakeManager__MaxVaultsPerUserReached. In the real contract maxVaultsPerUser is an admin-set storage variable (initialize/setMaxVaultsPerUser, deployed from an env var); this synthetic StakeManager has no initializer or admin, so the patch uses a constant 10, the audit's suggested value. The same commit also deregisters vaults on leave()/migrateTo() and adds a migration-vault path so honest users are not locked at the cap; those parts do not touch this bug and are not reproduced."
+    "note": "Cyfrin recommended a sensible per-account vault limit (e.g. 10); StatusL2 fixed it in 6697432 by checking `vaults[owner].length >= maxVaultsPerUser` at the top of registerVault() and reverting with StakeManager__MaxVaultsPerUserReached. In the real contract maxVaultsPerUser is an admin-set storage variable (initialize/setMaxVaultsPerUser, deployed from an env var); this synthetic StakeManager has no initializer or admin, so the patch uses a constant 10, the audit's suggested value. The same commit also deregisters vaults on leave()/migrateToVault() and adds createMigrationVault() so honest users are not locked out at the cap; those parts do not touch this bug and are not reproduced."
   },
   "targets": [
     {

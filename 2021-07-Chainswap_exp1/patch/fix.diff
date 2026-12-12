@@ -1,0 +1,45 @@
+--- a/test/ChainswapForgeableValidator.sol
++++ b/test/ChainswapForgeableValidator.sol
+@@ -93,7 +93,7 @@
+         quota = _authQuotas[signatory];
+         uint256 ratio = autoQuotaRatio;
+         uint256 period = autoQuotaPeriod;
+-        if (ratio == 0 || period == 0 || period == uint256(-1)) return quota;
++        if (ratio == 0 || period == 0 || period == uint256(-1) || !isSignatory[signatory]) return quota; // FIX: auto-quota only for listed signatories
+         uint256 quotaCap = (cap() * ratio) / 1e18; // 1% of total supply
+         // lasttimeUpdateQuotaOf[freshAddr] == 0 => now - 0 is huge => delta saturates
+         uint256 delta = (quotaCap * (block.timestamp - lasttimeUpdateQuotaOf[signatory])) / period;
+@@ -141,14 +141,14 @@
+     }
+ 
+     function _decreaseAuthQuota(address signatory, uint256 decrement) internal {
+-        // updateAutoQuota modifier inlined: a fresh signatory's quota auto-saturates
++        // updateAutoQuota modifier inlined: only a listed signatory's quota auto-refills
+         uint256 quota = authQuotaOf(signatory);
+         if (_authQuotas[signatory] != quota) {
+             _authQuotas[signatory] = quota;
+             lasttimeUpdateQuotaOf[signatory] = block.timestamp;
+         }
+-        quota = _authQuotas[signatory] - decrement; // fresh signatory has >= 1% cap, so no underflow
+-        _authQuotas[signatory] = quota;
++        require(_authQuotas[signatory] >= decrement, "SafeMath: subtraction overflow"); // FIX: checked debit, as the live .sub()
++        _authQuotas[signatory] = _authQuotas[signatory] - decrement;
+     }
+ 
+     function _receive(address to, uint256 volume) internal {
+@@ -184,4 +184,15 @@
+         // call the vulnerable release() with the bridge fee; mints tokens to attacker.
+         releaseCrossChain(1, attacker, 1, 19_392_277_118_050_930_170_440, sigs);
+     }
++
++    // ---- FIX: the trusted-signatory list (ChainSwap's post-hack Factory.isSignatory /
++    //      setSignatories_), kept inline like the other Factory config. Set by the
++    //      bridge's governance, never by the deployer/initializer of this token.
++    address public constant GOVERNANCE = 0x0000000000000000000000000000000000006000;
++    mapping(address => bool) public isSignatory;
++
++    function setSignatories_(address[] calldata signatories_, bool listed) external {
++        require(msg.sender == GOVERNANCE, "governance only");
++        for (uint256 i = 0; i < signatories_.length; i++) isSignatory[signatories_[i]] = listed;
++    }
+ }

@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "kind": "synthetic",
-  "title": "Reject reward commits whose toBlock is before fromBlock",
-  "summary": "commit() now requires `toBlock >= fromBlock` before anything is stored or distributed. An inverted span such as [1, 0] can no longer reach distribute(), so `lastBlockRewarded` can never be driven back to 0 and the sequential guard keeps every block range rewarded at most once.",
+  "title": "Reject reward commits whose block span is inverted or ends at block 0",
+  "summary": "commit() now requires `toBlock >= fromBlock` (Subsquid's shipped check) and `toBlock > 0` before anything is stored or distributed. No distribution can set `lastBlockRewarded` back to its 0 sentinel any more (neither the inverted span [1, 0] nor the degenerate [0, 0]), so the sequential guard in distribute() pays every block range at most once.",
   "provenance": {
     "type": "protocol-fix",
     "url": "https://github.com/subsquid/subsquid-network-contracts/blob/4bcd8ee2f8de17d0877bba876574309fcaf227e1/packages/contracts/src/DistributedRewardDistribution.sol#L112",
-    "note": "Pashov's recommendation was require(toBlock > fromBlock, \"Invalid block span\") in commit() or distribute(). Subsquid's fixes review commit 4bcd8ee (listed in the Pashov report) added require(toBlock >= fromBlock, \"toBlock before fromBlock\") to commit(), right after the length checks; >= also allows a valid one-block span. The patch applies that shipped line verbatim at the same position; layout and interface are unchanged."
+    "note": "Protocol fix plus our hardening. Pashov's recommendation was require(toBlock > fromBlock, \"Invalid block span\") in commit() or distribute(). Subsquid's fixes review commit 4bcd8ee (listed in the Pashov report) added require(toBlock >= fromBlock, \"toBlock before fromBlock\") to commit(), right after the length checks; the patch copies that line verbatim at the same position. That line alone does not remove the root cause: the span [0, 0] passes 0 >= 0, distribute() sets lastBlockRewarded = 0 and the guard stays open, so before the first non-zero distribution a distributor can commit [0, 0] again and again (a different stakerRewards value gives a fresh commitment hash, and the 'Commitment already exists' check from the same Subsquid commit only compares hashes). The patch therefore adds require(toBlock > 0, \"Zero toBlock\") (derived). Pashov's strict > would also close [0, 0] but rejects valid one-block spans. Layout and interface are unchanged."
   },
   "targets": [
     {
@@ -25,18 +25,18 @@
     "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
     "line": 173,
     "title": "Fix: the inverted span [1, 0] is rejected",
-    "text": "commit() now checks toBlock >= fromBlock before the distributor check, the commitment write and distribute(). The attacker's first commit asks for fromBlock 1 and toBlock 0, so it reverts with toBlock before fromBlock. lastBlockRewarded is never set back to 0, nothing is credited to worker 42 and the 5000 SQD reserve is untouched."
+    "text": "commit() now checks toBlock >= fromBlock and toBlock > 0 before the distributor check, the commitment write and distribute(). The attacker's first commit asks for fromBlock 1 and toBlock 0, so it reverts with toBlock before fromBlock. lastBlockRewarded is never set back to 0, nothing is credited to worker 42 and the 5000 SQD reserve is untouched."
   },
   "story": [
     {
       "contract": "exploit",
-      "line": 264,
+      "line": 267,
       "title": "Same attack: one worker, 1000 SQD per commit",
       "text": "run() starts exactly as before. The attacker is the current distributor and builds a reward list for its own worker 42 with 1000 SQD of worker rewards."
     },
     {
       "contract": "exploit",
-      "line": 273,
+      "line": 274,
       "title": "First commit for the inverted span [1, 0]",
       "text": "The attacker commits fromBlock 1, toBlock 0. On the vulnerable code this distribution pins lastBlockRewarded to 0 so the same span can be paid again."
     },

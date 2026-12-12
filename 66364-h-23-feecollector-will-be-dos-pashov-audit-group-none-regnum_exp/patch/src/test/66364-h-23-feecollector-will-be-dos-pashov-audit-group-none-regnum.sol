@@ -83,13 +83,10 @@ contract FeeCollector {
     mapping(address => Collected) internal collectedFees;
     uint256 private entered = 1;
     bool public paused;
-    mapping(address => bool) public isTargetWhitelisted; // FIX: pools the fee manager has vetted
-    address public immutable feeManager; // FIX: the deployer manages the target whitelist
 
     error TokenNotSupported();
     error InvalidFeeAmount();
     error ClaimCollectorUnderlyingFailed();
-    error TargetNotWhitelisted();
 
     event CollectorUnderlyingClaimed(address token, address target, uint256 amount);
 
@@ -106,18 +103,12 @@ contract FeeCollector {
     }
 
     constructor(address token) {
-        feeManager = msg.sender;
         isTokenSupported[token] = true;
         feeTypes[keccak256("LENDING")] = FeeType(5000, 2000, 1000, 1000, 500, 500);
     }
 
     function treasuryOf(address token) external view returns (uint256) {
         return collectedFees[token].treasuryAmount;
-    }
-
-    function addWhitelistedTarget(address target) external {
-        require(msg.sender == feeManager, "fee manager");
-        isTargetWhitelisted[target] = true;
     }
 
     function receiveFees(address token, uint256 amount) external {
@@ -133,14 +124,13 @@ contract FeeCollector {
     {
         if (!isTokenSupported[token]) revert TokenNotSupported();
         if (amount == 0) revert InvalidFeeAmount();
-        if (!isTargetWhitelisted[target]) revert TargetNotWhitelisted(); // FIX: only vetted pools can be claimed from
-
+        uint256 balanceBefore = Token(token).balanceOf(address(this)); // FIX: measure what the target really sends
         (bool success,) = target.call(
             abi.encodeWithSelector(bytes4(keccak256("withdrawUnderlying(address,address,uint256)")), token, address(this), amount)
         );
 
         if (!success) revert ClaimCollectorUnderlyingFailed();
-
+        if (Token(token).balanceOf(address(this)) < balanceBefore + amount) revert ClaimCollectorUnderlyingFailed(); // FIX: book only tokens that arrived
         _updateCollectedFees(token, feeType, amount);
         emit CollectorUnderlyingClaimed(token, target, amount);
         return true;

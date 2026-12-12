@@ -62,3 +62,52 @@ forge test -vvv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **An attacker's referrer claims 10 MJT of unbacked referral rewards (5 sock-puppets join+leave a game at net-zero token cost while _refundEntr**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Deduct the referrer's reward when an entry fee is refunded.** `_refundEntryFee` now subtracts
+the `ticketPrice * REFERRER_FEE` credit that `_payEntryFee` gave the player's referrer on join, so
+a join followed by a leave nets the referrer's credit to zero. No other line, state variable or
+function signature changes. This is the fix Majority Games shipped
+([engage-protocol commit 50a1e6b](https://github.com/Engage-Protocol/engage-protocol/commit/50a1e6bb3a48a6056cbf0678030be0e9424ba052)), verified by Cyfrin.
+
+```diff
+         require(!hasRefunded[gameId][player], AlreadyRefunded(player, gameId));
+         hasRefunded[gameId][player] = true;
+         pool.totalCollectedAmount -= pool.ticketPrice;
+-        // @> VULN: _refundEntryFee never decrements referralRewards (missing: referralRewards[gameId][Registry(registry).referrers(player)] -= pool.ticketPrice * REFERRER_FEE;)
++        referralRewards[gameId][Registry(registry).referrers(player)] -= pool.ticketPrice * REFERRER_FEE; // FIX: reverse the join-time credit
+         SafeERC20.safeTransfer(IERC20(pool.token), player, pool.ticketPrice);
+     }
+```
+
+**Why it stops the exploit.** The attack relies on each sock-puppet's join leaving a
+`100e18 * 200` referral credit behind after its full refund. With the fix every leave removes the
+credit its join added, so after the 5 join+leave cycles the attacker's referrer has a
+`referralRewards` entry of 0 and `claimReferral` pays 0 MJT. The exploit's own harm check then
+reverts with `attacker did not extract expected amount`, and the pool keeps all 300 MJT the
+honest players deposited (vs. 290 MJT and 10 MJT stolen on the original code).
+
+**Provenance.** Cyfrin's Majority Protocol v2.0 audit (finding by Dacian) recommended deducting
+the referral reward on refund; Majority Games fixed it in commit 50a1e6b by adding exactly this
+line after `pool.totalCollectedAmount -= pool.ticketPrice;`. The patch adds the same line verbatim;
+it takes the place of the PoC's `@> VULN` comment line, so no other line number moves.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/65372-depositmanager-refundentryfee-doesnt-deduct-referral-rewards.sol](patch/src/test/65372-depositmanager-refundentryfee-doesnt-deduct-referral-rewards.sol);
+[test/65372-depositmanager-refundentryfee-doesnt-deduct-referral-rewards_patch.sol](test/65372-depositmanager-refundentryfee-doesnt-deduct-referral-rewards_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_refundOmitsReferralDecrement_drainsPool` (control, original code) | PASS: 10 MJT to the attacker at zero net cost; pool 290 MJT < 300 MJT of honest deposits |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `attacker did not extract expected amount`; referrer credit 0, attacker gets 0, pool keeps 300 MJT |
+| `test_patched_referralRewardsStillPaidForStayingPlayers` (functionality) | PASS: a referred player who stays still earns the referrer 2 MJT (2% of 100 MJT); a referred player who leaves is refunded in full and removes only their own credit |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `DepositManager`. "Go to the fix" stops on the new line in
+`_refundEntryFee` as the first sock-puppet leaves.

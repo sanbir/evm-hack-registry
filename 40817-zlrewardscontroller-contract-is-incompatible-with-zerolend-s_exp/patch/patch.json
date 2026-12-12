@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add the handleAction hook that ZeroLend's aTokens call to ZLRewardsController",
+  "summary": "`ZLRewardsController` gains `handleAction(user, totalSupply, userBalance)`, the Aave hook ZeroLend's aTokens call after a balance change. It keeps the `validRTokens` check and accrues through the same `_handleActionAfterForToken` as `handleActionAfter`, so the aToken's transfer no longer reverts and the holder's 1,000 ZERO is accrued and claimable instead of stuck.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_competition_zerolend_jan2024.pdf",
+    "note": "Cantina finding 3.1.2 (shaka) recommends updating the hook in ZLRewardsController. The report records no fix commit and the scoped zerolend/incentive-contracts repository is no longer public. ZeroLend took the same approach for its aToken incentive gauge in zerolend/governance commit 10d68b6 (\"Made the incentive gauge compatible with the aTOkens\", 2024-01-28): Gauge.handleAction(user, totalSupply, userBalance), restricted to the aToken. The patch adds that hook with Aave's argument order and reuses the controller's existing guard and accrual; storage layout and the existing functions are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40817-zlrewardscontroller-contract-is-incompatible-with-zerolend-s.sol",
+      "patched": "patch/src/test/40817-zlrewardscontroller-contract-is-incompatible-with-zerolend-s.sol"
+    }
+  ],
+  "test": "test/40817-zlrewardscontroller-contract-is-incompatible-with-zerolend-s_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "handleAction did not revert",
+    "label": "Reverts with handleAction did not revert: the aToken's hook now accrues the holder's 1,000 ZERO, so nothing is left stuck in the controller"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 81,
+    "title": "Fix: the controller now has the handleAction the aToken calls",
+    "text": "The aToken's call to handleAction(holder, 100e18, 100e18) now reaches a function. It runs the same validRTokens check as handleActionAfter and forwards to the same accrual, with Aave's arguments put in the order the accrual expects (balance, then total supply)."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "Same run: 1,000 ZERO is deposited into the controller",
+      "text": "run() starts as before. depositRewards pulls the full 1,000 ZERO reward into ZLRewardsController. The holder owns all 100e18 aTokens."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 121,
+      "title": "The holder transfers 1 aToken (unchanged)",
+      "text": "The aToken is not modified. Its _transfer updates the balances and then notifies the incentives controller."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 135,
+      "title": "The aToken calls handleAction, as before",
+      "text": "handleAction(holder, 100e18, 100e18): the total supply and the holder's balance before the transfer, in Aave's argument order."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 81,
+      "title": "Fix: the call reaches the new handleAction",
+      "text": "The aToken is a valid rToken, so the guard passes. The hook forwards to _handleActionAfterForToken with the balance and total supply swapped into the accrual's order."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 92,
+      "title": "The holder is accrued 1,000 ZERO",
+      "text": "share = 1,000 ZERO x 100e18 / 100e18 = 1,000 ZERO, written to accrued[holder]. The transfer goes through instead of rolling back."
+    },
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "The transfer returns normally, so the run fails",
+      "text": "The try takes the success branch: the hook did not revert. The run's next check, require(hookReverted), reverts with handleAction did not revert and the whole run is rolled back. No ZERO is left sitting unclaimable in the controller.",
+      "occurrence": 6
+    }
+  ]
+}
