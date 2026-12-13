@@ -151,11 +151,13 @@ intended buyer then mints the 5 NFTs with that signature.
 
 **Provenance.** OtterSec recommended a per-user nonce in the signed data and reports the issue
 fixed in commit `adf0fe6`, which is not public. EthSign's verified `NFTSimpleAuction` on Ethereum
-([0x4795…697F](https://etherscan.io/address/0x4795238220da1c1da78a8aaf2b32da796dbb697f#code))
-shows what shipped: `_checkAndSaveWL` decodes a `code`, checks the signature over
+(`0x4795238220da1c1da78a8aaf2b32da796dbb697f`) shows what shipped: `_checkAndSaveWL` decodes a `code`, checks the signature over
 `getMessageHash(approvedPurchaseAmount, freeMint, code, _msgSender())`, which is
 `keccak256(abi.encode(block.chainid, approvedPurchaseAmount, freeMint, code, recipient))` with the
-EIP-191 prefix, and then sets `usedCodes[code]`. The patch takes the part that fixes this bug: the
+EIP-191 prefix, and then sets `usedCodes[code]`. The finding itself does not quote the post-fix
+code, so the fixed shape comes from that verified deployment, not from the report; the
+`## Sources` line and the note under the vulnerable code that say otherwise are wrong on this
+point. The patch takes the part that fixes this bug: the
 digest is rebuilt on-chain with the caller and the code is what gets spent. It keeps this
 reduction's `(buyer, amount, code)` digest and leaves out `block.chainid`, `freeMint` and the
 EIP-191 prefix, so the signature in the PoC stays valid for the buyer it was made for.

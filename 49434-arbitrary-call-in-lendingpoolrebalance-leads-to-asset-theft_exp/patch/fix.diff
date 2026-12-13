@@ -1,6 +1,31 @@
 --- a/test/49434-arbitrary-call-in-lendingpoolrebalance-leads-to-asset-theft.sol
 +++ b/test/49434-arbitrary-call-in-lendingpoolrebalance-leads-to-asset-theft.sol
-@@ -51,17 +51,17 @@
+@@ -30,11 +30,19 @@
+ }
+ 
+ contract UniswapIntegration {
++    address public pool; // FIX: the LendingPool, the only caller allowed to swap
++
++    function setPool(address pool_) external {
++        require(pool == address(0), "pool set"); // FIX: set once, by the LendingPool constructor
++        pool = pool_;
++    }
++
+     function quoteExactInput(address, address, uint256, address) external pure returns (uint256) {
+         return 0;
+     }
+ 
+     function swap(address token, address recipient, uint256 amount) external {
++        require(msg.sender == pool, "only pool"); // FIX: no outside caller can pay out tokens the integration holds
+         Token(token).transfer(recipient, amount);
+     }
+ }
+@@ -47,21 +55,22 @@
+     constructor(Token weth_, UniswapIntegration uni_) {
+         weth = weth_;
+         uni = uni_;
++        uni_.setPool(address(this)); // FIX: bind the integration to this pool
+     }
  
      function reBalance(
          address tokenIn,
@@ -24,7 +49,7 @@
          tokenIn;
      }
  }
-@@ -82,7 +82,7 @@
+@@ -82,7 +91,7 @@
          uint256 supplyAmount = 5 ether;
          weth.mint(address(pool), supplyAmount);
          bytes memory data = abi.encodeWithSelector(uni.quoteExactInput.selector, address(weth), address(weth), 1, address(0));
@@ -33,7 +58,7 @@
          uni.swap(address(weth), address(this), supplyAmount);
          uint256 got = weth.balanceOf(address(this));
          weth.transfer(msg.sender, got);
-@@ -93,3 +93,10 @@
+@@ -93,3 +102,10 @@
          require(weth.balanceOf(address(uni)) == 0, "integration still holds weth");
      }
  }

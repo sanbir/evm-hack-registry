@@ -24,37 +24,38 @@
   "fix": {
     "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
     "line": 138,
-    "occurrence": 3,
+    "occurrence": 8,
     "title": "Fix: poke() runs the once-per-epoch check first",
     "text": "onlyNewEpoch requires the start of the current epoch, (block.timestamp / DURATION) * DURATION, to be later than lastVoted[_tokenId]. poke() now has to pass it before it can reach _vote() and FluxToken.accrueFlux(), so a token can accrue FLUX through poke() at most once per epoch, the same rule vote() and reset() already follow."
   },
   "story": [
     {
-      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 137,
-      "occurrence": 25,
+      "contract": "exploit",
+      "line": 282,
+      "occurrence": 1,
       "title": "Same attack: the first poke(1)",
-      "text": "run() deploys the same escrow, FluxToken, Voter and marker, gives token #1 a 2e18 veALCX balance and calls voter.poke(1), exactly as in the vulnerable run. The patched poke() enters the onlyNewEpoch modifier before any of its own code runs."
+      "text": "run() deploys the same escrow, FluxToken, Voter and marker, gives token #1 a 2e18 veALCX balance and calls voter.poke(1), exactly as in the vulnerable run. This time the call lands in the patched poke(), which runs the onlyNewEpoch modifier before any of its own code."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
       "line": 151,
+      "occurrence": 7,
       "title": "poke() now carries onlyNewEpoch",
       "text": "The only change: poke(uint256 _tokenId) is declared with onlyNewEpoch(_tokenId), the modifier vote() and reset() already use. Its body (admin/owner check, copying the stored votes, _vote()) is unchanged."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
       "line": 138,
-      "occurrence": 3,
+      "occurrence": 8,
       "title": "Fix: the epoch check fails",
       "text": "This replay runs at block.timestamp 1, inside epoch 0: the epoch start is (1 / 1209600) * 1209600 = 0, and 0 > lastVoted[1] = 0 is false. vote() would be refused the same way. Later in an epoch the first poke passes and accrues 1e18 FLUX, and the second poke fails here instead (see the forge test)."
     },
     {
-      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 151,
-      "occurrence": 8,
+      "contract": "exploit",
+      "line": 282,
+      "occurrence": 6,
       "title": "Reverts: no FLUX re-accrued",
-      "text": "poke() reverts with TOKEN_ALREADY_VOTED_THIS_EPOCH before _vote() is reached, so accrueFlux() never runs. The revert unwinds run(): unclaimedFlux stays 0, no excess is computed, and the attacker holds 0 OVERMINT-FLUX instead of 2e18."
+      "text": "poke() reverts with TOKEN_ALREADY_VOTED_THIS_EPOCH before _vote() is reached, so accrueFlux() never runs. The revert comes back to this first voter.poke(1) and unwinds run(): unclaimedFlux stays 0, no excess is computed, and the attacker holds 0 OVERMINT-FLUX instead of 2e18."
     }
   ]
 }

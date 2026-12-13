@@ -56,7 +56,7 @@ contract Bridge {
 
     function processMessage(Message calldata m) external {
         if (m.to == address(signal)) {
-            // FIX: SignalService is a special address the bridge never invokes (Taiko PR 15577).
+            // FIX: SignalService is a special address the bridge never invokes (Taiko PR 15385).
             // The message is consumed without calling message.to, so the bridge can never
             // become msg.sender of sendSignal and store a hash the caller chose.
             // (invoked stays unset: nothing was called.)

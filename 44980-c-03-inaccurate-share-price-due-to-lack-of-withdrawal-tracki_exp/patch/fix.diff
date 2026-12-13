@@ -5,7 +5,7 @@
              sharePrice = BASE;
          } else {
 -            sharePrice = (nETHMinted) * BASE / (ethDeposited - ethWithdrawn + rewardsClaimed); // @> VULN: ethWithdrawn stays 0 and nETHMinted still counts exited shares
-+            sharePrice = (nETHMinted) * BASE / (ethDeposited - ethWithdrawn + rewardsClaimed); // withdraw now keeps ethWithdrawn and nETHMinted current
++            sharePrice = (nETHMinted) * BASE / (ethDeposited + rewardsClaimed - ethWithdrawn); // FIX: add before subtracting, ethWithdrawn now includes paid-out rewards
          }
      }
  

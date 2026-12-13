@@ -25,7 +25,7 @@
     "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
     "line": 62,
     "title": "Fix: the signature does not match the caller's digest",
-    "text": "The auction rebuilt the digest as keccak256(abi.encode(msg.sender, 5, code)) with the attacker contract as msg.sender. The signer signed the intended buyer's digest, so ecrecover returns some other address and the check reverts with InvalidSignature. The revert unwinds purchase() and run(): nothing is minted and no code is marked used."
+    "text": "The auction rebuilt the digest as keccak256(abi.encode(msg.sender, 5, code)), with the attacker contract as msg.sender and, as code, the 32-byte value the exploit sends in that slot (the victim's digest). That is not the digest the signer signed for the intended buyer, so ecrecover returns some other address and the check reverts with InvalidSignature. The revert unwinds purchase() and run(): nothing is minted and nothing is marked used."
   },
   "story": [
     {
@@ -50,7 +50,7 @@
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "line": 61,
       "title": "The contract builds the digest itself",
-      "text": "The patched _checkAndSaveWL ignores any caller-supplied hash. It hashes msg.sender (the attacker contract), the amount 5 and the code, so the digest differs from the one the signer signed."
+      "text": "The patched _checkAndSaveWL ignores any caller-supplied hash. It hashes msg.sender (the attacker contract), the amount 5 and the 32-byte value the exploit sends in the code slot (the victim's digest), so the result differs from the digest the signer signed."
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",

@@ -129,7 +129,7 @@ contract Crb2PatchTest is Test {
         vm.stopPrank();
     }
 
-    /// Control: on the original CRB2 the attack nets the EOA ~15,125.83 USDT.
+    /// Control: on the original CRB2 the attack nets the EOA ~15,099.29 USDT.
     function test_vulnerable_dividendDrain() public {
         Crb2Attacker attacker = _deployAttacker();
         uint256 pairBefore = USDT.balanceOf(PAIR);

@@ -87,10 +87,11 @@ Do not clear `latestActiveRewards` by subtracting a swept balance that is still 
 ## Fix
 
 **Count a swept balance only in the report that first sees it.** `finalizeReport` remembers the
-swept balance it has already counted in a new `accountedSweptBalance`, appended after the last
-state variable, and treats only `reportSweptBalance - accountedSweptBalance` as new. No other
-state variable moves and no existing function changes its signature; the only addition is the
-public getter of the new variable.
+EigenPod balance it has already counted in a new `accountedSweptBalance`, appended after the last
+state variable, and treats only growth of `reportSweptBalance` over it as new; when a claim lowers
+the swept balance, nothing is new and the counted balance follows it down. No other state
+variable moves and no existing function changes its signature; the only addition is the public
+getter of the new variable.
 
 ```diff
      uint256 public userShares;
@@ -98,7 +99,7 @@ public getter of the new variable.
  
      function finalizeReport() external {
 -        uint256 rewards = reportSweptBalance + reportActiveBalance - PRINCIPAL;
-+        uint256 newlySwept = reportSweptBalance - accountedSweptBalance; // FIX: an unclaimed earlier sweep is not new
++        uint256 newlySwept = reportSweptBalance > accountedSweptBalance ? reportSweptBalance - accountedSweptBalance : 0; // FIX: only pod growth since the last report is new; a claim adds nothing
 +        uint256 rewards = newlySwept + reportActiveBalance - PRINCIPAL;
          if (rewards > latestActiveRewards) {
              uint256 change = rewards - latestActiveRewards;
@@ -117,14 +118,14 @@ public getter of the new variable.
          }
 -        latestActiveRewards = rewards - reportSweptBalance;
 +        latestActiveRewards = rewards - newlySwept;
-+        accountedSweptBalance = reportSweptBalance; // FIX: counted now; claiming it would lower this
++        accountedSweptBalance = reportSweptBalance; // FIX: the pod balance counted so far; after a claim it drops with it
      }
 ```
 
 **Why it stops the exploit.** The overpay comes from the third report, which sees the same
 unclaimed 0.105 ETH in the EigenPod and treats it as a new reward. With the fix, the second report
-records `accountedSweptBalance = 0.105 ETH`, so on the third report `newlySwept` is 0, `rewards`
-is 0 and the ratio stays at `1003125000000000000`. `previewUnstake(32 ETH)` is the fair
+records `accountedSweptBalance = 0.105 ETH`; on the third report the swept balance has not grown,
+so `newlySwept` is 0, `rewards` is 0 and the ratio stays at `1003125000000000000`. `previewUnstake(32 ETH)` is the fair
 `32100000000000000000` wei, the PoC's `require(paid == PAID)` reverts with `paid`, and the
 unstake transfer is rolled back: the pool keeps its 33 ETH. Run outside the reverting check, the
 patched manager pays exactly 32.1 ETH.
@@ -136,7 +137,12 @@ so the shipped code could not be read; this implementation is ours. The Remediat
 PoC's `CasimirManagerFixed` control (`latestActiveRewards = rewards`) stop the ratio recount but
 still subtract the same sweep from `latestActiveBalanceAfterFee` on every report, which leaves it
 at 31.9 ETH after the third report of this run. The patch tracks the counted sweep instead, so
-both the ratio and the balance tracker see it once.
+both the ratio and the balance tracker see it once. The PoC's manager has no claim function and
+reports one swept balance, so a claim shows up only as that balance falling: the patch then counts
+nothing new and resets its baseline (a subtraction without that check would underflow and block
+every later report). A claim and a fresh sweep inside the same report interval cannot be told
+apart from one number; any later growth is still counted. A production fix would track claims
+explicitly.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/35003-accounting-for-rewardstakeratiosum-is-incorrect-when-a-delay.sol](patch/src/test/35003-accounting-for-rewardstakeratiosum-is-incorrect-when-a-delay.sol);
@@ -152,6 +158,7 @@ forge test --offline -vv
 | `test_exploit_delayed_balance_overpays_unstake` (control, original code) | PASS: unstake pays `32200312500000000000` wei, `100312500000000000` above the fair 32.1 ETH |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `paid`; pool keeps 33 ETH; replayed reports leave the ratio at `1003125000000000000` and the tracker at 32 ETH; unstake pays `32100000000000000000` wei |
 | `test_patched_newRewardsStillCountedOnce` (functionality) | PASS: a new 0.042 ETH beacon reward during an unclaimed sweep is still counted, both sweeps leave the tracker once, unstake pays `32140125000000000000` wei |
+| `test_patched_claimThenNewRewardCountedOnce` (functionality) | PASS: claiming the counted 0.105 ETH sweep (swept balance back to 0) finalizes and leaves the ratio at `1003125000000000000` and the tracker at 32 ETH; a fresh 0.042 ETH reward and its sweep are each counted once, unstake pays `32140125000000000000` wei |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed manager. "Go to the fix" stops on the third report, where the

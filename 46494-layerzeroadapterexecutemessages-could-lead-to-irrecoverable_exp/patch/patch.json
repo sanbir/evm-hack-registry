@@ -55,7 +55,7 @@
     {
       "contract": "exploit",
       "line": 117,
-      "occurrence": 6,
+      "occurrence": 5,
       "title": "The lost-message sequence cannot happen",
       "text": "The run requires the first retry to have delivered token 1 (the vulnerable order). Token 2 went first, so require reverts with token 1 should be delivered and the run is rolled back. Replaying the same calls in the patch test delivers token 2, then token 1, and leaves nothing locked."
     }

@@ -77,15 +77,16 @@ Before the transfer, add `ethWithdrawn += amount` and `nETHMinted -= shares`, wh
 ## Fix
 
 **Record each withdrawal in ethWithdrawn and burn its shares from nETHMinted.** `withdraw` gains
-two writes before the transfer: `ethWithdrawn += amount` and `nETHMinted -= shares`. The share-price
-formula, the storage layout and the interface are unchanged; the only other edit is the comment on
-the price line, which no longer describes a bug.
+two writes before the transfer: `ethWithdrawn += amount` and `nETHMinted -= shares`. The price line
+keeps the same formula but adds before it subtracts (`ethDeposited + rewardsClaimed - ethWithdrawn`):
+once `ethWithdrawn` counts payouts, which include rewards, the old left-to-right order would
+underflow and make every `earn()` revert. The storage layout and the interface are unchanged.
 
 ```diff
              sharePrice = BASE;
          } else {
 -            sharePrice = (nETHMinted) * BASE / (ethDeposited - ethWithdrawn + rewardsClaimed); // @> VULN: ethWithdrawn stays 0 and nETHMinted still counts exited shares
-+            sharePrice = (nETHMinted) * BASE / (ethDeposited - ethWithdrawn + rewardsClaimed); // withdraw now keeps ethWithdrawn and nETHMinted current
++            sharePrice = (nETHMinted) * BASE / (ethDeposited + rewardsClaimed - ethWithdrawn); // FIX: add before subtracting, ethWithdrawn now includes paid-out rewards
          }
      }
  
@@ -102,21 +103,25 @@ the price line, which no longer describes a bug.
 **Why it stops the exploit.** The harm comes from Alice's exit staying inside the price fraction.
 With the fix, her 1050000000000000001 wei payout is added to `ethWithdrawn` and her 1e18 shares are
 burned, so `nETHMinted` is 0 when Carol deposits. The second 0.05 ETH reward prices Carol's 1e18
-shares against the 1049999999999999999 wei actually left in the vault (price 952380952380952381),
-and Carol withdraws 1049999999999999999: her 1 ETH plus the whole reward, minus the 1 wei Alice's
-rounding took. The run's check that `ethWithdrawn` is still 0 then reverts with
-`withdrawals untracked` and the run is rolled back. Replaying the same steps on the patched vault
-leaves only that 1 wei in `DepositETH`, instead of the 25609756097560976 wei stuck before.
+shares against 2e18 + 1e17 - 1050000000000000001 = 1049999999999999999 wei, the ETH actually left
+in the vault (price 952380952380952381), and Carol withdraws 1049999999999999999: her 1 ETH plus
+the whole reward, minus the 1 wei Alice's rounding took. The run's check that `ethWithdrawn` is
+still 0 then reverts with `withdrawals untracked` and the run is rolled back. Replaying the same
+steps on the patched vault leaves only that 1 wei in `DepositETH`, instead of the
+25609756097560976 wei stuck before.
 
 **Provenance.** Pashov Audit Group's recommendation for [C-03]: update `ethWithdrawn` and burn the
 shares from `nETHMinted` before the transfer. In the Nexus code the withdrawal is two-step, so the
 report stores the shares in the withdrawal request and applies both writes in `executeWithdrawal`;
-this reduction pays out in one `withdraw` call, so both writes go there. The report lists a
-fixes-review commit in `Nexus-2023/NativeYield`, but that repository is not public, so the shipped
-code could not be checked. The same report's separate [H-05] (reorder
-`ethDeposited - ethWithdrawn + rewardsClaimed` so it cannot underflow once `ethWithdrawn` includes
-rewards) is a different finding and is not part of this patch. The control contract
-`DepositETHFixed` in the PoC has the same two writes.
+this reduction pays out in one `withdraw` call, so both writes go there. Tracking `ethWithdrawn`
+alone is not enough: as soon as total payouts exceed total deposits while shares are still
+outstanding (normal once depositors exit with profit), `ethDeposited - ethWithdrawn + rewardsClaimed`
+underflows. The same report files that separately as [H-05] and recommends reordering the terms to
+`ethDeposited + rewardsClaimed - ethWithdrawn`; the patch applies that reorder on the price line,
+which gives the same value whenever the old order did not underflow, so the numbers in this run are
+unchanged. The report lists a fixes-review commit in `Nexus-2023/NativeYield`, but that repository
+is not public, so the shipped code could not be checked. The control contract `DepositETHFixed` in
+the PoC has the same two writes but keeps the old term order.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/44980-c-03-inaccurate-share-price-due-to-lack-of-withdrawal-tracki.sol](patch/src/test/44980-c-03-inaccurate-share-price-due-to-lack-of-withdrawal-tracki.sol);
@@ -132,6 +137,7 @@ forge test --offline -vv
 | `test_exploit_carol_is_underpaid_and_rewards_stick` (control, original code) | PASS: Carol receives 1024390243902439024, `ethWithdrawn` stays 0, 25609756097560976 wei stuck |
 | `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `withdrawals untracked`; replaying the steps, Carol receives 1049999999999999999, `ethWithdrawn` is 2.1e18, `nETHMinted` is 0, 1 wei remains |
 | `test_patched_partialWithdrawalKeepsRewardsProRata` (functionality) | PASS: two 1 ETH depositors, a half withdrawal between two 0.1 ETH rewards; Alice gets 525000000000000000 + 558333333333333333, Bob 1116666666666666667, 2.2e18 paid out, 0 left |
+| `test_patched_earnAfterProfitableExit` (functionality) | PASS: deposit 1 ETH, earn 0.1 ETH, withdraw 95% of the shares for 1045000000000000001 (`ethWithdrawn` > `ethDeposited` with 0.05e18 shares left); `earn(0.01 ETH)` still succeeds (price 769230769230769242) and the last shares redeem 64999999999999999, 0 left |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed code. "Go to the fix" stops on `ethWithdrawn += amount` in Alice's

@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Restrict updateStates to the endpoint and reject a dt of 7 days or more",
-  "summary": "`updateStates` now requires `msg.sender == endpoint`, the `onlyEndpoint` fix Vertex shipped, and `dt < 7 days`, the bound Vertex's `SpotEngine.updateStates` also enforces. A caller can no longer hand the engine a one-year `dt`, so the index cannot be doubled and the other depositor's 1000 USDC stays in the engine.",
+  "summary": "`updateStates` now requires `msg.sender == endpoint`, the `onlyEndpoint` fix Vertex shipped, and `dt < 7 days`, the bound Vertex's own `updateStates` (SpotEngineState.sol) also enforces. A caller can no longer hand the engine a one-year `dt`, so the index cannot be doubled and the other depositor's 1000 USDC stays in the engine.",
   "provenance": {
     "type": "protocol-fix",
-    "url": "https://github.com/vertex-protocol/vertex-contracts/blob/e138181537bb023bd9d776016270a9362caad3c6/core/contracts/SpotEngine.sol#L395-L397",
-    "note": "OtterSec recommended adding onlyEndpoint to updateStates; the finding records it as fixed in #116 (a private PR). Vertex's published SpotEngine.updateStates is `external onlyEndpoint` and also starts with `require(dt < 7 * SECONDS_PER_DAY, ERR_INVALID_TIME)` (ERR_INVALID_TIME = \"ITI\"). The patch applies both checks; the revert string is spelled out as \"invalid time\". In this synthetic model the Exploit deploys the engine and names itself the endpoint, so the endpoint check alone would pass; the protocol's dt bound is the check that rejects the one-year dt here."
+    "url": "https://github.com/vertex-protocol/vertex-contracts/blob/e138181537bb023bd9d776016270a9362caad3c6/core/contracts/SpotEngineState.sol#L395-L397",
+    "note": "OtterSec recommended adding onlyEndpoint to updateStates; the finding records it as fixed in #116 (a private PR). Vertex's published updateStates (defined in SpotEngineState.sol, inherited by SpotEngine) is `external onlyEndpoint` and also starts with `require(dt < 7 * SECONDS_PER_DAY, ERR_INVALID_TIME)` (ERR_INVALID_TIME = \"ITI\"). The patch applies both checks; the revert string is spelled out as \"invalid time\". In this synthetic model the Exploit deploys the engine and names itself the endpoint, so the endpoint check alone would pass; the protocol's dt bound is the check that rejects the one-year dt here. The bound limits one call only: in Vertex the endpoint passes the real elapsed time, so it is a sanity limit; in this reduction a caller holding the endpoint role could split the year into many sub-7-day calls, and against any other caller it is the access check (test_patched_nonEndpointRejected) that stops that."
   },
   "targets": [
     {

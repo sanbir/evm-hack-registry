@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Count a swept balance only in the report that first sees it",
-  "summary": "`finalizeReport` now remembers the swept balance it has already counted (`accountedSweptBalance`) and uses only `reportSweptBalance - accountedSweptBalance` as new. A sweep that is still unclaimed at the next report adds nothing to `rewardStakeRatioSum` and is not subtracted from `latestActiveBalanceAfterFee` again, so the 32 ETH stake is priced at 32.1 ETH, not 32.2003125 ETH.",
+  "summary": "`finalizeReport` now remembers the EigenPod balance it has already counted (`accountedSweptBalance`) and treats only growth over it as new (0 when a claim lowers the balance). A sweep that is still unclaimed at the next report adds nothing to `rewardStakeRatioSum` and is not subtracted from `latestActiveBalanceAfterFee` again, so the 32 ETH stake is priced at 32.1 ETH, not 32.2003125 ETH.",
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/Auditware/AuditVault/blob/main/findings/35003-accounting-for-rewardstakeratiosum-is-incorrect-when-a-delay.md",
-    "note": "Cyfrin (Casimir v2.0, July 2024) recommends that the delayed effective balance and delayed rewards be accounted for only once across reports. Casimir answered 'Fixed in eb31b43' (casimirlabs/casimir-contracts), but that repository and commit are not public (GitHub returns 404), so the shipped code could not be read. The implementation is ours: one appended state variable records the swept balance already counted, and finalizeReport treats only the increase over it as new. The write-up's Remediation/control (latestActiveRewards = rewards) stops the ratio recount but still subtracts the same sweep from latestActiveBalanceAfterFee on every report (31.9 ETH after the third report in this run), so it was not adopted."
+    "note": "Cyfrin (Casimir v2.0, July 2024) recommends that the delayed effective balance and delayed rewards be accounted for only once across reports. Casimir answered 'Fixed in eb31b43' (casimirlabs/casimir-contracts), but that repository and commit are not public (GitHub returns 404), so the shipped code could not be read. The implementation is ours: one appended state variable records the pod balance already counted, and finalizeReport treats only the increase over it as new; when a claim lowers the swept balance the increase is 0 and the baseline follows it down. The PoC model has a single reported swept balance and no claim function, so a claim and a new sweep inside the same report interval cannot be told apart; a later report still counts any further growth. The write-up's Remediation/control (latestActiveRewards = rewards) stops the ratio recount but still subtracts the same sweep from latestActiveBalanceAfterFee on every report (31.9 ETH after the third report in this run), so it was not adopted."
   },
   "targets": [
     {
@@ -24,9 +24,9 @@
   "fix": {
     "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
     "line": 66,
-    "occurrence": 9,
+    "occurrence": 13,
     "title": "Fix: the unclaimed sweep is not new",
-    "text": "On the third report reportSweptBalance is still 0.105 ETH and accountedSweptBalance already holds that 0.105 ETH, so newlySwept is 0. rewards is 0 + 32 ETH - 32 ETH = 0, which is not above latestActiveRewards (0): rewardStakeRatioSum stays at 1003125000000000000 and the balance tracker stays at 32 ETH."
+    "text": "On the third report reportSweptBalance is still 0.105 ETH and accountedSweptBalance already holds that 0.105 ETH, so the swept balance has not grown and newlySwept is 0. rewards is 0 + 32 ETH - 32 ETH = 0, which is not above latestActiveRewards (0): rewardStakeRatioSum stays at 1003125000000000000 and the balance tracker stays at 32 ETH."
   },
   "story": [
     {
@@ -57,9 +57,9 @@
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "line": 66,
-      "occurrence": 9,
+      "occurrence": 13,
       "title": "Fix: the same unclaimed balance counts as nothing new",
-      "text": "The third report sees the same 0.105 ETH swept. newlySwept = 0.105 - 0.105 = 0, so rewards is 0 and the ratio sum is not bumped a second time."
+      "text": "The third report sees the same 0.105 ETH swept. It is no larger than the 0.105 ETH already counted, so newlySwept is 0, rewards is 0 and the ratio sum is not bumped a second time."
     },
     {
       "contract": "exploit",

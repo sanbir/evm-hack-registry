@@ -24,7 +24,7 @@
   "fix": {
     "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
     "line": 75,
-    "occurrence": 11,
+    "occurrence": 1,
     "title": "Fix: the hit is written at its offset in the segment",
     "text": "At i = 10, the first account of the segment [10, 20) and a liquidatable one, the write goes to liquidatableAccountsIds[i - lowerBound] = liquidatableAccountsIds[0] of the 10-slot array instead of the out-of-range slot 10. The rest of the segment fills slots 1..9 the same way, so the scan returns account ids 110..119 instead of reverting with Panic(0x32)."
   },
@@ -50,7 +50,7 @@
     {
       "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
       "line": 75,
-      "occurrence": 11,
+      "occurrence": 1,
       "title": "Fix: the write lands inside the array",
       "text": "At i = 10 the account is liquidatable and is stored at liquidatableAccountsIds[10 - 10] = slot 0 of the 10-slot array. The original code wrote slot 10 and panicked here. Slots 1..9 follow for i = 11..19."
     },

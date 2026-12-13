@@ -1,11 +1,10 @@
 --- a/test/36310-c-01-withdrawing-collateral-and-fees-and-bypassing-trust-saf.sol
 +++ b/test/36310-c-01-withdrawing-collateral-and-fees-and-bypassing-trust-saf.sol
-@@ -190,16 +190,16 @@
- 
+@@ -191,15 +191,17 @@
      MiniToken public token;
      address public protocolTrustee;
--    bytes32 public immutable SAFE_PROXY_130_CODEHASH;
-+    bytes32 public immutable SAFE_PROXY_130_CODEHASH; address public immutable SAFE_SINGLETON_130; // FIX: the canonical Safe v1.3.0 singleton
+     bytes32 public immutable SAFE_PROXY_130_CODEHASH;
++    address public immutable SAFE_SINGLETON_130; // FIX: the canonical Safe v1.3.0 singleton
  
      // Project escrow (faithful double): the beneficiary safe + its locked collateral/fees.
      address public projectBeneficiary;
@@ -15,12 +14,12 @@
 +    constructor(MiniToken token_, address protocolTrustee_, bytes32 safeProxy130Codehash_, address safeSingleton130_) {
          token = token_;
          protocolTrustee = protocolTrustee_;
--        SAFE_PROXY_130_CODEHASH = safeProxy130Codehash_;
-+        SAFE_PROXY_130_CODEHASH = safeProxy130Codehash_; SAFE_SINGLETON_130 = safeSingleton130_; // FIX
+         SAFE_PROXY_130_CODEHASH = safeProxy130Codehash_;
++        SAFE_SINGLETON_130 = safeSingleton130_; // FIX
      }
  
      /// @notice Faithful double: escrow a project's collateral/fees behind a beneficiary safe.
-@@ -216,8 +216,8 @@
+@@ -216,8 +218,8 @@
          IOwnerManager ownerManager = IOwnerManager(beneficiary);
  
          if (
@@ -31,7 +30,7 @@
          ) {
              revert BeneficiaryIsNotTrustful();
          }
-@@ -258,7 +258,7 @@
+@@ -258,7 +260,7 @@
          token = new MiniToken(); // child nonce 1  (collateral / profit token)
          legitSingleton = new LegitSafeSingleton(SOURCER, PROTOCOL_TRUSTEE); // child nonce 2
          refProxy = new GnosisSafeProxy(address(legitSingleton)); // child nonce 3 (honest reference)
@@ -40,7 +39,7 @@
          malSingleton = new MaliciousSafeSingleton(PROTOCOL_TRUSTEE, address(this)); // child nonce 5
          beneficiary = new GnosisSafeProxy(address(malSingleton)); // child nonce 6 (attacker safe)
  
-@@ -300,3 +300,9 @@
+@@ -300,3 +302,9 @@
          require(profit == COLLATERAL, "attacker did not receive the collateral");
      }
  }

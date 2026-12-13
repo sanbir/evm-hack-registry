@@ -80,7 +80,7 @@ contract DepositETH {
         if (nETHMinted == 0) {
             sharePrice = BASE;
         } else {
-            sharePrice = (nETHMinted) * BASE / (ethDeposited - ethWithdrawn + rewardsClaimed); // withdraw now keeps ethWithdrawn and nETHMinted current
+            sharePrice = (nETHMinted) * BASE / (ethDeposited + rewardsClaimed - ethWithdrawn); // FIX: add before subtracting, ethWithdrawn now includes paid-out rewards
         }
     }
 

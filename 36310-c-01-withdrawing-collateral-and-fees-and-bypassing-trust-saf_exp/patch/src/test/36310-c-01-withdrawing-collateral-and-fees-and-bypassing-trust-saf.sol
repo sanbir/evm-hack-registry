@@ -190,7 +190,8 @@ contract IPSeedTrust {
 
     MiniToken public token;
     address public protocolTrustee;
-    bytes32 public immutable SAFE_PROXY_130_CODEHASH; address public immutable SAFE_SINGLETON_130; // FIX: the canonical Safe v1.3.0 singleton
+    bytes32 public immutable SAFE_PROXY_130_CODEHASH;
+    address public immutable SAFE_SINGLETON_130; // FIX: the canonical Safe v1.3.0 singleton
 
     // Project escrow (faithful double): the beneficiary safe + its locked collateral/fees.
     address public projectBeneficiary;
@@ -199,7 +200,8 @@ contract IPSeedTrust {
     constructor(MiniToken token_, address protocolTrustee_, bytes32 safeProxy130Codehash_, address safeSingleton130_) {
         token = token_;
         protocolTrustee = protocolTrustee_;
-        SAFE_PROXY_130_CODEHASH = safeProxy130Codehash_; SAFE_SINGLETON_130 = safeSingleton130_; // FIX
+        SAFE_PROXY_130_CODEHASH = safeProxy130Codehash_;
+        SAFE_SINGLETON_130 = safeSingleton130_; // FIX
     }
 
     /// @notice Faithful double: escrow a project's collateral/fees behind a beneficiary safe.

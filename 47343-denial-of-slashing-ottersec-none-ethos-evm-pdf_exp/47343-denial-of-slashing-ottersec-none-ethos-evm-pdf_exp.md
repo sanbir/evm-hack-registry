@@ -107,16 +107,30 @@ the treasury. The attacker's first push carries a 320-byte key, so `updateDelega
 `pubkey length` and the whole `run()` unwinds: the list stays empty, no STAKE is minted to the
 offender and the treasury and offender both hold 0.
 
-**Provenance.** OtterSec's recommendation: enforce a length limit on the delegators array (their
-example is 100) and add a public method to clear it. The report states the issue was fixed in commit
-`6795911`, with a follow-up in `6120463` that stores the delegation as a percentage instead of an ether
-amount. The Ethos-Works/ethos repository is not public, so that code could not be read and the patch
-is the recommendation, not the shipped diff. Two deviations: the cap is sized to this model's 130000
-gas slash budget (3 entries) instead of the 30M block gas limit (100); and the report's bound assumes
-keys of a fixed size, while this PoC grows the scan with 320-byte strings, so the patch also bounds
-one key to 32 bytes (the size of an ed25519 pubkey). Without that second bound one long key would
-exceed the budget under any list cap. The clear method helps honest operators stay under the cap; it
-is not part of the root cause and is left out.
+**Provenance.** OtterSec's recommendation has two parts: enforce a length limit on the delegators
+array (their example is 100) and add a public method to clear it. The report states the issue was
+fixed in commit `6795911`, with a follow-up in `6120463` that stores the delegation as a percentage
+instead of an ether amount. The Ethos-Works/ethos repository is not public, so that code could not be
+read and the patch is the recommendation's length cap, not the shipped diff. Two deviations: the cap
+is sized to this model's 130000 gas slash budget (3 entries) instead of the 30M block gas limit (100);
+and the report's bound assumes keys of a bounded size, while this PoC grows the scan with 320-byte
+strings, so the patch also bounds one key to 32 bytes: a raw, unencoded key size, chosen to fit this
+model's gas budget (the honest key in the tests is 22 bytes). A real deployment that
+stores keys as encoded strings (64 hex or 44 base64 characters) would need a larger bound, with the
+list cap resized to match. Without some key bound, one long key would exceed the budget under any
+list cap.
+
+**Known limitation: the cap can be filled.** The report itself warns that the cap creates a second
+problem: an attacker may block stake updates "by deliberately reaching the length limit". This patch
+has that problem. `updateDelegation` has no access check in this model, so any caller can fill the 3
+slots, and after that no delegation can ever be registered again. An honest operator that updates its
+delegation repeatedly is also refused after its 3rd push (`test_patched_fullListStillSlashedWithinBudget`
+shows the 4th push reverting with `length cap`). The patch does not add the clear method: in this
+model every entry stays slashable (`endTimestamp` is the maximum), so a method that clears entries
+would also let the offender delete the delegations a slash needs, and there is no expired entry that
+could be pruned safely. The protocol's answer to the lockout was the follow-up `6120463`, which this
+model does not reproduce. The patch fixes the denial of slashing; this liveness issue is left
+unaddressed.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/47343-denial-of-slashing-ottersec-none-ethos-evm-pdf.sol](patch/src/test/47343-denial-of-slashing-ottersec-none-ethos-evm-pdf.sol);

@@ -101,4 +101,49 @@ contract Finding35003PatchTest is Test {
         assertEq(t.balanceOf(address(this)), expected, "received");
         console2.log("honest unstake paid", expected);
     }
+
+    /// Honest flow with a claim: the counted sweep is claimed out of the EigenPod (the swept
+    /// balance drops back to 0). That report must still finalize and change nothing, and a
+    /// later fresh beacon reward and its sweep are each counted once, from the new baseline.
+    function test_patched_claimThenNewRewardCountedOnce() public {
+        StakeToken t = new StakeToken();
+        CasimirManager m = new CasimirManager(t);
+        t.mint(address(m), 33 ether);
+        m.openStake();
+
+        // 0.105 ETH reward, swept, reported twice while unclaimed.
+        _report(m, 0, 32 ether + GROSS);
+        _report(m, GROSS, 32 ether);
+        _report(m, GROSS, 32 ether);
+        uint256 afterFirst = m.rewardStakeRatioSum();
+        assertEq(afterFirst, 1003125000000000000, "first reward counted once");
+
+        // The sweep is claimed: the pod balance falls from 0.105 ETH to 0.
+        _report(m, 0, 32 ether);
+        assertEq(m.rewardStakeRatioSum(), afterFirst, "claim adds nothing to the ratio");
+        assertEq(m.latestActiveBalanceAfterFee(), 32 ether, "claim does not move the tracker");
+        assertEq(m.latestActiveRewards(), 0, "nothing on the beacon");
+        assertEq(m.accountedSweptBalance(), 0, "counted pod balance follows the claim down");
+        _report(m, 0, 32 ether);
+        assertEq(m.rewardStakeRatioSum(), afterFirst, "a quiet report after the claim changes nothing");
+
+        // A fresh 0.042 ETH beacon reward (0.04 ETH after the fee) is counted once ...
+        uint256 gross2 = 42 * 1e15;
+        _report(m, 0, 32 ether + gross2);
+        uint256 afterSecond = m.rewardStakeRatioSum();
+        assertEq(afterSecond, afterFirst + afterFirst * 0.04 ether / 32 ether, "fresh reward counted");
+        assertEq(m.latestActiveBalanceAfterFee(), 32.04 ether, "tracker includes the fresh gain");
+
+        // ... and its sweep is not counted again, however many reports see it unclaimed.
+        _report(m, gross2, 32 ether);
+        _report(m, gross2, 32 ether);
+        assertEq(m.rewardStakeRatioSum(), afterSecond, "fresh sweep not recounted");
+        assertEq(m.latestActiveBalanceAfterFee(), 32 ether, "fresh sweep subtracted once");
+        assertEq(m.accountedSweptBalance(), gross2, "new sweep counted from the post-claim baseline");
+
+        uint256 expected = 32 ether * afterSecond / 1e18;
+        assertEq(expected, 32140125000000000000, "32.140125 ETH");
+        assertEq(m.unstake(address(this)), expected, "paid");
+        console2.log("unstake after claim paid", expected);
+    }
 }

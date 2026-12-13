@@ -4,7 +4,7 @@
   "title": "Bind the CREATE2 salt to the deployer so only the token's own deployer can occupy its address",
   "summary": "`Create2Factory.deploy()` and `computeAddress()` now replace the salt with `keccak256(abi.encode(msg.sender, salt))`, so a token's address depends on who deploys it. An attacker deploying identical init code lands at a different address, so it can never occupy the canonical token address the bridge mints on.",
   "provenance": {
-    "type": "protocol-fix",
+    "type": "derived",
     "url": "https://github.com/ethereum-optimism/docs/blob/main/pages/interop/superchain-erc20.mdx",
     "note": "Spearbit (finding 50077) recommended that SuperchainERC20 authors set every important value in the constructor; OP Labs acknowledged and changed no contract code. Their documented mitigation is to use a deployer that only deploys a trusted ERC-20, or to deploy with CREATE2 from an account you control. This PoC models a generic factory, so the patch applies the second option in the factory itself: the caller is mixed into the salt (as permissioned-salt CREATE2 factories do), making the address deployer-bound. The bridge and the token are unchanged; the Spearbit constructor-allocation recommendation would change the token's constructor arguments, which the PoC's fixed init code cannot carry."
   },

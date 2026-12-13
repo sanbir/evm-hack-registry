@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Record each withdrawal in ethWithdrawn and burn its shares from nETHMinted",
-  "summary": "`withdraw` now adds the paid-out `amount` to `ethWithdrawn` and subtracts the redeemed `shares` from `nETHMinted` before the transfer. The share price then divides the live shares by the assets still in the vault, so Alice's exit no longer dilutes the reward Carol earns afterwards.",
+  "summary": "`withdraw` now adds the paid-out `amount` to `ethWithdrawn` and subtracts the redeemed `shares` from `nETHMinted` before the transfer, and the price line computes `ethDeposited + rewardsClaimed - ethWithdrawn` so it cannot underflow once withdrawals include rewards. The share price then divides the live shares by the assets still in the vault, so Alice's exit no longer dilutes the reward Carol earns afterwards.",
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/pashov/audits/blob/master/team/md/Nexus-security-review_2024-11-29.md",
-    "note": "Pashov Audit Group, Nexus review [C-03]: on withdrawal, do ethWithdrawn += amount and nETHMinted -= sharesToBurn before the transfer. The report lists a fixes-review commit (Nexus-2023/NativeYield df7a1d6), but that repository is not public, so the shipped code could not be checked. The recommendation stores the shares in the delayed WithdrawalStruct and updates the counters in executeWithdrawal; this PoC's vault pays out in one call, so both writes go into withdraw. The same report's separate [H-05] (reorder ethDeposited - ethWithdrawn + rewardsClaimed to avoid underflow once ethWithdrawn is tracked) is not part of this patch."
+    "note": "Pashov Audit Group, Nexus review [C-03]: on withdrawal, do ethWithdrawn += amount and nETHMinted -= sharesToBurn before the transfer. The report lists a fixes-review commit (Nexus-2023/NativeYield df7a1d6), but that repository is not public, so the shipped code could not be checked. The recommendation stores the shares in the delayed WithdrawalStruct and updates the counters in executeWithdrawal; this PoC's vault pays out in one call, so both writes go into withdraw. Tracking ethWithdrawn alone would make ethDeposited - ethWithdrawn + rewardsClaimed underflow (and every earn() revert) as soon as payouts, which include rewards, exceed deposits while shares remain. So the price line also takes the same report's [H-05] recommendation and reorders the terms to ethDeposited + rewardsClaimed - ethWithdrawn; the value is identical whenever the old order did not underflow."
   },
   "targets": [
     {
@@ -58,7 +58,7 @@
       "line": 83,
       "occurrence": 8,
       "title": "Second reward: price 952380952380952381",
-      "text": "The fraction is now Carol's 1e18 shares over 2e18 - 1050000000000000001 + 1e17 = 1049999999999999999 wei, the ETH really left in the vault."
+      "text": "The fraction is now Carol's 1e18 shares over 2e18 + 1e17 - 1050000000000000001 = 1049999999999999999 wei, the ETH really left in the vault."
     },
     {
       "contract": "exploit",

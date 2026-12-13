@@ -98,7 +98,7 @@ contract CToken {
         // Compound Exp: mintTokens = actualMintAmount * 1e18 / exchangeRateMantissa
         // (div_ of Exp). With initial 2e26: mint(2e8) → 1 token.
         // FIX: the first mint locks a dead-share floor, so the rate cannot be inflated cheaply
-        uint256 mintTokens = (actualMintAmount * 1e18) / exchangeRateMantissa; // @> VULN
+        uint256 mintTokens = (actualMintAmount * 1e18) / exchangeRateMantissa;
         if (totalSupply == 0) {
             totalSupply = 1000; // FIX: 1000 dead shares, owned by address(0), never redeemable
             accountTokens[address(0)] = 1000;

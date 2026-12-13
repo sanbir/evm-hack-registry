@@ -63,7 +63,7 @@ contract CasimirManager {
     }
 
     function finalizeReport() external {
-        uint256 newlySwept = reportSweptBalance - accountedSweptBalance; // FIX: an unclaimed earlier sweep is not new
+        uint256 newlySwept = reportSweptBalance > accountedSweptBalance ? reportSweptBalance - accountedSweptBalance : 0; // FIX: only pod growth since the last report is new; a claim adds nothing
         uint256 rewards = newlySwept + reportActiveBalance - PRINCIPAL;
         if (rewards > latestActiveRewards) {
             uint256 change = rewards - latestActiveRewards;
@@ -78,7 +78,7 @@ contract CasimirManager {
             latestActiveBalanceAfterFee -= sweptAfterFee;
         }
         latestActiveRewards = rewards - newlySwept;
-        accountedSweptBalance = reportSweptBalance; // FIX: counted now; claiming it would lower this
+        accountedSweptBalance = reportSweptBalance; // FIX: the pod balance counted so far; after a claim it drops with it
     }
 
     function previewUnstake(uint256 shares) public view returns (uint256) {

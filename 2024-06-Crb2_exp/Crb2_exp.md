@@ -411,6 +411,12 @@ unchanged; no function signature changes.
 +                    if(haveTokenAmount >= 10**18 && _recipientTime[user].add(60) <= block.timestamp){ // FIX: no dividend on a balance received < 60s ago
                          rewardAmount = haveTokenAmount.mul(thisAmount).div(tokenTotal);
  ...
+                     user = HolderUser[i];
+                     haveTokenAmount = super.balanceOf(user);
+-                    if(haveTokenAmount >= 10**18){
++                    if(haveTokenAmount >= 10**18 && _recipientTime[user].add(60) <= block.timestamp){ // FIX: no dividend on a balance received < 60s ago
+                         rewardAmount = haveTokenAmount.mul(thisAmount).div(tokenTotal);
+ ...
 +
 +    // FIX: appended after every existing state variable, so the storage layout is unchanged.
 +    mapping (address => uint256) private _recipientTime;
@@ -458,8 +464,9 @@ _shared/run_poc.sh 2024-06-Crb2_exp --disable-block-gas-limit --gas-limit 200000
 | `test_patched_dividendsPaidAfterHoldingPeriod` (dividends still work) | PASS: a holder who just bought is skipped in that block, then paid 0.0215 USDT by a round 61 s later |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed CRB2. "Go to the fix" stops on the dividend check that skips the
-attacker's EOA; the run then reverts at the flash-loan repayment.
+same attack against the fixed CRB2. "Go to the fix" jumps to the first dividend round that reaches
+the attacker's EOA after its 737.7B CRB2 buy, where the 60-second check skips it; the replay then
+reverts at the 50,025 USDT flash-loan repayment.
 
 ---
 

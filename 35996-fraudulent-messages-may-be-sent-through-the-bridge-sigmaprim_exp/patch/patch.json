@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Never let the bridge invoke the signal service",
-  "summary": "`processMessage` treats a message whose `to` is SignalService as a special address: it is consumed without calling `message.to`, as Taiko did in PR 15577. The bridge can no longer become `msg.sender` of `sendSignal`, so the forged withdrawal has no signal and reverts.",
+  "summary": "`processMessage` treats a message whose `to` is SignalService as a special address: it is consumed without calling `message.to`, as Taiko did in PR 15385. The bridge can no longer become `msg.sender` of `sendSignal`, so the forged withdrawal has no signal and reverts.",
   "provenance": {
     "type": "protocol-fix",
-    "url": "https://github.com/taikoxyz/taiko-mono/pull/15577",
-    "note": "Sigma Prime recommended restricting message.to (and the invoked selector). Taiko resolved it in PR 15577: processMessage handles message.to == signalService (with 0, the bridge itself and an owner-set addressBanned list) as a special address that is marked done without being invoked. The patch applies the signal-service part of that check to this PoC's Bridge. The ban list is a separate admin feature and is left out; the model has no message status or value refund, so the special branch just returns."
+    "url": "https://github.com/taikoxyz/taiko-mono/pull/15385",
+    "note": "Sigma Prime recommended restricting message.to (and the invoked selector). Taiko's fix is PR 15385 (\"fix(bug): handle message.to == signal_service\", merged 2023-12-15, commit cc2b66cc10): processMessage treats message.to == signal_service, like address 0 and the bridge itself, as a special address that is marked DONE without being invoked. Sigma Prime's report cites PR 15577 as the resolution; that PR (merged 2024-01-26) only added an owner-managed addressBanned list on top of the 15385 check. The patch adopts the 15385 signal-service check in this PoC's Bridge; the ban list is left out. The model has no message status or value refund, so the special branch just returns."
   },
   "targets": [
     {

@@ -30,11 +30,19 @@ contract Token {
 }
 
 contract UniswapIntegration {
+    address public pool; // FIX: the LendingPool, the only caller allowed to swap
+
+    function setPool(address pool_) external {
+        require(pool == address(0), "pool set"); // FIX: set once, by the LendingPool constructor
+        pool = pool_;
+    }
+
     function quoteExactInput(address, address, uint256, address) external pure returns (uint256) {
         return 0;
     }
 
     function swap(address token, address recipient, uint256 amount) external {
+        require(msg.sender == pool, "only pool"); // FIX: no outside caller can pay out tokens the integration holds
         Token(token).transfer(recipient, amount);
     }
 }
@@ -47,6 +55,7 @@ contract LendingPool {
     constructor(Token weth_, UniswapIntegration uni_) {
         weth = weth_;
         uni = uni_;
+        uni_.setPool(address(this)); // FIX: bind the integration to this pool
     }
 
     function reBalance(

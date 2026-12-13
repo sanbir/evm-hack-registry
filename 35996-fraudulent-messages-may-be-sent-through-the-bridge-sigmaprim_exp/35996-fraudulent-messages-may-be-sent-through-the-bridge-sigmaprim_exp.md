@@ -81,8 +81,8 @@ Reject `message.to` values that are not the vault's message handler, and do not 
 
 **Never let the bridge invoke the signal service.** `processMessage` treats a message whose
 `to` is SignalService as a special address: the message is consumed and `message.to` is not
-called. This is the check Taiko shipped for this finding
-([PR 15577](https://github.com/taikoxyz/taiko-mono/pull/15577)). Nothing else changes: the
+called. This is the check Taiko added for this bug in
+[PR 15385](https://github.com/taikoxyz/taiko-mono/pull/15385). Nothing else changes: the
 storage layout, the external interface and the withdrawal path are as before.
 
 ```diff
@@ -92,7 +92,7 @@ storage layout, the external interface and the withdrawal path are as before.
 -            invoked = m.to;
 -            (bool ok,) = m.to.call(m.data);
 -            require(ok, "call");
-+            // FIX: SignalService is a special address the bridge never invokes (Taiko PR 15577).
++            // FIX: SignalService is a special address the bridge never invokes (Taiko PR 15385).
 +            // The message is consumed without calling message.to, so the bridge can never
 +            // become msg.sender of sendSignal and store a hash the caller chose.
 +            // (invoked stays unset: nothing was called.)
@@ -107,12 +107,15 @@ withdrawal then fails the signal check with `signal`, `run()` reverts, and the b
 100. The caller receives 0.
 
 **Provenance.** Sigma Prime recommended restricting `message.to` to the contracts the bridge may
-call, and restricting the invoked selector. Taiko's resolution (PR 15577) is that
-`processMessage` handles `message.to` equal to the signal service, address 0, the bridge itself,
-or an address on an owner-managed `addressBanned` list as a special address: the message is
-marked done and the target is not invoked. The patch applies the signal-service part of that
-check. The ban list is a separate admin feature and is left out. This model has no message status
-and no value refund, so the special branch only returns.
+call, and restricting the invoked selector. Taiko fixed it in
+[PR 15385](https://github.com/taikoxyz/taiko-mono/pull/15385) ("handle message.to ==
+signal_service", merged 2023-12-15): `processMessage` treats `message.to` equal to the signal
+service, like address 0 and the bridge itself, as a special address. The message is marked done
+and the target is not invoked. The patch adopts that check. Sigma Prime's report, and the
+Sources section below, cite [PR 15577](https://github.com/taikoxyz/taiko-mono/pull/15577) as the
+resolution. That later PR (merged 2024-01-26) only added an owner-managed `addressBanned` list on
+top of the 15385 check; the signal-service check was already in place. The ban list is left out
+here. This model has no message status and no value refund, so the special branch only returns.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/35996-fraudulent-messages-may-be-sent-through-the-bridge-sigmaprim.sol](patch/src/test/35996-fraudulent-messages-may-be-sent-through-the-bridge-sigmaprim.sol);

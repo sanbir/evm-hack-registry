@@ -4,9 +4,9 @@ pragma solidity 0.8.27;
 import "forge-std/Test.sol";
 import "forge-std/console2.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): Bridge.processMessage treats
-// SignalService as a special address and never invokes it, the fix Taiko shipped for this
-// finding (PR 15577). Everything else is byte-for-byte the vulnerable file, including the
-// Exploit and the attack it runs.
+// SignalService as a special address and never invokes it, the check Taiko added in PR 15385
+// (Sigma Prime's report cites PR 15577, which later added an owner-set ban list on top).
+// Everything else is byte-for-byte the vulnerable file, including the Exploit and the attack it runs.
 import "../patch/src/test/35996-fraudulent-messages-may-be-sent-through-the-bridge-sigmaprim.sol";
 
 // Patch verification for finding 35996 (Sigma Prime, Taiko: fraudulent messages through the bridge).

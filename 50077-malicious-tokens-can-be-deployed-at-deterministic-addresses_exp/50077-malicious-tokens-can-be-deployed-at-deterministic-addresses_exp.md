@@ -197,14 +197,16 @@ interface and every other contract are byte-for-byte the PoC's.
 
 **Why it stops the exploit.** The attack needs the attacker's copy of the token to sit at the
 address the honest project predicted, because that is the address the bridge mints on. With the
-salt bound to the caller, `HonestProject` predicts
-`0xD58Ac6a9d1ca310F252E154c7D24c1b14b3e3709` while the attacker's identical deployment (same
-factory, salt and init code) lands at `0xa1E15aD642ac364E283fD308773BFdF436BadB7D`. The 100M from
-`initialize()` go to the attacker's own unrelated token, and `run()` reverts with
-`CREATE2 address was not deployer-independent` before the bridge relay: no USDC exists at the
-canonical address and nothing is minted there (in the PoC run: 1,100,000,000 USDC on the canonical
-address before, none after). The same deployer still gets the same address on every chain, which
-is what `relayERC20` relies on.
+salt bound to the caller, the address `HonestProject` predicts for itself and the address of the
+attacker's identical deployment (same factory, salt and init code) differ (in the forge run of
+`test_patched_exploitBlocked`: `0xd42e5b5e3dfE5A1e96005AA5D46c168295443214` for the honest
+prediction, `0x138C592650E7f616c6b7DB5b153923Be109c8BA2` for the attacker's copy; the Playground
+uses different deployer addresses, so its values differ). The 100M from `initialize()` go to the
+attacker's own unrelated token, and `run()` reverts with
+`CREATE2 address was not deployer-independent` before the bridge relay. On the original code the
+attacker holds 1,100,000,000 USDC at the canonical address; on the patched code that address has
+no token at all. The same deployer still gets the same address on every chain, which is what
+`relayERC20` relies on.
 
 **Provenance.** Spearbit recommended that SuperchainERC20 authors set every important value in
 the token's constructor. OP Labs acknowledged the finding without a contract change; their

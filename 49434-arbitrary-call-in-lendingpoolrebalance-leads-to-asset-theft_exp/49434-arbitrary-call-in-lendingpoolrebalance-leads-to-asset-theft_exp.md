@@ -75,18 +75,46 @@ Suppliers lose 5 WETH. The attacker holds the full amount. A hard-coded `swap` c
 
 ## Fix
 
-**Hard-code the swap() call in reBalance and check what comes back.** `reBalance` drops the
-caller-supplied `_swapData`, calls `uni.swap()` itself with the pool as the recipient, counts the
-tokens that actually arrived, and checks them against a new `minAmountOut` slippage floor. This
-is MixBytes' recommendation for the finding. Storage layout and the rest of the contracts are
-unchanged; `reBalance`'s last parameter changes from `bytes _swapData` to `uint256 minAmountOut`.
+**Hard-code the swap() call in reBalance and let only the pool call swap().** `reBalance` drops
+the caller-supplied `_swapData`, calls `uni.swap()` itself with the pool as the recipient, counts
+the tokens that actually arrived, and checks them against a new `minAmountOut` slippage floor.
+`UniswapIntegration.swap()` now accepts calls only from its LendingPool, which binds itself once
+from its constructor through a new `setPool`. `reBalance`'s last parameter changes from
+`bytes _swapData` to `uint256 minAmountOut`; the integration gains one state variable (`pool`).
+Nothing else changes.
 
 ```diff
+ contract UniswapIntegration {
++    address public pool; // FIX: the LendingPool, the only caller allowed to swap
++
++    function setPool(address pool_) external {
++        require(pool == address(0), "pool set"); // FIX: set once, by the LendingPool constructor
++        pool = pool_;
++    }
++
+     function quoteExactInput(address, address, uint256, address) external pure returns (uint256) {
+         return 0;
+     }
+ 
+     function swap(address token, address recipient, uint256 amount) external {
++        require(msg.sender == pool, "only pool"); // FIX: no outside caller can pay out tokens the integration holds
+         Token(token).transfer(recipient, amount);
+     }
+ }
+```
+
+```diff
+     constructor(Token weth_, UniswapIntegration uni_) {
+         weth = weth_;
+         uni = uni_;
++        uni_.setPool(address(this)); // FIX: bind the integration to this pool
+     }
+ 
      function reBalance(
          address tokenIn,
--        address,
 +        address tokenOut,
          address,
+-        address,
          uint256 amount,
          bool,
 -        bytes calldata _swapData
@@ -113,23 +141,39 @@ goes through a one-function interface, because the patched pool no longer declar
 +        ILendingPoolV0(address(pool)).reBalance(address(weth), address(weth), address(this), supplyAmount, false, data);
 ```
 
-**Why it stops the exploit.** The attack needs `reBalance` to send the pool's WETH to the
-integration and then run a call that returns a harmless-looking 0 without swapping anything back.
-With the fix the caller cannot pick the call: the old `quoteExactInput` calldata matches no
-function, so `reBalance` reverts before any WETH moves and `run()` reverts with it. The pool keeps
-its 5 WETH and the attacker gets nothing. Calling the new `reBalance` does not help either:
-`swap()` always pays the pool, so the integration holds nothing afterwards and a direct `swap()`
-call reverts with `bal`.
+**Why it stops the exploit.** The theft has two steps: `reBalance` sends the pool's WETH to the
+integration and runs a call that swaps nothing back, then the attacker calls the integration's
+`swap()` to pay that WETH to themselves. Both steps are closed. The caller can no longer pick the
+call: the old `quoteExactInput` calldata matches no function, so in this PoC `reBalance` reverts
+before any WETH moves and `run()` reverts with it; the pool keeps its 5 WETH and the attacker gets
+nothing. And the integration only pays out to the pool: a direct `swap()` from anyone else reverts
+with `only pool`, and `setPool` cannot be called a second time (`pool set`). That matters because
+the model's `swap()` takes no input. It just pays out a token the integration holds, so after a
+`reBalance` into another token (an honest WETH-to-DAI rebalance, or an attacker-chosen output
+token) the WETH input stays in the integration. The patch tests try exactly that with the new ABI:
+an attacker mints 5 of a junk token to the integration, calls `reBalance(weth, junk, …, 5 ether,
+false, 0)` and then `swap(weth, attacker, 5 ether)`. The swap reverts and the attacker holds 0
+WETH. The pool receives the 5 junk tokens at the model's 1:1 rate. A worthless output token is
+something only a real market price plus `minAmountOut` can catch, and who may rebalance whose
+funds is MixBytes' separate Critical 1 finding (Broken authorization), not part of this patch.
 
-**Provenance.** MixBytes recommended removing `_swapData` and hard-coding the call to `swap()`,
-validating the swap result, and adding a `minAmount` check
-([report, Critical 4](https://github.com/mixbytes/audits_public/blob/master/Liquorice/README.md#4-arbitrary-call-in-lendingpoolrebalance-leads-to-asset-theft)).
-The report marks the finding Fixed in Liquorice commit `6100e3f`, but the Liquorice-HQ/contracts
-repository is not public, so the shipped code could not be checked; the patch follows the
-recommendation. This PoC's `swap()` returns nothing, so the amount out is measured as the pool's
-balance change rather than a decoded return value. The `FIX:` comment in the original PoC file
-(re-encode a `swap` call and keep `abi.decode`) was not used: `swap()` returns no data, so that
-`abi.decode` would revert on every honest call.
+**Provenance.** MixBytes recommended removing `_swapData`, hard-coding the call to `swap()`,
+validating the swap result and adding a `minAmount` check
+([report, Critical 4](https://github.com/mixbytes/audits_public/blob/master/Liquorice/README.md#4-arbitrary-call-in-lendingpoolrebalance-leads-to-asset-theft)),
+and marks the finding Fixed in Liquorice commit `6100e3f`. That repository is not public, but the
+deployed contracts listed in the report are verified on Etherscan. In the deployed `LendingPool`
+(embedded in [LendingPoolsFactory](https://etherscan.io/address/0xE95bd2A4a36F9f4ba0Ab0bE6b8487515aEEd3A75#code)),
+`rebalance()` has no calldata parameter: it calls `ISwapConnector.trade(..., _minReceiveQuantity, ...)`
+directly and uses the amount it returns. The deployed
+[UniswapV3TradeIntegration](https://etherscan.io/address/0x9e5e47f16bb3403431fab8ac9067ff6e5087cc81#code)
+pulls its input with `transferFrom` inside the same `trade` call and reverts when the receiver's
+balance grew by less than `_minReceiveQuantity`. The patch follows that shape: the hard-coded call
+and the balance-delta floor are the recommendation. The model's `swap()` has no input leg, so "the
+trade uses up its own input" cannot be reproduced; the `only pool` guard is our adaptation that
+gives the same guarantee here: whatever the pool sends to the integration can only be paid out to
+the pool. The `FIX:` comment in the original PoC file (re-encode a `swap` call and keep
+`abi.decode`) was not used: `swap()` returns no data, so that `abi.decode` would revert on every
+honest call.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/49434-arbitrary-call-in-lendingpoolrebalance-leads-to-asset-theft.sol](patch/src/test/49434-arbitrary-call-in-lendingpoolrebalance-leads-to-asset-theft.sol);
@@ -144,8 +188,9 @@ forge test --offline -vv
 |---|---|
 | `test_exploit_quote_call_then_swap_steals_weth` (control, original code) | PASS: attacker ends with 5 WETH, pool and integration at 0, decoded amount out 0 |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; pool keeps its 5 WETH, attacker and integration at 0 |
-| `test_patched_rebalanceLeavesNothingInIntegration` | PASS: an outside caller's `reBalance` of 5 WETH returns the 5 to the pool; a direct `swap()` then reverts with `bal` |
-| `test_patched_rebalanceSwapsWithSlippageFloor` | PASS: 5 WETH in, 5 DAI back to the pool, `decodedOut` 5e18; a 6e18 floor reverts with `slippage` |
+| `test_patched_attackerChosenTokenOutCannotSweepIntegration` | PASS: new ABI with a junk output token and `minAmountOut` 0; the follow-up `swap(weth, attacker, 5 ether)` reverts with `only pool`, re-binding reverts with `pool set`; attacker 0 WETH, the 5 WETH input stays in the integration, the pool holds the 5 junk tokens |
+| `test_patched_rebalanceLeavesNothingToSweep` | PASS: new ABI with WETH as output; the 5 WETH comes back to the pool, `decodedOut` 5e18, the integration holds 0 and a direct `swap()` reverts with `only pool` |
+| `test_patched_rebalanceSwapsWithSlippageFloor` | PASS: 5 WETH in, 5 DAI back to the pool; a 6e18 floor reverts with `slippage`; a third party's `swap()` of the 5 WETH the integration received reverts with `only pool` |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed pool. "Go to the fix" stops on the `reBalance` call, which now

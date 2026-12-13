@@ -96,7 +96,9 @@ Permanent lock of bridged NFTs whose delivery messages are silently dropped from
 `s_pendingMessagesToExecute[s_pendingMessagesToExecute.length - 1]` instead of
 `s_pendingMessagesToExecute[0]`, so the message it runs is the message `pop()` deletes. Nothing
 else changes: the storage layout, the interface and the rest of the retry loop are as before
-(the other edited lines are comments).
+(the other edited lines are comments). One behaviour is deliberately left as it was: a retry
+whose Bridge call fails still pops its message, as in the original loop. The finding is only about
+which index is executed, and this patch does not change the failure handling.
 
 ```diff
          for (uint256 i = 0; i < n; i++) {

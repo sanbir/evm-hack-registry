@@ -77,15 +77,15 @@ the external functions are otherwise unchanged. The `Exploit`, which plays the p
 this reproduction, passes the honest singleton to the constructor; its attack is unchanged.
 
 ```diff
--    bytes32 public immutable SAFE_PROXY_130_CODEHASH;
-+    bytes32 public immutable SAFE_PROXY_130_CODEHASH; address public immutable SAFE_SINGLETON_130; // FIX: the canonical Safe v1.3.0 singleton
+     bytes32 public immutable SAFE_PROXY_130_CODEHASH;
++    address public immutable SAFE_SINGLETON_130; // FIX: the canonical Safe v1.3.0 singleton
  
 -    constructor(MiniToken token_, address protocolTrustee_, bytes32 safeProxy130Codehash_) {
 +    constructor(MiniToken token_, address protocolTrustee_, bytes32 safeProxy130Codehash_, address safeSingleton130_) {
          token = token_;
          protocolTrustee = protocolTrustee_;
--        SAFE_PROXY_130_CODEHASH = safeProxy130Codehash_;
-+        SAFE_PROXY_130_CODEHASH = safeProxy130Codehash_; SAFE_SINGLETON_130 = safeSingleton130_; // FIX
+         SAFE_PROXY_130_CODEHASH = safeProxy130Codehash_;
++        SAFE_SINGLETON_130 = safeSingleton130_; // FIX
      }
  ...
          if (

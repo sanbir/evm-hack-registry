@@ -97,4 +97,35 @@ contract Finding44980PatchTest is Test {
         assertEq(vault.nETHMinted(), 0, "every share burned");
         assertEq(vault.ethWithdrawn(), 2.2e18, "every exit recorded");
     }
+
+    /// A depositor exits with profit while shares are still outstanding, so ethWithdrawn
+    /// (which includes paid-out rewards) exceeds ethDeposited. The price line adds the rewards
+    /// before subtracting the withdrawals, so later rewards can still be distributed and the
+    /// remaining shares redeem exactly what is left in the vault.
+    function test_patched_earnAfterProfitableExit() public {
+        Token token = new Token();
+        DepositETH vault = new DepositETH(token);
+
+        token.mint(address(this), ONE);
+        token.approve(address(vault), ONE);
+        vault.deposit(ONE);
+        vault.earn(1e17);
+        assertEq(vault.sharePrice(), 909090909090909090, "1 share over 1.1 ETH");
+
+        // Exit with 95% of the shares: 0.95 * 1.1 ETH (+1 wei rounding).
+        uint256 first = vault.withdraw(ONE * 95 / 100);
+        assertEq(first, 1045000000000000001, "0.95 of 1.1 ETH");
+        assertGt(vault.ethWithdrawn(), vault.ethDeposited(), "withdrawn exceeds deposited");
+        assertEq(vault.nETHMinted(), 5e16, "0.05 shares still outstanding");
+
+        // Without the reorder, ethDeposited - ethWithdrawn underflows here and earn reverts.
+        vault.earn(1e16);
+        assertEq(vault.sharePrice(), 769230769230769242, "0.05 shares over 0.065 ETH");
+
+        uint256 rest = vault.withdraw(vault.sharesOf(address(this)));
+        assertEq(rest, 64999999999999999, "remaining 0.055 ETH + the 0.01 ETH reward, -1 wei");
+        assertEq(first + rest, ONE + 1e17 + 1e16, "deposit plus both rewards paid out");
+        assertEq(token.balanceOf(address(vault)), 0, "nothing stuck");
+        assertEq(vault.nETHMinted(), 0, "every share burned");
+    }
 }

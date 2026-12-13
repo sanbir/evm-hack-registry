@@ -84,8 +84,8 @@ Add `onlyEndpoint` and pass `dt` from the endpoint's stored `lastUpdated`, not f
 
 **Restrict updateStates to the endpoint and reject a dt of 7 days or more.** `updateStates` gets
 two checks before it touches the index: `msg.sender == endpoint`, the `onlyEndpoint` fix Vertex
-shipped, and `dt < 7 days`, the bound Vertex's own `SpotEngine.updateStates` starts with
-([vertex-contracts `SpotEngine.sol`](https://github.com/vertex-protocol/vertex-contracts/blob/e138181537bb023bd9d776016270a9362caad3c6/core/contracts/SpotEngine.sol#L395-L397)).
+shipped, and `dt < 7 days`, the bound Vertex's own `updateStates` starts with
+([vertex-contracts `SpotEngineState.sol`](https://github.com/vertex-protocol/vertex-contracts/blob/e138181537bb023bd9d776016270a9362caad3c6/core/contracts/SpotEngineState.sol#L395-L397)).
 No state variable, signature or other function changes.
 
 ```diff
@@ -103,11 +103,15 @@ stops at the first check, and the endpoint passes the `dt` it computed from its 
 In this reduction the `Exploit` deploys the engine and names itself the endpoint, so the second
 check is the one that bites here: 365 days is not below 7 days, the call reverts with
 `invalid time`, and `run()` reverts with it. The index stays at 1, nothing is withdrawn and the
-engine keeps both 1000 USDC deposits.
+engine keeps both 1000 USDC deposits. The bound limits a single call only: in Vertex the endpoint
+passes the real elapsed time, so the bound is a sanity limit. In this reduction the attacker holds
+the endpoint role, so a caller that split the year into many calls just under 7 days would get
+past it; against any other caller it is the access check (shown by
+`test_patched_nonEndpointRejected`) that stops repeated calls.
 
 **Provenance.** OtterSec recommended adding `onlyEndpoint` to `updateStates` of the spot and perp
 engines, and the finding records it as fixed in #116 (not public). Vertex's published
-`SpotEngine.updateStates` is `external onlyEndpoint` and also requires
+`updateStates` (defined in `SpotEngineState.sol`, inherited by `SpotEngine`) is `external onlyEndpoint` and also requires
 `dt < 7 * SECONDS_PER_DAY` (`ERR_INVALID_TIME`, the string `"ITI"`); the patch applies both
 checks and spells the revert string out as `invalid time`. The `updateStatesAsEndpoint` helper
 that the control test uses is left as it was.
