@@ -30,7 +30,7 @@
   "story": [
     {
       "contract": "exploit",
-      "line": 239,
+      "line": 236,
       "title": "Same attack: the shared implementation is deployed",
       "text": "run() deploys VestingEscrowVuln and Bomb exactly as before. The patched implementation's constructor stores its own address in the immutable _ORIGINAL."
     },
@@ -55,13 +55,14 @@
     {
       "contract": "exploit",
       "line": 250,
+      "occurrence": 4,
       "title": "Bomb.attack() returns false",
       "text": "The direct call reverted inside the implementation, so Bomb's low-level call reports failure and attackCallSucceeded is stored as false."
     },
     {
       "contract": "exploit",
       "line": 251,
-      "occurrence": 6,
+      "occurrence": 2,
       "title": "The run reverts and nothing is destroyed",
       "text": "run() requires the attack to have succeeded, so it reverts with \"attack call should succeed (selfdestruct does not revert)\" and every step is rolled back. No selfdestruct ran at any point."
     }

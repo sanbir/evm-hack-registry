@@ -31,7 +31,7 @@
     "line": 672,
     "title": "Fix: burnToHolder() rejects reserves that moved in this block",
     "text": "burnToHolder() reads blockTimestampLast from the Burns/WBNB pair before pricing the reward. The attacker's pump a moment earlier set it to this block's timestamp, so the require fails before getAmountsOut() runs. No BNB moves from the Burns token, no reward is credited, and the revert unwinds the pump and the flash loan.",
-    "occurrence": 10
+    "occurrence": 5
   },
   "story": [
     {
@@ -66,7 +66,7 @@
       "line": 672,
       "title": "Fix: the burn reverts",
       "text": "The reserves changed in this block, so burnToHolder() reverts with \"price moved this block\". The revert unwinds the whole transaction: the Burns token keeps its 334.20 BNB, nothing is credited and the exploiter ends with 0 BUSDT.",
-      "occurrence": 10
+      "occurrence": 5
     }
   ]
 }

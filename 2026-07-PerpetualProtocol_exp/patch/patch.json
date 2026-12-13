@@ -6,7 +6,7 @@
   "provenance": {
     "type": "protocol-fix",
     "url": "https://github.com/perpetual-protocol/perp-curie-contract/commit/44c5b5c3f26ef38efd76d0f4fb3a6b9863644291",
-    "note": "Perpetual Protocol's own commit 44c5b5c (\"fix: restrict calling settleFunding and updateFundingGrowthAndLiquidityCoefficientInFundingPayment\", Dec 2021) adds `_requireOnlyExchange();` to this function and the `_requireOnlyExchange()` helper; both deployed OrderBook implementations are built from source that predates it. We adopt the OrderBook part verbatim. The same commit also adds `_requireOnlyClearingHouse()` to `Exchange.settleFunding()` and rewrites `replaySwap()`'s inline check to call the new helper; neither is needed to stop this attack, so they are left out. No incident post-mortem was found (web search was unavailable in this session). The same patch is applied to both hit implementations (their verified sources are identical)."
+    "note": "Perpetual Protocol's own commit 44c5b5c (\"fix: restrict calling settleFunding and updateFundingGrowthAndLiquidityCoefficientInFundingPayment\", Dec 2021) adds `_requireOnlyExchange();` to this function and the `_requireOnlyExchange()` helper; both deployed OrderBook implementations are built from source that predates it. We adopt the OrderBook part verbatim. The same commit also adds `_requireOnlyClearingHouse()` to `Exchange.settleFunding()` and rewrites `replaySwap()`'s inline check to call the new helper; neither is needed to stop this attack, so they are left out. A web search found no incident post-mortem. The same patch is applied to both hit implementations (their verified sources are identical). storageOverrides: the sparse fork dump never captured OrderBook's `_exchange` (slot 205 = 0xcd; the original code never reads it on this path), so the patched guard would read 0. The overrides set it to the real values at fork block 154311431: OrderBook #1 proxy -> Exchange #1 0xcb5151d41845c63b002b262c4bd4b0df76bd0b52, OrderBook #2 proxy -> Exchange #2 0x0f9fd1839c3792d6308ca2a5d6cb0bf8dbb69ac8, read with `cast storage <proxy> 205 --block 154311431` against Optimism archive RPCs (optimism.drpc.org and mainnet.optimism.io agree) and cross-checked with `getExchange()` at the same block."
   },
   "targets": [
     {
@@ -14,14 +14,18 @@
       "address": "0xa0d9966de6dcb7982dc9a1bd7a6087f6f3edd928",
       "chainId": 10,
       "contractName": "OrderBook",
-      "files": ["contracts/OrderBook.sol"]
+      "files": [
+        "contracts/OrderBook.sol"
+      ]
     },
     {
       "kind": "etch",
       "address": "0x6ba44773cc1388605f57e7c3730f8aff70773e5a",
       "chainId": 10,
       "contractName": "OrderBook",
-      "files": ["contracts/OrderBook.sol"]
+      "files": [
+        "contracts/OrderBook.sol"
+      ]
     }
   ],
   "test": "test/PerpetualProtocol_patch.sol",
@@ -34,9 +38,46 @@
     "contract": "0xa0d9966de6dcb7982dc9a1bd7a6087f6f3edd928",
     "file": "contracts/OrderBook.sol",
     "line": 237,
-    "occurrence": 2,
+    "occurrence": 3,
     "title": "Fix: only Exchange may update funding checkpoints",
-    "text": "`_requireOnlyExchange()` checks `_msgSender() == _exchange`. Here the caller is the exploit contract, not Market #1's Exchange, so the call reverts with `OB_OEX` before the order's `lastTwPremiumGrowth*` checkpoints are touched. The fabricated `twPremiumX96 = 1e70` never reaches storage."
+    "text": "`_requireOnlyExchange()` checks `_msgSender() == _exchange`. Inside `addLiquidity` the market's Exchange passed this check; now the caller is the exploit contract, so the call reverts with `OB_OEX` before the order's `lastTwPremiumGrowth*` checkpoints are touched. The fabricated `twPremiumX96 = 1e70` never reaches storage and the whole transaction reverts."
   },
-  "story": []
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "Create a dust maker order, as before",
+      "text": "`ClearingHouse.addLiquidity(base=2, quote=1 wei)` opens an OpenOrder for the exploit contract in Market #1's OrderBook, so there is a funding checkpoint to poison. This step is unchanged by the fix."
+    },
+    {
+      "contract": "0xa0d9966de6dcb7982dc9a1bd7a6087f6f3edd928",
+      "file": "contracts/OrderBook.sol",
+      "line": 237,
+      "occurrence": 1,
+      "title": "Exchange's own settlement passes the new guard",
+      "text": "During `addLiquidity`, Market #1's Exchange settles funding through this function. `_msgSender()` is the Exchange proxy, equal to `_exchange`, so the guard passes and the honest settlement runs as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "The exploit calls the function directly with twPremiumX96 = 1e70",
+      "text": "Same call as in the vulnerable run: the exploit contract asks OrderBook to update its order's funding checkpoint with a fabricated `twPremiumX96 = 1e70`."
+    },
+    {
+      "contract": "0xa0d9966de6dcb7982dc9a1bd7a6087f6f3edd928",
+      "file": "contracts/OrderBook.sol",
+      "line": 237,
+      "occurrence": 3,
+      "title": "Blocked: OB_OEX",
+      "text": "This time `_msgSender()` is the exploit contract, not the Exchange, so `_requireOnlyExchange()` reverts with `OB_OEX`. No checkpoint is poisoned, `Vault.withdraw()` is never reached, and both vaults keep their 3,062.213107 USDC.e."
+    }
+  ],
+  "storageOverrides": {
+    "0x772f48f073c1f328c264619fc3bba28e3efdefb0": {
+      "0xcd": "0x000000000000000000000000cb5151d41845c63b002b262c4bd4b0df76bd0b52"
+    },
+    "0x4e26b6815d82baa6b8c15fe4ffb646dfb4b474c7": {
+      "0xcd": "0x0000000000000000000000000f9fd1839c3792d6308ca2a5d6cb0bf8dbb69ac8"
+    }
+  }
 }

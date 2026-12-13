@@ -1,18 +1,17 @@
 --- a/contracts/modules/SquidRouterModule.sol
 +++ b/contracts/modules/SquidRouterModule.sol
-@@ -167,6 +167,7 @@
-         );
- 
-         require(module == address(this), InvalidModuleAddress(module));
-+        require(delegate == _getDelegate(), InvalidDelegate(delegate));
- 
+@@ -171,7 +171,13 @@
          // Send all bridged tokens to the safe
          bridgedToken.safeTransfer(safe, bridgedTokenAmount);
-@@ -455,4 +456,7 @@
  
-         return _trySafeCall(safe, permit2, 0, permit2ApprovalData);
+-        _handleActions(safe, delegate, params);
++        // `delegate` comes from the payload and is not authenticated: Squid's bridgeCall
++        // relays any sender's payload, and the express entry takes it from its caller. Run
++        // the actions only when that delegate is the caller, as on the same-chain path; a
++        // relayed delivery just hands the bridged tokens to the safe.
++        if (delegate == _getDelegate()) {
++            _handleActions(safe, delegate, params);
++        }
      }
-+
-+    /// @notice Thrown when a payload names a delegate other than the caller (`_getDelegate()`).
-+    error InvalidDelegate(address delegate);
- }
+ 
+     function _handleActions(

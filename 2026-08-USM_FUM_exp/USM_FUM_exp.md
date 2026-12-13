@@ -221,21 +221,28 @@ flowchart LR
 outstanding USM. On the original code the flash-sized fund multiplied it from $1,921.81 to
 millions, so the ~200.25k USM were suddenly "worth" almost no ETH, the ~104 ETH backing them
 became FUM buffer, and the attacker, holding over 99% of FUM after the fund, redeemed it. With
-the patch the mid stays at the oracle price, so the minted FUM is worth only the real buffer and
-redeeming it returns less ETH than the fund paid. The same 64 defunds return about 11,233.5 ETH
-after 63 chunks (about 346 ETH short of the 11,579.98 WETH loan), and the last chunk reverts with
-`Debt ratio > max` because it would push USM's debt ratio above the 80% maximum. The revert
-unwinds the whole flash loan: the pool keeps its 132.59 ETH and the attacker gets nothing. The
-fund's price impact is still charged through `bidAskAdjustment`, which raises the price of the
-next FUM buys and USM burns and decays back to 1 within 10 minutes.
+the patch the fund leaves the mid at the oracle's $1,921.81, so the minted FUM is worth only the
+real buffer and redeeming it returns less ETH than the fund paid. The defunds themselves are
+unpatched and still slide the mid down by their shrink factor: over the same chunks it falls to
+about $1,857 after the 55th, $1,099 after the 62nd and $556.64 after the 63rd, when the pool holds
+479.07 ETH and the ~200.25k USM claim about 360 ETH of it (a debt ratio of about 75%). By then the
+attacker has 11,233.5 ETH back, about 346 ETH short of the 11,579.98 WETH loan, and the 64th
+chunk reverts with `Debt ratio > max` because it would push the debt ratio above the 80% maximum.
+The revert unwinds the whole flash loan: the pool keeps its 132.59 ETH and the attacker gets
+nothing. The fund's price impact is still charged through `bidAskAdjustment`, which raises the
+price of the next FUM buys and USM burns and decays back to 1 within 10 minutes.
 
 **Provenance.** No post-mortem or fix from the USM authors was found: the incident is known from
 the [TenArmor alert](https://x.com/TenArmorAlert/status/2086627835360456784), the protocol's
 GitHub repository (`usmfum/USM`) has no commits after October 2021, and the deployed USM is not
 upgradeable. The patch is our own: remediation 1 above (keep the mid at the oracle price and let
-only the separate spread variable slide) applied to the path the exploit uses. `burn()` also
-slides the mid upwards (by the square root of the pool shrink, with no FUM leverage exponent);
-it is not part of this exploit and is left as deployed.
+only the separate spread variable slide) applied to the path the exploit uses. The rest of the
+sliding-mid design is left as deployed: `defund()` and `mint()` still slide the mid downwards and
+`burn()` still slides it upwards (by the square root of the pool shrink, with no FUM leverage
+exponent). So after the patch a large fund followed by defunds still leaves the mid below the
+oracle price until the next oracle refresh. Remediation 1 applied in full (no trade moves the
+mid; only the spread variable slides) would remove that too; the patch keeps to the step this
+exploit depends on, the fund inflating the mid.
 
 **Verified with Foundry.** The patched source
 ([patch/src/contracts/USM.sol](patch/src/contracts/USM.sol)) is compiled with the on-chain
@@ -253,7 +260,7 @@ _shared/run_poc.sh 2026-08-USM_FUM_exp --match-path test/USM_FUM_patch.sol -vv
 |---|---|
 | `test_vulnerable_exploitDrainsEthPool` (control, original code) | PASS: attacker profit 70.831554 WETH, `ethPool` drained by 70.830977 ETH, mid $1,921.81 → $6,579,253.85 |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `Debt ratio > max`; `ethPool` stays 132.588942 ETH, USM/FUM supplies and the mid unchanged, attacker WETH 0 |
-| `test_patched_flashSizedRoundTripLosesEth` (same fund + 64 defunds from a plain account) | PASS: fund leaves the mid unchanged and raises `bidAskAdjustment`; 63 defunds return 11,233.496 ETH of 11,579.978 in, the leftover FUM is worth 89.108 ETH, the 64th defund is stopped by the debt-ratio guard |
+| `test_patched_flashSizedRoundTripLosesEth` (same fund + 64 defunds from a plain account) | PASS: fund leaves the mid unchanged and raises `bidAskAdjustment`; the defunds slide the mid to $556.64; 63 defunds return 11,233.496 ETH of 11,579.978 in; the leftover FUM (74.7% of supply) is worth 279.947 ETH at the oracle mid ($1,921.81), so the round trip is still 66.5 ETH short; the 64th defund is stopped by the debt-ratio guard |
 | `test_patched_honestFundDefundMintBurnStillWork` (functionality) | PASS: 1 ETH funds 11,065.77 FUM with the mid unchanged; defunding it returns 0.9058 ETH; 1 ETH mints 1,886.28 USM, burning it returns 0.9957 ETH |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the

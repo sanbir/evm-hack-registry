@@ -157,10 +157,11 @@ contract's exact compiler settings (the builder reproduced the deployed bytecode
 source) and etched over `FHToken` at the fork block
 ([patch/runtime/](patch/runtime/0xdcf0dfe0053677a67610c6d08ea1f5c78df8ca37.hex)).
 [test/FalconHeavy_patch.sol](test/FalconHeavy_patch.sol) runs the PoC's `FalconHeavyExploit`
-against both versions (it forks BSC through the `bsc` RPC alias in `foundry.toml`, like the PoC):
+against both versions (it forks BSC through the `bsc` RPC alias in `foundry.toml`, like the PoC).
+Run it from the registry root:
 
 ```bash
-cd 2026-08-FalconHeavy_exp && forge test --offline -vv
+_shared/run_poc.sh 2026-08-FalconHeavy_exp -vv
 ```
 
 | Test | Result |

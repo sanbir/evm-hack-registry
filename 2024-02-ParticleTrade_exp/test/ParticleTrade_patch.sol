@@ -227,9 +227,8 @@ contract ParticleTradePatchTest is Test {
         assertEq(address(PROXY).balance, proxyBefore, "pool unchanged");
     }
 
-    /// A real NFT still goes in and out: supplyNft (pull) + withdrawNft, and a plain
-    /// safeTransferFrom into the exchange is still accepted by onERC721Received.
-    function test_patched_nftSupplyAndReceiveStillWork() public {
+    /// A real NFT still goes in and out through the pull-based functions: supplyNft + withdrawNft.
+    function test_patched_nftSupplyAndWithdrawStillWork() public {
         _applyPatch();
         TestNFT nft = new TestNFT{salt: bytes32(uint256(0x721))}();
         uint256 tokenId = 1;
@@ -241,24 +240,86 @@ contract ParticleTradePatchTest is Test {
         uint256 lienId = PROXY.supplyNft(address(nft), tokenId, 1 ether, 100);
         vm.stopPrank();
         assertEq(nft.ownerOf(tokenId), address(PROXY), "NFT supplied");
+        assertEq(PROXY.liens(lienId), keccak256(abi.encode(_supplyLien(holder, address(nft), tokenId))), "lien recorded");
 
-        IParticleExchangeP.Lien memory lien = IParticleExchangeP.Lien({
-            lender: holder,
+        vm.prank(holder);
+        PROXY.withdrawNft(_supplyLien(holder, address(nft), tokenId), lienId);
+        assertEq(nft.ownerOf(tokenId), holder, "NFT withdrawn");
+        assertEq(PROXY.liens(lienId), bytes32(0), "lien deleted");
+    }
+
+    /// Control for the behaviour change below: on the original code a push-based supply
+    /// (safeTransferFrom with 64 bytes of price/rate data) creates a lien, and a
+    /// safeTransferFrom with no data reverts (InvalidParameters).
+    function test_vulnerable_pushSupplyCreatesLien() public {
+        (TestNFT nft, address holder, uint256 tokenId, uint256 nextLienId) = _pushSetup();
+
+        vm.prank(holder);
+        vm.expectRevert(bytes4(keccak256("InvalidParameters()"))); // empty data matches no push-based branch
+        nft.safeTransferFrom(holder, address(PROXY), tokenId);
+
+        vm.prank(holder);
+        nft.safeTransferFrom(holder, address(PROXY), tokenId, abi.encode(uint256(1 ether), uint256(100)));
+        assertEq(nft.ownerOf(tokenId), address(PROXY), "NFT supplied by push");
+        assertEq(
+            PROXY.liens(nextLienId), keccak256(abi.encode(_supplyLien(holder, address(nft), tokenId))), "lien created"
+        );
+        vm.prank(holder);
+        PROXY.withdrawNft(_supplyLien(holder, address(nft), tokenId), nextLienId);
+        assertEq(nft.ownerOf(tokenId), holder, "NFT withdrawn");
+    }
+
+    /// BEHAVIOUR CHANGE, not preserved functionality. With _pushBasedNftSupply gone, the
+    /// receiver accepts every safeTransferFrom and records nothing: the push-based flows
+    /// (64-byte supply, 288-byte repay / auction buy, >= 384-byte accept-bid) are disabled.
+    /// An NFT pushed in this way stays in the exchange with no lien, and withdrawNft cannot
+    /// return it. Particle shipped exactly this as part of winding the contract down; users
+    /// must call supplyNft / repayWithNft / acceptBidSellNftToMarketPull|Push directly.
+    function test_patched_pushTransferNoLongerCreatesLien() public {
+        (TestNFT nft, address holder, uint256 tokenId, uint256 nextLienId) = _pushSetup();
+        _applyPatch();
+
+        vm.prank(holder);
+        nft.safeTransferFrom(holder, address(PROXY), tokenId, abi.encode(uint256(1 ether), uint256(100)));
+        assertEq(nft.ownerOf(tokenId), address(PROXY), "NFT taken by the exchange");
+        assertEq(PROXY.liens(nextLienId), bytes32(0), "no lien created");
+
+        // The lien the original code would have written does not exist, so the NFT cannot be withdrawn.
+        vm.prank(holder);
+        vm.expectRevert(bytes4(keccak256("InvalidLien()")));
+        PROXY.withdrawNft(_supplyLien(holder, address(nft), tokenId), nextLienId);
+        assertEq(nft.ownerOf(tokenId), address(PROXY), "NFT stranded in the exchange");
+    }
+
+    /// Mints a test NFT and finds the next lien id with a supplyNft + withdrawNft round trip.
+    function _pushSetup() internal returns (TestNFT nft, address holder, uint256 tokenId, uint256 nextLienId) {
+        nft = new TestNFT{salt: bytes32(uint256(0x722))}();
+        tokenId = 7;
+        holder = makeAddr("pusher");
+        nft.mint(holder, tokenId);
+        vm.startPrank(holder);
+        nft.setApprovalForAll(address(PROXY), true);
+        uint256 lienId = PROXY.supplyNft(address(nft), tokenId, 1 ether, 100);
+        PROXY.withdrawNft(_supplyLien(holder, address(nft), tokenId), lienId);
+        vm.stopPrank();
+        nextLienId = lienId + 1;
+        assertEq(PROXY.liens(nextLienId), bytes32(0), "next lien slot is empty");
+    }
+
+    function _supplyLien(address lender, address collection, uint256 tokenId)
+        internal
+        pure
+        returns (IParticleExchangeP.Lien memory)
+    {
+        return IParticleExchangeP.Lien({
+            lender: lender,
             borrower: address(0),
-            collection: address(nft),
+            collection: collection,
             tokenId: tokenId,
             price: 1 ether,
             rate: 100,
             loanStartTime: 0,
             auctionStartTime: 0
         });
-        vm.prank(holder);
-        PROXY.withdrawNft(lien, lienId);
-        assertEq(nft.ownerOf(tokenId), holder, "NFT withdrawn");
-
-        // safeTransferFrom into the exchange: the receiver returns the selector, the transfer succeeds.
-        vm.prank(holder);
-        nft.safeTransferFrom(holder, address(PROXY), tokenId);
-        assertEq(nft.ownerOf(tokenId), address(PROXY), "safe transfer accepted");
     }
 }

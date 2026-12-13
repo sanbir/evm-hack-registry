@@ -539,10 +539,17 @@ the post-mint spot USDT reserve. That valuation sets the size of the credit, but
 itself pay anything out in the same transaction. The instant payout comes from the hashrate going
 to the pair (via the self-skim) and the pair's never-synced reward index. The patch removes that
 cause. The spot-reserve valuation, which the WHALE source documents as an accepted trade-off, is
-left as is: the attacker's own contract still receives the inflated hashrate. To earn anything
-from it, the attacker would have to leave the 15M+ USDT in the pool across blocks, so a flash loan
-no longer funds the attack. Remediation item 1 above (a stage-time or TWAP valuation) is a further
-hardening step, not what this patch does.
+left as is, and this patch does not close the harm it causes. The attacker's own contract still
+receives the inflated 10,434,499 hWHALE. Hashrate is a stored balance: `notifyCredit()` mints it
+once, and it only goes down when LP is removed (`notifyDebit()`) or the hashrate is transferred. It
+is never re-valued when the USDT reserve returns to normal, and the exploit never burns its LP. In
+the patched run the transaction reverts only because the attacker is 7,867 USDT short of repaying
+Moolah. An attacker who covers that shortfall with their own funds completes the same transaction
+and keeps the hashrate: about 99.9% of all hashrate (the total was about 11,626 hWHALE before the
+credit). That share collects most of the future mining emission that would go to honest LPs. This
+patch removes the instant drain of the accumulated emission (the 293,639 WHALE back-pay); it does
+not stop that slower dilution. Remediation item 1 above (a stage-time or TWAP valuation) is needed
+to close it.
 
 **Verified with Foundry.** The patched source ([patch/src/src/WHALE.sol](patch/src/src/WHALE.sol))
 is compiled with the on-chain contract's compiler settings (solc 0.8.35, via-IR, 1000 runs,

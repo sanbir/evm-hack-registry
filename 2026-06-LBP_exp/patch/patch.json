@@ -28,10 +28,10 @@
   "fix": {
     "contract": "0x5e3cbc82d020be91a989eb747934104e9ab585fe",
     "file": "src/LBPHashrate.sol",
-    "line": 713,
-    "occurrence": 19,
+    "line": 712,
+    "occurrence": 31,
     "title": "Fix: _harvest(pair) returns before paying anything",
-    "text": "The zero-value transferFrom(pair, DEAD, 0) still reaches _harvest(pair), but the new first line (712, `user == address(pair)`) returns at once; the via-IR build attributes that check to this line. The pair's 10,737,333 hashrate earns it nothing: no mintReward, no StaticReward, no ~115,092 LBP appearing in the pool's balance, and no ~92,074 LBP dynamic share minted to RefVault."
+    "text": "The zero-value transferFrom(pair, DEAD, 0) still reaches _harvest(pair), but the new check on this line (`user == address(pair)`) returns at once. The pair's 10,737,333 hashrate earns it nothing: no mintReward, no StaticReward, no ~115,092 LBP appearing in the pool's balance, and no ~92,074 LBP dynamic share minted to RefVault."
   },
   "story": [
     {
@@ -61,8 +61,8 @@
     {
       "contract": "0x5e3cbc82d020be91a989eb747934104e9ab585fe",
       "file": "src/LBPHashrate.sol",
-      "line": 713,
-      "occurrence": 19,
+      "line": 712,
+      "occurrence": 31,
       "title": "Fix: the pair is never paid",
       "text": "_harvest() returns for the pair before reading its hashrate. Nothing is minted; the pair's LBP balance stays equal to its reserve."
     },

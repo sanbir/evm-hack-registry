@@ -28,9 +28,10 @@
   "fix": {
     "contract": "0x786fcf76dc44b29845f284b81f5680b6c47302c6",
     "file": "iVESTDAO.sol",
-    "line": 1464,
+    "line": 1463,
+    "occurrence": 1,
     "title": "Fix: a send to address(0) is burned once and stops there",
-    "text": "When the pair's skim(address(0)) calls `transfer(address(0), surplus)`, `__MakeDonation(from, amount, 3)` burns the 90e9 surplus from the pair, and `_transfer()` now returns. The fall-through `_tokenTransfer` that debited the pair a second time never runs, so the pair ends at exactly its reserve (283,520,128,050) and `sync()` has nothing to lower."
+    "text": "When the pair's skim(address(0)) calls `transfer(address(0), surplus)`, `__MakeDonation(from, amount, 3)` burns the 90e9 surplus from the pair, and `_transfer()` now returns right after it (the new `return;` on the next line). The fall-through `_tokenTransfer` that debited the pair a second time never runs, so the pair ends at exactly its reserve (283,520,128,050) and `sync()` has nothing to lower."
   },
   "story": [
     {
@@ -54,9 +55,10 @@
     {
       "contract": "0x786fcf76dc44b29845f284b81f5680b6c47302c6",
       "file": "iVESTDAO.sol",
-      "line": 1464,
+      "line": 1463,
+      "occurrence": 1,
       "title": "Fix: burned once, then return",
-      "text": "The burn donation removes the 90e9 surplus from the pair and `_transfer()` returns. No second `_tokenTransfer`, so the pair's balance is back to exactly its reserve."
+      "text": "The burn donation removes the 90e9 surplus from the pair and `_transfer()` returns right after it. No second `_tokenTransfer`, so the pair's balance is back to exactly its reserve."
     },
     {
       "contract": "exploit",

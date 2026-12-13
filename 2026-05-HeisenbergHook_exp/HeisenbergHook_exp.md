@@ -297,10 +297,12 @@ _shared/run_poc.sh 2026-05-HeisenbergHook_exp -vv
 | `test_patched_secondPoolInitializeReverts` | PASS: initializing a fee=0 / tickSpacing=1 ETH/HEIST pool with the hook reverts; `poolKey` unchanged |
 | `test_patched_processFeesAndBurnStillWork` (fee processing still works) | PASS: `processFees` on the real pool adds 0.1368 ETH to the treasury; `processBurn` spends 0.1854 ETH and burns 3,685.13 HEIST |
 
-At the fork block `pendingFeeHEIST` is about 0.016 HEIST larger than the hook's HEIST balance (a
-small mismatch in the original fee bookkeeping, unrelated to this bug and untouched by the patch),
-so a plain `processFees()` reverts with `ERC20InsufficientBalance`. The attacker sent the hook
-10 HEIST before calling it; the functionality test tops up the shortfall the same way.
+At the fork block `pendingFeeHEIST` is about 0.28 HEIST larger than the hook's HEIST balance
+(5,261.49 pending vs 5,261.21 held; a small mismatch in the original fee bookkeeping, unrelated to
+this bug and untouched by the patch), so a plain `processFees()` reverts with
+`ERC20InsufficientBalance`. The attacker covered the shortfall by sending the hook 10 HEIST before
+calling it; the functionality test instead sets the hook's HEIST balance to `pendingFeeHEIST` with
+`deal`.
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed hook. "Go to the fix" stops on the new check in `_beforeInitialize`

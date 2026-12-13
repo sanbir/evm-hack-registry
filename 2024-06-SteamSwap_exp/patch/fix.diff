@@ -1,12 +1,14 @@
 --- a/MineSTM.sol
 +++ b/MineSTM.sol
-@@ -632,7 +632,8 @@
+@@ -632,9 +632,8 @@
  
      function sell(uint256 amount) external {
          eve_token_erc20.transferFrom(msg.sender, address(this), amount);
 -        (, uint256 r1, ) = inner_pair.getReserves();
-+        (, uint256 r1, uint32 lastUpdate) = inner_pair.getReserves();
-+        require(lastUpdate != uint32(block.timestamp % 2**32), "MineSTM: pool moved this block");
-         uint256 lpAmount = amount*inner_pair.totalSupply()/(2*r1);
-         uniswapV2Router.removeLiquidity(address(usdt_token_erc20),address(eve_token_erc20),lpAmount,0,0,msg.sender,block.timestamp);
+-        uint256 lpAmount = amount*inner_pair.totalSupply()/(2*r1);
+-        uniswapV2Router.removeLiquidity(address(usdt_token_erc20),address(eve_token_erc20),lpAmount,0,0,msg.sender,block.timestamp);
++        // Sell through the pool at its price impact instead of redeeming MineSTM's own LP at spot.
++        stu(amount, msg.sender);
      }
+ 
+     function stu(uint256 tokenAmount, address addr) private {

@@ -177,6 +177,41 @@ contract EXcommunityPatchTest is Test {
         assertEq(Girl.purchasedAmount(), 1, "the plain transfer ran _distribute() and reset the counter");
     }
 
+    /// What the one-line guard does NOT change: the buy branch still measures
+    /// balanceOf(pair) - reserve0, so BUSDT donated before a real swap is still credited
+    /// (once, on that swap). But the swap's closing sync() folds the donation into reserve0,
+    /// so the pool keeps it and skim() can no longer hand it back: inflating the counter now
+    /// costs the full amount credited instead of being free and repeatable.
+    function test_patched_donationBeforeSwapIsCreditedButKept() public {
+        _applyPatch();
+        address donor = makeAddr("donor");
+        deal(address(BUSDT), donor, 399_001 ether);
+
+        uint256 before = Girl.purchasedAmount();
+        vm.startPrank(donor);
+        BUSDT.transfer(address(Pair), 399_000 ether); // donation, no sync
+        BUSDT.approve(address(Router), 1 ether);
+        address[] memory path = new address[](2);
+        path[0] = address(BUSDT);
+        path[1] = address(Girl);
+        Router.swapExactTokensForTokensSupportingFeeOnTransferTokens(1 ether, 0, path, donor, block.timestamp);
+        vm.stopPrank();
+
+        uint256 credited = Girl.purchasedAmount() - before;
+        emit log_named_decimal_uint("patched: purchasedAmount credited by donation + 1 BUSDT swap", credited, 18);
+        emit log_named_decimal_uint("patched: EXgirl the swap paid out", Girl.balanceOf(donor), 18);
+        assertEq(credited, 399_001 ether, "the balance-minus-reserve measure still counts a pre-swap donation");
+        assertEq(BUSDT.balanceOf(address(Pair)), _poolBusdt(), "the swap synced: nothing left to skim");
+
+        // A second real swap with no new donation credits only its own input.
+        deal(address(BUSDT), donor, 1 ether);
+        vm.startPrank(donor);
+        BUSDT.approve(address(Router), 1 ether);
+        Router.swapExactTokensForTokensSupportingFeeOnTransferTokens(1 ether, 0, path, donor, block.timestamp);
+        vm.stopPrank();
+        assertEq(Girl.purchasedAmount() - before, 399_002 ether, "the same donation is not credited again");
+    }
+
     /// Reference for the Playground's Patched mode: the Playground pre-seeds the exploit with
     /// BOY_SOLD EXboy for free (instead of the 30 BNB of buys). With no attack at all, selling
     /// that seed at the fork block already returns this much BNB.

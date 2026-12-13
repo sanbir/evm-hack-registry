@@ -1,14 +1,36 @@
 --- a/NovaBox.sol
 +++ b/NovaBox.sol
-@@ -245,6 +245,11 @@
-     if (indexes[sender] == 0) {
-       _totalTokens = _totalTokens.add(contributionsToken[sender]);
-       _totalWei = _totalWei.add(contributionsEth[sender]);
-+      // a new member starts at the current dividend totals: no claim on earlier fees
-+      last6EthDivPoints[sender] = total6EthDivPoints;
-+      last4EthDivPoints[sender] = total4EthDivPoints;
-+      last6TokenDivPoints[sender] = total6TokenDivPoints;
-+      last4TokenDivPoints[sender] = total4TokenDivPoints;
+@@ -285,7 +285,7 @@
+     uint weiAmount = msg.value;
+     
  
-       // add the sender to the list
-       lastIndex++;
+-    updateAccount(sender);
++    // dividends are settled below, after this deposit's fee is distributed
+ 
+     // number of ether sent must be greater than 0
+     require(weiAmount > 0);
+@@ -303,6 +303,7 @@
+       _6percent, // to nova investors
+       _4percent  // to eth investors
+     ); 
++    updateAccount(sender); // settle after distributeEth: the checkpoint includes this deposit's own fee
+     //1% goes to REX Investors
+     owner.transfer(_1percent);
+ 
+@@ -350,7 +351,7 @@
+ 
+   // deposit tokens
+   function depositTokens(address randomAddr, uint randomTicket) public {
+-    updateAccount(msg.sender);
++    // dividends are settled below, after this deposit's fee is distributed
+     
+ 
+     address sender = msg.sender;
+@@ -373,6 +374,7 @@
+       _6percent, // to nova investors
+       _4percent  // to eth investors
+       );
++    updateAccount(msg.sender); // settle after distributeTokens: the checkpoint includes this deposit's own fee
+     tokenReward.transfer(randomAddr, _1percent);
+     // 1% for Airdrop
+     emit AirDrop(randomAddr, _1percent, randomTicket);

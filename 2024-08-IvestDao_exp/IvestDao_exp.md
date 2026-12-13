@@ -439,8 +439,8 @@ _shared/run_poc.sh 2024-08-IvestDao_exp -vv
 | `test_patched_burnDonationDebitsOnce` (burn donations still work) | PASS: sending 500,000,000 to `address(0)` lowers the holder's balance (23,324,441,781 → 22,824,441,781) and the total supply by exactly 500,000,000; ordinary transfers still work |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed token. "Go to the fix" jumps to the new `return` during the first
-`skim(address(0))`; the walkthrough follows the attack until the flash-loan repayment fails.
+same attack against the fixed token. "Go to the fix" jumps to the burn donation in the first
+`skim(address(0))`; `_transfer()` now returns right after it. The walkthrough follows the attack until the flash-loan repayment fails.
 
 ---
 

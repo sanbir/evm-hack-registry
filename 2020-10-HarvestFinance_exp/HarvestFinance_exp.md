@@ -458,16 +458,23 @@ transaction unwinds. The vault keeps its 72,825,240 idle USDC and its yCRV posit
 
 **Provenance.** Harvest's [post-mortem](https://medium.com/harvest-finance/harvest-flashloan-economic-attack-post-mortem-3cf900d65217)
 names the cause: the fUSDC/fUSDT share price came from the Curve y-pool's live quote, and the
-3% arbitrage check did not trip. Harvest's code response was the
+3% arbitrage check did not trip. In November 2020 Harvest proposed a
 [vault redesign](https://github.com/harvest-finance/harvest/blob/bae8b4abc69e9d993b3d13cb2f9016381b27b88f/VaultRedesign.MD)
-of November 2020 (commit [`bae8b4a`](https://github.com/harvest-finance/harvest/commit/bae8b4abc69e9d993b3d13cb2f9016381b27b88f)).
-After it, the Vault records its share price at the trusted `doHardWork()` and mints at the
-higher, redeems at the lower, of that recorded price and the live one. That change is in the
-Vault implementation, whose source this page's Playground does not have. This patch applies the
-same idea one level down, in the verified strategy, using the price the strategy already records
-at `doHardWork()`. The code change is ours, not Harvest's. One trade-off: between two
-`doHardWork()` calls the valuation does not follow yield or Curve's price, and Harvest's vault
-design accepted the same kind of staleness. Two corrections to the sections above:
+(commit [`bae8b4a`](https://github.com/harvest-finance/harvest/commit/bae8b4abc69e9d993b3d13cb2f9016381b27b88f)):
+the Vault would record its share price at the trusted `doHardWork()` and mint at the higher,
+redeem at the lower, of that recorded price and the live one. Harvest later
+[wrote](https://github.com/harvest-finance/harvest/commit/14420a4444c6aaa7bf0d2303a5888feb812a0521)
+that issues found in November 2020 were not resolved by the redesign and that the redesigned
+vaults were never deployed. So there is no shipped Harvest code fix to copy: the code change here
+is ours. It borrows the proposal's idea of pricing at the value recorded by `doHardWork()` and
+applies it one level down, in the verified strategy (the Vault implementation's source is not in
+this page's Playground), using the price the strategy already records there. One trade-off:
+unlike Harvest's proposal (max on mint, min on redeem), this one-line patch uses the recorded
+price both ways, so between `doHardWork()` calls a depositor or withdrawer can capture the gap
+between the recorded and the true price (for example by depositing just before a `doHardWork()`
+that raises the checkpoint, or withdrawing while the live price is below it; `depositArbCheck`
+covers deposits only, within 3%). It removes the in-transaction manipulation, not that staleness.
+Two corrections to the sections above:
 `CRVStrategyStableMainnet` is verified on Etherscan (the Playground shows its source), and
 `depositArbCheck()` does not use Curve's virtual price. It compares
 `calc_withdraw_one_coin(1 yCRV)` with that same `curvePriceCheckpoint`, within `arbTolerance` = 3%.

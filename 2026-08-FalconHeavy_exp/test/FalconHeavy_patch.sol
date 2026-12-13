@@ -24,7 +24,8 @@ import {
 // exact compiler settings; it is built by crypto-training's scripts/build-poc-patch.mjs and
 // is the same code the EVM Playground runs in "Patched" mode.
 //
-// Run (forks BSC through the "bsc" RPC alias in foundry.toml, like the PoC): forge test -vv
+// Run from the registry root (forks BSC through the "bsc" RPC alias in foundry.toml, like the PoC):
+//   _shared/run_poc.sh 2026-08-FalconHeavy_exp -vv
 
 address constant SLIPPAGE_WALLET = 0x776a12796E7922F8930c2bf1F2Da59f3FA62dd42;
 address constant TREASURY_WALLET = 0x36ac7a082237fBfee9847cc4A56Bf7d49ead90C5;

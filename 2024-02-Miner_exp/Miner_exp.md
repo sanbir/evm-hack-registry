@@ -509,7 +509,7 @@ each time. In the callback each `transfer(self, 0.499999999999999999)` refilled 
 previous line had just sent to the pool, so a 3.572592720467130237 MINER seed paid the swap's
 999.999999999999998 MINER and the attack kept 27.077994095269408515 WETH. With the fix the
 self-transfer credits the already-debited balance and is a no-op. The seed covers 7 deposits;
-the 8th finds 0.072592720467130244 MINER, `_update()` reverts with `ERC20InsufficientBalance`,
+the 7th self-transfer that follows finds only 0.072592720467130244 MINER, so `_update()` reverts with `ERC20InsufficientBalance`,
 the swap unwinds and the pool keeps its WETH. Re-reading `toBalance` also makes the self-transfer's
 NFT mint count equal its burn count, so the NFT count stays at one per whole token.
 

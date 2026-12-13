@@ -5,7 +5,23 @@
      require(proposal.txHash == txHash, "Governance::execute: Invalid proposal");
      require(state(_proposalId) == ProposalState.ReadyForExecution, "Governance::execute: Cannot be executed");
 -
-+    require(_target != address(votingToken), "Governance::execute: cannot call the voting token");
++    require(_target != address(votingToken) || !_spendsVotingToken(_data), "Governance::execute: cannot spend the escrowed voting token");
      (bool success, bytes memory returnData) = _target.call.value(_value)(_data);
      require(success, "Governance::execute: Transaction execution reverted.");
      proposal.executed = true;
+@@ -326,4 +326,15 @@
+   function _burn(address _account, uint _amount) internal {
+     balanceOf[_account] = balanceOf[_account].sub(_amount, "ERC20: burn amount exceeds balance");
+   }
++
++  /// @dev True if `_data` calls a votingToken function that would move or approve the BUILD this contract escrows for voters
++  function _spendsVotingToken(bytes memory _data) internal pure returns (bool) {
++    if (_data.length < 4) return false;
++    bytes4 sig;
++    assembly { sig := mload(add(_data, 32)) }
++    return sig == bytes4(0x095ea7b3) // approve(address,uint256)
++      || sig == bytes4(0x39509351) // increaseAllowance(address,uint256)
++      || sig == bytes4(0xa9059cbb) // transfer(address,uint256)
++      || sig == bytes4(0x23b872dd); // transferFrom(address,address,uint256)
++  }
+ }

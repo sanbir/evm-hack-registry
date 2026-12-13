@@ -453,39 +453,73 @@ flowchart LR
 
 ## Fix
 
-**Forbid proposals from calling the voting token the Governor holds in escrow.** `execute()` now
-rejects any proposal whose `_target` is `votingToken`. The new `require` sits on what was a blank
-line, so no other line moves. Storage layout, the external interface, quorum, threshold and timing
-are unchanged, and proposals to any other target run as before.
+**Forbid proposals that approve or transfer the voting token the Governor holds in escrow.**
+`execute()` now rejects a proposal whose `_target` is `votingToken` and whose calldata starts with
+the selector of `approve`, `increaseAllowance`, `transfer` or `transferFrom`. The new `require`
+sits on what was a blank line, and the small selector helper is appended at the end of the
+contract, so no existing line moves. Storage layout, the external interface, quorum, threshold and
+timing are unchanged. Every other proposal still executes, including proposals that call BUILD's
+`mint` or `setGovernance`, which only the Governor (as BUILD's `governance`) may call.
 
 ```diff
      require(proposal.txHash == txHash, "Governance::execute: Invalid proposal");
      require(state(_proposalId) == ProposalState.ReadyForExecution, "Governance::execute: Cannot be executed");
 -
-+    require(_target != address(votingToken), "Governance::execute: cannot call the voting token");
++    require(_target != address(votingToken) || !_spendsVotingToken(_data), "Governance::execute: cannot spend the escrowed voting token");
      (bool success, bytes memory returnData) = _target.call.value(_value)(_data);
      require(success, "Governance::execute: Transaction execution reverted.");
      proposal.executed = true;
 ```
 
+```diff
+   function _burn(address _account, uint _amount) internal {
+     balanceOf[_account] = balanceOf[_account].sub(_amount, "ERC20: burn amount exceeds balance");
+   }
++
++  /// @dev True if `_data` calls a votingToken function that would move or approve the BUILD this contract escrows for voters
++  function _spendsVotingToken(bytes memory _data) internal pure returns (bool) {
++    if (_data.length < 4) return false;
++    bytes4 sig;
++    assembly { sig := mload(add(_data, 32)) }
++    return sig == bytes4(0x095ea7b3) // approve(address,uint256)
++      || sig == bytes4(0x39509351) // increaseAllowance(address,uint256)
++      || sig == bytes4(0xa9059cbb) // transfer(address,uint256)
++      || sig == bytes4(0x23b872dd); // transferFrom(address,address,uint256)
++  }
+ }
+```
+
 **Why it stops the exploit.** Every BUILD the Governor holds is a voter's deposit, locked by
 `lockVotes` and owed back through `withdraw()`. The attack passes a proposal whose body is
 `BUILD.approve(attacker, max)`, and `execute()` runs it with the Governor as `msg.sender`. With the
-patch, the proposal still passes its hash and state checks, but `execute()` reverts with
-`Governance::execute: cannot call the voting token` before the call. No allowance is granted, so
-the `transferFrom` drain never happens. The Governor keeps all 329,224.64 BUILD, and the whale
-voter can withdraw its 321,442.04 BUILD after its lock expires. A `transfer` or `increaseAllowance`
-proposal on BUILD is rejected the same way.
+patch, the proposal still passes its hash and state checks, but its target is BUILD and its
+selector is `approve` (`0x095ea7b3`), so `execute()` reverts with
+`Governance::execute: cannot spend the escrowed voting token` before the call. No allowance is
+granted, so the `transferFrom` drain never happens. The Governor keeps all 329,224.64 BUILD, and
+the whale voter can withdraw its 321,442.04 BUILD after its lock expires. These four functions are
+the only ways the Governor's call can move its own BUILD or let someone else move it (BUILD has no
+`permit`); `decreaseAllowance`, `mint` and `setGovernance` cannot. A calldata shorter than a
+selector is let through because BUILD has no fallback, so such a call reverts anyway.
+
+**What the fix does not cover.** The selector check is deliberately narrow. A blanket ban on
+calling `votingToken` would also stop the DAO from ever minting BUILD or moving its governance.
+The real takeover used exactly that power: proposal 7,
+`execute(7, BUILD, 0, setGovernance(0xDCc8A38A3a1f4eF4d0b4984dCBB31627D0952C28))` in tx
+`0x544e5849b71b98393f41d641683586d0b519c46a2eeac9bcb351917f40258a85` at block 14,182,038, made the attacker BUILD's `governance`. That proposal still executes on the
+patched code. Stopping it is a matter of the voting thresholds, timelock and veto (Remediation items
+3 and 4), not this code fix. Because of that takeover, BUILD's `governance` at this PoC's fork block
+(14,235,712) is already the attacker; the PoC reconstructs the escrow drain that the same Governor
+allowed.
 
 **Provenance.** Build Finance shipped no fix. The attacker took the governance, minting keys and
 treasury, and the DAO stopped operating. [Beosin's analysis](https://beosin.com/resources/beosin-analysis-build-finances-governance-takeover-incident)
 blames the low voting thresholds and recommends OpenZeppelin's Governor. Higher fixed thresholds
 would not stop this PoC, where a single voter locks 321,442 BUILD, about 64 times the quorum. The
 fix is ours, derived from the flaw the PoC exploits: the contract that escrows voters' BUILD can
-spend that escrow through its own arbitrary-call `execute()`. It is the narrow form of Remediation
-item 2. Rejecting the voting token in `propose()` as well would fail earlier, but the check in
-`execute()` also covers proposals already queued when the patch lands. It also keeps the Playground's
-setup, which proposes before the recorded run.
+spend that escrow through its own arbitrary-call `execute()`. It is the "rejecting token
+`approve`/`transfer` outright" part of Remediation item 2. The check is in `execute()` rather than
+`propose()` so it also covers proposals already queued when the patch lands, and it keeps the
+Playground's setup, which proposes before the recorded run.
 
 **Verified with Foundry.** The patched source ([patch/src/Governance.sol](patch/src/Governance.sol))
 is compiled with the on-chain contract's exact compiler settings (v0.6.12, optimizer off). The
@@ -493,7 +527,7 @@ unpatched source compiles to the same bytecode as the deployed contract. The pat
 etched over the live `Governance` at the fork block
 ([patch/runtime/](patch/runtime/0x5a6ebeb61a80b2a2a5e0b4d893d731358d888583.hex)).
 [test/BuildF_patch.sol](test/BuildF_patch.sol) runs the PoC's attack (seed, propose, whale vote,
-warp, execute, drain) against both versions:
+warp, execute, drain) against both versions, and two honest proposals against the patched one:
 
 ```bash
 _shared/run_poc.sh 2022-02-BuildF_exp -vv
@@ -502,8 +536,13 @@ _shared/run_poc.sh 2022-02-BuildF_exp -vv
 | Test | Result |
 |---|---|
 | `test_vulnerable_treasuryDrained` (control, original code) | PASS: attacker takes 329,224.64 BUILD, `Governance` left with 0 |
-| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `execute` reverts with `cannot call the voting token`; `Governance` keeps 329,224.64 BUILD, the attacker gets 0 and no allowance; the voter withdraws its 321,442.04 BUILD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `execute` reverts with `cannot spend the escrowed voting token`; `Governance` keeps 329,224.64 BUILD, the attacker gets 0 and no allowance; the voter withdraws its 321,442.04 BUILD |
+| `test_patched_mintProposalExecutes` (functionality) | PASS: a passed `BUILD.mint(grantee, 1,000 BUILD)` proposal executes; the grantee holds 1,000 BUILD, total supply grows by 1,000 and the Governor's escrow is not spent |
 | `test_patched_honestProposalExecutes` (functionality) | PASS: a proposal calling another contract executes (`store(42)`, state `Executed`), and the proposer withdraws its locked BUILD |
+
+For the mint test, BUILD's storage slot 5 (`_decimals` packed with `governance`) is set to its
+mainnet value at block 14,182,037, the last block before the takeover, when the Governor was still
+BUILD's `governance`; the sparse fork snapshot holds 0 in that slot.
 
 The same run also passes the original `test()` in `test/BuildF_exp.sol`, which now drains
 329,224.64 BUILD. Its approve calldata is built from `address(this)`, so the revert described under

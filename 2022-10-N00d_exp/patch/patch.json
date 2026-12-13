@@ -6,7 +6,7 @@
   "provenance": {
     "type": "derived",
     "url": "https://dedaub.com/blog/erc777-tokens-latent-bugs-in-billion-plus-dollar-code/",
-    "note": "No n00d post-mortem, fix commit or fixed redeploy of the xn00d SushiBar was found (searched BlockSec/Ancilia/SlowMist coverage, web). The fix is the write-up's remediation item 1: a reentrancy lock on enter()/leave(), the guard Dedaub's ERC777 analysis recommends for code that transfers ERC777 tokens. The lock is a bool appended after the last state variable (it packs into the free upper bytes of `sushi`'s slot, which are zero on-chain); no existing variable moves and the external interface is unchanged."
+    "note": "No n00d post-mortem, fix commit or fixed redeploy of the xn00d SushiBar was found (searched BlockSec/Ancilia/SlowMist coverage, web). The fix is the write-up's remediation item 1: a reentrancy lock on enter()/leave(), the guard Dedaub's ERC777 analysis recommends for code that transfers ERC777 tokens. The lock is a bool appended after the last state variable (it packs into slot 5 after `_decimals` and `sushi`, at byte 21, which is zero on-chain); no existing variable moves and the external interface is unchanged."
   },
   "targets": [
     {

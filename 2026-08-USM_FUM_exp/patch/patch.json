@@ -30,7 +30,7 @@
     "file": "contracts/USM.sol",
     "line": 251,
     "title": "Fix: only bidAskAdjustment absorbs the fund's price impact",
-    "text": "The huge fund still multiplies bidAskAdjustment by its growth factor (so the next buyers of FUM, and USM burners, pay the slide), but the mid ethUsdPrice is no longer multiplied by it. The mid stays at the oracle's $1,921.81, so the ~200.25k outstanding USM keep their ~104 ETH claim on the pool and the freshly minted FUM is worth only the real buffer."
+    "text": "The huge fund still multiplies bidAskAdjustment by its growth factor (so the next buyers of FUM, and USM burners, pay the slide), but the mid ethUsdPrice is no longer multiplied by it. Right after the fund the mid is still the oracle's $1,921.81, so the ~200.25k outstanding USM keep their ~104 ETH claim on the pool and the freshly minted FUM is worth only the real buffer. defund() and mint() still slide the mid down, as deployed."
   },
   "story": [
     {
@@ -56,14 +56,14 @@
       "contract": "exploit",
       "line": 106,
       "title": "defund in 64 equal FUM chunks",
-      "text": "The attacker starts burning the FUM back. Each defund now prices FUM against a buffer that still subtracts the USM holders' ~104 ETH claim."
+      "text": "The attacker starts burning the FUM back. When the defunds start the mid is still the oracle's $1,921.81, so each chunk's FUM is priced against a buffer that still subtracts the USM holders' ~104 ETH claim."
     },
     {
       "contract": "0x2a7fff44c19f39468064ab5e5c304de01d591675",
       "file": "contracts/USM.sol",
       "line": 761,
       "title": "defund pays the real FUM price",
-      "text": "ethOut is the burned FUM times its sell price at the oracle mid. The FUM never captured the USM backing, so redeeming it returns less ETH than the fund paid: after 63 chunks the attacker holds about 11,233.5 ETH, roughly 346 ETH short of the loan."
+      "text": "ethOut is the burned FUM times its sell price at the current mid. The FUM never captured the USM backing, so redeeming it returns less ETH than the fund paid: after 63 chunks the attacker holds about 11,233.5 ETH, roughly 346 ETH short of the loan."
     },
     {
       "contract": "0x2a7fff44c19f39468064ab5e5c304de01d591675",
@@ -71,7 +71,7 @@
       "line": 279,
       "occurrence": 64,
       "title": "The last defund hits the 80% debt-ratio guard",
-      "text": "Burning the final chunk would push the debt ratio (outstanding USM / pool value at the mid) above the 80% maximum, so defund reverts with \"Debt ratio > max\". The revert bubbles up through Morpho, the whole transaction unwinds and the pool keeps its 132.59 ETH."
+      "text": "defund() still slides the mid down by its shrink factor after every chunk, as deployed. After the huge fund this drags the mid from $1,921.81 to about $557 by the 63rd chunk, so the ~200.25k USM now claim about 360 ETH of the 479 ETH pool (a debt ratio of about 75%). Burning the final chunk would push the debt ratio above the 80% maximum, so defund reverts with \"Debt ratio > max\". The revert bubbles up through Morpho, the whole transaction unwinds and the pool keeps its 132.59 ETH."
     }
   ]
 }

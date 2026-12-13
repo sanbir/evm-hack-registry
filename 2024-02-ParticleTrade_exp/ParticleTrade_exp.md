@@ -406,8 +406,16 @@ also comments out the bodies of nearly every other user entry point (supply/with
 swap, repay, refinance, bid, accept-bid and auction functions), leaving `withdrawAccountBalance` and
 the admin functions: it winds the contract down. The patch adopts only the `onERC721Received`
 line, verbatim, which is the part that removes this exploit's entry; the other functions stay as
-they were, so bids and NFT supply still work. Remediation items 1–5 above describe broader
-redesigns; Particle did not ship them in this contract.
+they were, so the pull-based functions (`offerBid`/`cancelBid`, `supplyNft`/`withdrawNft` and the
+rest) still work. The line is not free, though: it disables every push-based flow, not only the
+exploited one. Supplying (64-byte data), repaying or auction-buying (288 bytes) and accepting a bid
+(384+ bytes) by `safeTransferFrom` no longer do anything, and the receiver no longer rejects an
+empty or unknown payload with `InvalidParameters`. An NFT pushed into the exchange that way is now
+accepted with no lien and cannot be withdrawn. Particle accepted that because it was shutting the
+contract down; a live deployment would have to tell users to call `supplyNft`, `repayWithNft` or
+`acceptBidSellNftToMarketPull|Push` directly (or keep the push flows and validate the caller
+instead). Remediation items 1–5 above describe broader redesigns; Particle did not ship them in
+this contract.
 
 **Verified with Foundry.** The patched source
 ([patch/src/contracts/protocol/ParticleExchange.sol](patch/src/contracts/protocol/ParticleExchange.sol))
@@ -426,7 +434,9 @@ _shared/run_poc.sh 2024-02-ParticleTrade_exp -vv
 | `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker withdraws 50.126827091960426151 ETH, the proxy loses the same |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker ends with 0 ETH, the proxy keeps 50.126827091960426151 ETH, `accountBalance` 0, the lien is still the free bid |
 | `test_patched_bidCancelAndWithdrawStillWork` (functionality) | PASS: a 1 ETH bid is escrowed, `cancelBid` credits it back and `withdrawAccountBalance` returns it |
-| `test_patched_nftSupplyAndReceiveStillWork` (functionality) | PASS: `supplyNft` / `withdrawNft` move a test ERC-721 in and out, and a plain `safeTransferFrom` into the exchange is still accepted |
+| `test_patched_nftSupplyAndWithdrawStillWork` (functionality) | PASS: `supplyNft` / `withdrawNft` move a test ERC-721 in and out; the lien is recorded and then deleted |
+| `test_vulnerable_pushSupplyCreatesLien` (control for the behaviour change, original code) | PASS: a `safeTransferFrom` with no data reverts with `InvalidParameters`; one with 64 bytes of price/rate creates a lien and the NFT can be withdrawn |
+| `test_patched_pushTransferNoLongerCreatesLien` (behaviour change, patched code) | PASS: the same 64-byte `safeTransferFrom` moves the NFT into the exchange but creates no lien; `withdrawNft` reverts with `InvalidLien` and the NFT stays stuck |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed code. "Go to the fix" jumps to `onERC721Received`, which now returns

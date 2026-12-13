@@ -28,7 +28,7 @@
   "fix": {
     "contract": "0x7c0bfb9ff0af660d76fb2bd8865e9b49ff033045",
     "line": 1950,
-    "occurrence": 7,
+    "occurrence": 5,
     "title": "Fix: the receiver's balance is read after the debit",
     "text": "skim(pair) makes MINER transfer the pair's 1e13 excess from the pair to the pair. `_balances[pair]` has just been lowered by 1e13, and this line reads that lowered value as `toBalance`. The next line adds the 1e13 back, so the self-transfer is a no-op: the pair's balance stays at reserve0 + 1e13 instead of doubling."
   },
@@ -54,7 +54,7 @@
     {
       "contract": "0x7c0bfb9ff0af660d76fb2bd8865e9b49ff033045",
       "line": 1950,
-      "occurrence": 7,
+      "occurrence": 5,
       "title": "Fix: the self-transfer nets to zero",
       "text": "_update reads `_balances[pair]` after the debit, so it adds 1e13 back to the lowered balance. The pair's MINER balance stays at reserve0 + 1e13. On every later loop iteration the excess is still 1e13: nothing doubles."
     },

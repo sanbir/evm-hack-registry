@@ -563,8 +563,7 @@ state already has code at the historical attack-deployer address.
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed `LBPHashrate`. "Go to the fix" stops at the pair's harvest in the
-zero-value `transferFrom`, where nothing is minted any more (the via-IR build attributes the new
-check on line 712 to the next line).
+zero-value `transferFrom`: the new check on line 712 returns before anything is minted.
 
 ---
 

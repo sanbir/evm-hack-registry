@@ -381,15 +381,14 @@ starts `swapAndDeposit()` with `require(approved[swapTarget])`, an owner-managed
 targets. This patch keeps that check but fixes the whitelist as a constant (a single entry, the
 1inch AggregationRouterV4; the redeploy's own approved set is managed by its owner), because an owner-managed mapping needs new storage and a
 constructor, which code etched over the deployed contracts cannot have; it also adds a revert
-reason. The redeploy's unrelated additions (a `require(depositAmount > 0)`) are left out. Both
-deployments are built from one patched file, the 0xB162 source, because the two verified sources
-share the file name `PolynomialZap.sol`. For 0xDEEB this also carries over 0xB162's verification
-header comment and its inbound transfer `safeTransferFrom(msg.sender, address(this), amount)` in
-place of 0xDEEB's `safeTransfer(msg.sender, amount)`, a separate bug Polynomial had already fixed
-in the 0xB162 deployment. Neither change affects this attack, which uses the ETH branch.
+reason. The redeploy's unrelated additions (a `require(depositAmount > 0)` and a `Zap` event) are
+left out. Each vulnerable deployment is patched from its own verified source with the same two
+added lines; nothing else in either file changes.
 
-**Verified with Foundry.** The patched source ([patch/src/PolynomialZap.sol](patch/src/PolynomialZap.sol))
-is compiled with the on-chain contracts' exact compiler settings and etched over both Zaps at the
+**Verified with Foundry.** The patched sources
+([0xDEEB](patch/src/0xdeeb242e045e5827edf526399bd13e7ffeba4281/PolynomialZap.sol),
+[0xB162](patch/src/0xb162f01c5bda7a68292410aaa059e7ce28d77c82/PolynomialZap.sol)) are compiled
+with the on-chain contracts' exact compiler settings and etched over both Zaps at the
 fork block ([patch/runtime/](patch/runtime/0xdeeb242e045e5827edf526399bd13e7ffeba4281.hex)).
 [test/Polynomial_patch.sol](test/Polynomial_patch.sol) runs the same attack against both versions:
 

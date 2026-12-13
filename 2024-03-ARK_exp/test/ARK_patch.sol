@@ -135,12 +135,11 @@ contract ARKPatchTest is Test {
     }
 
     /// The patched token still runs the LP burn from a sell, at most once per lpBurnFrequency.
-    /// At the fork block the owner had the scheduled burn switched off (lpBurnEnabled == false,
-    /// which the public function never checked), so the owner switches it on first with the
-    /// source defaults (1 hour, 0.3%).
+    /// The offline fork state does not contain lpBurnFrequency or lpBurnEnabled (slots 30 and 33
+    /// read 0/false there), so the test restores their real on-chain values at the fork block
+    /// (3600 s, 30 bps, enabled) through the owner's setAutoLPBurnSettings.
     function test_patched_sellRunsHourlyLpBurn() public {
         _applyPatch();
-        assertFalse(IArk(ARK).lpBurnEnabled(), "scheduled burn is off at the fork block");
         vm.prank(IArk(ARK).owner());
         IArk(ARK).setAutoLPBurnSettings(3600, 30, true);
         address seller = makeAddr("seller");

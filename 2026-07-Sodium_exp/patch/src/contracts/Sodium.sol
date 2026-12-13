@@ -161,6 +161,12 @@ contract Sodium is
             assembly {
                 sessionKey := mload(add(addressBytes, 20))
             }
+
+            // FIX: the Sodium network's recovery proof is checked here, in validation,
+            // before EntryPoint can bill the wallet for the userOp.
+            if (!_hasValidRecoverProof(userOp.callData)) {
+                return 1;
+            }
             return sessionKey == signer ? 0 : 1;
         }
 
@@ -399,9 +405,27 @@ contract Sodium is
         }
     }
 
-    /// FIX: validation-time check of the session-add proof that validateAddSessionProof
-    /// only ran in execution. Returns false (no revert) so the account reports
-    /// SIG_VALIDATION_FAILED, as ERC-4337 expects for a bad authorization.
+    /// FIX: validation-time checks of the Sodium network proofs that validateRecoverProof
+    /// and validateAddSessionProof only ran in execution. They return false (no revert) so
+    /// the account reports SIG_VALIDATION_FAILED, as ERC-4337 expects for a bad authorization.
+    function _hasValidRecoverProof(
+        bytes calldata _callData
+    ) private view returns (bool) {
+        // executeWithSodiumAuthRecover(Recover _recover, bytes _authProof, Transaction[] _txs)
+        (Recover memory recover, bytes memory authProof) = abi.decode(
+            _callData[4:],
+            (Recover, bytes)
+        );
+        if (recover.recoverNonce < _readRecoverNonce()) {
+            return false;
+        }
+        return
+            _isConfirmedBySodiumNetwork(
+                keccak256(abi.encode(_RECOVER_TYPEHASH, recover)),
+                authProof
+            );
+    }
+
     function _hasValidAddSessionProof(
         bytes calldata _callData
     ) private view returns (bool) {
@@ -410,12 +434,21 @@ contract Sodium is
             _callData[4:],
             (AddSession, bytes)
         );
-        bytes32 messageHash = _hashTypedData(
-            keccak256(abi.encode(_ADD_SESSION_TYPEHASH, addSession))
-        );
+        return
+            _isConfirmedBySodiumNetwork(
+                keccak256(abi.encode(_ADD_SESSION_TYPEHASH, addSession)),
+                authProof
+            );
+    }
+
+    function _isConfirmedBySodiumNetwork(
+        bytes32 _dataHash,
+        bytes memory _authProof
+    ) private view returns (bool) {
+        bytes32 messageHash = _hashTypedData(_dataHash);
         (bool ok, bytes memory result) = address(_readSodiumNetworkAuth())
             .staticcall(
-                abi.encodeCall(ISodiumAuth.verifyProof, (messageHash, authProof))
+                abi.encodeCall(ISodiumAuth.verifyProof, (messageHash, _authProof))
             );
         return ok && result.length == 32 && abi.decode(result, (bool));
     }

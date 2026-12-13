@@ -52,7 +52,7 @@
     {
       "contract": "0xa10de71ddb4e0d51938ef6e0118822e157a62888",
       "file": "lib/solady/src/utils/ReentrancyGuard.sol",
-      "line": 45,
+      "line": 38,
       "occurrence": 1,
       "title": "The unlock also goes to Solady's slot",
       "text": "On the way out the guard stores codesize() into 0x929eee149b4bd21268. rewards[attackContract] stays 0, so nothing is waiting for the next call."
@@ -76,7 +76,7 @@
     {
       "contract": "0xa10de71ddb4e0d51938ef6e0118822e157a62888",
       "file": "lib/solady/src/utils/ReentrancyGuard.sol",
-      "line": 45,
+      "line": 38,
       "occurrence": 200,
       "title": "200 claims later: 15,749 wei in total",
       "text": "The loop finishes its 200 calls and withdraw() forwards what the attack contract got: 15,749 wei instead of 14.4115 ETH. ATOHook keeps its 21.498 ETH minus those 15,749 wei."

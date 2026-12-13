@@ -508,31 +508,72 @@ flowchart LR
 
 ## Fix
 
-**Check the Sodium network's session-add proof during userOp validation.** In the
-`executeWithSodiumAuthSession` branch, `_validateSignature` now verifies the userOp's `_authProof`
-with the wallet's Sodium network auth contract (the same EIP-712 `AddSession` hash and
-`ISodiumAuth.verifyProof` call that `validateAddSessionProof` makes in execution) and returns `1`
-(signature failure) unless the proof is confirmed. The check lives in one new private view helper.
-Storage layout, constructor, immutables and the external interface are unchanged.
+**Check the Sodium network's session-add and recovery proofs during userOp validation.** Both
+selectors whose validation was only `sessionKey == signer` (with a signer the caller picks) now
+have `_validateSignature` verify the userOp's `_authProof` with the wallet's Sodium network auth
+contract before they can return `0`: `executeWithSodiumAuthSession` checks the EIP-712
+`AddSession` proof (the hash and `ISodiumAuth.verifyProof` call `validateAddSessionProof` makes in
+execution), and `executeWithSodiumAuthRecover` checks the `Recover` proof and that `recoverNonce`
+is not below the stored recover nonce (what `validateRecoverProof` checks in execution). Either
+returns `1` (signature failure) unless the proof is confirmed. The checks live in three new private
+view helpers in `Sodium.sol`; in `SecurityManager.sol` the getter `_readRecoverNonce` goes from
+`private` to `internal` so the recover helper can read the nonce. Storage layout, constructor,
+immutables and the external interface are unchanged.
 
 ```diff
-             bytes memory addressBytes = userOp.callData[16:36];
              assembly {
                  sessionKey := mload(add(addressBytes, 20))
-+            }
+             }
 +
++            // FIX: the Sodium network's recovery proof is checked here, in validation,
++            // before EntryPoint can bill the wallet for the userOp.
++            if (!_hasValidRecoverProof(userOp.callData)) {
++                return 1;
++            }
+             return sessionKey == signer ? 0 : 1;
+         }
+ 
+@@
+                 sessionKey := mload(add(addressBytes, 20))
+             }
+ 
 +            // FIX: the Sodium network's proof for this session key is checked here, in
 +            // validation, before EntryPoint can bill the wallet for the userOp.
 +            if (!_hasValidAddSessionProof(userOp.callData)) {
 +                return 1;
-             }
- 
-             bool isSafe = _safeSession.owner == address(0);
-@@
++            }
 +
-+    /// FIX: validation-time check of the session-add proof that validateAddSessionProof
-+    /// only ran in execution. Returns false (no revert) so the account reports
-+    /// SIG_VALIDATION_FAILED, as ERC-4337 expects for a bad authorization.
+             bool isSafe = _safeSession.owner == address(0);
+             IUserOperationValidator validator = internalReadUserOperationValidator();
+             if (!isSafe) {
+@@
+             valid = delegateValid && trusteeValid;
+         } else {
+             valid = false;
++        }
++    }
++
++    /// FIX: validation-time checks of the Sodium network proofs that validateRecoverProof
++    /// and validateAddSessionProof only ran in execution. They return false (no revert) so
++    /// the account reports SIG_VALIDATION_FAILED, as ERC-4337 expects for a bad authorization.
++    function _hasValidRecoverProof(
++        bytes calldata _callData
++    ) private view returns (bool) {
++        // executeWithSodiumAuthRecover(Recover _recover, bytes _authProof, Transaction[] _txs)
++        (Recover memory recover, bytes memory authProof) = abi.decode(
++            _callData[4:],
++            (Recover, bytes)
++        );
++        if (recover.recoverNonce < _readRecoverNonce()) {
++            return false;
+         }
++        return
++            _isConfirmedBySodiumNetwork(
++                keccak256(abi.encode(_RECOVER_TYPEHASH, recover)),
++                authProof
++            );
+     }
++
 +    function _hasValidAddSessionProof(
 +        bytes calldata _callData
 +    ) private view returns (bool) {
@@ -541,15 +582,34 @@ Storage layout, constructor, immutables and the external interface are unchanged
 +            _callData[4:],
 +            (AddSession, bytes)
 +        );
-+        bytes32 messageHash = _hashTypedData(
-+            keccak256(abi.encode(_ADD_SESSION_TYPEHASH, addSession))
-+        );
++        return
++            _isConfirmedBySodiumNetwork(
++                keccak256(abi.encode(_ADD_SESSION_TYPEHASH, addSession)),
++                authProof
++            );
++    }
++
++    function _isConfirmedBySodiumNetwork(
++        bytes32 _dataHash,
++        bytes memory _authProof
++    ) private view returns (bool) {
++        bytes32 messageHash = _hashTypedData(_dataHash);
 +        (bool ok, bytes memory result) = address(_readSodiumNetworkAuth())
 +            .staticcall(
-+                abi.encodeCall(ISodiumAuth.verifyProof, (messageHash, authProof))
++                abi.encodeCall(ISodiumAuth.verifyProof, (messageHash, _authProof))
 +            );
 +        return ok && result.length == 32 && abi.decode(result, (bool));
 +    }
+ }
+@@
+         }
+     }
+ 
+-    function _readRecoverNonce() private view returns (uint256) {
++    function _readRecoverNonce() internal view returns (uint256) {
+         bytes32 slot = RECOVER_NONCE_KEY;
+         uint256 recoverNonce;
+         assembly {
 ```
 
 **Why it stops the exploit.** The attack needs `validateUserOp` to accept a userOp whose only
@@ -563,29 +623,37 @@ validation used before it reads the result, and the added check no longer fits t
 (`test_patched_forgedSessionOpRejected`). The drainer ignores each failed `handleOps`, but it now
 collects no gas refunds; at the first wallet with an empty EntryPoint deposit its 1-wei
 `depositTo` has no ETH to send, and the whole CREATE reverts (`create failed`). The attacker gains
-0 ETH instead of 11.761 ETH, and no wallet loses anything.
+0 ETH instead of 11.761 ETH, and no wallet loses anything. The sibling selector
+`executeWithSodiumAuthRecover` had the same shape on the original code: its validation accepted the
+attacker's EIP-1271 contract as both signer and `Recover.safeSessionKey`, and the recovery proof was
+checked only in execution, after the wallet had paid (`test_vulnerable_forgedRecoverOpBillsWallet`).
+A drainer switching to that selector would have billed the wallets the same way; with the fix the
+forged recover op also fails validation with `AA24 signature error` before any prefund is taken.
 
 **Provenance.** No post-mortem, fix commit or patched Sodium implementation was found: the incident
 is not in the DeFiHackLabs README, no public analysis was located, and on Arbitrum the drained
 wallets still point at the same implementation (`0xb5BC46dF…`). The patch is derived from the
-remediation above (verify the real authorization proof during validation). It deviates from a
-literal copy of `validateAddSessionProof` in two ways: it requires `verifyProof` to return `true`
-(the original ignores the returned bool), and it leaves the `sessionExpires > block.timestamp`
-check to execution, because ERC-4337 validation should not read the block timestamp. The Sodium
-auth contract (`0x8987ECEa…`, the address the wallets' auth slot holds on Arbitrum) is not
-verified; an `eth_call` of its `verifyProof` with an empty proof reverts, which the helper treats as
-"not verified". One correction to the gas numbers quoted earlier on this page: the forged ops use
+remediation above (verify the real authorization proof during validation), applied to both
+proof-gated selectors. It deviates from a literal copy of `validateAddSessionProof` in two ways: it
+requires `verifyProof` to return `true` (the original ignores the returned bool), and it leaves the
+`sessionExpires > block.timestamp` check to execution, because ERC-4337 validation should not read
+the block timestamp. The recover check reads only the wallet's own storage (the recover nonce) and
+makes the same `verifyProof` staticcall; the nonce is still written in execution. The Sodium auth
+contract (`0x8987ECEa…`, the address the wallets' auth slot holds on Arbitrum) is not verified; an
+`eth_call` of its `verifyProof` with an empty proof reverts, which the helper treats as "not
+verified". One correction to the gas numbers quoted earlier on this page: the forged ops use
 `verificationGasLimit = 33,550` and `preVerificationGas = 100,000` (the trace's `validateUserOp`
 arguments), not the other way round; the prefund total is the same.
 
-**Verified with Foundry.** The patched source
-([patch/src/contracts/Sodium.sol](patch/src/contracts/Sodium.sol)) is compiled with the on-chain
-contract's exact compiler settings, immutables carried over, and etched over the shared Sodium
-implementation at the fork block
+**Verified with Foundry.** The patched sources
+([patch/src/contracts/Sodium.sol](patch/src/contracts/Sodium.sol),
+[patch/src/contracts/base/SecurityManager.sol](patch/src/contracts/base/SecurityManager.sol)) are
+compiled with the on-chain contract's exact compiler settings, immutables carried over, and etched
+over the shared Sodium implementation at the fork block
 ([patch/runtime/](patch/runtime/0xb5bc46df04dee31d219e7664122e29eed9506b8b.hex)).
 [test/Sodium_patch.sol](test/Sodium_patch.sol) runs the same creation code as the PoC against both
 versions. The auth contract's code and the wallets' auth slot are not in the fork snapshot, so the
-two single-op tests etch a stand-in auth contract (reverts on unknown proofs, returns `true` for an
+single-op tests etch a stand-in auth contract (reverts on unknown proofs, returns `true` for an
 approved one) at its address and point `SodiumVictim1`'s auth slot at it.
 
 ```bash
@@ -595,13 +663,16 @@ _shared/run_poc.sh 2026-07-Sodium_exp --match-path test/Sodium_patch.sol -vv
 | Test | Result |
 |---|---|
 | `test_vulnerable_drainsWallets` (control, original code) | PASS: attacker gains 11.761122296529423844 ETH; `SodiumVictim1` loses 0.5424 ETH |
+| `test_vulnerable_forgedRecoverOpBillsWallet` (control, original code, recover selector) | PASS: a forged recover op with an empty proof passes validation; `SodiumVictim1` pays 0.0000113471 ETH for it and the bundler is paid |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `create failed`; attacker gains 0; `SodiumVictim1`/`SodiumVictim2` keep 0.5425 / 0.4984 ETH and their EntryPoint deposits |
-| `test_patched_forgedSessionOpRejected` (one forged op, 300,000 verification gas) | PASS: `handleOps` reverts with `FailedOp(0, "AA24 signature error")`; no prefund taken |
+| `test_patched_forgedSessionOpRejected` (one forged session op, 300,000 verification gas) | PASS: `handleOps` reverts with `FailedOp(0, "AA24 signature error")`; no prefund taken |
+| `test_patched_forgedRecoverOpRejected` (one forged recover op, 300,000 verification gas) | PASS: `handleOps` reverts with `FailedOp(0, "AA24 signature error")`; wallet balance and EntryPoint deposit unchanged |
 | `test_patched_validProofAddsSession` (honest flow) | PASS: a session key with a confirmed proof is added in the same userOp, its 0.001 ETH transfer runs, the bundler is paid |
+| `test_patched_validRecoverProofRecovers` (honest recovery) | PASS: a recovery key with a confirmed proof becomes the safe session and the recover nonce advances to 1 |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed implementation. "Go to the fix" stops on the new proof check in
-`_validateSignature`; the walkthrough follows the first forged op until validation returns `1`.
+same attack against the fixed implementation. "Go to the fix" stops on the new session-proof check
+in `_validateSignature`; the walkthrough follows the first forged op until validation returns `1`.
 
 ---
 

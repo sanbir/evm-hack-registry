@@ -1,15 +1,13 @@
 --- a/test/2026-07-LienFinance.sol
 +++ b/test/2026-07-LienFinance.sol
-@@ -70,15 +70,17 @@
-     mapping(uint256 => Bond) public bonds;
+@@ -71,14 +71,16 @@
      mapping(uint256 => mapping(address => uint256)) public bondBalance;
      uint256 public nextId;
--
+ 
 -    // @> VULN: permissionless — anyone registers a bond whose payoff (and hence the
 -    // price the pricer will assign it) they fully control, with ~no real collateral.
 +    uint256 internal constant PAYOFF_TO_WEI = 1e12; // FIX: payoff units (6-dp ETH, as the pricer reads them) -> wei
-+    // FIX: registration stays permissionless, but a bond's payoff must be fully covered
-+    // by its ETH collateral, and mintBond locks that collateral for every bond minted.
++    // FIX: still permissionless, but the payoff must be covered by ETH collateral, which mintBond locks.
      function registerNewBond(uint256 pricerValuePerBond, uint256 realCollateralPerBond) external returns (uint256 id) {
 +        require(pricerValuePerBond * PAYOFF_TO_WEI <= realCollateralPerBond, "payoff exceeds collateral"); // FIX
          id = ++nextId;

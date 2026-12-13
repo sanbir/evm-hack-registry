@@ -2,7 +2,7 @@
   "schema": 1,
   "kind": "etch",
   "title": "Take the sell fee out of the amount, never from the sender's remaining balance",
-  "summary": "`_transfer` no longer charges an extra 12% fee on top of `amount` when the recipient is `uniswapV2Pair`; every taxed transfer now credits `amount - fee` and debits the sender exactly `amount`. A Pancake pair that `skim()`s its excess to the HackDao/USDT pair can then no longer lose reserve tokens it never sent, so `sync()` has nothing to collapse.",
+  "summary": "`_transfer` no longer charges an extra 12% fee on top of `amount` when the recipient is `uniswapV2Pair`; every taxed transfer now credits `amount - fee` and debits the sender exactly `amount`. A Pancake pair that `skim()`s its excess to the HackDao/USDT pair can then no longer lose reserve tokens it never sent, so `sync()` has nothing to collapse. Sells now credit the pair 88% like every other taxed transfer, so they must use the router's `...SupportingFeeOnTransferTokens` functions.",
   "provenance": {
     "type": "postmortem",
     "url": "https://www.certik.com/blog/hackerdao-incident-analysis",

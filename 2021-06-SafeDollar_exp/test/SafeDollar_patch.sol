@@ -150,7 +150,7 @@ contract SafeDollarPatchTest is Test {
     }
 
     /// Control: on the original code the attack grinds the pool's PLX to ~90 wei,
-    /// mints ~28 billion SDO and drains the SDO/USDC pair (same attack, same fork block).
+    /// mints ~2.8e19 SDO (~28 quintillion) and drains the SDO/USDC pair (same attack, same fork block).
     function test_vulnerable_exploitDrainsUsdcPair() public {
         uint256 pairUsdcBefore = USDC_.balanceOf(SDO_USDC_PAIR);
         uint256 sdoSupplyBefore = SDO_.totalSupply();

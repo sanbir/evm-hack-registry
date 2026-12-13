@@ -19,6 +19,10 @@ import "./../interface.sol";
 interface IComptrollerP {
     function enterMarkets(address[] calldata bTokens) external returns (uint256[] memory);
     function getAccountLiquidity(address account) external view returns (uint256, uint256, uint256);
+    function getHypotheticalAccountLiquidity(address account, address bTokenModify, uint256 redeemTokens, uint256 borrowAmount)
+        external
+        view
+        returns (uint256, uint256, uint256);
 }
 
 interface IBTokenP {
@@ -97,13 +101,15 @@ contract BlueberryProtocolPatchTest is Test {
     }
 
     /// anvil_state.json is a sparse dump of the slots the original attack touched. The
-    /// attack never called decimals(), so the tokens' decimals slots are missing and
-    /// decimals() returns 0 here. The fix reads decimals(), so restore the mainnet values.
+    /// attack never called decimals(), so two decimals slots the fix reads are missing and
+    /// would read as 0. Write back their real mainnet values at block 19,287,288 (the same
+    /// values patch.json's storageOverrides gives the Playground; read with `cast storage`
+    /// against an archive node): WETH9 slot 2 (`uint8 public decimals = 18`) and the USDC
+    /// proxy's slot 6 (FiatTokenV1 `decimals` = 6). OHM's decimals is an immutable and
+    /// WBTC's packed slot 5 is already in the dump.
     function _restoreTokenDecimals() internal {
-        vm.mockCall(address(WETH_), abi.encodeWithSignature("decimals()"), abi.encode(uint8(18)));
-        vm.mockCall(address(OHM_), abi.encodeWithSignature("decimals()"), abi.encode(uint8(9)));
-        vm.mockCall(address(USDC_), abi.encodeWithSignature("decimals()"), abi.encode(uint8(6)));
-        vm.mockCall(address(WBTC_), abi.encodeWithSignature("decimals()"), abi.encode(uint8(8)));
+        vm.store(address(WETH_), bytes32(uint256(2)), bytes32(uint256(18)));
+        vm.store(address(USDC_), bytes32(uint256(6)), bytes32(uint256(6)));
     }
 
     function _newAttacker() internal returns (BlueberryAttacker a) {
@@ -181,5 +187,31 @@ contract BlueberryProtocolPatchTest is Test {
         vm.expectRevert(bytes("insufficient liquidity"));
         B_USDC.borrow(tooMuch);
         vm.stopPrank();
+    }
+
+    /// The liquidity check now values the attack's 8,616 OHM borrow at its real USD price:
+    /// 1 WETH of collateral leaves a shortfall of ~$108k instead of a surplus.
+    function test_patched_ohmBorrowValuedAtRealPrice() public {
+        _applyPatch();
+        address bob = makeAddr("bob");
+        vm.deal(bob, 1 ether);
+        vm.startPrank(bob);
+        WETH_.deposit{value: 1 ether}();
+        WETH_.approve(address(B_WETH), type(uint256).max);
+        // borrowAllowed() adds the borrowed market to the account first; do the same so
+        // the hypothetical check includes bOHM.
+        address[] memory m = new address[](2);
+        m[0] = address(B_WETH);
+        m[1] = address(B_OHM);
+        COMPTROLLER.enterMarkets(m);
+        assertEq(B_WETH.mint(1 ether), 0, "mint ok");
+        vm.stopPrank();
+
+        (, uint256 liquidity, uint256 shortfall) =
+            COMPTROLLER.getHypotheticalAccountLiquidity(bob, address(B_OHM), 0, 8_616_071_267_266);
+        emit log_named_decimal_uint("patched: liquidity if bob borrows 8,616 OHM (USD)", liquidity, 18);
+        emit log_named_decimal_uint("patched: shortfall if bob borrows 8,616 OHM (USD)", shortfall, 18);
+        assertEq(liquidity, 0);
+        assertGt(shortfall, 100_000e18, "OHM debt valued at > $100k");
     }
 }

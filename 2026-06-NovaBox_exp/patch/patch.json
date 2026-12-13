@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "kind": "etch",
-  "title": "Start a new dividend-list member's checkpoints at the current totals",
-  "summary": "`addToList()` now sets the four `last*DivPoints` checkpoints of a newly listed address to the current `total*DivPoints`. A depositor who joins the list can no longer be paid the accumulator jump that its own deposit fee created while it was not yet part of the distribution base.",
+  "title": "Settle a depositor's dividends after its deposit's fee is distributed",
+  "summary": "The ETH fallback and `depositTokens()` now call `updateAccount(sender)` after `distributeEth()`/`distributeTokens()` instead of before, so the depositor's checkpoints already include the dividend jump its own deposit fee creates. Before, every deposit (by a new or an already-listed member) took the checkpoint first, so the next settlement paid the whole new contribution on a fee that had been divided over the old, smaller base.",
   "provenance": {
     "type": "postmortem",
     "url": "https://www.cryptotimes.io/2026/06/10/novabox-loses-nearly-99-86-eth-reward-pool-in-flash-loan-exploit/",
-    "note": "Reports of the incident (citing F12's analysis) put the cause in how NovaBox computed dividends around deposits and withdrawals, plus a constructor bypass of its contract check; NovaBox is a 2018 contract and no fix or redeploy was published. The code fix is ours: remediation item 1 of the write-up, applied only on first listing so existing members keep their normal settlement. The extcodesize check is left as is: it is not what makes the payout wrong (an EOA with the same capital could join and withdraw the same way). No storage, constructor or interface change."
+    "note": "Reports of the incident (citing F12's analysis) put the cause in how NovaBox computed dividends around deposits and withdrawals, plus a constructor bypass of its contract check; NovaBox is a 2018 contract and no fix or redeploy was published. The code fix is ours: remediation item 2 of the write-up (distribute the deposit fee, then settle, then join), applied to every depositor in both the ETH fallback and depositTokens(), not only on first listing. An earlier version of this patch only reset checkpoints in addToList() on first listing; that missed an already-listed member (join with a dust deposit, then deposit 427.5 ETH and withdraw), which the patch test now covers. The PoC header comment's 'zero checkpoints / stale historical dividends' explanation is inaccurate: the deposit's own updateAccount() sets the checkpoints to the pre-deposit totals; the payout is the deposit's own fee jump. The extcodesize check is left as is: it is not what makes the payout wrong (an EOA with the same capital could do the same). No storage, constructor or interface change."
   },
   "targets": [
     {
@@ -23,14 +23,14 @@
   "outcome": {
     "type": "revert",
     "revertReason": "",
-    "label": "Reverts: no stale dividend, the helper only gets 338.62 ETH back and cannot repay the 427.71 WETH flash loan; NovaBox keeps its ETH"
+    "label": "Reverts: no self-created dividend, the helper only gets 338.62 ETH back and cannot repay the 427.71 WETH flash loan; NovaBox keeps its ETH"
   },
   "fix": {
     "contract": "0xbc4191167d4b0251cab5201a527daa8a7d3846b0",
     "file": "NovaBox.sol",
-    "line": 249,
-    "title": "Fix: the new member's checkpoints are set to the current totals",
-    "text": "addToList() runs after distributeEth() has already raised total4EthDivPoints with this deposit's fee. The new member's checkpoints are now set to those raised totals, so the jump its own 427.5 ETH deposit created is not owed to it."
+    "line": 306,
+    "title": "Fix: settle after distributing the deposit's fee",
+    "text": "updateAccount(sender) now runs after distributeEth() has raised total4EthDivPoints with this deposit's 17.1 ETH fee leg. The helper's checkpoints are set to the raised totals before its contribution grows by 380.475 ETH, so the jump its own deposit created is not owed to it."
   },
   "story": [
     {
@@ -42,35 +42,35 @@
     {
       "contract": "0xbc4191167d4b0251cab5201a527daa8a7d3846b0",
       "file": "NovaBox.sol",
-      "line": 288,
+      "line": 283,
       "title": "The contract check still passes",
       "text": "The helper deposits from inside its constructor, so extcodesize is 0 and `require(codeLength == 0)` passes as before. The patch does not touch this check: an EOA with the same ETH could make the same deposit."
     },
     {
       "contract": "0xbc4191167d4b0251cab5201a527daa8a7d3846b0",
       "file": "NovaBox.sol",
-      "line": 322,
+      "line": 306,
+      "title": "Fix: settle after distributeEth()",
+      "text": "distributeEth() has just raised total4EthDivPoints with the 17.1 ETH fee leg, divided over the ~44.62 ETH of existing members. updateAccount() now runs here, so the helper's checkpoints already include that jump."
+    },
+    {
+      "contract": "0xbc4191167d4b0251cab5201a527daa8a7d3846b0",
+      "file": "NovaBox.sol",
+      "line": 318,
       "title": "The helper joins the dividend list",
-      "text": "distributeEth() has just raised total4EthDivPoints with this deposit's 17.1 ETH fee leg, divided over the ~44.62 ETH of existing members. The helper holds NOVA, so addToList() lists it."
+      "text": "Its contribution has grown by 89% of the deposit (380.475 ETH) and it holds NOVA, so addToList() lists it, with checkpoints equal to the current totals."
     },
     {
       "contract": "0xbc4191167d4b0251cab5201a527daa8a7d3846b0",
       "file": "NovaBox.sol",
-      "line": 249,
-      "title": "Fix: checkpoints start at the current totals",
-      "text": "For a newly listed address, addToList() now copies the four total*DivPoints into its last*DivPoints. The jump its own deposit created is already behind its checkpoint."
-    },
-    {
-      "contract": "0xbc4191167d4b0251cab5201a527daa8a7d3846b0",
-      "file": "NovaBox.sol",
-      "line": 330,
+      "line": 326,
       "title": "withdrawEth() settles a zero dividend",
       "text": "updateAccount() computes contribution x (total - checkpoint) = 0. In the vulnerable run this paid out 145.82 ETH; now it pays nothing."
     },
     {
       "contract": "0xbc4191167d4b0251cab5201a527daa8a7d3846b0",
       "file": "NovaBox.sol",
-      "line": 348,
+      "line": 344,
       "title": "Only 89% of the principal comes back",
       "text": "The helper receives 338.62 ETH (89% of its 380.475 ETH credit). The receiver then needs 427.71375 ETH to repay Aave, the WETH deposit fails, and the whole transaction reverts: NovaBox keeps its 65.11 ETH."
     }

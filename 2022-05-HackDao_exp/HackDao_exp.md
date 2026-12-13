@@ -420,8 +420,12 @@ flowchart LR
 **Take the sell fee out of the amount, never from the sender's remaining balance.** `_transfer`
 no longer charges an extra 12% fee on top of `amount` when the recipient is `uniswapV2Pair` (the
 HackDao/USDT pair). Every taxed transfer now credits the recipient `amount - fee` and debits the
-sender exactly `amount`, which is what the default branch already did. Nothing else changes: no
-storage layout, constructor or interface change, and the destroy/pool/level payouts are untouched.
+sender exactly `amount`, which is what the default branch already did. Sells to `uniswapV2Pair`
+now behave like every other taxed transfer: the pair receives `amount` minus 12% instead of the
+full amount plus a 12% surcharge on the seller, so sells must go through the router's
+`...SupportingFeeOnTransferTokens` functions (a plain `swapExactTokensForTokens` sell would now
+fail the pair's `K` check), as buys already credited the buyer only 88%. There is no storage
+layout, constructor or interface change, and the destroy/pool/level payouts are untouched.
 
 ```diff
              uint256 fee = calculationFeeNum(amount,_feeRatio);
@@ -457,9 +461,11 @@ that extra debit and nothing else. Two corrections to the walkthrough above, fro
 trace: the corner buy debits the WBNB pair exactly the `amountOut` it sends (its balance equals the
 1,066.38 reserve after the swap; it does not fall below it), and the re-inject credits the pair 88%
 (7,952.49 of 9,036.92), not the full amount. The only place a pair loses more than it sends is the
-sell branch hit by `skim(Pair2)`, which is what this patch removes. The 4% destroy, 8% pool and
-level payouts are credited without being debited from anyone (they add to supply); that is a
-separate flaw this minimal patch leaves alone.
+sell branch hit by `skim(Pair2)`, which is what this patch removes. The 12% fee pays exactly the
+4% destroy and 8% pool cuts, so those do not change the total supply. Only the 7-level referral
+payouts are credited without a matching debit, and every one of them is 0 at this block (all
+level `Transfer` events in the trace carry value 0). That latent inflation is a separate flaw this
+minimal patch leaves alone.
 
 **Verified with Foundry.** The patched source ([patch/src/Token.sol](patch/src/Token.sol)) is
 compiled with the on-chain contract's exact compiler settings (v0.8.7, optimizer off; the original

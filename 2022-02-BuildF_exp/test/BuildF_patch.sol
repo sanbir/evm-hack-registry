@@ -5,8 +5,10 @@ import "forge-std/Test.sol";
 
 // Patch verification for the Build Finance governance takeover (Feb 2022).
 //
-// The fix (patch/fix.diff): Governance.execute() rejects any proposal whose target is
-// votingToken (BUILD), the token the Governor holds in escrow for its voters. The
+// The fix (patch/fix.diff): Governance.execute() rejects a proposal that calls approve,
+// increaseAllowance, transfer or transferFrom on votingToken (BUILD), the token the
+// Governor holds in escrow for its voters. Other calls to BUILD (mint, setGovernance)
+// still execute. The
 // patched runtime in patch/runtime/<address>.hex is the patched source (patch/src/...)
 // compiled with the on-chain contract's exact compiler settings; it is built by
 // crypto-training's scripts/build-poc-patch.mjs and is the same code the EVM
@@ -20,6 +22,10 @@ interface IBuildToken {
     function transfer(address, uint256) external returns (bool);
     function transferFrom(address, address, uint256) external returns (bool);
     function allowance(address, address) external view returns (uint256);
+    function totalSupply() external view returns (uint256);
+    function decimals() external view returns (uint8);
+    function governance() external view returns (address);
+    function mint(address, uint256) external;
 }
 
 interface IBuildGovernance {
@@ -73,7 +79,7 @@ contract BuildFPatchTest is Test {
     address constant VOTER = 0xf41c13f4E2f750408fC6eb5cF0E34225D52E7002;
     uint256 constant SEED = 101_529_401_443_281_484_977; // ~101.53 BUILD, just over proposalThreshold
     string constant PATCHED_RUNTIME = "patch/runtime/0x5a6ebeb61a80b2a2a5e0b4d893d731358d888583.hex";
-    string constant REVERT_REASON = "Governance::execute: cannot call the voting token";
+    string constant REVERT_REASON = "Governance::execute: cannot spend the escrowed voting token";
 
     function setUp() public {
         vm.createSelectFork("http://127.0.0.1:8545", 14_235_712);
@@ -139,6 +145,54 @@ contract BuildFPatchTest is Test {
         GOVERNANCE.withdraw();
         assertEq(BUILD.balanceOf(VOTER), voterBefore + locked, "voter withdraws its escrow");
         emit log_named_decimal_uint("patched: voter withdrew", locked, 18);
+    }
+
+    /// Passes `data` (proposed by a fresh 101.53 BUILD holder, whale votes FOR) and executes it.
+    function _passAndExecute(address target, bytes memory data) internal returns (uint256 id) {
+        address proposer = makeAddr("proposer");
+        vm.prank(SEED_HOLDER);
+        BUILD.transfer(proposer, SEED);
+        vm.startPrank(proposer);
+        BUILD.approve(GOVERNANCE_ADDR, type(uint256).max);
+        GOVERNANCE.propose(target, 0, data);
+        vm.stopPrank();
+        id = GOVERNANCE.proposalCount();
+
+        vm.prank(VOTER);
+        BUILD.approve(GOVERNANCE_ADDR, type(uint256).max);
+        vm.prank(VOTER);
+        GOVERNANCE.vote(id, true);
+
+        vm.warp(block.timestamp + 172_001);
+        assertEq(GOVERNANCE.state(id), 3, "ReadyForExecution");
+        GOVERNANCE.execute(id, target, 0, data);
+        assertEq(GOVERNANCE.state(id), 4, "Executed");
+    }
+
+    /// The Governor's main power over its token still works on the patched code: a passed
+    /// BUILD.mint proposal executes. Until the takeover (proposal 7, setGovernance, tx
+    /// 0x544e5849b71b98393f41d641683586d0b519c46a2eeac9bcb351917f40258a85, block 14,182,038)
+    /// BUILD's governance was this Governor. At the PoC's fork block it is the attacker, and the
+    /// sparse anvil dump holds 0 in that slot, so restore the pre-takeover value: BUILD slot 5 packs
+    /// ERC20Detailed._decimals (offset 0) and BUILD.governance (offset 1); the word below is
+    /// `cast storage 0x6e36556B3ee5Aa28Def2a8EC3DAe30eC2B208739 5 --block 14182037` on mainnet.
+    function test_patched_mintProposalExecutes() public {
+        _applyPatch();
+        vm.store(BUILD_ADDR, bytes32(uint256(5)),
+            bytes32(0x00000000000000000000005a6ebeb61a80b2a2a5e0b4d893d731358d88858312));
+        assertEq(BUILD.governance(), GOVERNANCE_ADDR, "Governor is BUILD's governance");
+        assertEq(BUILD.decimals(), 18, "decimals preserved");
+
+        address grantee = makeAddr("grantee");
+        uint256 supplyBefore = BUILD.totalSupply();
+        uint256 govBefore = BUILD.balanceOf(GOVERNANCE_ADDR);
+        _passAndExecute(BUILD_ADDR, abi.encodeWithSelector(IBuildToken.mint.selector, grantee, 1_000e18));
+
+        assertEq(BUILD.balanceOf(grantee), 1_000e18, "mint proposal executed");
+        assertEq(BUILD.totalSupply(), supplyBefore + 1_000e18, "supply grew by the minted amount");
+        // Proposer + voter escrow arrived, nothing left the Governor.
+        assertGe(BUILD.balanceOf(GOVERNANCE_ADDR), govBefore, "escrow not spent");
+        emit log_named_decimal_uint("patched: minted to grantee by proposal", BUILD.balanceOf(grantee), 18);
     }
 
     /// The patched Governor still executes honest proposals to other targets and returns escrow.

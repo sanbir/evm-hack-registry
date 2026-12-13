@@ -23,26 +23,26 @@
   },
   "fix": {
     "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
-    "line": 76,
+    "line": 77,
     "title": "Fix: registerNewBond rejects the unbacked bond",
-    "text": "The exploit's first call into BondMaker is registerNewBond. Its new first statement (the require on the next line) checks that the payoff the pricer will read, 289,850,628 units of 6-dp ETH (about 289.85 ETH), is covered by the declared ETH collateral. The exploit declares 0, so the call reverts with \"payoff exceeds collateral\": no bond is registered, minted or sold. Declaring the collateral without paying it does not help either, because mintBond now requires the deposit."
+    "text": "The exploit's first call into BondMaker is registerNewBond. Its new first statement, this require, checks that the payoff the pricer will read, 289,850,628 units of 6-dp ETH (about 289.85 ETH), is covered by the declared ETH collateral. The exploit declares 0, so the call reverts with \"payoff exceeds collateral\": no bond is registered, minted or sold. Declaring the collateral without paying it does not help either, because mintBond now requires the deposit."
   },
   "story": [
     {
       "contract": "exploit",
-      "line": 160,
+      "line": 164,
       "title": "Same attack: a crafted bond",
       "text": "run() starts exactly as before: the exploit builds a bond whose payoff the pool will price at the LP's whole USDC balance."
     },
     {
       "contract": "exploit",
-      "line": 161,
+      "line": 165,
       "title": "Zero collateral behind it",
       "text": "The payoff is 542,144.628604 USDC * 1e8 / the honest ETH price ($1,870.43) = 289,850,628 (about 289.85 ETH), registered with realCollateralPerBond = 0."
     },
     {
       "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
-      "line": 76,
+      "line": 77,
       "title": "Fix: the unbacked bond is rejected",
       "text": "registerNewBond now first requires payoff * 1e12 wei <= collateral. 289,850,628 * 1e12 wei is more than 0, so it reverts with \"payoff exceeds collateral\". The whole run() reverts: no bond exists, the pool pays nothing and the LP keeps all 542,144.63 USDC."
     }

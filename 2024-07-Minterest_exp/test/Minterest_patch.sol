@@ -154,13 +154,13 @@ contract MinterestPatchTest is Test {
         attacker = new MinterestAttacker{salt: bytes32(uint256(0x4d494e54))}();
     }
 
-    /// Control: on the original code the attack mints ~87 mUSDY of collateral and borrows 223 WETH + 204 mETH.
+    /// Control: on the original code the attack mints ~874.4 billion mUSDY (87.44e18 raw, 8 decimals) of collateral and borrows 223 WETH + 204 mETH.
     function test_vulnerable_exploitDrainsWethAndMethMarkets() public {
         MinterestAttacker attacker = _deploy();
         uint256 mwethBefore = WETH.balanceOf(address(MWETH));
         uint256 mmethBefore = METH.balanceOf(address(MMETH));
         attacker.run();
-        emit log_named_decimal_uint("vulnerable: attacker mUSDY", MUSDY.balanceOf(address(attacker)), 18);
+        emit log_named_decimal_uint("vulnerable: attacker mUSDY", MUSDY.balanceOf(address(attacker)), 8);
         emit log_named_decimal_uint("vulnerable: attacker WETH", WETH.balanceOf(address(attacker)), 18);
         emit log_named_decimal_uint("vulnerable: attacker mETH", METH.balanceOf(address(attacker)), 18);
         assertEq(WETH.balanceOf(address(attacker)), 223 ether, "attacker borrowed 223 WETH");
@@ -213,7 +213,7 @@ contract MinterestPatchTest is Test {
         MUSDY.lendRUSDY(rUsdy);
         uint256 minted = MUSDY.balanceOf(alice);
         emit log_named_decimal_uint("patched: alice rUSDY lent", rUsdy, 18);
-        emit log_named_decimal_uint("patched: alice mUSDY minted", minted, 18);
+        emit log_named_decimal_uint("patched: alice mUSDY minted", minted, 8);
         assertEq(RUSDY.balanceOf(alice), 0, "all rUSDY taken");
         // rUSDY unwraps back to (almost exactly) the USDY wrapped; the mint is at the market rate.
         assertApproxEqRel(minted, (usdyIn * 1e18) / rate, 1e12, "minted at the market exchange rate");

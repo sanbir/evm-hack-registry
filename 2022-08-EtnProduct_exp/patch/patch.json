@@ -6,7 +6,7 @@
   "provenance": {
     "type": "derived",
     "url": "https://x.com/BeosinAlert/status/1555439220474642432",
-    "note": "No ETN post-mortem, fix commit or patched redeploy of EtnProduct was found (searched the web for the incident; the only analysis is BeosinAlert's alert). The fix follows the contract's own intent: the line above the LP recipient is the commented-out `// owner,`. One argument changes; no storage, constructor or interface change. The self-grantable shop-NFT gate (canUploadProduct) is left as is: listing a product stays open to shop owners, it just no longer pays them the protocol's seed."
+    "note": "No ETN post-mortem, fix commit or patched redeploy of EtnProduct was found (searched the web for the incident; the only analysis is BeosinAlert's alert). The fix follows the contract's own intent: the line above the LP recipient is the commented-out `// owner,`. One argument changes; no storage, constructor or interface change. The self-grantable shop-NFT gate (canUploadProduct) is left as is: listing a product stays open to shop owners, it just no longer pays them the protocol's seed. Storage override: EtnProduct slot 0 (`owner`, the first variable of the inherited Ownable) is set to its real value 0xa3601967b0c3180b7c2631638dea69eafa956475. The vulnerable run never reads that slot, so the sparse fork dump lacks it, but the fixed line does. Value from `cast storage 0x1292267f726e6f313972ec4e14578735473e1649 0 --block 20147974` on BSC (the fork block); the latest block returns the same address."
   },
   "targets": [
     {
@@ -14,10 +14,17 @@
       "address": "0x1292267f726e6f313972ec4e14578735473e1649",
       "chainId": 56,
       "contractName": "EtnProduct",
-      "files": ["EtnProduct.sol"]
+      "files": [
+        "EtnProduct.sol"
+      ]
     }
   ],
   "test": "test/EtnProduct_patch.sol",
+  "storageOverrides": {
+    "0x1292267f726e6f313972ec4e14578735473e1649": {
+      "0x0": "0x000000000000000000000000a3601967b0c3180b7c2631638dea69eafa956475"
+    }
+  },
   "outcome": {
     "type": "revert",
     "revertReason": "ds-math-sub-underflow",
@@ -28,7 +35,7 @@
     "file": "EtnProduct.sol",
     "line": 133,
     "title": "Fix: the LP goes to the owner",
-    "text": "router.addLiquidity() is now told to mint the LP to `owner`, not to `msg.sender`. The pool is still seeded with 700,000 of EtnProduct's U and 700,000 product token, but the LP token, the only claim on that U, is credited to the protocol. The caller who listed the product gets nothing it could redeem."
+    "text": "router.addLiquidity() is now told to mint the LP to `owner`, not to `msg.sender`. The pool is still seeded with 700,000 of EtnProduct's U and the new product token, but the LP token, the only claim on that U, is credited to the protocol. The caller who listed the product gets nothing it could redeem."
   },
   "story": [
     {
@@ -47,7 +54,7 @@
       "contract": "exploit",
       "line": 112,
       "title": "newProduct() still lists the product",
-      "text": "canUploadProduct passes, the product token is created and addLiquidity seeds a new pair with 700,000 of EtnProduct's U plus 700,000 product token."
+      "text": "canUploadProduct passes, the product token is created and addLiquidity seeds a new pair with 700,000 of EtnProduct's U plus 700,000 product token sent (686,000 arrive after the product token's 2% transfer fee)."
     },
     {
       "contract": "0x1292267f726e6f313972ec4e14578735473e1649",

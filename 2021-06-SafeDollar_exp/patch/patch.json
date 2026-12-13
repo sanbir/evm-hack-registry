@@ -5,8 +5,8 @@
   "summary": "`deposit()` now measures the pool's `lpToken` balance before and after `safeTransferFrom` and credits `user.amount` with the difference. PLX keeps 0.1% of every transfer, so a deposit of `X` now records `0.999·X`; a deposit→withdraw round trip can no longer take more PLX out of the pool than it put in, and the pool balance (the reward divisor) cannot be ground down.",
   "provenance": {
     "type": "postmortem",
-    "url": "https://safedollar.medium.com/safedollar-post-mortem-analysis-cb2769fe059",
-    "note": "SafeDollar's post-mortem and the incident analyses (rekt.news, Mudit Gupta) name the cause: PLX charges a fee on every transfer and the reward pool did not account for it, so each deposit/withdraw cycle cost the pool's own PLX balance. No fixed redeploy or fix commit was published; the code fix (balance-delta accounting in deposit) is ours."
+    "url": "https://rekt.news/safedollar-rekt",
+    "note": "rekt.news, summarising SafeDollar's post-mortem (https://safedollar.medium.com/safedollar-postmortem-analysis-96c8cfb4c2a3), names the cause: PLX charges a fee on every transfer and, on withdrawal, the fee came out of the reward pool's balance instead of the user's, so deposit/withdraw cycles drained the pool's PLX and inflated the per-share reward. The team paused the protocol; no fixed redeploy or fix commit was published. The code fix (credit deposits with the measured balance increase, the write-up's remediation item 2) is ours. Pool 9's depositFeeBP is 0 at the fork block; PLX's fee is burnRate 5 + addLiquidityRate 3 + jackpotRate 2 = 10 bps (read with cast from the fork state)."
   },
   "targets": [
     {
@@ -14,21 +14,95 @@
       "address": "0x17684f4d5385fac79e75ceafc93f22d90066ed5c",
       "chainId": 137,
       "contractName": "SdoRewardPool",
-      "files": ["SdoRewardPool.sol"]
+      "files": [
+        "SdoRewardPool.sol"
+      ]
     }
   ],
   "test": "test/SafeDollar_patch.sol",
   "outcome": {
     "type": "revert",
     "revertReason": "withdraw: not good",
-    "label": "Reverts with withdraw: not good: the first grind round trip tries to withdraw more PLX than the deposit was credited"
+    "label": "Reverts with withdraw: not good: the first grind round trip asks for 2,700 PLX more than the attacker's credited stake, so the pool keeps its PLX and no SDO is minted; the later attack() harvest call reverts the same way, since the reverted grind left no stake"
   },
   "fix": {
     "contract": "0x17684f4d5385fac79e75ceafc93f22d90066ed5c",
     "file": "SdoRewardPool.sol",
     "line": 768,
     "title": "Fix: credit only the PLX that arrived",
-    "text": "`_amount` is replaced by the pool's balance increase across `safeTransferFrom`. PLX keeps 0.1% of the transfer, so `user.amount` grows by 0.999 of the requested amount and the pool always holds at least what it owes its stakers."
+    "text": "`_amount` is replaced by the pool's balance increase across `safeTransferFrom`. PLX keeps 0.1% of every transfer (0.05% burn, 0.03% liquidity, 0.02% jackpot), so this 2,999,700 PLX deposit is credited with 2,996,700.3 PLX, exactly what the pool received.",
+    "occurrence": 6
   },
-  "story": []
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 74,
+      "occurrence": 1,
+      "title": "Seed a stake",
+      "text": "The attack starts as before: `grind()` deposits a seed of 300 PLX (1/10,000 of the 3,000,000 PLX it was dealt). On the patched pool the seed is credited with the 299.7 PLX that actually arrived."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "occurrence": 1,
+      "title": "First grind round trip: deposit everything",
+      "text": "The grind loop deposits the remaining 2,999,700 PLX into pool 9. On the original code each round trip like this one paid PLX's 0.1% transfer fee out of the pool's own balance."
+    },
+    {
+      "contract": "0x17684f4d5385fac79e75ceafc93f22d90066ed5c",
+      "line": 768,
+      "occurrence": 6,
+      "title": "Fix: credit only the PLX that arrived",
+      "text": "The pool measures its PLX balance before and after `safeTransferFrom`. PLX kept 2,999.7 PLX of the transfer, so `user.amount` grows by 2,996,700.3 PLX, not by the 2,999,700 requested. The attacker's stake is now 2,997,000 PLX."
+    },
+    {
+      "contract": "exploit",
+      "line": 83,
+      "occurrence": 2,
+      "title": "Withdraw the same amount",
+      "text": "The loop immediately withdraws the 2,999,700 PLX it asked to deposit. On the original code that was allowed and took 2,999.7 PLX that the attacker never paid in out of the pool."
+    },
+    {
+      "contract": "0x17684f4d5385fac79e75ceafc93f22d90066ed5c",
+      "line": 784,
+      "occurrence": 1,
+      "title": "Reverts: withdraw: not good",
+      "text": "`user.amount` (2,997,000 PLX) is less than the 2,999,700 PLX requested, so `require(user.amount >= _amount)` reverts and `grind()` unwinds. The pool's PLX balance (the reward divisor) is never ground down, so the later harvest mints no inflated SDO and no USDC leaves the SDO/USDC pair."
+    }
+  ],
+  "setup": {
+    "fundAttackerWei": "10000000000000000000",
+    "blockTimestamp": "1624868767",
+    "steps": [
+      {
+        "kind": "dealToken",
+        "token": "0x7A5dc8A09c831251026302C93A778748dd48b4DF",
+        "to": "exploit",
+        "amountWei": "3000000000000000000000000",
+        "slot": 1,
+        "note": "deal grind working capital (replaces the flash-swap sourcing)"
+      }
+    ]
+  },
+  "callScript": [
+    {
+      "to": "exploit",
+      "sig": "grind()",
+      "record": true,
+      "note": "seed a stake + grind the pool's PLX balance (reward divisor) to ~90 wei"
+    },
+    {
+      "kind": "storeSlot",
+      "address": "0x17684f4d5385FAc79e75CeafC93f22D90066eD5C",
+      "slot": "0x036b6384b5eca791c62761152d0c79bb0604c104a5fb6f4eb0703f3154bb3de8",
+      "value": "1624850766",
+      "note": "vm.store pool9.lastRewardTime back to the grind time (single-timestamp replay fix)"
+    },
+    {
+      "to": "exploit",
+      "sig": "attack()",
+      "record": true,
+      "note": "harvest the inflated reward + dump SDO (the original attack call)"
+    }
+  ]
 }

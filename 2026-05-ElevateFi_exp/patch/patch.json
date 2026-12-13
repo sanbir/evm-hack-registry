@@ -28,7 +28,7 @@
   "fix": {
     "contract": "0xcddc83a34fc9a7b9e6b1df7c14b585cf73283174",
     "file": "Staking_Implementation.sol",
-    "line": 1502,
+    "line": 1486,
     "title": "Fix: the EFI price comes from the stored TWAP, not the pair's reserves",
     "text": "getPriceUSD() no longer reads pricePair.getReserves(). It returns _twapPriceUSD, which only rebase() moves: from the pair's cumulative price, averaged over a full period and clamped to a max change per update. The 1,360,000 DAI pump a moment ago moved the pair's reserves but not this value. In this replay the admin has not called setTwap(), so the stored price is 0 and stakeEFI() refuses to price the package. The Foundry test seeds it with the protocol's values: the pumped spot is 3,545 DAI/EFI, getPriceUSD() stays at 2.75, and one $25,000 package costs 9,090.9 EFI instead of 7.05."
   },
@@ -42,35 +42,35 @@
     {
       "contract": "0xcddc83a34fc9a7b9e6b1df7c14b585cf73283174",
       "file": "Staking_Implementation.sol",
-      "line": 1413,
+      "line": 1394,
       "title": "stakeEFI(7) runs rebase(), which now updates the TWAP first",
       "text": "rebase() calls _updateTwap(). It accepts a new price only after a full averaging period (600 s in the protocol's setTwap) since the last observation, and only within a max change, so a swap in the same transaction cannot set it."
     },
     {
       "contract": "0xcddc83a34fc9a7b9e6b1df7c14b585cf73283174",
       "file": "Staking_Implementation.sol",
-      "line": 1545,
+      "line": 1522,
       "title": "No TWAP configured yet: nothing to update",
       "text": "_updateTwap() returns at once: _twapPeriod is 0 because, in this replay, nobody has called setTwap() since the patched code went in (ElevateFi seeded it 43 blocks after its upgrade)."
     },
     {
       "contract": "0xcddc83a34fc9a7b9e6b1df7c14b585cf73283174",
       "file": "Staking_Implementation.sol",
-      "line": 1502,
+      "line": 1486,
       "title": "Fix: the price is the stored TWAP",
       "text": "getPriceUSD() returns _twapPriceUSD instead of resD * 1e18 / resE from the pumped reserves. It is still 0 here."
     },
     {
       "contract": "0xcddc83a34fc9a7b9e6b1df7c14b585cf73283174",
       "file": "Staking_Implementation.sol",
-      "line": 1697,
+      "line": 1669,
       "title": "The package cannot be priced: \"bad price\"",
       "text": "require(priceUSD > 0) reverts stakeEFI(7). The same happens to all 100 calls: no package is opened, no EFI is burned and no reward base is credited."
     },
     {
       "contract": "0xcddc83a34fc9a7b9e6b1df7c14b585cf73283174",
       "file": "Staking_Implementation.sol",
-      "line": 2211,
+      "line": 2186,
       "title": "Nothing to claim",
       "text": "After the unwind and the epoch roll, claimStakeRewards() reverts with \"no stake cap\": the attacker has no stake, so the vault keeps its ~784,183 EFI."
     }

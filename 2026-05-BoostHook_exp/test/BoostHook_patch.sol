@@ -136,6 +136,7 @@ contract BoostHookPatchTest is Test {
         (bool ok, bytes memory ret) = _attack();
         assertFalse(ok, "patched: the attack must revert");
         emit log_named_bytes("patched: revert data", ret);
+        assertEq(bytes4(ret), bytes4(keccak256("UnhealthyOpen()")), "reverts with UnhealthyOpen()");
 
         emit log_named_decimal_uint("patched: attacker WETH change", IERC20Like(WETH).balanceOf(ATTACKER) - wethBefore, 18);
         emit log_named_decimal_uint("patched: totalBadDebtETH", HOOK.totalBadDebtETH(), 18);
@@ -156,8 +157,8 @@ contract BoostHookPatchTest is Test {
         PoolKeyLike memory key = PoolKeyLike(address(0), PERP, 0, 60, BOOST_HOOK);
         address whale = makeAddr("whale");
         vm.deal(whale, 50 ether);
-        vm.prank(whale);
         (int24 twapBefore,) = HOOK.getTwapTick(300);
+        vm.prank(whale);
         ISwapRouterLike(ROUTER).buy{value: 50 ether}(key, 0);
         (int24 twapAfter,) = HOOK.getTwapTick(300);
         emit log_named_int("TWAP tick before the pump", twapBefore);

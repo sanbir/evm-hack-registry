@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "kind": "etch",
-  "title": "Require the payload's delegate to be the caller",
-  "summary": "`_processPayload()` now requires the `delegate` decoded from the payload to equal `_getDelegate()` (the caller, or the delegate whose signed batch the `DelegateBundler` is running), the same subject the same-chain path checks. A caller can then only spend its own permissions on a Safe, so naming another address's wildcard delegate reverts `InvalidDelegate`.",
+  "title": "Run a bridged payload's actions only when its delegate is the caller",
+  "summary": "`_processPayload()` still sends the bridged tokens to the Safe, but runs the payload's actions only when the payload's `delegate` equals `_getDelegate()` (the caller, or the delegate whose signed batch the `DelegateBundler` is running), the subject the same-chain path uses. A payload naming someone else's wildcard delegate then moves no Safe funds, while relayed bridge deliveries still credit the Safe.",
   "provenance": {
     "type": "postmortem",
     "url": "https://quillaudits.com/blog/hack-analysis/new-market-trading-exploit",
-    "note": "No fix commit, redeploy or official post-mortem from the module's deployer (attributed to New Market Trading) was found; rekt.news reports no code change, only a bounty offer. QuillAudits' analysis names the missing check `require(msg.sender == delegate)`. The patch adds that check in `_processPayload()`, using the module's own `_getDelegate()` (msg.sender, or the signature-verified `DelegateBundler.currentDelegate()`) so it matches the same-chain path. The code fix is ours; no storage, immutable, constructor or interface change (one new custom error)."
+    "note": "No fix commit, redeploy or official post-mortem from the module's deployer (attributed to New Market Trading) was found; rekt.news reports no code change, only a bounty offer. QuillAudits names the missing check as `require(msg.sender == delegate)`. Adopted as a hard `require`, that check would also revert every honest delivery: on the destination chain the caller is the Axelar relayer (`executeWithToken`) or an express relayer (`expressExecuteWithToken`), never the source-chain delegate the payload names, so bridged tokens could not be delivered at all. Nothing authenticates that delegate on a relayed delivery either: Squid's `bridgeCall` (verified SquidRouter implementation 0xd1373e7f…) is permissionless and relays any sender's payload, so a gateway-validated message from the Squid router can carry an attacker-chosen delegate too. The patch therefore keeps the check's intent as a condition: the actions run only when the payload's delegate is the caller (`_getDelegate()`, as on the same-chain path); otherwise the bridged tokens are just sent to the Safe. Cost: destination-chain actions of a relayed delivery are no longer run; the delegate runs them afterwards with `executeSameChainActions`, or acts as its own express executor. A signed delegate intent would keep relayed actions, but needs new payload fields, nonce storage and a source-side interface change. The code fix is ours; no storage, immutable, constructor or interface change."
   },
   "targets": [
     {
@@ -21,16 +21,16 @@
   ],
   "test": "test/SquidRouterModule_patch.sol",
   "outcome": {
-    "type": "revert",
-    "revertReason": "InvalidDelegate",
-    "label": "Reverts with InvalidDelegate on the first express call: the Safe keeps its 0.25361701 WBTC, 0.293599251 wTAO and 0.0221 ETH"
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "The three express calls complete but run no action: the WBTC-u pool receives 0 WBTC and the Safe keeps its 0.25361701 WBTC, 0.293599251 wTAO and 0.0221 ETH"
   },
   "fix": {
     "contract": "0x1f1d37a3bf840e35c6a860c7c2da71fe555123ca",
     "file": "contracts/modules/SquidRouterModule.sol",
-    "line": 170,
-    "title": "Fix: the payload's delegate must be the caller",
-    "text": "`_processPayload()` compares the `delegate` it decoded from the payload with `_getDelegate()`. The caller here is the attack contract, not `0x352C6a9f…`, so the check fails with `InvalidDelegate` before any permission is looked up or any Safe call is made. The revert unwinds the whole express call, and `attack()` with it."
+    "line": 178,
+    "title": "Fix: actions run only when the payload's delegate is the caller",
+    "text": "`_processPayload()` compares the `delegate` decoded from the payload with `_getDelegate()`. The caller is the attack contract, not `0x352C6a9f…`, so `_handleActions()` is skipped: no `hasPermission` lookup, no approval, no swap. The call only sent the 0 WETH the attacker \"bridged\" to the Safe."
   },
   "story": [
     {
@@ -55,16 +55,22 @@
     {
       "contract": "0x1f1d37a3bf840e35c6a860c7c2da71fe555123ca",
       "file": "contracts/modules/SquidRouterModule.sol",
-      "line": 169,
-      "title": "The payload is decoded and the module check passes",
-      "text": "`_processPayload()` decodes `module`, `safe` and `delegate` from the payload; `module == address(this)`, unchanged."
+      "line": 172,
+      "title": "The bridged tokens go to the Safe: 0 WETH",
+      "text": "As before, `_processPayload()` sends the bridged amount to the Safe. The attacker fronted nothing, so this transfers 0 WETH."
     },
     {
       "contract": "0x1f1d37a3bf840e35c6a860c7c2da71fe555123ca",
       "file": "contracts/modules/SquidRouterModule.sol",
-      "line": 170,
+      "line": 178,
       "title": "Fix: the named delegate is not the caller",
-      "text": "`_getDelegate()` returns the attack contract, which is not `0x352C6a9f…`. The call reverts with `InvalidDelegate` before `hasPermission` is asked anything, so no approval and no swap runs and the Safe keeps all its assets."
+      "text": "`_getDelegate()` returns the attack contract, not `0x352C6a9f…`, so the approve/Permit2/swap actions are skipped and the Safe's WBTC stays put."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "The wTAO and WETH calls end the same way",
+      "text": "The second and third express calls also complete without running any action. `attack()` returns, but the WBTC-u pool received 0 WBTC and the Safe still holds its WBTC, wTAO and ETH."
     }
   ]
 }

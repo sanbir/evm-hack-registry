@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "etch",
   "title": "Return the staked tokens on withdraw instead of re-pricing the stored USD value",
-  "summary": "withdraw() now pays back `totalValueStake`, the NovaX amount that was deposited, instead of converting the stored `totalValueStakeUsd` back into tokens at the current spot price. Staking at a crashed price and withdrawing at a restored price then returns exactly the tokens put in, so the sandwich has nothing to extract.",
+  "summary": "withdraw() now pays back `totalValueStake`, the NovaX amount that was deposited, instead of converting the stored `totalValueStakeUsd` back into tokens at the current spot price. Staking at a flash-pumped NovaX price and withdrawing after the price has been pushed back down then returns exactly the tokens put in, so the sandwich has nothing to extract.",
   "provenance": {
     "type": "derived",
     "url": "https://x.com/EXVULSEC/status/1820676684410147276",
-    "note": "No NovaX post-mortem, fix commit or fixed TokenStake redeploy could be found (the EXVULSEC disclosure, credited in the PoC, names the cause: stake stores a USD value that withdraw re-prices). The patch is remediation item 2 of the write-up: withdraw returns the deposited token amount. It is one line in withdraw(), with no storage-layout or interface change. Reward accrual still uses the stored USD value and the spot oracle; replacing the oracle (item 1) is a larger change outside this minimal patch."
+    "note": "No NovaX post-mortem, fix commit or fixed TokenStake redeploy could be found (the EXVULSEC disclosure, credited in the PoC, names the cause: stake stores a USD value that withdraw re-prices). The patch is remediation item 2 of the write-up: withdraw returns the deposited token amount. It is one line in withdraw(), with no storage-layout or interface change. Reward accrual (calculateUsdEarnedStake) still uses the USD value stored at the stake-time spot price, and payDirectCommission and the Marketplace stake value (updateStakeTokenValue) are still priced from the spot oracle, so a stake made at a flash-pumped price still accrues rewards on its inflated USD value; replacing the oracle with a manipulation-resistant price (item 1) is a larger change outside this minimal patch, which removes the principal drain only."
   },
   "targets": [
     {
@@ -30,7 +30,7 @@
     "file": "contracts/token_stake/TokenStake.sol",
     "line": 632,
     "title": "Fix: withdraw pays back the deposited tokens",
-    "text": "`withdrawTokenValue` is now `_stakedUserToken.totalValueStake`, the NovaX amount that was deposited, instead of `usdToToken(stakeToken, totalValueStakeUsd)`. The USD value recorded at the crashed price no longer decides the payout, so the attacker gets back exactly the 40,654 NovaX it staked, not 124,973."
+    "text": "`withdrawTokenValue` is now `_stakedUserToken.totalValueStake`, the NovaX amount that was deposited, instead of `usdToToken(stakeToken, totalValueStakeUsd)`. The USD value recorded at the pumped price (877,910 USD) no longer decides the payout, so the attacker gets back exactly the 40,654 NovaX it staked, not 124,973."
   },
   "story": [
     {
@@ -42,20 +42,20 @@
     {
       "contract": "exploit",
       "line": 76,
-      "title": "Crash the NovaX price",
-      "text": "All 500,000 USDT go into the NovaX/USDT pair for 81,308 NovaX. The pair's spot ratio, which the Oracle reads, now says NovaX is very cheap."
+      "title": "Pump the NovaX price",
+      "text": "All 500,000 USDT go into the NovaX/USDT pair for 81,308 NovaX. The pair now holds 698,380 USDT against 32,340 NovaX, so the spot ratio the Oracle reads puts NovaX at about 21.6 USDT, up from about 1.75."
     },
     {
       "contract": "exploit",
       "line": 81,
       "title": "Stake half the NovaX in pool 0",
-      "text": "stake(0, 40,654 NovaX) still records an inflated `totalValueStakeUsd` at the crashed price. The patch does not touch stake(); what matters is that the stored USD value no longer decides the payout."
+      "text": "stake(0, 40,654 NovaX) still records an inflated `totalValueStakeUsd` of 877,910 USD at the pumped price. The patch does not touch stake(); what matters is that the stored USD value no longer decides the payout."
     },
     {
       "contract": "exploit",
       "line": 85,
-      "title": "Sell the other half to push the price back up",
-      "text": "The attacker sells its remaining 40,654 NovaX for 299,841 USDT. NovaX is expensive again, the setup that made the old withdraw pay out three times the deposit."
+      "title": "Sell the other half to push the price down",
+      "text": "The attacker sells its remaining 40,654 NovaX for 299,841 USDT. The pair drops to 398,539 USDT against 56,733 NovaX, about 7.0 USDT per NovaX: the lower price at which the old withdraw re-priced 877,910 USD into 124,973 NovaX, three times the deposit."
     },
     {
       "contract": "0x55c9eebd368873494c7d06a4900e8f5674b11bd2",

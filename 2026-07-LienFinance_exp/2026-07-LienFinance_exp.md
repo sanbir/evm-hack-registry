@@ -87,12 +87,11 @@ The storage layout, the other functions and `GeneralizedDotc` are unchanged; `mi
 
 ```diff
      uint256 public nextId;
--
+ 
 -    // @> VULN: permissionless — anyone registers a bond whose payoff (and hence the
 -    // price the pricer will assign it) they fully control, with ~no real collateral.
 +    uint256 internal constant PAYOFF_TO_WEI = 1e12; // FIX: payoff units (6-dp ETH, as the pricer reads them) -> wei
-+    // FIX: registration stays permissionless, but a bond's payoff must be fully covered
-+    // by its ETH collateral, and mintBond locks that collateral for every bond minted.
++    // FIX: still permissionless, but the payoff must be covered by ETH collateral, which mintBond locks.
      function registerNewBond(uint256 pricerValuePerBond, uint256 realCollateralPerBond) external returns (uint256 id) {
 +        require(pricerValuePerBond * PAYOFF_TO_WEI <= realCollateralPerBond, "payoff exceeds collateral"); // FIX
          id = ++nextId;
@@ -145,8 +144,8 @@ forge test --offline -vv
 | `test_patched_backedBondTradesAtFairValue` (honest flow) | PASS: a 1-ETH bond backed by 1 ETH is minted (2 ETH locked for 2 bonds) and sold to the pool for 2 × 1,870.427646 USDC |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed BondMaker. "Go to the fix" stops where the exploit's call enters
-`registerNewBond`, whose new first statement reverts.
+same attack against the fixed BondMaker. "Go to the fix" stops on `registerNewBond`'s new
+`require`, which reverts.
 
 ## Sources
 

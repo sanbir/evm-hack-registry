@@ -70,9 +70,9 @@ contract BondMaker {
     mapping(uint256 => Bond) public bonds;
     mapping(uint256 => mapping(address => uint256)) public bondBalance;
     uint256 public nextId;
+
     uint256 internal constant PAYOFF_TO_WEI = 1e12; // FIX: payoff units (6-dp ETH, as the pricer reads them) -> wei
-    // FIX: registration stays permissionless, but a bond's payoff must be fully covered
-    // by its ETH collateral, and mintBond locks that collateral for every bond minted.
+    // FIX: still permissionless, but the payoff must be covered by ETH collateral, which mintBond locks.
     function registerNewBond(uint256 pricerValuePerBond, uint256 realCollateralPerBond) external returns (uint256 id) {
         require(pricerValuePerBond * PAYOFF_TO_WEI <= realCollateralPerBond, "payoff exceeds collateral"); // FIX
         id = ++nextId;

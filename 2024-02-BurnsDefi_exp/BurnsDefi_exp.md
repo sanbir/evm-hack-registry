@@ -432,7 +432,7 @@ the live `BurnsBuild` at the fork block
 [test/BurnsDefi_patch.sol](test/BurnsDefi_patch.sol) runs the same attack against both versions:
 
 ```bash
-_shared/run_poc.sh 2024-02-BurnsDefi_exp --match-path test/BurnsDefi_patch.sol -vv
+_shared/run_poc.sh 2024-02-BurnsDefi_exp -vv
 ```
 
 | Test | Result |

@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "kind": "etch",
-  "title": "Refuse sell() when the pool's reserves moved in the same block",
-  "summary": "`sell()` now reads `blockTimestampLast` from the pair together with the STM reserve and reverts if the pool was updated in the current block. The LP it redeems is then always sized and priced from reserves set before this block, so a flash-loan swap that crashes `r1` cannot be followed by a `sell()` in the same transaction.",
+  "title": "Sell STM through the pool instead of redeeming MineSTM's LP at spot",
+  "summary": "`sell()` now swaps the caller's STM into the pair with the contract's own `stu()` helper instead of burning MineSTM's LP in an amount sized from the pair's live STM reserve. The seller gets the AMM price with its price impact and MineSTM's LP is never touched, so pumping STM and then calling `sell()` is a round trip through the pool that returns less than it cost.",
   "provenance": {
     "type": "derived",
-    "url": "https://x.com/SlowMist_Team/status/1798905797440897386",
-    "note": "No post-mortem, protocol statement or fixed redeploy of MineSTM was found: the only analysis linked from the DeFiHackLabs entry is a SlowMist alert, and the same MineSTM contract was exploited again the same day (DeFiHackLabs lists that analysis as 'Pending'). The web search budget ran out before more sources could be checked. The fix is ours and is byte-identical to the patch used for the sibling 2024-06-MineSTM page (same vulnerable contract, same address). It targets the root cause the write-up names: sell() sizes the redemption of MineSTM's own LP from the pair's live, same-transaction-manipulable STM reserve. A same-block staleness check on the pair's own blockTimestampLast is the smallest change that makes that reserve unmanipulable within one transaction. A TWAP or a per-user LP ledger would also remove it but needs new storage and a redesign of sell(). No storage, constructor or interface change."
+    "url": "https://medium.com/neptune-mutual/how-was-steam-swap-exploited-adb10ffe55bc",
+    "note": "No fix, fixed redeploy or protocol statement from SteamSwap/MineSTM was found. The Neptune Mutual analysis (url) and the SlowMist alert linked from DeFiHackLabs (https://x.com/SlowMist_Team/status/1798905797440897386) name the cause: sell() sizes a removeLiquidity of MineSTM's own LP from the pair's live STM reserve and pays the proceeds to the caller; Neptune Mutual recommends only 'stricter validation' of the sell path. The fix is ours. It replaces the three lines that size and redeem MineSTM's LP with a call to the contract's existing, otherwise unused private helper stu() (STM -> USDT swap to the seller). This removes the cause instead of narrowing it: an earlier version of this patch only refused sell() when the pair moved in the same block, which still let a non-flash attacker pump STM in one block and drain MineSTM's LP with sell() over the next blocks (test_vulnerable_multiBlockDrain shows that path on the original code). A per-user LP ledger was not used: STM rewards are paid out in STM and sell() is their only exit (STM's _transfer lets only whitelisted senders send STM into the pair), so capping sell() at the LP a user deposited would block honest reward withdrawals. Trade-off: a seller now gets USDT for the whole amount at the swap price (with price impact and the pair fee) instead of half in USDT at spot and half back in STM, and the call passes amountOutMin 0 like the rest of MineSTM (no slippage parameter, to keep the interface). storageOverrides: STM's _isInnerRouterOwnerShips[MineSTM] (mapping slot 6) is 1 on-chain at block 39,381,373 (cast storage via bsc-mainnet.public.blastapi.io); the sparse anvil dump lacks it because the original sell() never sends STM to the pair. No storage, constructor or interface change in MineSTM."
   },
   "targets": [
     {
@@ -14,53 +14,66 @@
       "address": "0xb7d0a1adafa3e9e8d8e244c20b6277bee17a09b6",
       "chainId": 56,
       "contractName": "MineSTM",
-      "files": ["MineSTM.sol"]
+      "files": [
+        "MineSTM.sol"
+      ]
     }
   ],
   "test": "test/SteamSwap_patch.sol",
   "outcome": {
     "type": "revert",
-    "revertReason": "MineSTM: pool moved this block",
-    "label": "Reverts with 'MineSTM: pool moved this block': the flash loan unwinds and MineSTM keeps its LP"
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts at the flash-loan repayment: selling the STM back through the pool returns less than the 500,000 BUSD borrowed; MineSTM keeps its LP"
   },
   "fix": {
     "contract": "0xb7d0a1adafa3e9e8d8e244c20b6277bee17a09b6",
     "file": "MineSTM.sol",
     "line": 636,
-    "title": "Fix: sell() refuses reserves that moved in this block",
-    "text": "sell() now also reads blockTimestampLast from getReserves(). The attacker's sync() and its 500,000 BUSD swap set it to the current block's timestamp a moment earlier, so the check fails and the first sell(788,457 STM) reverts before any LP is sized or burned. The revert unwinds the swap and the flash loan: MineSTM keeps all of its LP."
+    "title": "Fix: sell() swaps the STM through the pool",
+    "text": "sell() no longer burns MineSTM's LP in an amount sized from the crashed STM reserve. It hands the attacker's 788,457 STM to stu(), which swaps it into the pair at the AMM price. Selling back STM the attacker just bought pays the price impact in reverse, so the four sells return less BUSD than the 500,000 that bought it, and MineSTM's LP is not touched."
   },
   "story": [
     {
       "contract": "exploit",
       "line": 69,
       "title": "Same attack: sync the pool",
-      "text": "run() opens with Cake_LP.sync(), exactly as in the vulnerable run. Besides realigning the reserves, sync() stamps the pair's blockTimestampLast with this block's timestamp."
+      "text": "run() opens with Cake_LP.sync(), exactly as in the vulnerable run."
     },
     {
       "contract": "exploit",
       "line": 71,
       "title": "Flash-loan 500,000 BUSD",
-      "text": "A PancakeV3 flash loan borrows 500,000 BUSD, the capital used to crash the STM reserve."
+      "text": "A PancakeV3 flash loan borrows 500,000 BUSD, the capital used to move the pool."
     },
     {
       "contract": "exploit",
       "line": 88,
       "title": "Dump the loan into STM",
-      "text": "The callback swaps all of the borrowed BUSD into STM, dropping the pair's STM reserve r1 from about 2.74M to about 426k. This is the reserve sell() would size the LP burn from."
+      "text": "The callback swaps all of the borrowed BUSD into STM, taking the pair's STM reserve from about 2.74M to about 426k. On the original code this is the reserve sell() sized MineSTM's LP burn from."
     },
     {
       "contract": "exploit",
       "line": 94,
-      "title": "sell(788,457 STM) at the crashed reserve",
+      "title": "sell(788,457 STM)",
       "text": "In the vulnerable run this first call burned 462,371 of MineSTM's LP and paid the attacker 547,971.96 BUSD plus 394,228.64 STM."
     },
     {
       "contract": "0xb7d0a1adafa3e9e8d8e244c20b6277bee17a09b6",
       "file": "MineSTM.sol",
       "line": 636,
-      "title": "Fix: the reserves moved this block, sell() reverts",
-      "text": "getReserves() returns blockTimestampLast equal to block.timestamp, so the new require fails with 'MineSTM: pool moved this block'. Nothing is burned; the revert unwinds the swap and the flash loan, and the attacker gains no BUSD."
+      "title": "Fix: the STM is sold through the pool",
+      "text": "The patched sell() passes the STM to stu(), a plain STM -> BUSD swap in the pair. The attacker gets the AMM price for selling back into a pool it just pushed up, and MineSTM's LP stays where it is."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "The loan cannot be repaid",
+      "text": "After the four sells the attacker holds less BUSD than the 500,050 it owes, so the repayment transfer reverts with 'BEP20: transfer amount exceeds balance'. The whole transaction unwinds: no profit, MineSTM keeps all 499,338.33 LP."
     }
-  ]
+  ],
+  "storageOverrides": {
+    "0xbd0df7d2383b1ac64afeafdd298e640efd9864e0": {
+      "0x63de875d4186b732b221ee7650ec797d5f92568855707932114313ce25169e18": "0x0000000000000000000000000000000000000000000000000000000000000001"
+    }
+  }
 }

@@ -218,13 +218,24 @@ quoted above), the oracle refuses that answer. `borrowAllowed` prices the accoun
 oracle, so both `tUSDC.borrow(55,000,000 USDC)` and `tUSDT.borrow(45,000,000 USDT)` revert with
 `Oracle answer above circuit breaker`. The position receives nothing, its debt does not grow, and
 the markets keep their 55,239,481.80 USDC and 45,650,789.98 USDT of cash. The ceiling is a
-governance parameter for a thin market, not a fixed number in the code.
+governance parameter for a thin market, not a fixed number in the code, and it only caps the mark:
+a pump that stays under the ceiling is still accepted and still inflates collateral. With the feed
+at the test's ceiling the same position still gets about $1.60M of borrowing power, while at the
+pre-pump mark it is about $4.51M in shortfall. The ceiling therefore has to sit close to fair value,
+and it works together with the collateral-factor, delisting and borrow-cap measures in the
+Remediation above rather than replacing them. The guard fails closed: while the TONIC feed is above
+the ceiling, every call that prices an account holding tTONIC (borrowing, redeeming, liquidating)
+reverts, so the TONIC market is effectively frozen until the price falls back or governance acts.
+That is the intended behaviour, the same as a Compound-style "price unavailable".
 
 **Provenance.** Derived. Tectonic has not published a fix or confirmed the cause:
 [The Block](https://www.theblock.co/news/defi/2026-08-30-crypto-com-linked-cronos-network-halts-after-tectonic-exploit-estimated-at-75-million-413069)
 reports only that Tectonic told users not to interact with the protocol and that Cronos halted the
 chain; the cause (a ~100x pump of thinly traded TONIC, then borrowing against it) is researcher
-Weilin Li's. The fix closes the gap in the deployed code: the adapter passes the feed's
+Weilin Li's. The later Cronos post-mortem, as
+[reported by The Block](https://theblock.co/news/ecosystems/2026-09-08-cronos-post-mortem-413724),
+covers the chain-level response (halt and rollback) and describes no Tectonic code or parameter
+change. The fix closes the gap in the deployed code: the adapter passes the feed's
 `latestRoundData` answer straight into the price with no bound, next to its own
 `// TODO: Consider oracle exception?`. A per-market maximum accepted answer is the usual circuit
 breaker for that (the same idea as Chainlink's min/max answer bounds or a Compound-fork bound
@@ -256,7 +267,8 @@ _shared/run_poc.sh 2026-08-TectonicTonicOracleManipulation_exp -vv
 |---|---|
 | `test_vulnerable_overBorrowDrainsStables` (control, original code) | PASS: TONIC priced at 2.076321e12, $136,835,847 of borrowing power; the position takes 55,000,000 USDC and 45,000,000 USDT, leaving tUSDC with 239,481.80 USDC of cash |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: both borrows revert with `Oracle answer above circuit breaker` (feed 2,076,321 > ceiling 100,000); position gets 0 USDC / 0 USDT, debt unchanged, tUSDC keeps 55,239,481.80 USDC and tUSDT 45,650,789.98 USDT |
-| `test_patched_tonicInsideCeilingStillBorrows` (functionality) | PASS: with the feed at the ceiling, the patched oracle returns the same price and the socket the same $1,603,286 of borrowing power as the original; a 801,642.99 USDC borrow (half of it) succeeds |
+| `test_patched_priceInsideCeilingPassesThrough` (functionality) | PASS: feed answers at or below the ceiling pass through unchanged: at the pre-pump mark (10,622) and at the ceiling (100,000) the patched oracle returns the same price and the socket the same liquidity/shortfall as the original. At the pre-pump mark the position is $4,512,530 in shortfall and a 1 USDC borrow is rejected; at the ceiling it still has $1,603,286 of borrowing power (the residual exposure above); 100,001 reverts |
+| `test_patched_honestSupplierBorrows` (functionality) | PASS: with the TONIC ceiling set, a new user supplies 10,000 USDC, gets $7,999.68 of borrowing power and borrows 1,000 USDT |
 | `test_patched_otherMarketsUnchanged` (functionality) | PASS: with no ceiling set, tTONIC, tUSDC and tUSDT prices are identical to the original oracle's; a non-owner cannot set a ceiling |
 
 The EVM Playground above has no **Patched** mode for this hack: it needs the vulnerable contract's

@@ -40,7 +40,7 @@
       "contract": "exploit",
       "line": 60,
       "title": "Fix: the first burn call reverts",
-      "text": "autoBurnLiquidityPairTokens() is now internal: ARK burns 0.3% of the pair only from a sell in _transfer(), at most once an hour and only while the owner has lpBurnEnabled on (it was off at this block). The external call has no function to land on and reverts, so not a single burn or sync() happens and the 377.20 WBNB stays with the pair's LPs."
+      "text": "autoBurnLiquidityPairTokens() is now internal: ARK burns 0.3% of the pair only from a sell in _transfer(), at most once an hour and only while lpBurnEnabled is on. The external call has no function to land on and reverts, so not a single burn or sync() happens and the 377.20 WBNB stays with the pair's LPs."
     }
   ]
 }

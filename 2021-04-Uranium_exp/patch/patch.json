@@ -6,7 +6,7 @@
   "provenance": {
     "type": "postmortem",
     "url": "https://rekt.news/uranium-rekt/",
-    "note": "Post-incident analyses (rekt.news; Immunefi https://immunefi.com/blog/bug-fix-reviews/hack-analysis-uranium-finance-april-2021/) trace the bug to the K check keeping Uniswap's 1000**2 after the fee scale was raised to 10000 in two places, and report that Uranium's planned v2.1 contracts differed from v2 only by the fix of this bug. Uranium removed its contracts repository from GitHub, so the v2.1 source could not be read; this patch is that one-constant correction applied to the verified v2 UraniumPair. No storage, constructor or interface change."
+    "note": "Post-incident analyses (rekt.news; Immunefi https://immunefi.com/blog/bug-fix-reviews/hack-analysis-uranium-finance-april-2021/) trace the bug to the K check keeping Uniswap's 1000**2 after the fee scale was raised to 10000 in two places, and report that the only significant change in Uranium's planned v2.1 contracts was the fix of this bug. Uranium removed its contracts repository from GitHub, so the v2.1 source could not be read; this patch is that one-constant correction applied to the verified v2 UraniumPair. No storage, constructor or interface change."
   },
   "targets": [
     {
@@ -30,7 +30,7 @@
     "file": "/home/camille/Project/swap/uranium/swap-core/contracts/UraniumPair.sol",
     "line": 182,
     "title": "Fix: the K check compares both sides at the 10000² scale",
-    "text": "The reserve product is now multiplied by 10000**2, the same scale as balance0Adjusted·balance1Adjusted. After 1 WBNB in and ~8,593,840 BUSD out the pool's product is about 1% of what it was, so the left side (~1.42e18 in token units) is far below the right side (~1.42e19) and swap() reverts with UraniumSwap: K. The revert also undoes the optimistic BUSD transfer."
+    "text": "The reserve product is now multiplied by 10000**2, the same scale as balance0Adjusted·balance1Adjusted. After 1 WBNB in and ~8,593,840 BUSD out the pool's product is about 1% of what it was, so the left side (~1.42e17, in whole-token units scaled by 10000²) is far below the right side (~1.42e19) and swap() reverts with UraniumSwap: K. The revert also undoes the optimistic BUSD transfer."
   },
   "story": [
     {

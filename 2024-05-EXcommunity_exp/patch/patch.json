@@ -2,7 +2,7 @@
   "schema": 1,
   "kind": "etch",
   "title": "Do not count a zero-value transfer out of the pair as a purchase",
-  "summary": "EXgirl's `_update` now enters the \"buy\" branch only when `value > 0`. A zero-value `transferFrom(pair, …, 0)` needs no allowance, so anyone could fire it to re-credit the pair's donated balance-vs-reserve drift into `purchasedAmount`; a non-zero transfer out of the pair needs the pair's allowance, which it never grants, so only the pair's own swaps reach the purchase accounting.",
+  "summary": "EXgirl's `_update` now enters the \"buy\" branch only when `value > 0`. A zero-value `transferFrom(pair, …, 0)` needs no allowance and never syncs the pair, so anyone could fire it 290 times to re-credit one donation's balance-vs-reserve drift into `purchasedAmount` and then `skim()` the donation back; a non-zero transfer out of the pair needs an allowance the pair never grants, so only its swaps reach the accounting, and a swap's closing `sync()` keeps any drift it counts in the pool. The balance-minus-reserve measure itself is unchanged: the guard neutralizes the attack, not the root cause.",
   "provenance": {
     "type": "derived",
     "url": "https://x.com/SlowMist_Team/status/1795648617530995130",

@@ -38,6 +38,7 @@ interface ITToken {
     function borrow(uint256 borrowAmount) external returns (uint256);
     function borrowBalanceStored(address account) external view returns (uint256);
     function getCash() external view returns (uint256);
+    function mint(uint256 mintAmount) external returns (uint256);
 }
 
 interface IOracleAdapter {
@@ -54,6 +55,7 @@ interface IFeed {
 
 interface ISocket {
     function getAccountLiquidity(address account) external view returns (uint256 err, uint256 liquidity, uint256 shortfall);
+    function enterMarkets(address[] calldata tTokens) external returns (uint256[] memory);
 }
 
 contract TectonicTonicOracleManipulationPatchTest is Test {
@@ -126,40 +128,93 @@ contract TectonicTonicOracleManipulationPatchTest is Test {
         emit log_named_decimal_uint("tUSDT cash kept", ITToken(TUSDT).getCash(), 6);
     }
 
-    /// TONIC priced inside the ceiling still works as collateral. With the feed at the ceiling
-    /// ($1e-7, ~10x the pre-pump mark) the patched oracle returns exactly what the original returns,
-    /// the socket computes the same borrowing power for the tTONIC holder, and a borrow within that
-    /// power goes through. (The anvil snapshot only holds the tTONIC slots the PoC touched, so a
-    /// fresh supplier cannot mint tTONIC offline; the existing tTONIC position is used instead.)
-    function test_patched_tonicInsideCeilingStillBorrows() public {
+    /// Feed answers at or below the ceiling pass through unchanged: for the pre-pump mark (10,622)
+    /// and for the ceiling itself (100,000) the patched oracle returns the same price as the original
+    /// and the socket computes the same account liquidity; one unit above the ceiling reverts.
+    /// This is pass-through, not an honest borrow: the only tTONIC holder in the snapshot is the
+    /// attack position (a fresh supplier cannot mint tTONIC offline, the snapshot only holds the
+    /// slots the PoC touched). At the pre-pump mark that position is in shortfall, so the socket
+    /// rejects even a 1 USDC borrow, exactly as with the original oracle. At the ceiling it still
+    /// gets ~$1.60M of borrowing power: a static ceiling only caps the mark, so a pump that stays
+    /// under it still inflates collateral (the residual exposure the Fix section describes).
+    function test_patched_priceInsideCeilingPassesThrough() public {
+        uint256[2] memory answers = [uint256(10_622), TONIC_MAX_ANSWER];
+        uint256[2] memory origPrice;
+        uint256[2] memory origLiq;
+        uint256[2] memory origShortfall;
+        for (uint256 i; i < 2; i++) {
+            _mockTonicAnswer(answers[i]);
+            origPrice[i] = IOracleAdapter(ORACLE).getUnderlyingPrice(TTONIC);
+            (, origLiq[i], origShortfall[i]) = ISocket(TECTONIC_SOCKET).getAccountLiquidity(POSITION);
+        }
+
+        _applyPatch();
+        _setTonicCeiling();
+        for (uint256 i; i < 2; i++) {
+            _mockTonicAnswer(answers[i]);
+            uint256 price = IOracleAdapter(ORACLE).getUnderlyingPrice(TTONIC);
+            (uint256 err, uint256 liq, uint256 shortfall) = ISocket(TECTONIC_SOCKET).getAccountLiquidity(POSITION);
+            assertEq(price, origPrice[i], "same price as the original oracle");
+            assertEq(price, answers[i] * 1e6, "answer scaled to 36 - 12 - 18 = 6 decimals");
+            assertEq(err, 0);
+            assertEq(liq, origLiq[i], "same liquidity as with the original oracle");
+            assertEq(shortfall, origShortfall[i], "same shortfall as with the original oracle");
+        }
+
+        // Pre-pump mark: the position is underwater and cannot borrow, on either oracle.
+        _mockTonicAnswer(answers[0]);
+        (, uint256 liqFair, uint256 shortfallFair) = ISocket(TECTONIC_SOCKET).getAccountLiquidity(POSITION);
+        assertEq(liqFair, 0, "no borrowing power at the pre-pump mark");
+        assertGt(shortfallFair, 0, "position in shortfall at the pre-pump mark");
+        emit log_named_decimal_uint("Shortfall at the pre-pump mark (USD)", shortfallFair, 18);
+        vm.prank(POSITION);
+        (bool ok, bytes memory ret) = TUSDC.call(abi.encodeWithSelector(ITToken.borrow.selector, 1e6));
+        assertTrue(!ok || abi.decode(ret, (uint256)) != 0, "socket rejects the borrow");
+        assertEq(IERC20(USDC).balanceOf(POSITION), 0, "no USDC borrowed");
+
+        // At the ceiling: priced as before, so the inflated collateral still counts (residual exposure).
+        _mockTonicAnswer(answers[1]);
+        (, uint256 liqCeil,) = ISocket(TECTONIC_SOCKET).getAccountLiquidity(POSITION);
+        assertGt(liqCeil, 0);
+        emit log_named_decimal_uint("Borrowing power with the feed at the ceiling (USD)", liqCeil, 18);
+
+        // One unit above the ceiling: refused.
+        _mockTonicAnswer(TONIC_MAX_ANSWER + 1);
+        vm.expectRevert(bytes("Oracle answer above circuit breaker"));
+        IOracleAdapter(ORACLE).getUnderlyingPrice(TTONIC);
+    }
+
+    /// An honest user who supplies USDC can still borrow USDT through the patched oracle, with the
+    /// TONIC ceiling set: markets without a ceiling are priced as before.
+    function test_patched_honestSupplierBorrows() public {
+        _applyPatch();
+        _setTonicCeiling();
+        address user = makeAddr("honest supplier");
+        deal(USDC, user, 10_000e6);
+        vm.startPrank(user);
+        IERC20(USDC).approve(TUSDC, type(uint256).max);
+        address[] memory mkts = new address[](1);
+        mkts[0] = TUSDC;
+        ISocket(TECTONIC_SOCKET).enterMarkets(mkts);
+        assertEq(ITToken(TUSDC).mint(10_000e6), 0, "mint tUSDC");
+        (uint256 err, uint256 liq, uint256 shortfall) = ISocket(TECTONIC_SOCKET).getAccountLiquidity(user);
+        assertEq(err, 0);
+        assertEq(shortfall, 0);
+        emit log_named_decimal_uint("Supplier borrowing power (USD)", liq, 18);
+        uint256 amount = 1_000e6;
+        assertEq(ITToken(TUSDT).borrow(amount), 0, "honest borrow succeeds");
+        vm.stopPrank();
+        assertEq(IERC20(USDT).balanceOf(user), amount);
+        emit log_named_decimal_uint("USDT borrowed by the supplier", amount, 6);
+    }
+
+    function _mockTonicAnswer(uint256 answer) internal {
         (uint80 rid,, uint256 startedAt, uint256 updatedAt, uint80 ansIn) = IFeed(TONIC_FEED).latestRoundData();
         vm.mockCall(
             TONIC_FEED,
             abi.encodeWithSelector(IFeed.latestRoundData.selector),
-            abi.encode(rid, int256(TONIC_MAX_ANSWER), startedAt, updatedAt, ansIn)
+            abi.encode(rid, int256(answer), startedAt, updatedAt, ansIn)
         );
-        uint256 priceBefore = IOracleAdapter(ORACLE).getUnderlyingPrice(TTONIC);
-        (, uint256 liqBefore,) = ISocket(TECTONIC_SOCKET).getAccountLiquidity(POSITION);
-
-        _applyPatch();
-        _setTonicCeiling();
-        uint256 price = IOracleAdapter(ORACLE).getUnderlyingPrice(TTONIC);
-        (uint256 err, uint256 liq, uint256 shortfall) = ISocket(TECTONIC_SOCKET).getAccountLiquidity(POSITION);
-        assertEq(price, priceBefore, "same price as the original oracle");
-        assertEq(price, TONIC_MAX_ANSWER * 1e6, "answer scaled to 36 - 12 - 18 = 6 decimals");
-        assertEq(liq, liqBefore, "same borrowing power as with the original oracle");
-        assertEq(err, 0);
-        assertEq(shortfall, 0);
-        assertGt(liq, 0);
-        emit log_named_decimal_uint("Borrowing power with TONIC at the ceiling (USD)", liq, 18);
-
-        uint256 debtBefore = ITToken(TUSDC).borrowBalanceStored(POSITION);
-        uint256 amount = (liq / 2) / 1e12; // half the borrowing power, in 6-decimal USDC
-        vm.prank(POSITION);
-        assertEq(ITToken(TUSDC).borrow(amount), 0, "borrow within the real collateral value succeeds");
-        assertEq(IERC20(USDC).balanceOf(POSITION), amount);
-        assertGe(ITToken(TUSDC).borrowBalanceStored(POSITION), debtBefore + amount, "debt grows by the borrow (plus accrued interest)");
-        emit log_named_decimal_uint("USDC borrowed", amount, 6);
     }
 
     /// Markets without a ceiling (the default after the upgrade) are priced exactly as before,

@@ -436,7 +436,9 @@ _shared/run_poc.sh 2022-08-EtnProduct_exp --match-path test/EtnProduct_patch.sol
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed `addLiquidity()`. "Go to the fix" jumps to the `owner` recipient line;
-the walkthrough follows the attack until the LP burn step reverts.
+the walkthrough follows the attack until the LP burn step reverts. The Patched replay sets the
+same missing `owner` slot to the on-chain owner (read at the fork block), so there too the LP is
+minted to the protocol owner.
 
 ---
 

@@ -12,8 +12,10 @@ import "forge-std/Test.sol";
 // source compiled with the on-chain contract's exact settings; it is built by crypto-training's
 // scripts/build-poc-patch.mjs and is the same code the EVM Playground runs in "Patched" mode.
 //
-// The attack needs ~525M gas, more than a BSC block allows, so forge must run without the
-// fork's block gas limit:
+// The attack consumes ~603M gas during execution on the original code (forge reports ~525M
+// after the storage refund) and ~611M on the patched code (the extra `_recipientTime` writes and
+// reads; the run reverts, so nothing is refunded). Both are far more than a BSC block allows, so
+// forge must run without the fork's block gas limit:
 //   _shared/run_poc.sh 2024-06-Crb2_exp --disable-block-gas-limit --gas-limit 2000000000 -vv
 
 interface IERC20Like {

@@ -30,13 +30,13 @@
   "story": [
     {
       "contract": "exploit",
-      "line": 96,
+      "line": 97,
       "title": "Same attack: a free memecoin balance",
       "text": "run() starts as before and gives itself 301.70468 memecoin for nothing (on-chain: flash-loaned WETH pushed through Uniswap V2 pairs and skimmed back)."
     },
     {
       "contract": "exploit",
-      "line": 99,
+      "line": 100,
       "title": "The attacker reports its own purchase",
       "text": "run() calls vault.trackPurchase(address(this)) to have that balance booked as a purchase, exactly as in the vulnerable run."
     },

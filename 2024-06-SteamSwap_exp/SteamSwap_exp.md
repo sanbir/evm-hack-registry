@@ -359,42 +359,53 @@ flowchart TD
 
 ## Fix
 
-**Refuse sell() when the pool's reserves moved in the same block.** `sell()` now also reads
-`blockTimestampLast` from `getReserves()` and reverts if the pair was updated in the current block.
-Nothing else changes: same storage layout, same interface, no new state.
+**Sell STM through the pool instead of redeeming MineSTM's LP at spot.** `sell()` no longer sizes a
+`removeLiquidity` of MineSTM's own LP from the pair's live STM reserve. It swaps the caller's STM into
+the pair with the contract's existing private helper `stu()` and sends the BUSD to the caller. Nothing
+else changes: same storage layout, same interface, no new state.
 
 ```diff
      function sell(uint256 amount) external {
          eve_token_erc20.transferFrom(msg.sender, address(this), amount);
 -        (, uint256 r1, ) = inner_pair.getReserves();
-+        (, uint256 r1, uint32 lastUpdate) = inner_pair.getReserves();
-+        require(lastUpdate != uint32(block.timestamp % 2**32), "MineSTM: pool moved this block");
-         uint256 lpAmount = amount*inner_pair.totalSupply()/(2*r1);
-         uniswapV2Router.removeLiquidity(address(usdt_token_erc20),address(eve_token_erc20),lpAmount,0,0,msg.sender,block.timestamp);
+-        uint256 lpAmount = amount*inner_pair.totalSupply()/(2*r1);
+-        uniswapV2Router.removeLiquidity(address(usdt_token_erc20),address(eve_token_erc20),lpAmount,0,0,msg.sender,block.timestamp);
++        // Sell through the pool at its price impact instead of redeeming MineSTM's own LP at spot.
++        stu(amount, msg.sender);
      }
 ```
 
-**Why it stops the exploit.** The attack only pays because `sell()` sizes the LP burn from an STM
-reserve `r1` that the attacker moved a moment earlier in the same transaction (the 500,000 BUSD swap
-takes it from about 2.74M to about 426k STM). Every reserve update in the pair, including the
-attacker's own `sync()` and swap, stamps `blockTimestampLast` with the current block's timestamp. So
-the first `sell(788,457 STM)` now reverts with `MineSTM: pool moved this block` before any LP is
-burned; the revert unwinds the swap and the flash loan. In the test the attacker ends with 0 BUSD and
-MineSTM keeps all 499,338.33 of its LP (the vulnerable run leaves it 184.16 LP and the attacker
-91,488.40 BUSD). A manipulation now has to survive into the next block, where arbitrage can correct
-it and no flash loan can fund it.
+**Why it stops the exploit.** The original `sell()` lets anyone redeem MineSTM's pooled LP at the
+pair's spot price, with no price impact. Buying STM pushes that price up, and nothing pushes it back
+down: STM's `_transfer` lets only whitelisted senders send STM into the pair, and a proportional
+`removeLiquidity` does not move the price. So whoever buys STM can cash it out at the inflated spot
+price from MineSTM's LP. With the fix, `sell()` is an ordinary swap into the pair: selling STM back
+into a pool you just pushed up costs the price impact in reverse plus the pair fee, and MineSTM's LP
+is never touched. In the PoC's transaction the four sells return less BUSD than the 500,000 the
+attacker borrowed, so the flash-loan repayment reverts with `BEP20: transfer amount exceeds balance`;
+the attacker ends with 0 BUSD and MineSTM keeps all 499,338.33 LP. Run step by step without the flash
+loan, the same buy and sells return 394,110.74 BUSD, and selling the rest of the STM brings it to
+499,521.78 BUSD for the 500,000 spent. Spreading the attack over several blocks does not help either:
+with 100,000 BUSD, buying in one block and calling `sell()` in the following blocks drains MineSTM's
+LP to 1 wei and returns 191,756.64 BUSD plus 114,368 STM on the original code, but only 99,760.42 BUSD
+(no STM left) on the patched code.
 
-**Provenance.** No post-mortem, protocol statement or fixed redeploy of MineSTM was found: the
-DeFiHackLabs entry links only a SlowMist alert on X (it is the `provenance.url` in
-[patch/patch.json](patch/patch.json)), and the web search budget ran out before more sources could be checked. The fix is ours and the same
-patch as on the sibling MineSTM page (same contract, same address). It targets the reserve
-manipulation (remediation item 3 above) with the smallest change. Paying `sell()` out of MineSTM's
-own LP is kept: it is the intended exit for STM holders (STM's `_transfer` lets only whitelisted
-senders send STM into the pair), and the functionality test below shows it pays the fair spot value
-once the price cannot be moved within the transaction. A TWAP or a per-user LP ledger (items 1 and 3)
-would also remove the cause but needs new storage and a redesign of `sell()`. The check costs honest
-users only this: a `sell()` in a block where someone already traded in the pair reverts and has to
-be sent again.
+**Provenance.** No fix, fixed redeploy or statement from the protocol was found. The
+[Neptune Mutual analysis](https://medium.com/neptune-mutual/how-was-steam-swap-exploited-adb10ffe55bc)
+and the SlowMist alert linked from DeFiHackLabs name the cause (`sell()` sizes its LP redemption from
+the pair's reserves) and recommend only stricter checks on the sell path. The fix is ours. It reuses
+`stu()`, a STM-to-USDT swap helper already in the verified contract but never called. An earlier
+version of this patch only refused `sell()` when the pair had moved in the same block; that stopped
+the flash-loan transaction but not the multi-block drain above, so it was replaced. A per-user LP
+ledger (Remediation item 1) was not used: MineSTM pays rewards in STM and `sell()` is how holders exit
+them, so capping `sell()` at the LP a user deposited would block honest reward withdrawals. What
+changes for honest sellers: they get BUSD for the whole amount at the swap price (with price impact
+and the pair fee) instead of half in BUSD at spot and half back in STM. Like the rest of MineSTM, the
+swap passes `amountOutMin` 0, because `sell()` has no slippage parameter and the interface is kept.
+The test and the Playground restore one storage slot the fork snapshot lacks:
+`_isInnerRouterOwnerShips[MineSTM]` in the STM token is 1 on-chain at the fork block (MineSTM must be
+whitelisted to send STM into the pair). The original `sell()` never sends STM to the pair, so the
+snapshot never recorded that slot.
 
 **Verified with Foundry.** The patched source ([patch/src/MineSTM.sol](patch/src/MineSTM.sol)) is
 compiled with the on-chain contract's exact compiler settings and etched over the live `MineSTM` at
@@ -408,12 +419,15 @@ _shared/run_poc.sh 2024-06-SteamSwap_exp -vv
 | Test | Result |
 |---|---|
 | `test_vulnerable_lpDrained` (control, original code) | PASS: attacker profit 91,488.40 BUSD; MineSTM's LP 499,338.33 → 184.16 |
-| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `MineSTM: pool moved this block`; attacker 0 BUSD; MineSTM keeps 499,338.33 LP; pool reserves and flash lender unchanged |
-| `test_patched_honestSellNextBlock` (functionality) | PASS: a user buys 29,467.20 STM for 1,000 BUSD; `sell()` in the same block reverts, in the next block it pays 504.19 BUSD + 14,733.60 STM (half the spot value each) |
+| `test_vulnerable_multiBlockDrain` (control, original code) | PASS: 100,000 BUSD of STM bought in one block, `sell()` once per later block → 191,756.64 BUSD + 114,368.04 STM back; MineSTM's LP 499,338.33 → 1 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance` at the repayment; attacker 0 BUSD; MineSTM keeps 499,338.33 LP; pool reserves and flash lender unchanged |
+| `test_patched_sameStepsNoProfit` (same steps, no flash loan) | PASS: 2,314,287.61 STM bought for 500,000 BUSD; the four sells return 394,110.74 BUSD, selling the rest 499,521.78 BUSD in total; MineSTM's LP unchanged |
+| `test_patched_multiBlockNoProfit` (multi-block, patched code) | PASS: 100,000 BUSD in → 99,760.42 BUSD out, no STM left; MineSTM's LP unchanged |
+| `test_patched_honestSell` (functionality) | PASS: a user sells 29,467.20 STM (bought for 1,000 BUSD) in the next block and receives exactly the router's quote, 995.06 BUSD; MineSTM's LP and STM balance unchanged |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed `sell()`. "Go to the fix" jumps to the new `require`, where the first
-`sell()` reverts.
+same attack against the fixed `sell()`. "Go to the fix" jumps to the `stu()` call, where the first
+`sell()` now swaps the STM into the pool instead of burning MineSTM's LP.
 
 ---
 

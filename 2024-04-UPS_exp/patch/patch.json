@@ -29,7 +29,7 @@
     "contract": "0x3da4828640ad831f3301a4597821cc3461b06678",
     "file": "UPS.sol",
     "line": 903,
-    "occurrence": 1,
+    "occurrence": 42,
     "title": "Fix: a sell only forwards the seller's UPS, nothing is burned from the pair",
     "text": "The sell branch takes the 5% node fee and forwards the other 95% to the pair, and that is all. `_swapBurn(amount - fee)`, which burned that much UPS out of the pair's own balance and called `sync()`, is no longer called. On the attacker's first sell (781,100,330 UPS) the pair's recorded UPS reserve stays at 1,589,826,007 instead of dropping to 847,780,693, so the UPS just sent is pure excess that `skim()` hands back."
   },
@@ -56,7 +56,7 @@
       "contract": "0x3da4828640ad831f3301a4597821cc3461b06678",
       "file": "UPS.sol",
       "line": 903,
-      "occurrence": 1,
+      "occurrence": 42,
       "title": "Fix: the sell no longer burns the pair's UPS",
       "text": "The first sell-into-pair pays 39,055,016 UPS of node fees and forwards 742,045,313 UPS. Nothing is burned from the pair and nothing is synced, so the UPS reserve stays at 1,589,826,007."
     },

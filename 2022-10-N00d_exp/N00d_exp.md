@@ -359,7 +359,7 @@ flowchart TD
 
 **Lock enter() and leave() against reentry from the ERC777 transfer hooks.** `SushiBar` gets a
 `nonReentrant` modifier on `enter()` and `leave()`, backed by one new `bool` appended after the
-last state variable (it packs into the free upper bytes of `sushi`'s slot, which are zero
+last state variable (it packs into slot 5 after `_decimals` and `sushi`, at byte 21, which is zero
 on-chain). This is remediation item 1 above and nothing more: no existing variable moves, the
 share formula and the external interface are unchanged.
 
@@ -398,8 +398,9 @@ hook's nested `enter()` reverts with `SushiBar: reentrant call` before it can pr
 the stale `totalSushi`. The revert unwinds the hook, the transfer, the outer `enter()` and the
 flash swap: no xn00d is minted, the attacker ends with 0 WETH and the pair keeps its 75.40 WETH.
 A plain deposit is unaffected; the hook itself still fires, it just cannot re-enter the bar.
-Moving `transferFrom` before the mint (item 2) would not be enough on its own: `tokensToSend` runs
-before the token balances move, so a nested `enter()` would still see the old `totalSushi`.
+Item 2 (pulling the deposit before minting) would also price this nested `enter()` fairly, since it
+would then see the old `totalSushi` together with the old `totalShares`; the lock is used because it
+closes every hook-driven re-entry into `enter()`/`leave()` at once.
 
 **Provenance.** No n00d post-mortem, fix commit or fixed redeploy of the xn00d `SushiBar` was
 found; the incident analyses (BlockSec, Ancilia, SlowMist) describe the cause, not a fix. The

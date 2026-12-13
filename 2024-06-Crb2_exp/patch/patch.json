@@ -20,6 +20,9 @@
     }
   ],
   "test": "test/Crb2_patch.sol",
+  "gasLimits": {
+    "attack": "650000000"
+  },
   "outcome": {
     "type": "revert",
     "revertReason": "BEP20: transfer amount exceeds balance",
@@ -29,9 +32,9 @@
     "contract": "0xee6de822159765daf0fd72d71529d7ab026ec2f2",
     "file": "ATOKEN.sol",
     "line": 1361,
-    "occurrence": 2053,
+    "occurrence": 4653,
     "title": "Fix: the freshly bought balance earns no dividend",
-    "text": "The dividend round reaches the attacker's EOA, which holds 737.7B CRB2 bought in this same transaction. `_recipientTime[user] + 60` is later than `block.timestamp`, so the EOA is skipped and nothing is paid to it. In the vulnerable run these rounds paid the EOA 40,934 USDT in total."
+    "text": "The first dividend round to reach the attacker's EOA after its buy: the EOA holds 737.7B CRB2 bought earlier in this same transaction, so `_recipientTime[user].add(60) <= block.timestamp` is false and the loop moves on without paying it. In the vulnerable run these rounds paid the EOA 40,934 USDT in total."
   },
   "story": [
     {
@@ -44,34 +47,35 @@
       "contract": "exploit",
       "line": 78,
       "title": "Wash trades still fill the dividend pot",
-      "text": "The 70 buy/sell round-trips run unchanged. The sells make CRB2 sell part of its maxHodler reserve into the pair, and 65% of the USDT that raises is booked as holder dividends: about 41,076 USDT are pending when the wash trades end."
+      "text": "The 70 buy/sell round-trips run unchanged. The sells make CRB2 sell part of its maxHodler reserve into the pair, and 65% of the USDT that raises is booked as holder dividends. In the vulnerable run this pot paid out 41,076 USDT."
     },
     {
       "contract": "exploit",
       "line": 89,
-      "title": "Buy 75% of the tokens onto the EOA",
-      "text": "With the pool full of CRB2, 6,635 USDT buys 737.7B CRB2 (74% of supply) for the attacker's EOA, already a registered holder. The patched _transfer stamps `_recipientTime` for the EOA with this block's timestamp."
+      "title": "Buy 74% of the supply onto the EOA",
+      "text": "With the pool full of CRB2, 6,635 USDT buys 737.7B CRB2 (74% of supply) for the attacker's EOA, already a registered holder."
     },
     {
       "contract": "0xee6de822159765daf0fd72d71529d7ab026ec2f2",
       "file": "ATOKEN.sol",
       "line": 1083,
-      "title": "Fix: every receipt is time-stamped",
-      "text": "`_transfer` now records `_recipientTime[to] = block.timestamp` before anything else. The dividend loop compares against it."
+      "occurrence": 281,
+      "title": "Fix: the EOA's receipt is time-stamped",
+      "text": "As the 737.7B CRB2 arrive, the patched `_transfer` records `_recipientTime[to] = block.timestamp` for the EOA. Every receipt of CRB2 is stamped this way; the dividend loop compares against it."
     },
     {
       "contract": "exploit",
       "line": 102,
       "title": "Dust transfers trigger dividend rounds",
-      "text": "Each `transfer(CRB2, dust)` runs sellToken(), which pays out a dividend round to the next 10 holders. In the vulnerable run this is what paid the EOA its share of the pot."
+      "text": "Each `transfer(CRB2, dust)` runs sellToken(), and the token pays a dividend round to the next 10 holders in its list. In the vulnerable run this is what paid the EOA its share of the pot."
     },
     {
       "contract": "0xee6de822159765daf0fd72d71529d7ab026ec2f2",
       "file": "ATOKEN.sol",
       "line": 1361,
-      "occurrence": 2053,
+      "occurrence": 4653,
       "title": "Fix: the EOA is skipped",
-      "text": "The round reaches the EOA, but its 737B CRB2 arrived less than 60 seconds ago, so `_recipientTime[user].add(60) <= block.timestamp` is false and nothing is paid. The pot stays with the holders who held before the attack."
+      "text": "The round reaches the EOA, but its CRB2 arrived less than 60 seconds ago, so the time check fails and nothing is paid. The same happens on every later pass over the holder list in this transaction; the pot stays with the holders who held before the attack."
     },
     {
       "contract": "exploit",

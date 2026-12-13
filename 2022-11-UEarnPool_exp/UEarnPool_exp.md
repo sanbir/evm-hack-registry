@@ -374,97 +374,70 @@ stateDiagram-v2
 
 ## Fix
 
-**Count each unit of team volume toward a tier reward only once along the referral line.**
-`claimTeamReward()` adds the team volume each newly claimed tier was paid on to a new
-`_teamRewardedAmount` of every upline (up to `_teamLength` levels), and `getUserLevel()` subtracts
-that amount from `teamAmount` before checking the tiers. The new mapping is declared after the
-last existing state variable, so the storage layout is unchanged; no function signature changes,
-and `_addTeamAmount` / `stake` / `unStake` are untouched.
+**Measure team tiers by direct-invitee stake, so each stake counts toward one account's tier.**
+`getUserLevel()` now checks the tier thresholds against a new `_directTeamAmount`, the stakes of
+the account's direct invitees, instead of `teamAmount`, which `_addTeamAmount` copies into all 20
+uplines. `_addTeamAmount` adds each stake to the staker's direct invitor's `_directTeamAmount`, and
+`_minusTeamAmount` takes it back out on `unStake` (saturating at zero, so stakes made before the
+change still unstake). `teamAmount` is still kept and still shown by `getUserInfo()`. The new mapping
+is declared after the last existing state variable (`_feeRate`), so the storage layout is unchanged,
+and no function signature changes.
 
 ```diff
-+    // FIX: team volume that has already paid a tier reward to an account further down the line
-+    mapping(address => uint256) private _teamRewardedAmount;
- 
-     function claimTeamReward(address account) external {
-         uint256 level = getUserLevel(account);
-         LevelConfig storage levelConfig;
-         uint256 pendingReward;
-         uint256 levelReward;
-+        uint256 rewardedTeamAmount;
-         if (level != MAX) {
-             for (uint256 i; i <= level;) {
-                 levelConfig = _levelConfigs[i];
-                 if (_userInfos[account].levelClaimed[i] == 0) {
-                     if (i == 0) {
-                         levelReward = levelConfig.teamAmount * levelConfig.rewardRate / _feeDivFactor;
-+                        rewardedTeamAmount += levelConfig.teamAmount;
-                     } else {
-                         levelReward = (levelConfig.teamAmount - _levelConfigs[i - 1].teamAmount) * levelConfig.rewardRate / _feeDivFactor;
-+                        rewardedTeamAmount += levelConfig.teamAmount - _levelConfigs[i - 1].teamAmount;
-                     }
-                     pendingReward += levelReward;
-                     _userInfos[account].levelClaimed[i] = levelReward;
-@@
-             }
-             }
-         }
-+        // FIX: the volume this reward was paid on is used up for every upline
-+        _addTeamRewardedAmount(account, rewardedTeamAmount);
-         if (pendingReward > 0) {
-             IERC20(_tokenAddress).transfer(account, pendingReward);
-         }
-     }
++    // FIX: tier volume of an account = the stakes of its direct invitees only, so each
++    // stake counts toward the team tier of exactly one account (its direct invitor)
++    mapping(address => uint256) private _directTeamAmount;
 +
-+    function _addTeamRewardedAmount(address account, uint256 amount) private {
-+        if (amount == 0) {
-+            return;
+     function _addTeamAmount(address account, uint256 amount) private {
++        address directInvitor = _invitor[account];
++        if (address(0) != directInvitor) {
++            _directTeamAmount[directInvitor] += amount;
 +        }
-+        uint256 teamLength = _teamLength;
-+        address invitor;
-+        for (uint256 i; i < teamLength;) {
-+            invitor = _invitor[account];
-+            if (address(0) == invitor) {
-+                break;
-+            }
-+            account = invitor;
-+            _teamRewardedAmount[invitor] += amount;
-+        unchecked{
-+            ++i;
-+        }
-+        }
-+    }
+         uint256 teamLength = _teamLength;
 @@
-         uint256 teamAmount = userInfo.teamAmount;
-+        // FIX: team volume that already paid a tier reward below this account does not count again
-+        uint256 rewardedTeamAmount = _teamRewardedAmount[account];
-+        teamAmount = teamAmount > rewardedTeamAmount ? teamAmount - rewardedTeamAmount : 0;
+     function _minusTeamAmount(address account, uint256 amount) private {
++        address directInvitor = _invitor[account];
++        uint256 directAmount = _directTeamAmount[directInvitor];
++        _directTeamAmount[directInvitor] = directAmount > amount ? directAmount - amount : 0;
+         uint256 teamLength = _teamLength;
+@@
+         UserInfo storage userInfo = _userInfos[account];
+-        uint256 teamAmount = userInfo.teamAmount;
++        // FIX: was userInfo.teamAmount, the stake replicated into all 20 uplines
++        uint256 teamAmount = _directTeamAmount[account];
          uint256 amount = userInfo.amount;
 ```
 
 **Why it stops the exploit.** The attack needs the one 2,400,000-USDT stake to qualify every helper
-above it for the level-3 bonus. With the fix, the first helper above the staker still reaches
-level 3 and is paid 162,000 USDT (plus its 72,000 invite reward), and that 2,400,000 is then marked
-as rewarded for all its uplines. The next helper's `teamAmount` is 2,420,000, of which only 20,000
-is unrewarded, so it reaches no tier; the same holds for the remaining 14 claims, which pay
-nothing. The attacker ends the claim loop with 69,000 USDT but owes the pair 2,426,065.16 USDT, so
-the repayment transfer reverts with `BEP20: transfer amount exceeds balance` and the whole
-transaction unwinds. On the original code the same run makes 16 level-3 claims of 162,000 USDT
-(the deepest staker itself has no team and claims nothing).
+above it for the level-3 bonus. With the fix, that stake counts only toward the tier of the helper
+directly above the staker. That helper still reaches level 3 and is paid 162,000 USDT (plus its
+72,000 invite reward). Every other helper's direct invitee staked only 20,000 USDT, which is below
+every tier, so their claims pay nothing. A helper's invitor is fixed once it binds, so this does not
+depend on the order of the claims: claiming top-down instead of bottom-up also pays exactly one
+bonus. In the PoC's run the attacker ends the claim loop with 66,000 USDT but owes the pair
+2,426,065.16 USDT, so the repayment transfer reverts with `BEP20: transfer amount exceeds balance`
+and the whole transaction unwinds. On the original code the same run makes 16 level-3 claims of
+162,000 USDT, and a top-down variant makes 20; both drain the pool.
 
 **Provenance.** No post-mortem describing a code fix and no fixed redeploy of `UEarnPool` were
 found; the CertiK alert that the PoC cites (https://twitter.com/CertiKAlert/status/1593094922160128000)
-could not be retrieved. The patch is derived: it implements item 1 of the Remediation above
-(mark the team volume that has already paid a tier reward as consumed). An honest leader is still
-paid once on a 2.4M team; their uplines are paid only on additional, different team volume. Two
-corrections to the sections above, from the fork-block state and the forge runs: the pool held
-**22,331.065 USDT** before the attack (the 2,242,331 USDT balance is after the attacker's own
-2.4M stake and the invite rewards it paid out), and the run makes 16 level-3 claims, not 17.
+could not be retrieved. The patch is derived from item 1 of the Remediation above: a one-time tier
+bonus must not be paid once per ancestor on the same volume. Counting only direct-invitee stake for
+tiers is the simplest rule under which each stake can count toward one tier, whatever order the
+uplines claim in. An earlier version of this patch instead marked rewarded volume as used up for the
+claimer's uplines; that only worked when the lowest helper claimed first, so it was replaced. The fix
+does not add the maturity or solvency rules of Remediation items 2–3: capital that has been
+unstaked after its lock period can still be staked again under a different leader. Two corrections
+to the sections above, from the fork-block state and the forge runs: the pool held
+**22,331.065 USDT** before the attack (the 2,242,331 USDT balance is after the attacker's own 2.4M
+stake and the invite rewards it paid out), and the run makes 16 level-3 claims, not 17.
 
 **Verified with Foundry.** The patched source ([patch/src/UEarnPool.sol](patch/src/UEarnPool.sol))
 is compiled with the on-chain contract's exact compiler settings (the builder reproduced the
 deployed bytecode from the verified source first) and etched over the live `UEarnPool` at fork
 block 23,120,167 ([patch/runtime/](patch/runtime/0x02d841b976298dcd37ed6cc59f75d9dd39a3690c.hex)).
-[test/UEarnPool_patch.sol](test/UEarnPool_patch.sol) runs the PoC's attack against both versions:
+[test/UEarnPool_patch.sol](test/UEarnPool_patch.sol) runs the PoC's attack, and a top-down variant
+of it, against both versions:
 
 ```bash
 _shared/run_poc.sh 2022-11-UEarnPool_exp -vv
@@ -473,13 +446,17 @@ _shared/run_poc.sh 2022-11-UEarnPool_exp -vv
 | Test | Result |
 |---|---|
 | `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: pool 22,331.065 → 0 USDT, attacker profit 16,265.90 USDT |
+| `test_vulnerable_topDownClaimsDrainPool` (control, top-down claim order, original code) | PASS: pool 22,331.065 → 0 USDT, attacker profit 15,365.90 USDT |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `BEP20: transfer amount exceeds balance`; pool keeps 22,331.065 USDT, pair untouched, attacker 0 |
-| `test_patched_teamRewardPaidOncePerVolume` (team rewards still work) | PASS: a leader with a 2.4M downline stake is paid 162,000 USDT once; their upline gets nothing on the same volume, then 162,000 USDT after a new 2.4M stake joins its team; the 2.4M stake unstakes after 7 days for 2,424,000 USDT |
+| `test_patched_topDownClaimsBlocked` (top-down variant, patched code) | PASS: reverts with the same error; pool keeps 22,331.065 USDT, pair untouched, attacker 0 |
+| `test_patched_oneTierBonusPerStakeInEitherOrder` | PASS: one 2.4M stake at the bottom of a 22-account line, 20 uplines each stake 20,000 USDT and claim; bottom-up and top-down each pay 1 bonus of 162,000 USDT, to the staker's direct invitor |
+| `test_patched_teamRewardPaidOncePerVolume` (team rewards still work) | PASS: a leader whose invitee stakes 2.4M is paid 162,000 USDT once; the leader's own invitor gets nothing on that stake whether it claims before or after, then 162,000 USDT when its own invitee stakes a new 2.4M; the 2.4M unstakes after 7 days for 2,424,000 USDT and leaves the leader's tier |
+| `test_patched_preUpgradeStakeStillUnstakes` | PASS: a 100,000 USDT stake made on the original code unstakes on the patched pool for 101,000 USDT |
 | `testExploit` (the original PoC) | PASS: 16,265.90 USDT |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed pool. "Go to the fix" stops in `getUserLevel()` on the second claim,
-where the already-rewarded 2,400,000 USDT is subtracted and the helper falls below every tier.
+where the helper's tier volume is only its direct invitee's 20,000 USDT and it falls below every tier.
 
 ---
 

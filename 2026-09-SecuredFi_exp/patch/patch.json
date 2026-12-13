@@ -1,16 +1,80 @@
 {
   "schema": 1,
   "kind": "etch",
-  "title": "Keep the red-black tree's parent links intact when the order book drops matched orders",
-  "summary": "Secured Finance's fix commit 5bb5128 to `OrderStatisticsTreeLib` (inlined into the `OrderActionLogic` library the market delegatecalls): `remove`/`dropRight` no longer write a parent pointer into the EMPTY sentinel, and `removeFixup` is told the removed node's real parent, so a rotation can no longer detach a still-resting order's subtree. A resting order therefore stays active, is never settled as filled, and mints no unbacked future value to withdraw against.",
+  "title": "Unlink matched order-book nodes with a red-black delete instead of relinking and rotating",
+  "summary": "`dropLeft`/`dropRight` (the order-matching sweep) no longer splice the matched nodes out by relinking parents and then calling `rotateTreeToLeft`/`rotateTreeToRight`, which left the order-statistics tree with unequal black heights. Each fully matched node is now removed with a standard red-black delete (`_unlinkEdgeNode`, followed by the existing `removeFixup`), so the tree stays valid and a later `cancelOrder` can no longer rotate a still-resting order off the tree and get it settled as filled.",
   "provenance": {
-    "type": "protocol-fix",
-    "url": "https://github.com/Secured-Finance/contracts/commit/5bb5128417d9f13456322df734a35f0aa3ee5f71",
-    "note": "Root cause and fix per the Quantstamp incident report (https://github.com/Secured-Finance/contracts/blob/develop/audits/2026-09-Quantstamp-Incident-Technical-Report.pdf): a red-black tree rebalancing error in OrderStatisticsTreeLib orphans a live order; commit 5bb5128 fixes it. The deployed OrderStatisticsTreeLib is byte-identical to 5bb5128's parent, so the patched file is 5bb5128's file verbatim."
+    "type": "postmortem",
+    "url": "https://github.com/Secured-Finance/contracts/blob/develop/audits/2026-09-Quantstamp-Incident-Technical-Report.pdf",
+    "note": "Quantstamp's incident report names a single defect: the red-black tree rebalancing in OrderStatisticsTreeLib's bounded dropRight (faulty rotateTreeToRight) detaches a still-live order, which cleanUpFunds then settles as filled. Secured Finance's fix commit 5bb5128 (https://github.com/Secured-Finance/contracts/commit/5bb5128417d9f13456322df734a35f0aa3ee5f71, 'improve red-black tree balance handling in drop operations') rewrites the drop operations with a custom black-height rebalancer and also hardens remove/removeFixup/insertFixup: 620 changed lines, too large for a minimal patch. This patch is ours and removes the same named cause with a smaller change: dropLeft/dropRight delete each fully matched edge node with the library's own red-black delete (same steps as remove() for a node with at most one child, keeping the node's order data so its orders still read as filled). A scratch harness ran 5,000 random sequences of 80 inserts/cancels/drops against it: the tree stayed a valid red-black tree and every order's active flag matched a model (the original code fails the same check). The tree is also inlined into OrderBookLogic (0x05e7…21b5), which uses it only for the Itayose opening auction that this attack never reaches, so only OrderActionLogic is etched."
   },
   "targets": [
-    { "kind": "etch", "address": "0x41eb72013fd9b65fb9b9bbfa36894ca3a630750b", "chainId": 1, "contractName": "OrderActionLogic",
-      "files": ["contracts/protocol/libraries/OrderStatisticsTreeLib.sol"], "allowUnmatched": true }
+    {
+      "kind": "etch",
+      "address": "0x41eb72013fd9b65fb9b9bbfa36894ca3a630750b",
+      "chainId": 1,
+      "contractName": "OrderActionLogic",
+      "files": [
+        "contracts/protocol/libraries/OrderStatisticsTreeLib.sol"
+      ]
+    }
   ],
-  "test": "test/SecuredFi_patch.sol"
+  "test": "test/SecuredFi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts with empty data: the unit-price-3 lend stays in the book, cleanUpFunds reports 3 active orders (the exploit's bool-typed call cannot decode that), and TokenVault keeps its 0.91170963 WBTC"
+  },
+  "fix": {
+    "contract": "0x41eb72013fd9b65fb9b9bbfa36894ca3a630750b",
+    "file": "contracts/protocol/libraries/OrderStatisticsTreeLib.sol",
+    "line": 628,
+    "title": "Fix: dropRight unlinks matched nodes with a red-black delete",
+    "text": "The 2-sat BORROW at 9300 fills orders 4 (9500) and 7 (9300). The old dropRight spliced their nodes out by relinking 9200 under 3 and ran rotateTreeToRight, which left one side of the tree a black node shorter. Now each matched node is removed from the right end with a red-black delete and removeFixup, so black heights stay equal.",
+    "occurrence": 1
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "Same attack: flash-loan 0.91 WBTC",
+      "text": "Fee-free Balancer flash loan, deposited into TokenVault as collateral, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "The unit-price-3 lend (order 3)",
+      "text": "LEND 99,998 sats at unit price 3 (10,000 = par). If this order were ever settled as filled it would be worth 99,998 × 10,000 / 3 ≈ 333 million sats of future value."
+    },
+    {
+      "contract": "0x41eb72013fd9b65fb9b9bbfa36894ca3a630750b",
+      "file": "contracts/protocol/libraries/OrderStatisticsTreeLib.sol",
+      "line": 628,
+      "occurrence": 1,
+      "title": "Fix: dropRight unlinks the matched nodes one by one",
+      "text": "The 2-sat BORROW at 9300 fills orders 4 (9500) and 7 (9300). Instead of relinking 9200 under 3 and running rotateTreeToRight, dropRight removes the 9500 node and then the 9300 node from the right end of the lend tree."
+    },
+    {
+      "contract": "0x41eb72013fd9b65fb9b9bbfa36894ca3a630750b",
+      "file": "contracts/protocol/libraries/OrderStatisticsTreeLib.sol",
+      "line": 654,
+      "occurrence": 1,
+      "title": "The black 9300 node gets a removeFixup",
+      "text": "9300 was black, so its red child 9200 takes its place and removeFixup paints it black. Both sides of the tree keep the same black height; the old code left 9200 red and one side a black node short."
+    },
+    {
+      "contract": "0x41eb72013fd9b65fb9b9bbfa36894ca3a630750b",
+      "file": "contracts/protocol/libraries/OrderStatisticsTreeLib.sol",
+      "line": 281,
+      "occurrence": 3,
+      "title": "cancelOrder(8) removes its node on a valid tree",
+      "text": "Removing the unit-price-2 node runs the same remove() and removeFixup as before. On the balanced tree the fixup finds a real sibling, so orders 3 and 10 stay reachable from the root. In the vulnerable run this is where they fell off the tree."
+    },
+    {
+      "contract": "exploit",
+      "line": 254,
+      "title": "Order 3 is still active: the attack reverts",
+      "text": "cleanUpFunds finds 3 active orders (3, 6 and 10) and credits no future value for order 3. Its return value 3 does not decode as the bool the exploit declared, so the whole transaction reverts and TokenVault keeps its 0.91170963 WBTC."
+    }
+  ]
 }

@@ -403,6 +403,75 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Bound the Synapse strategy's deposit by the pool's virtual price, not its spot quote.**
+`StrategySynapseUsdce._stake()` took the `minToMint` bound for its `addLiquidity()` call from
+`swap.calculateTokenAmount()`, a quote from the same pool it deposits into, so a pool the attacker
+had just skewed always passed its own check. The bound is now the fair LP amount at the pool's
+virtual price, `amounts[2] * 1e30 / swap.getVirtualPrice()` (USDC.e has 6 decimals and LP has 18;
+the existing 4 bps tolerance on `amounts[2]` stays). Only this line changes. Storage layout,
+constructor and interface stay the same.
+
+```diff
+         amounts[1] = 0;
+         amounts[2] = usdceBalance.subBasisPoints(4);
+         amounts[3] = 0;
+-        uint256 minToMint = swap.calculateTokenAmount(amounts, true);
++        uint256 minToMint = amounts[2] * 1e30 / swap.getVirtualPrice(); // fair LP at virtual price, not the pool's spot quote
+         amounts[2] = usdceBalance;
+         usdceToken.approve(address(swap), usdceBalance);
+         uint256 nUsdLPTokenAmount = swap.addLiquidity(amounts, minToMint, block.timestamp);
+```
+
+**Why it stops the exploit.** Inside its flash loans the attacker fills the Synapse pool with
+USDC.e, pulls the other three tokens out, and then calls `USDplus.buy()`. The portfolio manager
+stakes that deposit through `StrategySynapseUsdce`, which adds USDC.e to the skewed pool and gets
+too little LP for it. The attacker then swaps back and keeps the difference. With the fix, the
+strategy asks for the LP amount that the deposit is worth at the virtual price. A USDC.e-heavy pool
+cannot mint that much for a USDC.e deposit, so `addLiquidity()` reverts with
+`Couldn't mint min requested`. `buy()` and the whole flash-loan transaction then unwind with it.
+In the one-cycle test the original code lets the attacker net +8,346.51 USDC while USD+'s backing
+drops from +0.96 to −17,917.12 USDC against its supply. On the patched code the attacker ends with
+its 36,000 USDC seed, no USD+ is minted, and the strategy's NAV and LP stay as they were.
+
+**Provenance.** Derived. No Overnight fix commit or official post-mortem for this incident was
+found (the incident was flagged by [PeckShield](https://twitter.com/peckshield/status/1598704809690877952)).
+The fix targets the step where value actually leaves the protocol. USD+ is bought and redeemed
+1:1 for USDC (minus 0.04% fees), so the attacker's profit is the loss the strategy takes on its
+sandwiched deposit, and every USD+ holder bears it. The `totalNetAssets() − netAssetValue()` gap
+described above is only the exploit's own cap on how much USD+ it redeems. It does not set the
+USDC paid per USD+. Remediation
+items 1–5 above (fair LP valuation, TWAP, redeem invariants) remain good hardening. This one-line
+change is the minimal fix that removes the sandwichable deposit.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/StrategySynapseUsdce.sol](patch/src/contracts/StrategySynapseUsdce.sol)) is
+compiled with the on-chain contract's exact compiler settings, with immutables carried over, and
+etched over the live strategy implementation `0x52ee9023…5756` at the fork block
+([patch/runtime/](patch/runtime/0x52ee902322dda88ab8eadb57471936394c255756.hex)).
+[test/Overnight_patch.sol](test/Overnight_patch.sol) runs one cycle of the attack (the PoC's loop
+split into seed / buy phase / redeem phase) against both versions:
+
+```bash
+_shared/run_poc.sh 2022-12-Overnight_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_sandwichedStakeDrainsBacking` (control, original code) | PASS: attacker 36,000 → 44,346.51 USDC (+8,346.51); USD+ backing surplus +0.96 → −17,917.12 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `buyPhase()` reverts with `Couldn't mint min requested`, `redeemPhase()` with `Amount of USD+ is zero`; attacker keeps exactly 36,000 USDC; backing, strategy NAV and LP unchanged |
+| `test_patched_honestStakeStillWorks` (functionality) | PASS: a 50,000 USDC stake mints 49,747.08 LP (fair at virtual price: 49,768.62); strategy NAV +49,985.27 |
+| `test_patched_honestBuyAndRedeem` (functionality) | PASS: a user buys 35,985.60 USD+ for 36,000 USDC and redeems it next block for 35,971.21 USDC |
+| `testExploit` (original PoC, unchanged) | PASS: +144,303 USDC on the original code |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed strategy. In Patched mode the buy phase, which normally runs in the
+unrecorded setup, is recorded too. "Go to the fix" jumps to the strategy's `minToMint` line, after
+which `addLiquidity()` reverts. The following `redeemPhase()` finds no USD+ to redeem.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into this standalone Foundry project (the umbrella DeFiHackLabs repo has many

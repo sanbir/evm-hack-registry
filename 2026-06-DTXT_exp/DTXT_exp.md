@@ -496,9 +496,11 @@ result is etched over the live token at the fork block
 [test/DTXT_patch.sol](test/DTXT_patch.sol) runs the PoC's own `DTXTSeedHelper` / `DTXTExploit`
 against both versions. `anvil_state.json` only holds the storage the original attack read, so the test
 first writes back DTXT's real values for the slots the sell path needs: `startSwapTime`, router, fee
-distributor, fees, `USDT` and the wallet addresses. None of these has a setter, so none can have
-changed since deployment. It also restores `owner` (still `receiveAddress` on BSC), which the
-functionality tests use to call `startTrade()`.
+distributor, fees, `USDT` and the wallet addresses, read with `cast storage` at the fork block
+(102,432,239). The router, distributor, fees, `USDT` and wallet addresses have no setter.
+`startSwapTime` is written only by `startTrade()` and is still `type(uint256).max` on BSC. It also
+restores `owner` (still `receiveAddress` on BSC), which the functionality tests use to call
+`startTrade()`.
 
 ```bash
 _shared/run_poc.sh 2026-06-DTXT_exp --match-path test/DTXT_patch.sol -vv
@@ -515,9 +517,12 @@ The PoC's own `testExploit()` now fails before the attack runs. `anvil_state.jso
 the test contract's first CREATE address (`CreateCollision`), and this happens without the patch
 test too. The patch test deploys the same contracts with CREATE2.
 
-The EVM Playground above has no **Patched** mode for this page. Its captured pre-state is missing the
-storage slots listed above. A patched replay would read trading as open and the fees as zero, then
-revert for an unrelated reason (a call to `address(0)`), which would misrepresent the fix.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. The patched replay sets the same DTXT storage slots to their
+on-chain values, since the captured pre-state lacks them. "Go to the fix" jumps to the
+`require(block.timestamp >= startSwapTime, "not start")` line in `DTXT._transfer()`. That line is where
+the helper's DTXT transfer into the pair, now treated as a sell, reverts. The router re-throws the
+revert as `TransferHelper: TRANSFER_FROM_FAILED`, and the attacker gets 0 USDT.
 
 ---
 

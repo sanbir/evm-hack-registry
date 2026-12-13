@@ -495,43 +495,67 @@ flowchart LR
 
 ## Fix
 
-**Start a new dividend-list member's checkpoints at the current totals.** When `addToList()` lists
-an address for the first time, it now sets that address's four `last*DivPoints` checkpoints to the
-current `total*DivPoints`. This is remediation item 1 above, and nothing else changes: no storage
-layout change, no interface change, and the `extcodesize` check is left as it is.
+**Settle a depositor's dividends after its deposit's fee is distributed.** The ETH fallback and
+`depositTokens()` now call `updateAccount(sender)` after `distributeEth()` / `distributeTokens()`
+instead of before. This is remediation item 2 above, applied to every depositor (new or already on
+the list) and to both deposit paths. Nothing else changes: no storage layout change, no interface
+change, and the `extcodesize` check is left as it is.
 
 ```diff
-     if (indexes[sender] == 0) {
-       _totalTokens = _totalTokens.add(contributionsToken[sender]);
-       _totalWei = _totalWei.add(contributionsEth[sender]);
-+      // a new member starts at the current dividend totals: no claim on earlier fees
-+      last6EthDivPoints[sender] = total6EthDivPoints;
-+      last4EthDivPoints[sender] = total4EthDivPoints;
-+      last6TokenDivPoints[sender] = total6TokenDivPoints;
-+      last4TokenDivPoints[sender] = total4TokenDivPoints;
+     uint weiAmount = msg.value;
+     
  
-       // add the sender to the list
-       lastIndex++;
+-    updateAccount(sender);
++    // dividends are settled below, after this deposit's fee is distributed
+ 
+     // number of ether sent must be greater than 0
+     require(weiAmount > 0);
+@@
+       _6percent, // to nova investors
+       _4percent  // to eth investors
+     ); 
++    updateAccount(sender); // settle after distributeEth: the checkpoint includes this deposit's own fee
+     //1% goes to REX Investors
+     owner.transfer(_1percent);
+@@
+   function depositTokens(address randomAddr, uint randomTicket) public {
+-    updateAccount(msg.sender);
++    // dividends are settled below, after this deposit's fee is distributed
+     
+@@
+       _6percent, // to nova investors
+       _4percent  // to eth investors
+       );
++    updateAccount(msg.sender); // settle after distributeTokens: the checkpoint includes this deposit's own fee
+     tokenReward.transfer(randomAddr, _1percent);
 ```
 
-**Why it stops the exploit.** The ETH fallback calls `addToList()` after `distributeEth()` has
-already raised `total4EthDivPoints` with the deposit's own 17.1 ETH fee leg, spread over the
-~44.62 ETH of existing members. The helper's checkpoints are now set to those raised totals, so
-the `updateAccount()` inside `withdrawEth()` owes it 0 instead of 145.82 ETH. The helper gets back
-only 89% of its 380.475 ETH credit (338.62275 ETH), the receiver cannot wrap the 427.71375 ETH it
+**Why it stops the exploit.** In the original code every deposit ran in this order: `updateAccount(sender)`
+saved the depositor's four `last*DivPoints` checkpoints at the current totals, then `distributeEth()`
+raised `total4EthDivPoints` by the deposit's own 4% fee divided by the old `_totalWei`, and only then did
+`contributionsEth[sender]` grow by 89% of the deposit. The next settlement therefore paid the whole new
+contribution on a fee that had been spread over a base that did not include it. For the helper that is
+380.475 ETH x 17.1 ETH / ~44.62 ETH = 145.82 ETH, paid out by the `updateAccount()` inside `withdrawEth()`.
+This does not depend on the depositor being new: an address that is already on the list (for example
+after a dust deposit) is paid the same jump on its large deposit. With the patch, `updateAccount()` runs
+after the fee is distributed, so the checkpoint already includes the jump and the withdrawal settles 0.
+The helper gets back only 89% of its credit (338.62275 ETH), the receiver cannot wrap the 427.71375 ETH it
 owes Aave (`WETH.deposit` runs out of funds), and the whole transaction reverts. NovaBox keeps its
-65.11 ETH. The constructor still gets past the `extcodesize` check; that check was never what made
-the payout wrong, since an EOA with the same ETH could join and withdraw the same way.
-
-The checkpoints are only reset on first listing (`indexes[sender] == 0`). An address already on the
-list is settled by `updateAccount()` as before and keeps its share of fees paid while it is a
-member.
+65.11 ETH. A depositor that was already listed still receives its normal share of its own deposit's fee
+on the contribution it held before the deposit (that contribution was part of the base the fee was
+divided by). The constructor still gets past the `extcodesize` check; that check was never what made
+the payout wrong, since an EOA with the same ETH could do the same.
 
 **Provenance.** Reports of the incident, citing F12's analysis
 ([Crypto Times](https://www.cryptotimes.io/2026/06/10/novabox-loses-nearly-99-86-eth-reward-pool-in-flash-loan-exploit/)),
 put the cause in how NovaBox computed dividends around deposits and withdrawals, plus the
 constructor bypass of its contract check. NovaBox is a 2018 contract and no fix or redeploy was
-published, so the code change is ours.
+published, so the code change is ours. Two corrections to the analysis above: the joiner's checkpoints
+are not zero or stale when it is listed (its own deposit's `updateAccount()` has just set them to the
+pre-deposit totals), and the payout is not "historical" dividends but the dividend jump created by the
+deposit's own fee. For the same reason, remediation item 1 alone (resetting checkpoints only when
+`addToList()` lists an address for the first time) is not enough: it leaves the already-listed variant
+open.
 
 **Verified with Foundry.** The patched source ([patch/src/NovaBox.sol](patch/src/NovaBox.sol)) is
 compiled with the on-chain contract's exact compiler settings (solc 0.4.25, optimizer 200 runs) and
@@ -542,19 +566,24 @@ versions (the root contract is deployed with CREATE2, because the fork state alr
 test contract's first CREATE address):
 
 ```bash
-_shared/run_poc.sh 2026-06-NovaBox_exp --match-path test/NovaBox_patch.sol -vv
+_shared/run_poc.sh 2026-06-NovaBox_exp -vv
 ```
 
 | Test | Result |
 |---|---|
 | `test_vulnerable_exploitDrainsDividendPot` (control, original code) | PASS: attacker profit 56.729044 ETH; NovaBox 65.112961 → 0.090417 ETH |
+| `test_vulnerable_existingMemberLargeDepositProfits` (control, original code) | PASS: an EOA listed by a 0.01 ETH deposit deposits 427.5 ETH and gets 484.425044 ETH back at once |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts; NovaBox keeps 65.112961 ETH, attacker balance and investor list unchanged |
+| `test_patched_existingMemberLargeDepositNoProfit` (same round trip by a listed member, patched code) | PASS: gets back 338.634081 ETH of the 427.5 ETH (89% of its credit plus a dust-sized dividend) |
 | `test_patched_newMemberOwesNoBacklog` (functionality) | PASS: an EOA that deposits 0.001 NOVA and 427.5 ETH is listed with checkpoints equal to the totals, is owed 0, and withdraws 338.62275 ETH (89% of its credit) |
 | `test_patched_memberStillEarnsLaterDividends` (functionality) | PASS: a member still earns 0.068116 ETH from a later 10 ETH deposit by another user, paid with its withdrawal |
 
+The PoC's own `testExploit` fails in this fork state with `CreateCollision` (with or without the patch
+test), which is why the patch test deploys the attack with CREATE2.
+
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed code. "Go to the fix" stops in `addToList()` where the helper's
-checkpoints are set, just before `withdrawEth()` settles a zero dividend.
+same attack against the fixed code. "Go to the fix" stops in the ETH fallback at the moved
+`updateAccount(sender)`, right after `distributeEth()` has raised the totals with the helper's fee.
 
 ---
 

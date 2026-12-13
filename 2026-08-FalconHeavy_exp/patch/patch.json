@@ -26,7 +26,7 @@
   "fix": {
     "contract": "0xdcf0dfe0053677a67610c6d08ea1f5c78df8ca37",
     "file": "contracts/FHToken.sol",
-    "line": 345,
+    "line": 348,
     "occurrence": 1,
     "title": "Fix: the sell no longer touches the pair's FH",
     "text": "After the 5% fee goes to SLIPPAGE_WALLET, the patched sell branch forwards the seller's FH to the pair and does nothing else: no _burn(pair, ...), no pair-to-treasury transfer, no sync(). On the first sell the attacker sends 94,403.72 FH; 4,720.19 FH is the fee and 89,683.53 FH reaches the pair, whose recorded FH reserve stays at 100,627.67 instead of being cut by the net amount first."
@@ -53,7 +53,7 @@
     {
       "contract": "0xdcf0dfe0053677a67610c6d08ea1f5c78df8ca37",
       "file": "contracts/FHToken.sol",
-      "line": 345,
+      "line": 348,
       "occurrence": 1,
       "title": "Fix: only the seller's FH moves",
       "text": "The seller pays its 4,720.19 FH fee and the other 89,683.53 FH goes to the pair. Nothing is burned from the pair, nothing moves from the pair to the treasury and sync() is not called, so the pair's FH reserve is not cut ahead of the sell."

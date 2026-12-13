@@ -394,6 +394,93 @@ Blueberry paused the affected markets and ultimately the assets were returned
 
 ---
 
+## Fix
+
+**Scale the oracle price by the underlying's decimals before valuing balances.** The Comptroller
+reads every price it multiplies by a balance through a new internal
+`getNormalizedUnderlyingPrice()`, which returns the oracle's 18-decimal USD price times
+`10**(18 - underlyingDecimals)`. That is the convention Compound's liquidity and seize math
+assume, and the expression of `PriceOracleProxyUSD`, the money-market oracle Blueberry shipped in
+[PR #178](https://github.com/Blueberryfi/blueberry-core/pull/178). Only the two price reads change
+(the liquidity check and `liquidateCalculateSeizeTokens`); no storage, no interface change.
+
+```diff
+             // Get the normalized price of the asset
+-            vars.oraclePriceMantissa = oracle.getUnderlyingPrice(asset);
++            vars.oraclePriceMantissa = getNormalizedUnderlyingPrice(asset);
+             require(vars.oraclePriceMantissa > 0, "price error");
+
+         /* Read oracle prices for borrowed and collateral markets */
+-        uint256 priceBorrowedMantissa = oracle.getUnderlyingPrice(
++        uint256 priceBorrowedMantissa = getNormalizedUnderlyingPrice(
+             BToken(bTokenBorrowed)
+         );
+-        uint256 priceCollateralMantissa = oracle.getUnderlyingPrice(
++        uint256 priceCollateralMantissa = getNormalizedUnderlyingPrice(
+             BToken(bTokenCollateral)
+         );
+
++    function getNormalizedUnderlyingPrice(BToken bToken)
++        internal
++        view
++        returns (uint256)
++    {
++        uint256 price = oracle.getUnderlyingPrice(bToken);
++        uint256 underlyingDecimals = EIP20Interface(
++            BErc20Storage(address(bToken)).underlying()
++        ).decimals();
++        return mul_(price, 10**(18 - underlyingDecimals));
+     }
+```
+
+**Why it stops the exploit.** The attack relies on the liquidity check valuing a 9-decimal OHM
+balance with an unscaled 18-decimal price, so the first borrow of 8,616.07 OHM counts as
+~$0.00011 of debt. With the fix the OHM price is multiplied by 10^9 and that borrow counts as
+~$110,069 of debt against ~$2,654 of borrowing power from the 1 WETH of collateral: a shortfall
+of $107,414.53. `borrowAllowed()` reverts with `insufficient liquidity` on that first borrow, the
+flash loan unwinds, and bOHM, bUSDC and bWBTC keep all their cash (8,616.07 OHM, 913,262.60 USDC,
+6.8669 WBTC).
+
+**Provenance.** Blueberry's
+[post-mortem](https://medium.com/@blueberryprotocol/2-22-24-exploit-post-mortem-6f6be7c1dcc3)
+blames a faulty oracle deployment. PR #178 ("Money Market Oracle", merged 2024-04-29) states
+that the money market had been wired to `CoreOracle`, which "undervalued all non-18 decimal
+assets due to not normalizing their prices", and adds `PriceOracleProxyUSD`, whose
+`getUnderlyingPrice()` ends with `mul_(price, 10**(18 - underlyingDecimals))`. Blueberry's fix is
+a new oracle contract plus an admin switch of the Comptroller's oracle. Here the Comptroller's
+oracle is an unverified proxy (`0x16D43cAC…`) delegating to the verified `CoreOracle`, which the
+Blueberry Bank also uses and which correctly returns a USD price per whole token for it, so this
+patch applies PR #178's scaling expression inside the verified Comptroller instead. The expression
+is Blueberry's; the placement is ours.
+
+**Verified with Foundry.** The patched source
+([patch/src/…/Comptroller.sol](patch/src/lib/blueberry-core/contracts/money-market/Comptroller.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.5.16, istanbul) and
+etched over the live Comptroller at the fork block
+([patch/runtime/](patch/runtime/0xffadb0bba4379dfabfb20ca6823f6ec439429ec2.hex)).
+[test/BlueberryProtocol_patch.sol](test/BlueberryProtocol_patch.sol) runs the same attack against
+both versions. The fork state is a sparse dump that never recorded the WETH and USDC `decimals`
+slots (the attack never read them); the patch test writes back their real values at block
+19,287,288 (WETH9 slot 2 = 18, USDC slot 6 = 6, read from an archive node), the same values the
+Playground's patched mode applies.
+
+```bash
+_shared/run_poc.sh 2024-02-BlueberryProtocol_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_undercollateralizedBorrowDrainsMarkets` (control, original code) | PASS: attacker keeps 8,382.82 OHM, 913,262.60 USDC and 6.8669 WBTC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `insufficient liquidity`; bOHM, bUSDC, bWBTC keep 8,616.07 OHM, 913,262.60 USDC, 6.8669 WBTC; attacker gets nothing |
+| `test_patched_borrowUpToRealCollateralValue` (lending still works) | PASS: 1 WETH gives $2,654.32 of borrowing power; a 1,000 USDC borrow succeeds and uses $1,000.02 of it; borrowing $10 past the rest reverts |
+| `test_patched_ohmBorrowValuedAtRealPrice` (valuation) | PASS: borrowing 8,616.07 OHM against 1 WETH shows a $107,414.53 shortfall |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Comptroller. "Go to the fix" stops on the line that scales the OHM
+price by 10^9 during the first borrow's liquidity check, just before it reverts.
+
+---
+
 ## How to reproduce
 
 The PoC is an isolated Foundry project (the umbrella DeFiHackLabs repo has

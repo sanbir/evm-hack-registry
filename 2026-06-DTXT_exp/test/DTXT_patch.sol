@@ -32,7 +32,8 @@ import {
 // setter for the router, distributor, USDT, wallet addresses or fees, and startSwapTime is only
 // ever written by startTrade(), which sets a finite timestamp; it is still type(uint256).max on
 // BSC today, so trading was never opened. _owner (only used here to call startTrade() in the
-// functionality tests) is set to its current value, receiveAddress.
+// functionality tests) is set to its current value, receiveAddress. The same values (read with
+// `cast storage` at block 102432239) are the overlay's storageOverrides in patch/patch.json.
 //
 // Run offline: _shared/run_poc.sh 2026-06-DTXT_exp --match-path test/DTXT_patch.sol -vv
 

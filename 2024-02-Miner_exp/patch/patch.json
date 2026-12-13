@@ -24,7 +24,7 @@
     "type": "revert",
     "revertReason": "ERC20InsufficientBalance",
     "maxProfitWei": "0",
-    "label": "Reverts with ERC20InsufficientBalance on the 8th 0.5 MINER deposit: the self-transfers add nothing, the 3.57 MINER seed runs out, the swap unwinds and the pool keeps its 27.08 WETH"
+    "label": "Reverts with ERC20InsufficientBalance on the 7th self-transfer: the self-transfers add nothing, 7 deposits use up the 3.57 MINER seed, the swap unwinds and the pool keeps its 27.08 WETH"
   },
   "fix": {
     "contract": "0xe77ec1bf3a5c95bfe3be7bdbacfe3ac1c7e454cd",
@@ -77,9 +77,9 @@
       "contract": "0xe77ec1bf3a5c95bfe3be7bdbacfe3ac1c7e454cd",
       "file": "ERC_X.sol",
       "line": 1944,
-      "occurrence": 14,
-      "title": "The 8th deposit runs out of MINER",
-      "text": "After 7 deposits (3.499999999999999993 MINER) the exploit holds 0.072592720467130244 MINER, less than the 0.499999999999999999 it tries to send. _update() reverts with ERC20InsufficientBalance, the whole swap unwinds, and the pool keeps its WETH."
+      "occurrence": 1,
+      "title": "The 7th self-transfer runs out of MINER",
+      "text": "After 7 deposits (3.499999999999999993 MINER) the exploit holds 0.072592720467130244 MINER. The next transfer(self, 0.499999999999999999) needs more than that, so _update() reverts with ERC20InsufficientBalance, the whole swap unwinds, and the pool keeps its WETH."
     }
   ]
 }

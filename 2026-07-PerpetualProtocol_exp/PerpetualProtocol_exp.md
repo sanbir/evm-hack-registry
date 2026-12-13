@@ -388,6 +388,87 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Let only the market's Exchange call updateFundingGrowthAndLiquidityCoefficientInFundingPayment().**
+The function now starts with `_requireOnlyExchange()`, a new internal helper that requires
+`_msgSender() == _exchange` (revert `OB_OEX`, the same message `replaySwap()` already uses). This
+is remediation item 1 above and nothing more: no storage layout change, no interface change. It is
+the fix Perpetual Protocol shipped upstream in
+[perp-curie-contract commit 44c5b5c](https://github.com/perpetual-protocol/perp-curie-contract/commit/44c5b5c3f26ef38efd76d0f4fb3a6b9863644291).
+Both hit `OrderBook` implementations have identical verified source and get the same patch.
+
+```diff
+         address baseToken,
+         Funding.Growth memory fundingGrowthGlobal
+     ) external override returns (int256 liquidityCoefficientInFundingPayment) {
++        _requireOnlyExchange();
++
+         bytes32[] memory orderIds = _openOrderIdsMap[trader][baseToken];
+         mapping(int24 => Tick.GrowthInfo) storage tickMap = _growthOutsideTickMap[baseToken];
+         address pool = IMarketRegistry(_marketRegistry).getPool(baseToken);
+...
+         return (pendingFee, feeGrowthInsideX128);
+     }
++
++    function _requireOnlyExchange() internal view {
++        // OB_OEX: Only exchange
++        require(_msgSender() == _exchange, "OB_OEX");
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack needs one direct call from the exploit contract to
+`updateFundingGrowthAndLiquidityCoefficientInFundingPayment()` with `twPremiumX96 = 1e70`, which
+poisons the dust order's funding checkpoint so that the next settlement inside `Vault.withdraw()`
+credits an enormous `owedRealizedPnl`. With the guard, the market's Exchange still settles funding
+through this function during `addLiquidity()`, but the exploit's direct call reverts with `OB_OEX`
+before any checkpoint is written. The incident transaction runs its whole attack in a constructor,
+so the deployment reverts and both vaults keep their balances (71.777612 and 2,990.435495 USDC.e,
+3,062.213107 in total).
+
+**Provenance.** Perpetual Protocol's commit 44c5b5c ("fix: restrict calling settleFunding and
+updateFundingGrowthAndLiquidityCoefficientInFundingPayment", December 2021) adds exactly this
+guard and helper; the OrderBook part is adopted verbatim. The same commit also adds
+`_requireOnlyClearingHouse()` to `Exchange.settleFunding()` and makes `replaySwap()` call the new
+helper instead of its inline check; neither is needed to stop this attack, so they are left out. No
+incident post-mortem was found. Note on the write-up above: the deployed `OrderBook` source still
+has `replaySwap()`'s inline `OB_OEX` check, i.e. it was built from source that predates this
+commit, so the missing guard is an upstream fix the deployments never picked up rather than a
+regression against the reference code.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/OrderBook.sol](patch/src/contracts/OrderBook.sol))
+is compiled with the on-chain contracts' exact compiler settings and etched over both
+implementations at the fork block ([patch/runtime/](patch/runtime/0xa0d9966de6dcb7982dc9a1bd7a6087f6f3edd928.hex)).
+The fork snapshot never captured `OrderBook._exchange` (slot 205), because the original code does
+not read it on this path; the test and the Playground set it to the real on-chain values at block
+154,311,431 (Exchange #1 `0xcb5151d41845c63b002b262c4bd4b0df76bd0b52`, Exchange #2
+`0x0f9fd1839c3792d6308ca2a5d6cb0bf8dbb69ac8`, read with `cast storage` and checked against
+`getExchange()`). [test/PerpetualProtocol_patch.sol](test/PerpetualProtocol_patch.sol) runs the
+real incident creation code against both versions:
+
+```bash
+_shared/run_poc.sh 2026-07-PerpetualProtocol_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_vaultsDrained` (control, original code) | PASS: attacker EOA gains 3,062.213107 USDC.e; vault #1 loses 71.777612, vault #2 loses 2,990.435495 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `OB_OEX`; vaults keep 71.777612 and 2,990.435495 USDC.e; attacker gains nothing |
+| `test_patched_market2AttackBlocked` (market #2 on its own) | PASS: the per-market attack on the second deployment reverts with `OB_OEX` |
+| `test_patched_onlyExchangeCanUpdateFunding` (guard) | PASS: a stranger is rejected, the market's Exchange gets through |
+| `test_patched_makerFlowStillWorks` (functionality) | PASS: deposit 1,000 USDC.e, add liquidity, settle funding (free collateral 1,000.000000), withdraw 500 |
+
+`test_patched_makerFlowStillWorks` mocks only market #1's settlement-token balance cap, which is 0
+(deposits closed) at this block.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `OrderBook`. "Go to the fix" jumps to the `_requireOnlyExchange()`
+call that rejects the exploit contract's direct call; the walkthrough first shows the Exchange
+passing the same check during `addLiquidity()`.
+
+---
+
 ## How to reproduce
 
 The PoC runs fully offline via the shared harness, serving the fork from a local anvil

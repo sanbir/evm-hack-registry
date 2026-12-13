@@ -6,10 +6,11 @@ import {SodiumDrain} from "./Sodium.sol";
 
 // Patch verification for the Sodium (Jul 2026) ERC-4337 session-key validation bypass.
 //
-// The fix (patch/fix.diff): Sodium's _validateSignature checks the session-add proof
-// (_authProof of executeWithSodiumAuthSession) with the wallet's Sodium network auth
-// contract DURING VALIDATION and returns 1 (signature failure) when it is not confirmed.
-// Before, that proof was checked only in execution, after EntryPoint had already billed
+// The fix (patch/fix.diff): Sodium's _validateSignature checks the Sodium network proof
+// (_authProof) of both proof-gated selectors - executeWithSodiumAuthSession (AddSession) and
+// executeWithSodiumAuthRecover (Recover + recover nonce) - with the wallet's Sodium network
+// auth contract DURING VALIDATION and returns 1 (signature failure) when it is not confirmed.
+// Before, those proofs were checked only in execution, after EntryPoint had already billed
 // the wallet. The patched runtime in patch/runtime/<address>.hex is the patched source
 // (patch/src/...) compiled with the on-chain contract's exact compiler settings,
 // immutables carried over; it is built by crypto-training's scripts/build-poc-patch.mjs
@@ -38,6 +39,12 @@ struct AddSession {
     uint64 sessionExpires;
 }
 
+// Sodium's SecurityManager.Recover.
+struct Recover {
+    address safeSessionKey;
+    uint256 recoverNonce;
+}
+
 struct Transaction {
     uint8 op;
     bool revertOnError;
@@ -58,6 +65,7 @@ interface IEntryPointV06 {
 
 interface ISodiumWallet {
     function executeWithSodiumAuthSession(AddSession calldata, bytes calldata, Transaction[] calldata) external;
+    function executeWithSodiumAuthRecover(Recover calldata, bytes calldata, Transaction[] calldata) external;
     function isSessionOwner(address owner) external view returns (bool existing, bool isSafe);
 }
 
@@ -96,6 +104,8 @@ contract SodiumPatchTest is Test {
     bytes32 constant NETWORK_AUTH_KEY = 0xe5230392f47deb1a37e1df3b9ee1d04b8a457138ebb1a61edeb61872e6c42322;
     bytes32 constant SECURITY_DOMAIN_SEPARATOR_TYPEHASH =
         0x035aff83d86937d35b32e04f0ddc6ff469290eef2f1b692d8a815c89404d4749;
+    bytes32 constant RECOVER_NONCE_KEY = 0xebd64025eccab0d68ffd8dbdf22f162b40c6e98dc2bf27a2eabea8004135b99f;
+    bytes32 constant RECOVER_TYPEHASH = keccak256("Recover(address safeSessionKey,uint256 recoverNonce)");
     bytes32 constant ADD_SESSION_TYPEHASH =
         keccak256("AddSession(address sessionKey,bytes4 sessionUniqueId,uint64 sessionExpires)");
 
@@ -219,6 +229,58 @@ contract SodiumPatchTest is Test {
         assertEq(VICTIM_1.balance, v1Bal, "no prefund taken");
     }
 
+    /// A forged executeWithSodiumAuthRecover op: the attacker names its own EIP-1271 contract
+    /// as both the signer and the Recover.safeSessionKey, with an empty recovery proof.
+    function _forgedRecoverOps(address wallet, address fakeSigner) internal view returns (UserOperation[] memory ops) {
+        UserOperation memory op;
+        op.sender = wallet;
+        op.nonce = ENTRYPOINT.getNonce(wallet, 0);
+        op.callData = abi.encodeCall(
+            ISodiumWallet.executeWithSodiumAuthRecover, (Recover(fakeSigner, 0), "", new Transaction[](0))
+        );
+        op.callGasLimit = 500_000;
+        op.verificationGasLimit = 300_000;
+        op.preVerificationGas = 50_000;
+        op.maxFeePerGas = 0.1 gwei;
+        op.maxPriorityFeePerGas = 0.1 gwei;
+        op.signature = abi.encodePacked(bytes1(0x01), fakeSigner, new bytes(65));
+        ops = new UserOperation[](1);
+        ops[0] = op;
+    }
+
+    /// Control for the sibling selector: on the original code the forged recover op passes
+    /// validation (only sessionKey == signer), the wallet pays for it, and only then does the
+    /// execution-time proof check fail.
+    function test_vulnerable_forgedRecoverOpBillsWallet() public {
+        _installAuth(VICTIM_1);
+        AlwaysValid1271 fakeSigner = new AlwaysValid1271();
+        address bundler = makeAddr("bundler");
+        uint256 v1Total = VICTIM_1.balance + ENTRYPOINT.balanceOf(VICTIM_1);
+
+        ENTRYPOINT.handleOps(_forgedRecoverOps(VICTIM_1, address(fakeSigner)), payable(bundler));
+
+        uint256 v1TotalAfter = VICTIM_1.balance + ENTRYPOINT.balanceOf(VICTIM_1);
+        emit log_named_decimal_uint("vulnerable: SodiumVictim1 billed for forged recover op (ETH)", v1Total - v1TotalAfter, 18);
+        assertLt(v1TotalAfter, v1Total, "original code: wallet pays for the forged recover op");
+        assertGt(bundler.balance, 0, "original code: the bundler is paid from the wallet");
+    }
+
+    /// The same forged recover op against the patched code: validation now checks the recovery
+    /// proof, so EntryPoint rejects the op before billing anything.
+    function test_patched_forgedRecoverOpRejected() public {
+        _applyPatch();
+        _installAuth(VICTIM_1);
+        AlwaysValid1271 fakeSigner = new AlwaysValid1271();
+        uint256 v1Bal = VICTIM_1.balance;
+        uint256 v1Dep = ENTRYPOINT.balanceOf(VICTIM_1);
+
+        UserOperation[] memory ops = _forgedRecoverOps(VICTIM_1, address(fakeSigner));
+        vm.expectRevert(abi.encodeWithSelector(IEntryPointV06.FailedOp.selector, 0, "AA24 signature error"));
+        ENTRYPOINT.handleOps(ops, payable(ATTACKER));
+        assertEq(VICTIM_1.balance, v1Bal, "no prefund taken");
+        assertEq(ENTRYPOINT.balanceOf(VICTIM_1), v1Dep, "deposit unchanged");
+    }
+
     /// Honest flow still works: a session key with a valid Sodium network proof is added in
     /// the same userOp that runs a transfer, and the wallet then knows the new session key.
     function test_patched_validProofAddsSession() public {
@@ -245,5 +307,32 @@ contract SodiumPatchTest is Test {
         assertTrue(existing && isSafe, "session key added");
         assertEq(bob.balance, 0.001 ether, "the op's transfer ran");
         emit log_named_decimal_uint("patched: bundler paid for the honest op (ETH)", bundler.balance, 18);
+    }
+
+    /// Honest recovery still works: a recovery key with a valid Sodium network proof is
+    /// installed as the safe session, and the recover nonce advances.
+    function test_patched_validRecoverProofRecovers() public {
+        _applyPatch();
+        MockSodiumAuth auth = _installAuth(VICTIM_1);
+        (address recoveryKey, uint256 recoveryPk) = makeAddrAndKey("recoveryKey");
+        address bundler = makeAddr("bundler");
+
+        Recover memory r = Recover(recoveryKey, 0);
+        bytes memory proof = hex"7ec0";
+        bytes32 domain = keccak256(abi.encode(SECURITY_DOMAIN_SEPARATOR_TYPEHASH, VICTIM_1));
+        bytes32 recoverHash = keccak256(
+            abi.encodePacked("\x19\x01", domain, keccak256(abi.encode(RECOVER_TYPEHASH, r)))
+        );
+        auth.approve(recoverHash, proof);
+
+        UserOperation memory op = _sessionOp(VICTIM_1, AddSession(address(0), 0, 0), "", new Transaction[](0));
+        op.callData = abi.encodeCall(ISodiumWallet.executeWithSodiumAuthRecover, (r, proof, new Transaction[](0)));
+        UserOperation[] memory ops = _signedOps(op, recoveryKey, recoveryPk);
+
+        ENTRYPOINT.handleOps(ops, payable(bundler));
+
+        (bool existing, bool isSafe) = ISodiumWallet(VICTIM_1).isSessionOwner(recoveryKey);
+        assertTrue(existing && isSafe, "recovery key installed as the safe session");
+        assertEq(uint256(vm.load(VICTIM_1, RECOVER_NONCE_KEY)), 1, "recover nonce advanced");
     }
 }

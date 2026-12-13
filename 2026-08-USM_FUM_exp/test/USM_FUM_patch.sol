@@ -78,10 +78,10 @@ contract USM_FUM_PatchTest is Test {
         assertGt(poolBefore - USM.ethPool(), 70 ether, "pool loses > 70 ETH");
     }
 
-    /// Patched: with the mid left at the oracle price the minted FUM no longer carries the
-    /// USM holders' backing. The defund loop runs out of buffer: a late chunk would push the
-    /// debt ratio over 80% and reverts, the whole flash-loan transaction unwinds and the pool
-    /// keeps every wei.
+    /// Patched: with the mid left at the oracle price after the fund, the minted FUM no longer
+    /// carries the USM holders' backing. The (unpatched) defunds still slide the mid down, which
+    /// raises the USM claim on the pool; the last chunk would push the debt ratio over 80% and
+    /// reverts, the whole flash-loan transaction unwinds and the pool keeps every wei.
     function test_patched_exploitBlocked() public {
         _applyPatch();
         USM_FUM_Exploit exploit = _deployExploit();
@@ -103,10 +103,12 @@ contract USM_FUM_PatchTest is Test {
         assertEq(WETH.balanceOf(ATTACKER), 0, "attacker gets nothing");
     }
 
-    /// The flash-sized fund itself still works on the patched code, but the minted FUM is now
-    /// worth LESS than the ETH deposited: redeeming it in the same 64 chunks returns less ETH,
-    /// the protocol's 80% debt-ratio guard stops the defunds before the original buffer is
-    /// touched, and the ETH back plus the remaining FUM's share of the buffer stays below ethIn.
+    /// The flash-sized fund itself still works on the patched code and leaves the mid at the
+    /// oracle price, but the minted FUM is now worth LESS than the ETH deposited. defund() is
+    /// unpatched and still slides the mid down by its shrink factor, so over the 64 chunks the
+    /// mid falls far below the oracle price; that raises the USM claim on the pool until the
+    /// 80% debt-ratio guard stops the last chunk. The ETH back plus the leftover FUM's share of
+    /// the buffer (valued at the oracle mid, the most favourable valuation) stays below ethIn.
     function test_patched_flashSizedRoundTripLosesEth() public {
         _applyPatch();
         uint256 ethIn = 11_579_978_354_608_392_803_524; // the attack's flash amount
@@ -125,6 +127,11 @@ contract USM_FUM_PatchTest is Test {
             uint256 amt = (i == 63) ? FUM.balanceOf(whale) : chunk;
             try USM.defund(payable(whale), amt, 0) {
                 done++;
+                if (done >= 55) {
+                    emit log_named_uint("patched round trip: defund #", done);
+                    emit log_named_decimal_uint("  mid after it (USD)", USM.latestPrice(), 18);
+                    emit log_named_decimal_uint("  ethPool after it", USM.ethPool(), 18);
+                }
             } catch Error(string memory reason) {
                 assertEq(reason, "Debt ratio > max", "only the debt-ratio guard stops a defund");
                 break;
@@ -132,16 +139,28 @@ contract USM_FUM_PatchTest is Test {
         }
         vm.stopPrank();
 
-        // What the whale's leftover FUM is worth: its share of the ETH buffer at the mid.
-        uint256 mid = USM.latestPrice();
-        uint256 buffer = USM.ethPool() - (USM.totalSupply() * 1e18) / mid;
+        // The unpatched defund mid-slide has dragged the stored mid below the oracle price.
+        uint256 midAfter = USM.latestPrice();
+        assertLt(midAfter, midBefore, "defunds still slide the mid down");
+
+        // What the whale's leftover FUM is worth: its share of the ETH buffer. Valued at the
+        // oracle mid (midBefore) - the depressed post-loop mid would understate it.
+        uint256 buffer = USM.ethPool() - (USM.totalSupply() * 1e18) / midBefore;
         uint256 leftoverValue = (buffer * FUM.balanceOf(whale)) / USM.fumTotalSupply();
+        uint256 bufferAtMidAfter = USM.ethPool() - (USM.totalSupply() * 1e18) / midAfter;
+        uint256 leftoverAtMidAfter = (bufferAtMidAfter * FUM.balanceOf(whale)) / USM.fumTotalSupply();
 
         emit log_named_decimal_uint("patched round trip: ETH in", ethIn, 18);
         emit log_named_uint("patched round trip: defunds that succeeded", done);
         emit log_named_decimal_uint("patched round trip: ETH back", whale.balance, 18);
-        emit log_named_decimal_uint("patched round trip: leftover FUM value", leftoverValue, 18);
-        emit log_named_decimal_uint("patched round trip: shortfall", ethIn - whale.balance, 18);
+        emit log_named_decimal_uint("patched round trip: mid before (oracle)", midBefore, 18);
+        emit log_named_decimal_uint("patched round trip: mid after the defunds", midAfter, 18);
+        emit log_named_decimal_uint("patched round trip: ethPool after", USM.ethPool(), 18);
+        emit log_named_decimal_uint("patched round trip: whale FUM share (wad)", (FUM.balanceOf(whale) * 1e18) / USM.fumTotalSupply(), 18);
+        emit log_named_decimal_uint("patched round trip: leftover FUM value at oracle mid", leftoverValue, 18);
+        emit log_named_decimal_uint("patched round trip: leftover FUM value at post-loop mid", leftoverAtMidAfter, 18);
+        emit log_named_decimal_uint("patched round trip: shortfall (ETH back only)", ethIn - whale.balance, 18);
+        emit log_named_decimal_uint("patched round trip: shortfall incl. leftover FUM", ethIn - whale.balance - leftoverValue, 18);
         assertLt(whale.balance + leftoverValue, ethIn, "no profit from fund -> defund");
         assertGe(USM.ethPool(), poolBefore, "pool not drained");
     }

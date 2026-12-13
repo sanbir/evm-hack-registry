@@ -8,9 +8,10 @@ import "forge-std/Test.sol";
 // The fix (patch/fix.diff): swapAndDeposit() requires `swapTarget` to be the 1inch
 // AggregationRouterV4 before it makes its low-level call, the restriction Polynomial
 // shipped in its redeployed Zap (an approved-target whitelist). Both vulnerable
-// deployments (0xDEEB... and 0xB162...) are patched. The patched runtimes in
-// patch/runtime/<address>.hex are the patched source (patch/src/PolynomialZap.sol)
-// compiled with the on-chain contracts' exact compiler settings; they are built by
+// deployments (0xDEEB... and 0xB162...) are patched, each from its own verified source
+// (patch/src/<address>/PolynomialZap.sol). The patched runtimes in
+// patch/runtime/<address>.hex are those sources compiled with the on-chain contracts'
+// exact compiler settings; they are built by
 // crypto-training's scripts/build-poc-patch.mjs and are the same code the EVM
 // Playground runs in "Patched" mode.
 //

@@ -411,6 +411,72 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Credit deposits with the amount the pool actually received.** `deposit()` reads the pool's
+`lpToken` balance before and after `safeTransferFrom` and credits `user.amount` with the
+difference instead of the `_amount` argument. This is remediation item 2 above. Two lines are
+added to `deposit()`; the storage layout, the interface, `withdraw()` and `updatePool()` are unchanged.
+
+```diff
+         updatePool(_pid);
+         _harvestReward(_pid, msg.sender);
+         if (_amount > 0) {
++            uint256 _balanceBefore = pool.lpToken.balanceOf(address(this));
+             pool.lpToken.safeTransferFrom(msg.sender, address(this), _amount);
++            _amount = pool.lpToken.balanceOf(address(this)).sub(_balanceBefore); // credit only what the pool received (fee-on-transfer lpToken)
+             if (pool.depositFeeBP > 0) {
+                 uint256 _depositFee = _amount.mul(pool.depositFeeBP).div(10000);
+                 pool.lpToken.safeTransfer(reserveFund, _depositFee);
+```
+
+**Why it stops the exploit.** PLX keeps 0.1% of every transfer (`burnRate` 5 + `addLiquidityRate` 3 +
+`jackpotRate` 2 basis points at the fork block). The original `deposit(X)` credited the full `X`
+although the pool received only `0.999·X`, so every `deposit(X)` → `withdraw(X)` round trip paid
+`0.001·X` PLX out of the pool's own balance, the `lpSupply` that `updatePool()` divides by. With the
+fix the stake is credited with `0.999·X`, so the grind loop's first `withdraw(X)` asks for more than
+the attacker's stake and reverts with `withdraw: not good`. The pool keeps its 207,257.91 PLX, the
+reward divisor stays large, no SDO is minted and the SDO/USDC pair keeps its 188,156.50 USDC. Pool
+balance still divides the rewards, but the pool now always holds at least what it owes its stakers,
+so that balance can no longer be ground below the total stake.
+
+**Provenance.** SafeDollar's post-mortem
+([as summarised by rekt.news](https://rekt.news/safedollar-rekt); the post-mortem itself is at
+https://safedollar.medium.com/safedollar-postmortem-analysis-96c8cfb4c2a3) names the cause: PLX
+charges a fee on transfers and the fee was taken from the reward pool's balance instead of the user's,
+so repeated deposit/withdraw cycles drained the pool's PLX and inflated the per-share reward. The team
+paused the protocol; no fixed redeploy or fix commit was published, so this code fix is ours.
+Correction to the sections above: at the fork block pool 9's `depositFeeBP` is **0** (read from the
+fork state with `cast call poolInfo(9)`), so the deposit-fee branch never runs in this attack. All of
+the bleed comes from PLX's 0.1% transfer fee. The original attack's `deposit(X)`/`withdraw(X)` loop
+could not have passed `require(user.amount >= _amount)` with a non-zero deposit fee. The SDO amount is also wrong above: the forge run logs 27,976,981,173,522,801,436.09 SDO minted (18 decimals, `2.797e37` wei), about 2.8e19 SDO, not "27,976,981,173.52 SDO" or "27.98 billion SDO".
+
+**Verified with Foundry.** The patched source ([patch/src/SdoRewardPool.sol](patch/src/SdoRewardPool.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.6.12) and etched over the
+live `SdoRewardPool` at the fork block
+([patch/runtime/](patch/runtime/0x17684f4d5385fac79e75ceafc93f22d90066ed5c.hex)).
+[test/SafeDollar_patch.sol](test/SafeDollar_patch.sol) runs the DeFiHackLabs attack (seed stake,
+flash-swap grind, harvest, SDO dump) against both versions. The 299-round grind needs about 41M gas,
+above Polygon's block gas limit, hence the flag:
+
+```bash
+_shared/run_poc.sh 2021-06-SafeDollar_exp --disable-block-gas-limit -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsUsdcPair` (control, original code) | PASS: pool PLX ground to 90 wei, about 27.98 quintillion SDO minted (27,976,981,173,522,801,436.09 SDO, `2.797e37` wei), attacker gets 188,156.498821 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the grind reverts with `withdraw: not good`, pool PLX unchanged (207,257.91), no SDO minted, the SDO/USDC pair keeps 188,156.50 USDC; the harvest step reverts too |
+| `test_patched_depositCreditsReceivedAndWithdrawWorks` (staking still works) | PASS: a 21,096.37 PLX deposit is credited with the 21,075.27 PLX the pool received, earns a normal 0.2149 SDO in an hour, withdraws in full, and the pool ends with the PLX it started with |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `deposit()`. In Patched mode the grind runs inside the recorded replay
+(in Vulnerable mode it is an unrecorded setup step), so "Go to the fix" lands on the first grind
+deposit, credited with 2,996,700.3 of the 2,999,700 PLX sent, and the walkthrough ends at the
+`withdraw: not good` revert.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

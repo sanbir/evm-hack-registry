@@ -101,17 +101,21 @@ flash-loaned WETH pushed through Uniswap V2 pairs and skimmed back), then calls
 caller is the attacker's contract, not the token, so the call reverts with `only token` before any
 balance is read. `run()` reverts, no allocation is booked, `massWithdraw` is never reached and the
 vault keeps its whole 400.66232 ETH (WETH) reward pool. A direct call from any other address is
-refused the same way.
+refused the same way. The fix assumes the token reports only real buys paid in ETH. In this model
+the memecoin has no transfer hook, so only the token itself (in the test, a prank) can report a
+purchase. A production fix should also size the allocation from the ETH the vault actually
+received rather than from the balance delta, so that a skim out of a pair cannot pass as a buy.
 
 **Provenance.** The vault (`0x574fc478…42cb`) is unverified, and no post-mortem, fix commit or
 patched redeploy was found. The upstream PoC
-([DeFiHackLabs PR #1194](https://github.com/SunWeb3Sec/DeFiHackLabs/pull/1194), titled
-"permissionless purchase-tracking self-dealing") names the root cause as a permissionless
+([DeFiHackLabs PR #1194](https://github.com/SunWeb3Sec/DeFiHackLabs/pull/1194), "add Projekt
+reward-vault self-dealing PoC (~301.7 ETH, Ethereum)") names the root cause as a permissionless
 `trackPurchase` that sizes an ETH allocation from the buyer's balance delta without checking that
 any ETH was spent. The code fix is ours: it removes the permissionless part by letting only the
 memecoin, fixed at construction, report a buy, so a caller can no longer have a balance it made
-itself booked as a purchase. The upstream PoC is PR #1194; the PR #1209 cited at the top of this
-write-up is a different submission (FoxLpBondsPool).
+itself booked as a purchase. Correction: the upstream PoC is PR #1194, the PR that adds
+`src/test/2026-07/ProjektRewardVault_exp.sol`. The PR #1209 cited at the top of this write-up and
+under Sources is a different submission (it adds `src/test/2026-08/FoxLpBondsPool_exp.sol`).
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/2026-07-ProjektRewardVault.sol](patch/src/test/2026-07-ProjektRewardVault.sol);

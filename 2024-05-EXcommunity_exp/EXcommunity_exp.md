@@ -335,23 +335,34 @@ interface, no new state, immutables or modifiers.
                  }
 ```
 
-**Why it stops the exploit.** The attack credits the same 399,000 BUSDT donation 290 times by
+**Why it stops the exploit.** The attack credits one 399,000 BUSDT donation 290 times by
 calling `transferFrom(pair, attacker, 0)`. A zero-value `transferFrom` passes OpenZeppelin's
-allowance check without any allowance, so anyone can make the pair the `from` of a transfer. A
-non-zero transfer out of the pair needs the pair's allowance, which the pair never grants, so
-with `value > 0` only transfers the pair makes itself (its swaps) reach the purchase accounting. In a
-swap, the BUSDT drift is input the pair keeps (the swap folds it into `reserve0`), so it cannot
-be counted twice or skimmed back. In the patched run `purchasedAmount` stays at 3,207.72 through
-all 290 calls (vulnerable: 115,713,207.72), `_distribute()` only rebalances the genuine prior
-buys, the pool's BUSDT reserve ends at 69,833.75 (vulnerable: 144.39), and the attacker ends
-7.0077 BNB down instead of 32.885 BNB up.
+allowance check without any allowance, so anyone could make the pair the `from` of a transfer as
+often as they liked. Nothing in that path syncs the pair, so every call re-read the same drift,
+and `skim()` handed the donation back at the end: the credit was free and repeatable. A non-zero
+transfer out of the pair needs the pair's allowance, which the pair never grants, so with
+`value > 0` only the pair's own transfers (its swaps) reach the purchase accounting. In the
+patched run `purchasedAmount` stays at 3,207.72 through all 290 calls (vulnerable:
+115,713,207.72), `_distribute()` only rebalances the genuine prior buys, the pool's BUSDT reserve
+ends at 69,833.75 (vulnerable: 144.39), and the attacker ends 7.0077 BNB down instead of
+32.885 BNB up.
+
+**What the guard does not fix.** The buy branch still measures `balanceOf(pair) − reserve0`
+(remediation items 1–2). BUSDT donated to the pair before a real swap is still credited, on that
+swap: donating 399,000 BUSDT and then buying with 1 BUSDT adds 399,001 to `purchasedAmount`. The
+difference is that the swap ends with `sync()`, which folds the donation into `reserve0`: the pool
+keeps it (the router treats it as swap input), there is nothing left to `skim()`, and the next swap
+credits only its own input. Every BUSDT credited now has to stay in the pool as swap input, so one
+recoverable donation can no longer be counted hundreds of times. The guard neutralizes the
+demonstrated attack; it does not make the measure sound, and a fuller fix would replace the
+balance-minus-reserve read itself.
 
 **Provenance.** No post-mortem with a fix, fix commit or patched redeploy of `EXgirl` was found;
 the only public analysis linked from DeFiHackLabs is
 [SlowMist's alert](https://x.com/SlowMist_Team/status/1795648617530995130). The patch is
-ours: the one-line guard from remediation item 3 above. It removes the free, repeatable credit.
-The drift measurement itself (items 1–2) stays as the protocol wrote it, because on a non-zero
-transfer from the pair it only sees BUSDT the pair actually received.
+ours: the one-line guard from remediation item 3 above. It removes the free, repeatable credit
+and leaves the drift measurement (items 1–2) as the protocol wrote it, to keep the change to one
+condition.
 
 **Verified with Foundry.** The patched source ([patch/src/contracts/EXgirl.sol](patch/src/contracts/EXgirl.sol))
 is compiled with the on-chain contract's exact compiler settings (v0.8.22, optimizer 200, paris),
@@ -368,6 +379,7 @@ _shared/run_poc.sh 2024-05-EXcommunity_exp -vv
 | `test_vulnerable_exploitProfits` (control, original code) | PASS: `purchasedAmount` 3,207.72 → 115,713,207.72; attacker +32.885 BNB; pool BUSDT reserve 68,481.50 → 144.39 |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `purchasedAmount` unchanged at 3,207.72; attacker −7.0077 BNB; pool BUSDT reserve 68,481.50 → 69,833.75 |
 | `test_patched_realBuyStillCountsAndDistributes` (functionality) | PASS: a 1,000 BUSDT router buy delivers 566.95 EXgirl and credits exactly 1,000 to `purchasedAmount`; the next plain transfer runs `_distribute()` and resets it to 1 |
+| `test_patched_donationBeforeSwapIsCreditedButKept` (residual accounting) | PASS: donating 399,000 BUSDT and then buying with 1 BUSDT credits 399,001 (the measure is unchanged); the swap syncs, so pair balance equals `reserve0` and nothing can be skimmed; a second 1 BUSDT buy credits only 1 more |
 | `test_patched_playgroundSeedValue` (reference) | PASS: with no attack, selling the 25,380.99 EXboy the Playground seeds for free returns 8.4354 BNB |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the

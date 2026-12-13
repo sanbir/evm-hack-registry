@@ -20,7 +20,7 @@
   "outcome": {
     "type": "revert",
     "revertReason": "Unauthorized token",
-    "label": "Reverts with \"Unauthorized token\": no TSURU minted, the pool keeps its ~137.9 WETH"
+    "label": "Reverts with \"Unauthorized token\": no TSURU minted, the pool keeps all 196.13 WETH (137.9 WETH would have been drained)"
   },
   "fix": {
     "contract": "0x75ac62ea5d058a7f88f0c3a5f8f73195277c93da",
@@ -48,7 +48,7 @@
       "file": "TSURUWrapper.sol",
       "line": 1855,
       "title": "Fix: the caller is not the ERC-1155 contract",
-      "text": "`require(msg.sender == address(erc1155Contract))` fails for the exploit contract and reverts with \"Unauthorized token\". `_safeMint` never runs, no TSURU is minted, the swap is never reached, and the pool's ~137.9 WETH stays put."
+      "text": "`require(msg.sender == address(erc1155Contract))` fails for the exploit contract and reverts with \"Unauthorized token\". `_safeMint` never runs, no TSURU is minted, the swap is never reached, and the pool keeps its 196.13 WETH, including the 137.9 WETH the attack would have taken."
     }
   ]
 }

@@ -209,7 +209,15 @@ abstract contract AbsPool is Ownable {
         }
     }
 
+    // FIX: tier volume of an account = the stakes of its direct invitees only, so each
+    // stake counts toward the team tier of exactly one account (its direct invitor)
+    mapping(address => uint256) private _directTeamAmount;
+
     function _addTeamAmount(address account, uint256 amount) private {
+        address directInvitor = _invitor[account];
+        if (address(0) != directInvitor) {
+            _directTeamAmount[directInvitor] += amount;
+        }
         uint256 teamLength = _teamLength;
         UserInfo storage invitorInfo;
         address invitor;
@@ -243,6 +251,9 @@ abstract contract AbsPool is Ownable {
     }
 
     function _minusTeamAmount(address account, uint256 amount) private {
+        address directInvitor = _invitor[account];
+        uint256 directAmount = _directTeamAmount[directInvitor];
+        _directTeamAmount[directInvitor] = directAmount > amount ? directAmount - amount : 0;
         uint256 teamLength = _teamLength;
         UserInfo storage invitorInfo;
         address invitor;
@@ -379,25 +390,19 @@ abstract contract AbsPool is Ownable {
         tokenAllowance = IERC20(_tokenAddress).allowance(account, address(this));
     }
 
-    // FIX: team volume that has already paid a tier reward to an account further down the line
-    mapping(address => uint256) private _teamRewardedAmount;
-
     function claimTeamReward(address account) external {
         uint256 level = getUserLevel(account);
         LevelConfig storage levelConfig;
         uint256 pendingReward;
         uint256 levelReward;
-        uint256 rewardedTeamAmount;
         if (level != MAX) {
             for (uint256 i; i <= level;) {
                 levelConfig = _levelConfigs[i];
                 if (_userInfos[account].levelClaimed[i] == 0) {
                     if (i == 0) {
                         levelReward = levelConfig.teamAmount * levelConfig.rewardRate / _feeDivFactor;
-                        rewardedTeamAmount += levelConfig.teamAmount;
                     } else {
                         levelReward = (levelConfig.teamAmount - _levelConfigs[i - 1].teamAmount) * levelConfig.rewardRate / _feeDivFactor;
-                        rewardedTeamAmount += levelConfig.teamAmount - _levelConfigs[i - 1].teamAmount;
                     }
                     pendingReward += levelReward;
                     _userInfos[account].levelClaimed[i] = levelReward;
@@ -407,29 +412,8 @@ abstract contract AbsPool is Ownable {
             }
             }
         }
-        // FIX: the volume this reward was paid on is used up for every upline
-        _addTeamRewardedAmount(account, rewardedTeamAmount);
         if (pendingReward > 0) {
             IERC20(_tokenAddress).transfer(account, pendingReward);
-        }
-    }
-
-    function _addTeamRewardedAmount(address account, uint256 amount) private {
-        if (amount == 0) {
-            return;
-        }
-        uint256 teamLength = _teamLength;
-        address invitor;
-        for (uint256 i; i < teamLength;) {
-            invitor = _invitor[account];
-            if (address(0) == invitor) {
-                break;
-            }
-            account = invitor;
-            _teamRewardedAmount[invitor] += amount;
-        unchecked{
-            ++i;
-        }
         }
     }
 
@@ -468,10 +452,8 @@ abstract contract AbsPool is Ownable {
         level = MAX;
         uint256 len = _levelLength;
         UserInfo storage userInfo = _userInfos[account];
-        uint256 teamAmount = userInfo.teamAmount;
-        // FIX: team volume that already paid a tier reward below this account does not count again
-        uint256 rewardedTeamAmount = _teamRewardedAmount[account];
-        teamAmount = teamAmount > rewardedTeamAmount ? teamAmount - rewardedTeamAmount : 0;
+        // FIX: was userInfo.teamAmount, the stake replicated into all 20 uplines
+        uint256 teamAmount = _directTeamAmount[account];
         uint256 amount = userInfo.amount;
         LevelConfig storage levelConfig;
         for (uint256 i = len; i > 0;) {

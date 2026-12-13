@@ -360,9 +360,10 @@ contract HeisenbergHookPatchTest is Test {
 
         uint256 fees = hook.pendingFeeHEIST();
         // Pre-existing rounding in the original hook: pendingFeeHEIST (5261.491 HEIST) is
-        // ~0.016 HEIST above the hook's HEIST balance, so processFees() (unchanged by the
-        // patch) reverts with ERC20InsufficientBalance (the attacker sent the hook 10 HEIST
-        // before calling it). Top up the shortfall so the swap itself is tested.
+        // ~0.281 HEIST above the hook's HEIST balance (5261.210 HEIST), so processFees()
+        // (unchanged by the patch) reverts with ERC20InsufficientBalance (the attacker sent
+        // the hook 10 HEIST before calling it). Set the balance to pendingFeeHEIST so the
+        // swap itself is tested.
         uint256 bal = IERC20P(HEIST).balanceOf(HOOK);
         if (bal < fees) deal(HEIST, HOOK, fees);
 

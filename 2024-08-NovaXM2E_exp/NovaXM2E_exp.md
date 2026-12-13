@@ -439,10 +439,13 @@ Oracle are untouched.
          require(IERC20(stakeToken).transfer(_stakedUserToken.userAddress, withdrawTokenValue), "TS:U");
 ```
 
-**Why it stops the exploit.** The attack profits from the gap between two spot prices: the USD
-value recorded at stake time (NovaX crashed) and the price at withdraw time (NovaX restored). With
-the fix the payout no longer depends on either price. The same attack still stakes 40,654 NovaX at
-the crashed price, but `withdraw(692)` sends back exactly those 40,654 NovaX instead of 124,973.
+**Why it stops the exploit.** The attack profits from the gap between two spot prices. Buying
+81,308 NovaX with 500,000 USDT pumps NovaX from about 1.75 to about 21.6 USDT (pair: 698,380 USDT /
+32,340 NovaX), so staking 40,654 NovaX records 877,910 USD. Selling the other half pushes NovaX
+down to about 7.0 USDT (398,539 USDT / 56,733 NovaX), and the old `withdraw()` re-priced the stored
+877,910 USD at that lower price into 124,973 NovaX. With the fix the payout no longer depends on
+either price. The same attack still stakes 40,654 NovaX at the pumped price, but `withdraw(692)`
+sends back exactly those 40,654 NovaX instead of 124,973.
 After selling everything the attacker holds 419,462 USDT against the 501,253 USDT it owes the flash
 pair, so the repayment reverts with `BEP20: transfer amount exceeds balance` and the whole
 transaction is rolled back. `TokenStake` keeps all 1,546,645 NovaX it held at the fork block.
@@ -450,10 +453,16 @@ transaction is rolled back. `TokenStake` keeps all 1,546,645 NovaX it held at th
 **Provenance.** No NovaX post-mortem, fix commit or fixed `TokenStake` redeploy could be found; the
 [EXVULSEC disclosure](https://x.com/EXVULSEC/status/1820676684410147276) credited above names the
 cause (the stored USD value is re-priced on withdraw). The patch is our minimal code fix for that
-cause. Reward accrual (`calculateUsdEarnedStake`) still uses the stored USD value and claims still
-read the spot oracle; replacing the oracle with a manipulation-resistant price (item 1) is a larger
-change outside this patch. A correction to the walkthrough above: the trace shows NovaX sells into
-the pair taxed at 40% (16,262 of each 40,654 NovaX sold go to `0xb45Fe3…`), not 0.5%.
+cause. The patch removes the principal drain only: reward accrual (`calculateUsdEarnedStake`) still uses
+the USD value stored at the stake-time spot price, so a stake made at a flash-pumped price still
+accrues rewards on its inflated USD value, and claims, `payDirectCommission` and the Marketplace
+stake value still read the spot oracle. Replacing the oracle with a manipulation-resistant price
+(item 1) is a larger change outside this patch. Corrections to the sections above: the trace shows
+NovaX sells into the pair taxed at 40% (16,262 of each 40,654 NovaX sold go to `0xb45Fe3…`), not
+0.5%; and the price moves the other way from what the TL;DR, walkthrough, diagrams and magic-number notes say. In the
+pair `reserve0` is USDT, so the 500,000 USDT buy pumps NovaX (stake at about 21.6 USDT per NovaX)
+and selling the other half drops it (withdraw at about 7.0), not "crash" then "restore"; the walkthrough's
+step 0, 3 and 5 reserve cells (and the matching diagram notes) have the NovaX and USDT amounts swapped.
 
 **Verified with Foundry.** The patched source ([patch/src/contracts/token_stake/TokenStake.sol](patch/src/contracts/token_stake/TokenStake.sol))
 is compiled with the on-chain contract's exact compiler settings (the unpatched source reproduces

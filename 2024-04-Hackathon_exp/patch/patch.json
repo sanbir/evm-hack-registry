@@ -29,7 +29,7 @@
     "contract": "0x11cee747faaf0c0801075253ac28ab503c888888",
     "file": "Hackathon.sol",
     "line": 592,
-    "occurrence": 7,
+    "occurrence": 4,
     "title": "Fix: a pair self-transfer is taxed as a BUY only, never credited twice",
     "text": "In the first skim(pair) the sender and the recipient are both the pair. The BUY branch has just credited the pair once (amount minus the 5% buy fee). The SELL check is now an `else if`, so it is skipped and the pair is not credited a second time. Its balance falls by the fee (18,028,923.93 to 17,127,477.73 Hackathon of surplus) instead of nearly doubling."
   },
@@ -56,7 +56,7 @@
       "contract": "0x11cee747faaf0c0801075253ac28ab503c888888",
       "file": "Hackathon.sol",
       "line": 589,
-      "occurrence": 3,
+      "occurrence": 5,
       "title": "The BUY branch credits the pair once",
       "text": "pair[sender] is true, so the BUY branch runs: 5% (901,446.20) goes to dead and the pair is credited amount minus that fee. This is the only credit the self-transfer should get."
     },
@@ -64,7 +64,7 @@
       "contract": "0x11cee747faaf0c0801075253ac28ab503c888888",
       "file": "Hackathon.sol",
       "line": 592,
-      "occurrence": 7,
+      "occurrence": 4,
       "title": "Fix: the SELL branch is skipped",
       "text": "The SELL check is now `else if (pair[recipient])`. Because the BUY branch already ran, the pair is not credited a second time. The surplus shrinks to 17,127,477.73 Hackathon instead of growing, and the next nine skim(pair) calls move nothing."
     },

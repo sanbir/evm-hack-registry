@@ -107,7 +107,7 @@ contract MinerPatchTest is Test {
         emit log_named_decimal_uint("patched: seed MINER", seed, 18);
 
         // The self-transfers no longer add MINER, so after 7 pool deposits (3.5 MINER) the
-        // 8th one finds only seed - 7 * 0.499999999999999999 MINER and the token reverts.
+        // 7th self-transfer finds only seed - 7 * 0.499999999999999999 MINER and the token reverts.
         uint256 left = seed - 7 * 499_999_999_999_999_999;
         vm.expectRevert(
             abi.encodeWithSelector(

@@ -167,12 +167,17 @@ contract SquidRouterModule is ISquidRouterModule, BaseModule, AxelarExpressExecu
         );
 
         require(module == address(this), InvalidModuleAddress(module));
-        require(delegate == _getDelegate(), InvalidDelegate(delegate));
 
         // Send all bridged tokens to the safe
         bridgedToken.safeTransfer(safe, bridgedTokenAmount);
 
-        _handleActions(safe, delegate, params);
+        // `delegate` comes from the payload and is not authenticated: Squid's bridgeCall
+        // relays any sender's payload, and the express entry takes it from its caller. Run
+        // the actions only when that delegate is the caller, as on the same-chain path; a
+        // relayed delivery just hands the bridged tokens to the safe.
+        if (delegate == _getDelegate()) {
+            _handleActions(safe, delegate, params);
+        }
     }
 
     function _handleActions(
@@ -456,7 +461,4 @@ contract SquidRouterModule is ISquidRouterModule, BaseModule, AxelarExpressExecu
 
         return _trySafeCall(safe, permit2, 0, permit2ApprovalData);
     }
-
-    /// @notice Thrown when a payload names a delegate other than the caller (`_getDelegate()`).
-    error InvalidDelegate(address delegate);
 }

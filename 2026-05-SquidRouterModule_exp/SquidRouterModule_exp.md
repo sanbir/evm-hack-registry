@@ -513,34 +513,46 @@ flowchart LR
 
 ## Fix
 
-**Require the payload's delegate to be the caller.** `_processPayload()` now requires the
-`delegate` decoded from the payload to equal `_getDelegate()`, the subject the same-chain path
-already checks (`msg.sender`, or the delegate whose signed batch the `DelegateBundler` is
-running). This is remediation item 1 above. Nothing else changes: no storage, immutable,
-constructor or interface change; the only addition is the custom error `InvalidDelegate`.
+**Run a bridged payload's actions only when its delegate is the caller.** `_processPayload()`
+still sends the bridged tokens to the Safe, but now runs the payload's actions only when the
+`delegate` decoded from the payload equals `_getDelegate()`: the caller, or the delegate whose
+signed batch the `DelegateBundler` is running. That is the subject the same-chain path already
+uses. No storage, immutable, constructor or interface change.
 
 ```diff
-         require(module == address(this), InvalidModuleAddress(module));
-+        require(delegate == _getDelegate(), InvalidDelegate(delegate));
- 
          // Send all bridged tokens to the safe
          bridgedToken.safeTransfer(safe, bridgedTokenAmount);
-@@
-         return _trySafeCall(safe, permit2, 0, permit2ApprovalData);
+ 
+-        _handleActions(safe, delegate, params);
++        // `delegate` comes from the payload and is not authenticated: Squid's bridgeCall
++        // relays any sender's payload, and the express entry takes it from its caller. Run
++        // the actions only when that delegate is the caller, as on the same-chain path; a
++        // relayed delivery just hands the bridged tokens to the safe.
++        if (delegate == _getDelegate()) {
++            _handleActions(safe, delegate, params);
++        }
      }
-+
-+    /// @notice Thrown when a payload names a delegate other than the caller (`_getDelegate()`).
-+    error InvalidDelegate(address delegate);
- }
 ```
+
+**What it changes for honest users.** On the destination chain, the caller of `_processPayload()`
+is normally a relayer: the Axelar relayer on the gateway path (`executeWithToken`, after
+`validateContractCallAndMint`) or an express relayer (`expressExecuteWithToken`). Neither is the
+source-chain delegate that `_squidRouterBridgeTokens()` writes into the payload. For these
+deliveries the bridged tokens still reach the Safe and the call does not revert, but the
+destination-chain actions no longer run. The delegate runs them afterwards with
+`executeSameChainActions()`, or acts as its own express executor: then the payload's delegate is
+the caller and the actions run in the same call, with the delegate's own permissions. A relayed
+delivery cannot be trusted to run them, because nothing authenticates the payload's delegate:
+Squid's `bridgeCall` is permissionless and forwards any sender's payload, so even a
+gateway-validated message from the Squid router can name someone else's delegate.
 
 **Why it stops the exploit.** The attack only works because the attack contract can name
 `0x352C6a9f…`, an address with wildcard permissions on the Safe, as the `delegate` in its
-payload. With the fix, `_getDelegate()` returns the attack contract, which is not the named
-delegate, so the first express call reverts with `InvalidDelegate(0x352C6a9f…)` before any
-`hasPermission` lookup or Safe call. The revert unwinds `attack()`: the Safe keeps its
-0.25361701 WBTC, 0.293599251 wTAO, 0.000000000000001215 WETH and 0.022100612795637319 ETH, and no
-`u` is bought. A caller can still use the express path, but only with its own permissions.
+payload. With the fix, `_getDelegate()` returns the attack contract, not the named delegate, so
+each of the three express calls only sends the 0 WETH the attacker "bridged" to the Safe and
+skips the approve, Permit2 and swap actions. `attack()` returns, but the WBTC-u pool receives
+0 WBTC, no new WBTC or wTAO approval is set, no `u` is bought, and the Safe keeps its 0.25361701 WBTC,
+0.293599251 wTAO, WETH and 0.022100612795637319 ETH.
 
 **Provenance.** No fix commit, patched redeploy or official post-mortem from the module's
 deployer was found. Press and analysts attribute the module to New Market Trading, not to the
@@ -549,12 +561,20 @@ Squid protocol, which said it neither built nor deployed it
 the Background section's "Squid/Axelar integration" should be read in that light.
 [rekt.news](https://rekt.news/newmarkettrading-rekt) reports no code change, only a bounty
 offer. [QuillAudits' analysis](https://quillaudits.com/blog/hack-analysis/new-market-trading-exploit)
-names the missing check as `require(msg.sender == delegate)`. The patch adds that check, written
-with the module's own `_getDelegate()` so a delegate acting through its signature-verified
-`DelegateBundler` batch keeps working, exactly as on the same-chain path. The code fix is ours.
-It does not change the caller-supplied `sourceAddress` check or the unauthenticated express entry
-(items 2 and 3 above); once the permission subject is bound to the caller, those only let a
-caller act with its own permissions.
+names the missing check as `require(msg.sender == delegate)`, and remediation item 1 above
+suggests the same. Adopted as a hard `require`, that check would also revert every honest
+relayed delivery (the relayer is never the delegate), leaving bridged tokens undeliverable. The
+patch keeps its intent as a condition on running the actions instead, written with the module's
+own `_getDelegate()` so a delegate acting through its signature-verified `DelegateBundler` batch
+is treated as on the same-chain path. That `bridgeCall` is permissionless and forwards the payload
+unchanged was checked in the verified
+[SquidRouter implementation](https://etherscan.io/address/0xd1373e7ffc30486079f7215b90c49c2251c0d8f8#code)
+behind the router proxy `0xce16F693…`. A signed delegate intent (remediation item 4) would keep
+relayed destination actions working, but needs new payload fields, nonce storage and a
+source-side interface change, so it is not a minimal patch. The code fix is ours. It leaves the
+caller-supplied `sourceAddress` check and the unauthenticated express entry (items 2 and 3) as
+they are; once actions only run for the caller's own delegate identity, those only let a caller
+act with its own permissions.
 
 **Verified with Foundry.** The patched source
 ([patch/src/contracts/modules/SquidRouterModule.sol](patch/src/contracts/modules/SquidRouterModule.sol))
@@ -562,7 +582,9 @@ is compiled with the on-chain contract's exact compiler settings, immutables car
 etched over the live module at the fork block
 ([patch/runtime/](patch/runtime/0x1f1d37a3bf840e35c6a860c7c2da71fe555123ca.hex)).
 [test/SquidRouterModule_patch.sol](test/SquidRouterModule_patch.sol) runs the PoC's own
-`ExploitExecutor` against both versions:
+`ExploitExecutor` against both versions and checks honest bridge deliveries. The gateway path
+is modelled by mocking the gateway's `validateContractCallAndMint` and crediting the bridged WETH
+to the module, since the fork snapshot has no approved Axelar command:
 
 ```bash
 _shared/run_poc.sh 2026-05-SquidRouterModule_exp --match-path test/SquidRouterModule_patch.sol -vv
@@ -571,8 +593,10 @@ _shared/run_poc.sh 2026-05-SquidRouterModule_exp --match-path test/SquidRouterMo
 | Test | Result |
 |---|---|
 | `test_vulnerable_exploitDrainsSafe` (control, original code) | PASS: Safe WBTC 0.25361701 → 0, wTAO, WETH and ETH → 0; Safe ends with 0.568933475584054988 `u` |
-| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `InvalidDelegate(0x352C6a9f…)`; Safe keeps 0.25361701 WBTC, 0.293599251 wTAO, 0.022100612795637319 ETH, no `u` |
-| `test_patched_delegateRunsOwnExpressActions` (express path) | PASS: the delegate itself sends a payload naming itself; 0.01 ETH is wrapped and a WETH→Permit2 approval is set on the Safe |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` completes; Safe keeps 0.25361701 WBTC, 0.293599251 wTAO, its WETH and 0.022100612795637319 ETH; the WBTC-u pool gets nothing, no `u`, no new WBTC or wTAO approval to Permit2 |
+| `test_patched_expressRelayerDeliversBridgedTokens` (third-party express relayer) | PASS: a payload naming the delegate, delivered by another address with 0.5 WETH, credits the Safe 0.5 WETH and runs no action; the later gateway message repays the relayer 0.5 WETH, no double delivery |
+| `test_patched_gatewayRelayerDeliversBridgedTokens` (gateway path, `executeWithToken`) | PASS: 0.3 WETH reaches the Safe, nothing reverts, no action runs |
+| `test_patched_delegateExpressRunsOwnActions` (delegate as its own express executor) | PASS: 0.5 WETH reaches the Safe, 0.01 ETH is wrapped and a 1 WETH Permit2 approval is set; the later gateway message repays the delegate and re-runs nothing |
 | `test_patched_sameChainActionsStillWork` (same-chain path) | PASS: the delegate wraps 0.005 ETH via `executeSameChainActions` |
 
 The PoC's original `testExploit` currently fails in `setUp()` with `CreateCollision` (the
@@ -580,8 +604,9 @@ snapshot already has code at the test contract's first CREATE address), with or 
 patch; the patch test deploys `ExploitExecutor` with CREATE2 to avoid it.
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed module. "Go to the fix" jumps to the new `require` in
-`_processPayload()`, where the first express call reverts.
+same attack against the fixed module. "Go to the fix" jumps to the new `if` in
+`_processPayload()`, where the first express call skips the actions; `attack()` then finishes
+with nothing taken.
 
 ---
 

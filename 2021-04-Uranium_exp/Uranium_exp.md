@@ -396,9 +396,13 @@ reverse WBNB drain never runs: the pair keeps its 16,380.60 WBNB and 8,680,647.3
 **Provenance.** rekt.news ([Uranium Finance - REKT](https://rekt.news/uranium-rekt/)) and
 Immunefi's [hack analysis](https://immunefi.com/blog/bug-fix-reviews/hack-analysis-uranium-finance-april-2021/)
 trace the loss to this K check keeping Uniswap's `1000**2` after the fee scale was raised to
-`10000`. rekt.news reports that Uranium's planned v2.1 contracts differed from v2 only by the fix
-of this bug. Uranium removed its contracts repository from GitHub, so the v2.1 source could not
+`10000`. rekt.news reports that the only significant change in Uranium's planned v2.1 contracts was
+the fix of this bug. Uranium removed its contracts repository from GitHub, so the v2.1 source could not
 be read; this patch is that one-constant correction applied to the verified v2 `UraniumPair`.
+Correction to the K-check walkthrough above: with the forked reserves the left side of the
+original check is about 1.42203e17 and the right side about 1.42194e17 (whole-token units), so
+the first swap passes by about 0.006%, not by an order of magnitude; taking 99% of the reserve
+uses up almost all of the 100× slack. The corrected right side is about 1.42194e19.
 
 **Verified with Foundry.** The patched source
 ([patch/src/…/UraniumPair.sol](patch/src/home/camille/Project/swap/uranium/swap-core/contracts/UraniumPair.sol))

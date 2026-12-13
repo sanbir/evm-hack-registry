@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "etch",
   "title": "Only let the Zap call the approved swap router",
-  "summary": "`swapAndDeposit()` now requires `swapTarget` to be the 1inch router, the only swap target the Zap was ever used with, before it makes its low-level call. The attacker can no longer point the call at USDC, so the Zap can no longer be made to `transferFrom` its approvers' tokens.",
+  "summary": "`swapAndDeposit()` now requires `swapTarget` to be the 1inch AggregationRouterV4 (a fixed one-entry version of the approved-target whitelist Polynomial's redeployed Zap uses) before it makes its low-level call. The attacker can no longer point the call at USDC, so the Zap can no longer be made to `transferFrom` its approvers' tokens.",
   "provenance": {
     "type": "protocol-fix",
     "url": "https://optimistic.etherscan.io/address/0xef5f0c5d39Ad78b5Fd3bdb0E55704C399eE4f04a#code",
-    "note": "Polynomial disclosed the bug, removed the Zap from its UI and 'deployed a new contract with proper restrictions' (https://revoke.cash/exploits/polynomial). That contract is PolynomialZap 0xef5f0c5d39Ad78b5Fd3bdb0E55704C399eE4f04a; its swapAndDeposit() starts with `require(approved[swapTarget])`, an owner-toggled whitelist (solmate Auth + mapping). A whitelist with an owner needs new storage and a constructor, which an etched runtime cannot have, so the patch fixes the approved set as a constant: the 1inch AggregationRouterV4 (0x1111111254760F7ab3F16433eea9304126DCd199), a widely used aggregator router on Optimism; the redeploy's actual approved set is owner-managed on-chain and was not enumerated here. The redeploy's other additions (a `require(depositAmount > 0)` and a Zap event) are not part of this bug and are left out. Both vulnerable deployments are compiled from one patched file, the 0xB162 source: for 0xDEEB that also carries over 0xB162's verification header comment and its safeTransferFrom(msg.sender, address(this), amount) inbound transfer (0xDEEB's safeTransfer(msg.sender, amount) is a separate bug that Polynomial itself fixed in 0xB162), because the builder keys patched files by explorer file name and both deployments name theirs PolynomialZap.sol."
+    "note": "Polynomial disclosed the bug, removed the Zap from its UI and 'deployed a new contract with proper restrictions' (https://revoke.cash/exploits/polynomial). That contract is PolynomialZap 0xef5f0c5d39Ad78b5Fd3bdb0E55704C399eE4f04a; its swapAndDeposit() starts with `require(approved[swapTarget])`, an owner-toggled whitelist (solmate Auth + mapping). A whitelist with an owner needs new storage and a constructor, which an etched runtime cannot have, so the patch fixes the approved set as a constant: the 1inch AggregationRouterV4 (0x1111111254760F7ab3F16433eea9304126DCd199), a widely used aggregator router on Optimism; the redeploy's actual approved set is owner-managed on-chain and was not enumerated here. The redeploy's other additions (a `require(depositAmount > 0)` and a Zap event) are not part of this bug and are left out. Each vulnerable deployment is patched from its own verified source (patch/src/<address>/PolynomialZap.sol) with the same two added lines; nothing else in either file changes."
   },
   "targets": [
     {
@@ -14,14 +14,18 @@
       "address": "0xdeeb242e045e5827edf526399bd13e7ffeba4281",
       "chainId": 10,
       "contractName": "PolynomialZap",
-      "files": ["PolynomialZap.sol"]
+      "files": [
+        "PolynomialZap.sol"
+      ]
     },
     {
       "kind": "etch",
       "address": "0xb162f01c5bda7a68292410aaa059e7ce28d77c82",
       "chainId": 10,
       "contractName": "PolynomialZap",
-      "files": ["PolynomialZap.sol"]
+      "files": [
+        "PolynomialZap.sol"
+      ]
     }
   ],
   "test": "test/Polynomial_patch.sol",
@@ -33,7 +37,7 @@
   "fix": {
     "contract": "0xdeeb242e045e5827edf526399bd13e7ffeba4281",
     "file": "PolynomialZap.sol",
-    "line": 392,
+    "line": 388,
     "title": "Fix: the Zap refuses any swap target but the router",
     "text": "`swapAndDeposit()` checks `swapTarget` before anything else. The attacker passes the USDC token as the swap target, which is not the 1inch router, so the call reverts with INVALID_SWAP_TARGET and the Zap never makes the `transferFrom` call on the victim's allowance."
   },
@@ -59,7 +63,7 @@
     {
       "contract": "0xdeeb242e045e5827edf526399bd13e7ffeba4281",
       "file": "PolynomialZap.sol",
-      "line": 392,
+      "line": 388,
       "title": "Fix: USDC is not an approved swap target",
       "text": "The new first check requires `swapTarget` to be the 1inch router. USDC is not, so the call reverts with INVALID_SWAP_TARGET before the arbitrary call runs. The revert unwinds the whole attack: none of the five victims loses any USDC."
     }

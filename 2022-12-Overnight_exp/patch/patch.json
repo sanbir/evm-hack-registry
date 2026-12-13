@@ -35,16 +35,65 @@
   "story": [
     {
       "contract": "exploit",
+      "line": 183,
+      "title": "Same attack: flash-loan the USDC.e",
+      "text": "buyPhase() starts exactly as before: an Aave V2 flash loan of all USDC.e in avUSDC, then (in the callback) an Aave V3 flash loan of USDC and a Benqi borrow for more USDC.e."
+    },
+    {
+      "contract": "exploit",
+      "line": 250,
+      "title": "Skew the Synapse pool",
+      "text": "The attacker adds all its USDC.e to the Synapse nUSD pool and pulls the other three tokens back out with nine imbalanced removes, leaving the pool heavy in USDC.e."
+    },
+    {
+      "contract": "exploit",
       "line": 266,
-      "title": "Same attack: buy USD+ into the skewed pool",
-      "text": "Inside the flash loans the attacker has loaded the Synapse pool with USDC.e and swapped USDC.e for nUSD, DAI.e and USDT.e, exactly as before. USDplus.buy() makes the portfolio manager stake the deposit into StrategySynapseUsdce."
+      "title": "Buy USD+ into the skewed pool",
+      "text": "After swapping USDC.e for nUSD, DAI.e and USDT.e, the attacker calls USDplus.buy(). The portfolio manager stakes the deposit into StrategySynapseUsdce, which adds USDC.e liquidity to the skewed pool."
     },
     {
       "contract": "0x52ee902322dda88ab8eadb57471936394c255756",
       "file": "contracts/StrategySynapseUsdce.sol",
       "line": 128,
       "title": "Fix: minimum LP from the virtual price",
-      "text": "The strategy's minToMint is now the fair LP amount at the pool's virtual price, not calculateTokenAmount() on the skewed pool. The USDC.e-heavy pool cannot mint that much LP for a USDC.e deposit, so addLiquidity() reverts with Couldn't mint min requested and the whole attack transaction unwinds."
+      "text": "The strategy's minToMint is now the fair LP amount at the pool's virtual price, not calculateTokenAmount() on the skewed pool. The USDC.e-heavy pool cannot mint that much LP for a USDC.e deposit, so addLiquidity() reverts with Couldn't mint min requested and buyPhase() unwinds, flash loans included."
+    },
+    {
+      "contract": "exploit",
+      "line": 193,
+      "title": "Nothing to redeem",
+      "text": "redeemPhase() runs next, as in the original attack, but no USD+ was minted: redeem() reverts with Amount of USD+ is zero. The attacker still holds only its 36,000 USDC seed and USD+ backing is unchanged."
+    }
+  ],
+  "setup": {
+    "fundAttackerWei": "2831000000000000000000",
+    "steps": [
+      {
+        "kind": "rawCall",
+        "to": "exploit",
+        "sig": "seed()",
+        "valueWei": "2830000000000000000000",
+        "note": "Seed 36,000 USDC via Trader Joe swapAVAXForExactTokens"
+      },
+      {
+        "kind": "storeSlot",
+        "address": "0x73cb180bf0521828d8849bc8cf2b920918e23032",
+        "slot": "0x139",
+        "value": "0x0",
+        "note": "Reset Exchange.lastBlockNumber to 0 (oncePerBlock gate) for same-block redeem"
+      }
+    ]
+  },
+  "callScript": [
+    {
+      "to": "exploit",
+      "sig": "buyPhase()",
+      "note": "Flash-loan + Synapse skew + USDplus.buy (NAV inflation) — recorded in patched mode, where the fix stops it"
+    },
+    {
+      "to": "exploit",
+      "sig": "redeemPhase()",
+      "note": "The original attack call"
     }
   ]
 }

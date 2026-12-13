@@ -442,9 +442,9 @@ _shared/run_poc.sh 2024-07-Minterest_exp -vv
 
 | Test | Result |
 |---|---|
-| `test_vulnerable_exploitDrainsWethAndMethMarkets` (control, original code) | PASS: attacker mints 87.4405 mUSDY of collateral and borrows 223 WETH + 204 mETH |
+| `test_vulnerable_exploitDrainsWethAndMethMarkets` (control, original code) | PASS: attacker mints 87.4405e18 raw mUSDY (≈874.4 billion mUSDY, 8 decimals) of collateral and borrows 223 WETH + 204 mETH |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `E205`; attacker has 0 mUSDY, 0 WETH, 0 mETH; mWETH, mMETH and mUSDY balances unchanged |
-| `test_patched_lendRUSDYAndRedeemStillWork` (functionality) | PASS: 10,000 USDY wrapped to 10,488.952 rUSDY, lent for 0.004946 mUSDY at the market rate, 9,999 USDY redeemed back |
+| `test_patched_lendRUSDYAndRedeemStillWork` (functionality) | PASS: 10,000 USDY wrapped to 10,488.952 rUSDY, lent for ≈49.46 million mUSDY (4.946e15 raw) at the market rate, 9,999 USDY redeemed back |
 | `test_patched_flashLoanStillWorks` (functionality) | PASS: an honest borrower flash-loans the market's full USDY cash and repays it with the fee |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
