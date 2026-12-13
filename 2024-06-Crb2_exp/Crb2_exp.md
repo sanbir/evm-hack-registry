@@ -383,6 +383,86 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Pay holder dividends only on balances held for at least 60 seconds.** CRB2 records
+`_recipientTime[to] = block.timestamp` whenever an address receives CRB2 (in `_transfer` and in the
+BNB buy path `_buyToken`), and the holder-dividend loop in `_splitOtherToken2HolderUser` skips a
+holder whose balance arrived less than 60 seconds ago. The `_recipientTime` mapping (commented out
+in the deployed source) is declared after every existing state variable, so the storage layout is
+unchanged; no function signature changes.
+
+```diff
+             super._transfer(address(pool), user, _poolHaveAmount.div(98).mul(95));
+         }
+-        //_recipientTime[user] = block.timestamp;
++        _recipientTime[user] = block.timestamp; // FIX: record when the buyer received CRB2
+     }
+ ...
+ 		require(to != from, "ERC20: transfer to the same address");
+ 		require(amount>0);
+-
++        _recipientTime[to] = block.timestamp; // FIX: record when `to` last received CRB2
+         bool isInviter = from != uniswapV2Pair && balanceOf(to) == 0 && perparInviter[to] == address(0) && amount >= 10**15;
+ ...
+                     user = HolderUser[startNftIndex];
+                     haveTokenAmount = super.balanceOf(user);
+-                    if(haveTokenAmount >= 10**18){
++                    if(haveTokenAmount >= 10**18 && _recipientTime[user].add(60) <= block.timestamp){ // FIX: no dividend on a balance received < 60s ago
+                         rewardAmount = haveTokenAmount.mul(thisAmount).div(tokenTotal);
+ ...
++
++    // FIX: appended after every existing state variable, so the storage layout is unchanged.
++    mapping (address => uint256) private _recipientTime;
+ }
+```
+
+**Why it stops the exploit.** The profit does not come from `sellToken` paying the caller for the
+contract's fee balance: `_swapAndLiquify` sells that balance to `_marketAddress`, and the caller
+only gets 95% of the USDT from its own dust. It comes from the holder dividends. The 70 wash sells
+make `_checkHodlerSell` sell CRB2 from the `maxHodler` reserve into the pair and book 65% of the
+USDT as holder dividends, so the unpaid pot grows from 4,146 to 41,076 USDT. The attacker then buys
+737.7B CRB2 (74% of the 1T supply) onto its EOA, a holder already in `HolderUser`, and the dust
+`transfer(CRB2, x)` calls run dividend rounds that pay that EOA pro rata to its spot balance:
+34,593.78 + 6,340.67 = 40,934.45 USDT in the vulnerable run. With the fix the EOA's balance is
+seconds old, so every round in the transaction skips it and it receives 0 USDT. The attack contract
+is left with 24,189.84 USDT, cannot repay the 50,025 USDT flash loan, and the whole transaction
+reverts with `BEP20: transfer amount exceeds balance`; the pair keeps its 48,246.81 USDT.
+
+**Provenance.** No post-mortem, fix commit or fixed redeploy of CRB2 was found (the
+[DeFiHackLabs entry](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md#20240616-crb2---business-logic-flaw)
+has no analysis links), so this fix is ours. It re-enables the holding timer the developers left
+commented out (`_recipientTime`, with the 60-second window of the commented-out check in
+`sellToken`) and applies it to dividend eligibility, the step that pays the attacker. It stops
+same-transaction (flash-loan) dividend capture; a time-weighted dividend tracker would also stop an
+attacker who holds across blocks, but that is a rewrite, not a minimal patch. Any receipt of CRB2
+restarts a holder's 60-second window. Note that the TL;DR and Root cause above attribute the profit
+to `sellToken` paying 95% of the contract's accumulated CRB2 to the caller; the source and the
+measured run show it is the holder dividends.
+
+**Verified with Foundry.** The patched source ([patch/src/ATOKEN.sol](patch/src/ATOKEN.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live CRB2 at the
+fork block ([patch/runtime/](patch/runtime/0xee6de822159765daf0fd72d71529d7ab026ec2f2.hex)).
+[test/Crb2_patch.sol](test/Crb2_patch.sol) runs the same attack against both versions. The attack
+uses 525M to 613M gas, more than the fork block's gas limit, so the suite (including the original
+`testExploit`) needs the gas flags:
+
+```bash
+_shared/run_poc.sh 2024-06-Crb2_exp --disable-block-gas-limit --gas-limit 2000000000 -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_dividendDrain` (control, original code) | PASS: attacker EOA ends with 15,099.29 USDT; 41,075.97 USDT of holder dividends paid out; pair USDT 48,246.81 → 2,662.68 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `BEP20: transfer amount exceeds balance`; EOA 0 USDT, pair keeps 48,246.81 USDT and its CRB2, CRB2's USDT unchanged |
+| `test_patched_dividendsPaidAfterHoldingPeriod` (dividends still work) | PASS: a holder who just bought is skipped in that block, then paid 0.0215 USDT by a round 61 s later |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed CRB2. "Go to the fix" stops on the dividend check that skips the
+attacker's EOA; the run then reverts at the flash-loan repayment.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several
