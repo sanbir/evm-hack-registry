@@ -24,7 +24,7 @@
   "fix": {
     "contract": "exploit",
     "line": 19,
-    "occurrence": 6,
+    "occurrence": 7,
     "title": "Fix: the borrow balance includes the interest",
     "text": "`bug.getLoanLiquidity()` now returns `principal + interest`, 125. On the original code it returned the bare principal, 100: in the real `calcStableBorrowBalance` the new and old interest indexes were passed to `calcBorrowBalance` in the wrong order, so the stable borrow balance shrank instead of growing with interest."
   },
@@ -45,14 +45,14 @@
     {
       "contract": "exploit",
       "line": 19,
-      "occurrence": 3,
+      "occurrence": 4,
       "title": "Read the principal",
       "text": "Next `bug.principal()` returns 100. The loan owes `100 + 25 = 125`."
     },
     {
       "contract": "exploit",
       "line": 19,
-      "occurrence": 6,
+      "occurrence": 7,
       "title": "Fix: the balance grows with interest",
       "text": "`bug.getLoanLiquidity()` returns 125, principal plus the accrued interest. In the real code this is `calcBorrowBalance(stableBorrowInterestIndex, loanInterestIndex)`: the balance scaled by new index over old index."
     },

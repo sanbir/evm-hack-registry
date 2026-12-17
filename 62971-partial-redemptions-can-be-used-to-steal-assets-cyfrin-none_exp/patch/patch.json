@@ -31,13 +31,13 @@
   "story": [
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 145,
+      "line": 135,
       "title": "Same attack: request 100 shares at price 2",
       "text": "run() starts as before. requestRedeem takes the RequestPrice path and stores the controller's request as {shares: 100, totalValue: 200, sharePrice: 2}."
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 171,
+      "line": 163,
       "title": "Partial fill of 50 shares",
       "text": "fulfillRedeemRequest fills 50 of the 100 shares at the request price, credits 100 assets to the controller's maxWithdraw and calls _reduce() for the 50 shares."
     },
@@ -56,8 +56,8 @@
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 178,
-      "occurrence": 4,
+      "line": 147,
+      "occurrence": 1,
       "title": "Re-request and full fill at the fair price",
       "text": "The re-request of 100 shares at price 2 averages 300 / 150 = 2 (the original code averaged a stale 400 / 150 = 2.666...). The remaining 150 shares are filled for 300, so the controller is credited 400 for 200 shares, the fair amount. With no surplus, the run's require(buggyCredited > fairCredited) reverts with no over-credit and the attacker gets nothing."
     }

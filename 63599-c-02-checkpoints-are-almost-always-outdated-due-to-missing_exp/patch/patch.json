@@ -25,26 +25,30 @@
     "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
     "line": 171,
     "title": "Fix: the transfer moves the checkpoint to Bob",
-    "text": "The new `_update` override runs on Alice's transfer: Alice's checkpoint balance drops from 1000e18 to 0 and Bob's rises from 0 to 1000e18. Bob's checkpoint matches the 1000e18 wrapper tokens he holds, so his redeem can no longer underflow."
+    "text": "The new `_update` override runs on Alice's transfer: Alice's checkpoint balance drops from 1000e18 to 0 and Bob's rises from 0 to 1000e18. Bob's checkpoint matches the 1000e18 wrapper tokens he holds, so his redeem can no longer underflow.",
+    "occurrence": 3
   },
   "story": [
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "line": 114,
       "title": "Same attack: Alice transfers 1000e18 to Bob",
-      "text": "Alice deposits 1000e18 underlying and gets 1000e18 wrapper tokens, then moves all of them to Bob with a plain `transfer`, the stand-in for a Morpho Blue collateral seizure. This is the same call as in the vulnerable run."
+      "text": "Alice deposits 1000e18 underlying and gets 1000e18 wrapper tokens, then moves all of them to Bob with a plain `transfer`, the stand-in for a Morpho Blue collateral seizure. This is the same call as in the vulnerable run.",
+      "occurrence": 3
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "line": 169,
       "title": "Fix: the new _update override runs",
-      "text": "The transfer goes through `_update`, which StrategyWrapper now overrides. After the base balance update, a transfer (both sides non-zero) also syncs checkpoints; mint and burn stay with deposit and redeem."
+      "text": "The transfer goes through `_update`, which StrategyWrapper now overrides. After the base balance update, a transfer (both sides non-zero) also syncs checkpoints; mint and burn stay with deposit and redeem.",
+      "occurrence": 2
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "line": 171,
       "title": "Fix: Bob gets a checkpoint",
-      "text": "Alice's checkpoint balance goes from 1000e18 to 0 and Bob's from 0 to 1000e18, so Bob's checkpoint now matches the wrapper tokens he holds."
+      "text": "Alice's checkpoint balance goes from 1000e18 to 0 and Bob's from 0 to 1000e18, so Bob's checkpoint now matches the wrapper tokens he holds.",
+      "occurrence": 3
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
@@ -56,7 +60,8 @@
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "line": 162,
       "title": "Bob gets his underlying",
-      "text": "Bob's 1000e18 wrapper tokens are burned and the wrapper pays him 1000e18 underlying. Nothing stays locked."
+      "text": "Bob's 1000e18 wrapper tokens are burned and the wrapper pays him 1000e18 underlying. Nothing stays locked.",
+      "occurrence": 4
     },
     {
       "contract": "exploit",

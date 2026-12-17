@@ -42,8 +42,8 @@
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 232,
-      "occurrence": 5,
+      "line": 239,
+      "occurrence": 1,
       "title": "The receiver redeems and is paid",
       "text": "The Exploit redeems its 100e6 shares. It holds them, and handleRedeem now finds 100e6 accumulatorShares under it, so there is no INSUFFICIENT_SHARES revert: the shares are burned and the 100 USDC is transferred back. The Depositor, holding no shares, still gets NoSharesToRedeem. run() then requires the receiver's redeem to have failed, so it reverts with \"receiver redeem unexpectedly succeeded\" and the sink holds 0 LOCKED-USDC."
     }

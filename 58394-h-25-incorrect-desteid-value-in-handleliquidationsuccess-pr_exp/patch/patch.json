@@ -68,7 +68,8 @@
       "contract": "exploit",
       "line": 171,
       "title": "The stuck-escrow outcome never happens",
-      "text": "The liquidator already held 500 from the first message before the control paid another 500. The run then requires the first success call to have failed; it succeeded, so require(first == false) reverts with first liquidation reverts and the whole run is rolled back."
+      "text": "paid is the liquidator's balance minus the 500 already received from the first message. The following require(first == false) is compiled onto this same line. The first success call succeeded, so the line reverts with first liquidation reverts and the whole run is rolled back.",
+      "occurrence": 12
     }
   ]
 }

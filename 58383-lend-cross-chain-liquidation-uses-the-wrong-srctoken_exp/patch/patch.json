@@ -23,7 +23,7 @@
   },
   "fix": {
     "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
-    "line": 192,
+    "line": 197,
     "occurrence": 1,
     "title": "Fix: the lookup uses the Chain A token",
     "text": "The settlement looks up the borrow with findCrossChainCollateral. Its last argument is now crossChainAssetMap(payload.srcToken, currentEid): payload.srcToken is Chain B's borrowed token (USDC.b), the map returns the Chain A token (USDC.a) that the record stores as srcToken, so the lookup matches instead of returning false."
@@ -37,7 +37,7 @@
     },
     {
       "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
-      "line": 192,
+      "line": 197,
       "occurrence": 1,
       "title": "Fix: the lookup translates srcToken",
       "text": "_handleLiquidationSuccess passes crossChainAssetMap(USDC.b, currentEid) = USDC.a to findCrossChainCollateral. Every field of the stored record now matches, so found is true and require(found) passes."
@@ -51,13 +51,14 @@
     },
     {
       "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
-      "line": 224,
+      "line": 225,
       "title": "Debt cleared together with the seize",
-      "text": "The repay routine reduces the record's principle by 1000e18 to 0. The collateral seized on Chain A now comes with debt relief, so the try call does not revert."
+      "text": "The repay routine reduces the record's principle by 1000e18 to 0. The collateral seized on Chain A now comes with debt relief, so the try call does not revert.",
+      "occurrence": 1
     },
     {
       "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
-      "line": 192,
+      "line": 200,
       "occurrence": 2,
       "title": "The PoC's control call reverts",
       "text": "run() then calls the handler again with srcToken = USDC.a, its positive control. The fixed lookup expects Chain B's token, maps USDC.a to nothing and reverts with Borrow position not found, so the whole run rolls back and 0 COLL stays at the sink."

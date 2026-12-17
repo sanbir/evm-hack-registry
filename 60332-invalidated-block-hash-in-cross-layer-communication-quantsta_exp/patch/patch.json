@@ -19,14 +19,14 @@
   "outcome": {
     "type": "revert",
     "revertReason": "zero hash",
-    "label": "Reverts with zero hash: the real checkpoint is never overwritten and the 250 bUSD escrow stays claimable"
+    "label": "Reverts with zero hash: the deposit and the real-hash write roll back, and the child is left with 0 bUSD and no checkpoint"
   },
   "fix": {
     "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
     "line": 65,
     "occurrence": 2,
     "title": "Fix: the zero block hash is rejected",
-    "text": "optimismSendBlockInfo(42, 0) now hits require(blockHash != bytes32(0)) before the store. The call reverts with zero hash, so blockHashs[42] keeps the real hash and the proof for it still matches. The revert rolls back the whole run, deposit included."
+    "text": "optimismSendBlockInfo(42, 0) now hits require(blockHash != bytes32(0)) before the store. The call reverts with zero hash. The revert rolls back the whole run, deposit included, so the child is left with 0 bUSD and no checkpoint."
   },
   "story": [
     {
@@ -50,8 +50,8 @@
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "line": 67,
-      "title": "The real hash is stored (unchanged)",
-      "text": "The first call writes blockHashs[42] = real hash and counts the write (writes = 1). A claim with that hash would release the 250 bUSD."
+      "title": "The first call is counted",
+      "text": "writes += 1 counts this first call, so writes is 1. The hash assignment is the previous line."
     },
     {
       "contract": "exploit",

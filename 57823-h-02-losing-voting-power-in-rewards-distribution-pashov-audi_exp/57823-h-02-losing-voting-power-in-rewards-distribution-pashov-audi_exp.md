@@ -88,10 +88,12 @@ If the lock is perpetual, return the locked balance as a constant voting power. 
 
 ## Fix
 
-**Score a perpetual lock at its locked amount in ve_for_at.** One line of the PoC's
-`RewardsDistributor` changes: `ve_for_at` returns `lockedAmount[tokenId]` for a perpetual lock
-instead of running `bias - slope * time` on the zero point the lock is stored with. Non-perpetual
-locks are still scored by their point. The storage layout and the interface are unchanged.
+**Score a perpetual lock at its locked amount in ve_for_at.** `ve_for_at` returns
+`lockedAmount[tokenId]` for a perpetual lock instead of running `bias - slope * time` on the zero
+point the lock is stored with. Non-perpetual locks are still scored by their point. `claim` freezes
+the distributor balance on the first claim and pays each id once from that snapshot, so both claims
+on one distributor pay 500 and a repeat claim pays 0. The new snapshot state is private and appended.
+Existing variables stay where they are, and no function signature changes.
 
 ```diff
      function ve_for_at(uint256 tokenId, uint256 t) public view returns (uint256) {
@@ -102,12 +104,30 @@ locks are still scored by their point. The storage layout and the interface are 
          if (bias < 0) return 0;
          return uint256(bias);
      }
+
+     function claim(uint256 tokenId, uint256 t) external returns (uint256 amount) {
++        if (claimed[tokenId]) return 0; // FIX: a repeat claim pays nothing
+         uint256 power = ve_for_at(tokenId, t);
+         uint256 total = ve_for_at(perpId, t) + ve_for_at(normalId, t);
+-        uint256 pot = token.balanceOf(address(this));
+-        if (total == 0 || pot == 0) return 0;
+-        amount = pot * power / total;
++        if (!rewardSnapped) {
++            rewardSnapshot = token.balanceOf(address(this)); // FIX: freeze the pot before any payout
++            rewardSnapped = true;
++        }
++        if (total == 0 || rewardSnapshot == 0 || power == 0) return 0;
++        amount = rewardSnapshot * power / total;
++        claimed[tokenId] = true;
+         if (amount > 0) token.transfer(ownerOf[tokenId], amount);
+     }
 ```
 
 **Why it stops the exploit.** `claim` takes both the claimant's power and the total from
-`ve_for_at`, so the fix corrects both sides of the split. With the patch the perpetual lock scores
-1000 at 7 days (and at any other time), the same as the equal decaying lock; its claim transfers
-500 PEG instead of 0. The run's check that the perpetual lock scored 0
+`ve_for_at`, so the perpetual fix corrects both sides of the split, and the payout is taken from
+the snapshotted pot. With the patch the perpetual lock scores 1000 at 7 days (and at any other
+time), the same as the equal decaying lock. On one distributor both claims transfer 500 PEG and a
+repeat claim transfers 0. The run's check that the perpetual lock scored 0
 (`require(perpPower == 0, "perpetual power is 0")`) reverts and the whole run is rolled back: the
 decaying locker holds 0 PEG instead of 1000, and the 1000 PEG pot stays in the distributor.
 
@@ -117,8 +137,8 @@ and reward calculations. The report lists a fixes review commit (`f2cfa5c`) in
 The patch implements the recommendation the way Velodrome v2 treats permanent locks: a constant
 balance equal to the locked amount (its `VotingEscrow` stores it as `permanent` in each user point).
 In the real contracts the same rule applies to every reader the report names (`ve_for_at`,
-`_checkpoint_total_supply`, `_claim`, `_claimable`); in this PoC they all collapse into
-`ve_for_at`.
+`_checkpoint_total_supply`, `_claim`, `_claimable`); in this PoC the power rule is `ve_for_at`,
+and `claim` freezes the pot so both claims on one distributor pay 500.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/57823-h-02-losing-voting-power-in-rewards-distribution-pashov-audi.sol](patch/src/test/57823-h-02-losing-voting-power-in-rewards-distribution-pashov-audi.sol);
@@ -133,7 +153,7 @@ forge test --offline -vv
 |---|---|
 | `test_perpetual_lock_is_paid_zero` (control, original code) | PASS: perpetual power 0, perpetual claim 0, decaying lock paid the full 1000 PEG |
 | `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `perpetual power is 0`; decaying locker holds 0 PEG, pot keeps 1000; both locks then score 1000 and the perpetual claim pays 500 PEG |
-| `test_patched_perpetualLockEarnsItsShare` (functionality) | PASS: perpetual power is 1000 at 0, 7 days and 4 years; the decaying lock still reads 1000 from its point; either holder claiming first receives 500 of the 1000 PEG pot |
+| `test_patched_perpetualLockEarnsItsShare` (functionality) | PASS: perpetual power is 1000 at 0, 7 days and 4 years; on one distributor both claims pay 500, the pot ends at 0, and a repeat claim pays 0 |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same run against the fixed distributor. "Go to the fix" stops on the line in `ve_for_at` that now

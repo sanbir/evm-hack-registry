@@ -23,7 +23,7 @@
   },
   "fix": {
     "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-    "line": 377,
+    "line": 354,
     "occurrence": 5,
     "title": "Fix: the second approve overwrites the non-zero allowance",
     "text": "On the second executeOperation the executor's allowance to the pool is still max - 100e18. forceApprove does not require it to be zero: it calls approve(pool, max) directly, and only if that fails resets to 0 and approves again. The approve succeeds and the loop goes on to pool.supply."
@@ -31,38 +31,38 @@
   "story": [
     {
       "contract": "exploit",
-      "line": 493,
+      "line": 457,
       "title": "Same run: the first supply",
       "text": "run() starts as before: the Exploit holds 1000e18 COLL, approves the executor and calls executeOperation to supply 100e18."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 377,
+      "line": 354,
       "title": "First approve: 0 to max",
       "text": "The allowance to the pool is 0, so forceApprove sets it to max with one approve call, as safeApprove did."
     },
     {
       "contract": "exploit",
-      "line": 498,
+      "line": 464,
       "title": "Residual allowance is non-zero",
       "text": "The pool pulled 100e18, so the executor's allowance to it is max - 100e18. This is the state that made the deprecated safeApprove revert."
     },
     {
       "contract": "exploit",
-      "line": 503,
+      "line": 467,
       "title": "The second supply of the same token",
       "text": "The Exploit calls executeOperation again with the same 100e18 COLL action."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 377,
+      "line": 354,
       "occurrence": 5,
       "title": "Fix: second approve goes through",
       "text": "forceApprove sets the allowance back to max without the zero-allowance check, so the second supply is no longer blocked."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 381,
+      "line": 357,
       "occurrence": 8,
       "title": "The second 100e18 is supplied",
       "text": "pool.supply pulls the second 100e18 into the aToken vault (200e18 in total) and executeOperation returns. The run then requires the second call to have reverted; it did not, so require(vulnSecondCallReverted) reverts, the run is rolled back and no BRICKED-COLLATERAL reaches the sink."

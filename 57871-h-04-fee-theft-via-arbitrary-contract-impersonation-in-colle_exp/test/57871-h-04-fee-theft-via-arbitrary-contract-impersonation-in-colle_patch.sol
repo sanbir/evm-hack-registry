@@ -3,9 +3,9 @@ pragma solidity ^0.8.24;
 
 import "forge-std/Test.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): DaosLocker.collect() no longer
-// takes the DAO address as an argument; the DAO is msg.sender, as Shieldify recommended for
-// DaosLive H-04. The Exploit sends the same collect(address) calldata as before (it reaches
-// the old selector through IDaosLockerV1, because the patched contract no longer has it).
+// takes the DAO address as an argument. The fees belong to a DAO recorded in the source, and
+// only that contract may call collect(). The Exploit still sends the old collect(address)
+// calldata through IDaosLockerV1.
 import "../patch/src/test/57871-h-04-fee-theft-via-arbitrary-contract-impersonation-in-colle.sol";
 
 /// A DAO that collects its own fees, the way the recommendation has DaosLive call the
@@ -59,12 +59,21 @@ contract FeeTheftPatchTest is Test {
         assertFalse(ok, "caller can no longer name the DAO");
         assertEq(locker.fees(), 1000, "fees untouched");
         assertEq(locker.paidTo(), address(0), "nothing paid out");
+
+        // A fake that implements owner() and calls collect() itself is still refused.
+        vm.prank(address(fake));
+        vm.expectRevert(bytes("not the dao"));
+        locker.collect();
+        assertEq(locker.fees(), 1000, "fake caller left the fees");
+        assertEq(locker.paidTo(), address(0), "fake caller was not paid");
     }
 
-    /// The DAO itself collects: the fees go to that DAO's owner.
+    /// The recorded DAO collects: the fees go to that DAO's owner.
     function test_patched_daoCollectsOwnFees() public {
         DaosLocker locker = new DaosLocker();
-        GenuineDao dao = new GenuineDao(DAO_OWNER, locker);
+        GenuineDao impl = new GenuineDao(DAO_OWNER, locker);
+        vm.etch(locker.dao(), address(impl).code);
+        GenuineDao dao = GenuineDao(locker.dao());
 
         vm.prank(DAO_OWNER);
         dao.collectFees();
@@ -73,12 +82,13 @@ contract FeeTheftPatchTest is Test {
         assertEq(locker.fees(), 0, "fees collected");
     }
 
-    /// An account that is not a DAO contract cannot collect: owner() on it fails.
+    /// A contract that implements owner() but is not the recorded DAO cannot collect.
     function test_patched_nonDaoCallerCannotCollect() public {
         DaosLocker locker = new DaosLocker();
+        FakeDao fake = new FakeDao(address(0xB0B));
 
-        vm.prank(address(0xB0B));
-        vm.expectRevert();
+        vm.prank(address(fake));
+        vm.expectRevert(bytes("not the dao"));
         locker.collect();
 
         assertEq(locker.fees(), 1000, "fees untouched");

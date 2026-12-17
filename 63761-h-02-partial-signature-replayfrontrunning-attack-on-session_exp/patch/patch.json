@@ -24,7 +24,7 @@
   "fix": {
     "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
     "line": 123,
-    "occurrence": 9,
+    "occurrence": 6,
     "title": "Fix: the trimmed batch gets a different digest",
     "text": "For the replay the wallet hashes the batch it actually received, `[A]`, into `payloadHash` and signs over `keccak256(payloadHash, 0)`. The session signer signed `keccak256(payloadHash([A, B]), 0)`, so SigA is a signature over a different digest and no longer recovers the session signer."
   },
@@ -57,14 +57,14 @@
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
       "line": 123,
-      "occurrence": 9,
+      "occurrence": 6,
       "title": "Fix: the trimmed batch hashes differently",
       "text": "`payloadHash` is now computed over `[A]` alone, so call 0's digest differs from the one the signer signed over `[A, B]`."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
       "line": 92,
-      "occurrence": 6,
+      "occurrence": 3,
       "title": "SigA is rejected: InvalidSignature",
       "text": "ecrecover returns an address other than the session signer, so `execute` reverts with `InvalidSignature` and `run()` reverts with it. The attacker gets 0 WETH and the wallet keeps its 100 WETH."
     }

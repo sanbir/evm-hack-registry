@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Start each new stake at the current global reward index",
-  "summary": "`stake()` now calls `_updateRewardAccumulator()` and writes the up-to-date `rewardAccumulator` into the new store, as DIA did in `_internalStakeForAddress`. The first claim's `stakerDelta` is then only what accrued after the stake, so a new 10,000 stake claims 0 instead of the 1,000 WDIA of historical rewards.",
+  "summary": "`stake()` writes the current `rewardAccumulator` into the new store, and accrues that index only when a full day has elapsed. A same-block stake therefore claims 0 of the historical 1,000 WDIA, and a stake 12 hours into an open day does not move the clock.",
   "provenance": {
     "type": "protocol-fix",
     "url": "https://github.com/diadata-org/lumina-staking/blob/a29131c47dbe17dfd3a04f1b9bc5b6ad8e65ed26/contracts/DIAStakingCommons.sol",
-    "note": "MixBytes (Lumina Staking, finding 3) marks this Fixed in lumina-staking a29131c. Compared with the audited dfd0bb6, the fixed code has stake()/stakeForAddress() call _updateRewardAccumulator() and pass rewardAccumulator to _internalStakeForAddress, which sets newStore.rewardAccumulator and newStore.initialRewardAccumulator to it. The patch applies the two lines that fix this bug to the PoC's stake(); initialRewardAccumulator only feeds the getTotalRewards views, which this model does not have, so it is not added. The same commit's other changes (claim without the success flag, _updateRewardAccumulator advancing only on whole days) address other findings and are left out."
+    "note": "MixBytes (Lumina Staking, finding 3) marks this Fixed in lumina-staking a29131c. Compared with the audited dfd0bb6, the fixed code has stake()/stakeForAddress() call _updateRewardAccumulator() and pass rewardAccumulator to _internalStakeForAddress, which sets newStore.rewardAccumulator and newStore.initialRewardAccumulator to it. That helper returns immediately unless a full day has elapsed (the finding-6 guard, already in that tree). The patch applies the snapshot and that guarded accrue on stake(); it does not call this model's unguarded helper, which would move the clock on a partial day. initialRewardAccumulator only feeds the getTotalRewards views, which this model does not have, so it is not added. claim() is unchanged."
   },
   "targets": [
     {
@@ -23,44 +23,44 @@
   },
   "fix": {
     "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-    "line": 87,
+    "line": 92,
     "title": "Fix: the new store starts at the global index",
     "text": "stake() writes rewardAccumulator (1000) into newStore.rewardAccumulator. The stake's own index now starts where the pool is, instead of at the zero default, so it can only earn what accrues after this point."
   },
   "story": [
     {
       "contract": "exploit",
-      "line": 146,
+      "line": 151,
       "title": "Same attack: stake 10000 against an index of 1000",
       "text": "run() starts as before. The global accumulator is already 1000 from rewards that accrued before this stake."
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 81,
-      "title": "stake() brings the index up to date",
-      "text": "_updateRewardAccumulator() runs first. rewardLastUpdateTime is this block, so it adds 0 and the index stays 1000."
+      "line": 82,
+      "title": "stake() accrues only a full day",
+      "text": "daysElapsed is 0 on this same-block stake, so the guard does not add to the index and does not move rewardLastUpdateTime. The index stays 1000."
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 87,
+      "line": 92,
       "title": "Fix: the store records index 1000",
       "text": "newStore.rewardAccumulator = rewardAccumulator. The new stake's index is 1000, not 0."
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 96,
+      "line": 101,
       "title": "The delta is 0",
       "text": "stakerDelta = 1000 - 1000 = 0, so stakerReward is 0 and no WDIA is transferred."
     },
     {
       "contract": "exploit",
-      "line": 148,
+      "line": 153,
       "title": "The principal comes back, nothing else",
       "text": "unstakePrincipal returns the 10000 principal. The staker's balance is where it started."
     },
     {
       "contract": "exploit",
-      "line": 151,
+      "line": 156,
       "title": "The 1000 claim never happens",
       "text": "The run requires the claim to have paid 1000 WDIA. It paid 0, so require reverts with claimed 1000 historical and the whole run is rolled back: the pool keeps its 1000 WDIA."
     }

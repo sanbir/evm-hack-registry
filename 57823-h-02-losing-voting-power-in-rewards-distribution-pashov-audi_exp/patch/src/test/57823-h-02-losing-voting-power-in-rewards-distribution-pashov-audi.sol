@@ -41,6 +41,10 @@ contract RewardsDistributor {
     mapping(uint256 => uint256) public lockedAmount;
     mapping(uint256 => Point) public points;
     mapping(uint256 => bool) public perpetual;
+    // FIX: the pot is frozen on the first claim, and each id is paid once (appended, private).
+    uint256 private rewardSnapshot;
+    bool private rewardSnapped;
+    mapping(uint256 => bool) private claimed;
 
     constructor(RewardToken token_) {
         token = token_;
@@ -73,11 +77,16 @@ contract RewardsDistributor {
     }
 
     function claim(uint256 tokenId, uint256 t) external returns (uint256 amount) {
+        if (claimed[tokenId]) return 0; // FIX: a repeat claim pays nothing
         uint256 power = ve_for_at(tokenId, t);
         uint256 total = ve_for_at(perpId, t) + ve_for_at(normalId, t);
-        uint256 pot = token.balanceOf(address(this));
-        if (total == 0 || pot == 0) return 0;
-        amount = pot * power / total;
+        if (!rewardSnapped) {
+            rewardSnapshot = token.balanceOf(address(this)); // FIX: freeze the pot before any payout
+            rewardSnapped = true;
+        }
+        if (total == 0 || rewardSnapshot == 0 || power == 0) return 0;
+        amount = rewardSnapshot * power / total;
+        claimed[tokenId] = true;
         if (amount > 0) token.transfer(ownerOf[tokenId], amount);
     }
 }

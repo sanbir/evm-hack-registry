@@ -4,8 +4,8 @@ pragma solidity ^0.8.24;
 import "forge-std/Test.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): the first deposit into
 // FundContract mints MINIMUM_SHARES = 10**3 dead shares to address(0), the mitigation
-// Shieldify recommended for C-01. Everything else is byte-for-byte the vulnerable file,
-// including the Exploit and the attack it runs.
+// Shieldify recommended for C-01. A later deposit is priced against the balance before
+// the transfer, so it can be redeemed in full. The Exploit and the attack it runs are unchanged.
 import "../patch/src/test/57883-c-01-first-depositor-can-inflate-share-price-to-steal-funds.sol";
 
 // Patch verification for finding 57883 (first-depositor share inflation in FundContract).
@@ -81,6 +81,33 @@ contract FirstDepositorInflationPatchTest is Test {
         assertEq(asset.balanceOf(address(this)), 10e18 - 1000, "depositor gets its assets back");
         assertEq(asset.balanceOf(address(box)), 1000, "1,000 wei backs the dead shares");
         assertEq(fund.totalSupply(), 1000, "only the dead shares remain");
+
+        // A later deposit into that 1,000-wei vault mints and redeems 1:1.
+        asset.mint(address(this), 10e18);
+        uint256 again = fund.deposit(10e18, address(this));
+        assertEq(again, 10e18, "later deposit mints 1:1 against the dead shares");
+        assertEq(fund.withdraw(again), 10e18, "later deposit redeems in full");
+    }
+
+    /// A 1,001-wei first deposit, with no donation, does not take half of the next 100e18.
+    function test_patched_smallFirstDepositDoesNotStealTheNext() public {
+        (AssetToken asset,, FundContract fund) = _deploy();
+        asset.mint(address(this), 1001);
+        asset.approve(address(fund), type(uint256).max);
+        assertEq(fund.deposit(1001, address(this)), 1, "attacker keeps 1 share");
+
+        address next = makeAddr("next");
+        asset.mint(next, 100e18);
+        vm.startPrank(next);
+        asset.approve(address(fund), 100e18);
+        uint256 minted = fund.deposit(100e18, next);
+        uint256 back = fund.withdraw(minted);
+        vm.stopPrank();
+
+        assertEq(minted, 100e18, "next depositor mints 100e18 shares");
+        assertEq(back, 100e18, "next depositor redeems 100e18");
+        uint256 attackerOut = fund.withdraw(1);
+        assertLe(attackerOut, 1, "attacker takes at most 1 wei");
     }
 
     function _deploy() internal returns (AssetToken asset, BalanceBox box, FundContract fund) {

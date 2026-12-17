@@ -24,32 +24,32 @@
   },
   "fix": {
     "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-    "line": 194,
+    "line": 170,
     "title": "Fix: the split amount is capped at the locked balance",
     "text": "split() now checks `_amount <= value` before the subtraction. The attacker locked 100e18 and asks to split off 10000e18, so the check fails and split() reverts with \"Split amount exceeds locked\". The revert unwinds the whole run, including the lock it created: no veNFT with an inflated locked.amount exists and 0 is recorded at the sink."
   },
   "story": [
     {
       "contract": "exploit",
-      "line": 270,
+      "line": 246,
       "title": "Same attack: lock 100 KITTEN",
       "text": "run() locks its 100e18 KITTEN with create_lock(), exactly as in the vulnerable run. The patched escrow mints a veNFT with locked.amount = 100e18."
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 171,
+      "line": 149,
       "title": "Split with 100x the lock",
       "text": "The attacker calls split(id, 10000e18) on its own veNFT, asking to split off 100 times what it holds."
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 184,
+      "line": 160,
       "title": "split() loads the real lock",
       "text": "The ownership, attachment and zero-amount checks pass as before, and split() reads the lock: value is the 100e18 actually locked."
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 194,
+      "line": 170,
       "title": "Fix: the split amount must fit in the lock",
       "text": "require(_amount <= uint(uint128(value))) compares 10000e18 with 100e18 and fails. split() reverts with \"Split amount exceeds locked\" before value - _splitAmount can go negative, so neither split veNFT is minted and the run rolls back."
     }

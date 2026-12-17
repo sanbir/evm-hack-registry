@@ -29,10 +29,11 @@
   },
   "story": [
     {
-      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 80,
+      "contract": "exploit",
+      "line": 244,
       "title": "Same run: walk the width-8 node",
-      "text": "run() starts as before: one width-8 node with mLiq 1200 and ncLiq 200 is charged through FeeWalker.up's non-visited path at a maker rate of 0.001 per unit of column-liquidity."
+      "text": "run() starts as before: one width-8 node with mLiq 1200 and ncLiq 200 is charged through FeeWalker.up's non-visited path at a maker rate of 0.001 per unit of column-liquidity.",
+      "occurrence": 1
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
@@ -53,10 +54,11 @@
       "text": "xCFees and yCFees each receive 8000 * 0.001 = 8 ether, the whole compounding fee the node's makers earned, instead of 1 ether."
     },
     {
-      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 114,
+      "contract": "exploit",
+      "line": 270,
       "title": "The under-credit never appears",
-      "text": "The walker returns the node with the full 8 ether credited, equal to the width-scaled reference. The run then requires the credit to be 1/8 of the earned fee; it is not, so require reverts with not 1/width under-credit and the run is rolled back: no fee is stranded in the pool and the sink holds 0 LOST-FEE."
+      "text": "The walker returns the node with the full 8 ether credited, equal to the width-scaled reference. The run then requires the credit to be 1/8 of the earned fee; it is not, so require reverts with not 1/width under-credit and the run is rolled back: no fee is stranded in the pool and the sink holds 0 LOST-FEE.",
+      "occurrence": 1
     }
   ]
 }

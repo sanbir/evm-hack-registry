@@ -67,7 +67,7 @@
     {
       "contract": "exploit",
       "line": 305,
-      "occurrence": 6,
+      "occurrence": 1,
       "title": "No stale request to jam the queue",
       "text": "The run requires the request to still hold 100e18 shares after the cancel. It holds 0, so the require reverts with request should remain stale in queue and the whole run is rolled back: no queue DoS and 0 LOCKED-shares at the sink."
     }

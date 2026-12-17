@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "kind": "synthetic",
-  "title": "Put a reentrancy guard on stake()",
-  "summary": "`stake()` now carries an OpenZeppelin-style `nonReentrant` guard, the fix Zero shipped. The receipt mint still calls `onERC721Received`, but a `stake()` re-entered from that callback reverts with `ReentrancyGuardReentrantCall()`, so the stale reward window can no longer be credited more than once.",
+  "title": "Put a reentrancy guard on stake() and claim()",
+  "summary": "`stake()` and `claim()` share an OpenZeppelin-style `nonReentrant` guard. The receipt mint still calls `onERC721Received`, but a `stake()` or `claim()` re-entered from that callback reverts with `ReentrancyGuardReentrantCall()`, so the stale reward window is not credited again.",
   "provenance": {
     "type": "protocol-fix",
     "url": "https://github.com/zer0-os/zModules/commit/0a9a94bb49ec54fce5e6bd8859be3f981fbbac4a",
-    "note": "Quantstamp recommended either a reentrancy guard on stake()/unstake() or writing lastUpdatedTimestamp before any external call. Zero's fix (zModules 0a9a94b, 'ZS-1 remove reentrancy for stake() and unstake()') made StakingBase inherit OpenZeppelin 5.0.2 ReentrancyGuard and added nonReentrant to stake() and unstake() of StakingERC20 and StakingERC721. The PoC's StakingERC721 has no unstake() and no OpenZeppelin dependency, so the patch inlines the same guard (same error, same 1/2 status values) and applies it to stake() only; the guard's status slot is appended after the existing state."
+    "note": "Quantstamp recommended either a reentrancy guard on stake()/unstake() or writing lastUpdatedTimestamp before any external call. Zero's fix (zModules 0a9a94b, 'ZS-1 remove reentrancy for stake() and unstake()') made StakingBase inherit OpenZeppelin 5.0.2 ReentrancyGuard and added nonReentrant to stake() and unstake() of StakingERC20 and StakingERC721. The PoC's StakingERC721 has no unstake() and no OpenZeppelin dependency, so the patch inlines the same guard (same error, same 1/2 status values). Commit 0a9a94b left claim() itself unguarded, and this model guards claim() because claim() is the payout that re-reads the stale window. The guard's status slot is appended after the existing state."
   },
   "targets": [
     {

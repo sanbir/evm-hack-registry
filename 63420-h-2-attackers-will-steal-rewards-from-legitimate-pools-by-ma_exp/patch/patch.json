@@ -24,10 +24,10 @@
   },
   "fix": {
     "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
-    "line": 328,
+    "line": 317,
     "occurrence": 5,
     "title": "Fix: the duplicate pool is rejected before the per-token accrual",
-    "text": "The attacker's pool has the same tokens, fee and hook as the listed pool but `tickSpacing` 10. The new first statement of `_handleDistributionAndSettlement` (line 317) requires `tickSpacing == REQUIRED_TICK_SPACING` (60), so it reverts with `SuperDCAGauge__InvalidTickSpacing` before this `accrueReward` call can drain USDC's per-token bucket. The revert rolls back the whole run: nothing is donated to the duplicate pool and the attacker ends with 0 DCA."
+    "text": "The attacker's pool has the same tokens, fee and hook as the listed pool but `tickSpacing` 10. This statement requires `tickSpacing == REQUIRED_TICK_SPACING` (60) and reverts with `SuperDCAGauge__InvalidTickSpacing`. The duplicate pool never reaches `accrueReward`, so it cannot drain USDC's per-token bucket. The revert rolls back the whole run: nothing is donated to the duplicate pool and the attacker ends with 0 DCA."
   },
   "story": [
     {
@@ -47,20 +47,20 @@
     {
       "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
       "line": 263,
-      "occurrence": 3,
+      "occurrence": 2,
       "title": "The attacker's duplicate pool calls the hook",
       "text": "The attacker adds liquidity to a second DCA/USDC pool with the same dynamic fee and the same hook, but `tickSpacing` 10. On the original gauge this pool went on to drain USDC's 1000e18 reward bucket."
     },
     {
       "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
       "line": 315,
-      "occurrence": 2,
+      "occurrence": 3,
       "title": "Distribution starts with the tickSpacing check",
       "text": "The hook enters `_handleDistributionAndSettlement` for the duplicate pool. Its first statement now compares the pool's `tickSpacing` (10) with `REQUIRED_TICK_SPACING` (60)."
     },
     {
       "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
-      "line": 328,
+      "line": 317,
       "occurrence": 5,
       "title": "Fix: 10 is not 60, the hook reverts",
       "text": "`SuperDCAGauge__InvalidTickSpacing`, before the per-token `accrueReward` runs. The duplicate pool cannot use the hook at all, and the whole run is rolled back: the attacker holds 0 DCA and USDC's reward is left for the listed pool."

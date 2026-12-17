@@ -24,7 +24,7 @@
   "fix": {
     "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
     "line": 184,
-    "occurrence": 7,
+    "occurrence": 3,
     "title": "Fix: the getter uses the cached rate",
     "text": "getLiquidityIndex now accrues the elapsed year with rateData.currentLiquidityRate (0.072, cached at the 10% fee) instead of recomputing 0.056 from the new 30% fee, so after the fee change getNormalizedIncome still returns 1.072e27, the index updateState books."
   },
@@ -37,12 +37,6 @@
     },
     {
       "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
-      "line": 87,
-      "title": "Reserve deployed at a 10% fee",
-      "text": "The constructor caches currentLiquidityRate = 0.08 * (1 - 0.10) = 0.072, the rate updateState will book for the elapsed year."
-    },
-    {
-      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
       "line": 191,
       "occurrence": 7,
       "title": "Income read after the fee change",
@@ -51,9 +45,16 @@
     {
       "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
       "line": 184,
-      "occurrence": 7,
+      "occurrence": 3,
       "title": "Fix: the getter uses the cached rate",
       "text": "The patched getter accrues with the cached 0.072 rate, the same rate updateState books, so the post-change read is 1.072e27 and equals the booked liquidityIndex. The exploit's require(incomeAfterChange != bookedIndex) then reverts with getter not skewed by parameter change: the depositor's balance reads 1072, not 1056, and the sink gets 0 SKEW."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 161,
+      "occurrence": 3,
+      "title": "The elapsed year is booked at the cached rate",
+      "text": "updateState reads rateData.currentLiquidityRate and books the elapsed year at the cached 0.072, so the booked index stays 1.072e27, the same value the getter just returned."
     }
   ]
 }

@@ -74,7 +74,7 @@ contract FundContract {
     uint256 public withdrawPoolAmount;
     uint256 public excludedTradingFee;
     mapping(address => uint256) public balanceOf;
-    uint256 public constant MINIMUM_SHARES = 10 ** 3; // FIX: dead shares locked by the first deposit
+    uint256 internal constant MINIMUM_SHARES = 10 ** 3; // FIX: dead shares locked by the first deposit
 
     constructor(address _asset, address _box) {
         asset = AssetToken(_asset);
@@ -109,16 +109,21 @@ contract FundContract {
     }
 
     function deposit(uint256 _amount, address _receiver) public returns (uint256 shares) {
-        asset.transferFrom(msg.sender, balanceContract, _amount);
         if (_totalSupply == 0) {
+            asset.transferFrom(msg.sender, balanceContract, _amount);
             require(_amount > MINIMUM_SHARES, "first deposit too small"); // FIX
             shares = _amount - MINIMUM_SHARES;
             _totalSupply = MINIMUM_SHARES; // FIX: 10**3 shares minted to address(0), never redeemable
             balanceOf[address(0)] = MINIMUM_SHARES;
             pricePerShare = 10 ** decimals();
         } else {
-            _updateNav();
-            shares = (_amount * 10 ** decimals()) / pricePerShare;
+            // FIX: price against the balance before these assets arrive, or the deposit mints against itself.
+            uint256 navBefore = getFundNavValue() +
+                asset.balanceOf(balanceContract) +
+                withdrawPoolAmount -
+                excludedTradingFee;
+            shares = (_amount * _totalSupply) / navBefore;
+            asset.transferFrom(msg.sender, balanceContract, _amount);
         }
         _totalSupply += shares;
         balanceOf[_receiver] += shares;

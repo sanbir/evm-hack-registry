@@ -49,14 +49,14 @@
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
       "line": 127,
-      "occurrence": 5,
+      "occurrence": 3,
       "title": "Re-register still resets totalUnstaked to 0",
       "text": "The new gateway starts with totalStaked = totalUnstaked = 0, as before. This is now consistent: it also starts with no stakes."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
       "line": 176,
-      "occurrence": 7,
+      "occurrence": 5,
       "title": "Second unstake reverts",
       "text": "_unstakeable sums an empty stake list: 0 - 0 = 0, so require(100 <= 0) fails with Not enough funds to unstake. The whole run reverts; Bob's 100 SQD never leaves the registry."
     }

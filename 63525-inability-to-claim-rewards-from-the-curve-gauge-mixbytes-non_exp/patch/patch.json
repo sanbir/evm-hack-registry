@@ -31,7 +31,7 @@
   "story": [
     {
       "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
-      "line": 173,
+      "line": 174,
       "occurrence": 2,
       "title": "Same run: the strategy exits",
       "text": "run() starts as before: the strategy has staked 100 LP in the Curve gauge and the gauge has accrued 1000 CRV to it. Now exit(100 LP) is called."
@@ -39,7 +39,7 @@
     {
       "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
       "line": 194,
-      "occurrence": 2,
+      "occurrence": 3,
       "title": "Unstake is unchanged",
       "text": "_unstakeLpTokens still calls withdraw(poolClaim) without the reward flag, as in Notional's fix: the 100 LP comes back and the 1000 CRV stays claimable in the gauge."
     },

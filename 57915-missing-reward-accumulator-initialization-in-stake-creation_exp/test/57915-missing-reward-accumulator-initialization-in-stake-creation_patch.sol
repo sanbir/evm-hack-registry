@@ -4,10 +4,9 @@ pragma solidity ^0.8.24;
 import "forge-std/Test.sol";
 import "forge-std/console2.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): DIAWhitelistedStaking.stake()
-// first brings the global rewardAccumulator up to date and then writes it into the new
-// store's rewardAccumulator, the part of DIA's fix (lumina-staking a29131c) that
-// _internalStakeForAddress / stake() apply. Everything else is byte-for-byte the
-// vulnerable file, including the Exploit and the run it performs.
+// writes the global rewardAccumulator into the new store, and accrues that index only
+// when a full day has elapsed, matching the guarded updater in lumina-staking a29131c.
+// The Exploit and the run it performs are unchanged.
 import "../patch/src/test/57915-missing-reward-accumulator-initialization-in-stake-creation.sol";
 
 // Patch verification for finding 57915 (a new stake starts with a zero user index).
@@ -103,5 +102,32 @@ contract Finding57915PatchTest is Test {
         staking.unstakePrincipal(bobIndex);
         assertEq(token.balanceOf(bob), PRINCIPAL + 100 ether, "bob: principal + 1 day");
         assertEq(token.balanceOf(address(staking)), PRINCIPAL + 600 ether, "alice principal + 600 left");
+
+        // A stake 12 hours into an open day must not move the clock.
+        StakeToken token2 = new StakeToken();
+        DIAWhitelistedStaking staking2 = new DIAWhitelistedStaking(token2, 1000);
+        token2.mint(address(staking2), 1000 ether);
+        address carol = makeAddr("carol");
+        address dave = makeAddr("dave");
+        token2.mint(carol, PRINCIPAL);
+        token2.mint(dave, PRINCIPAL);
+
+        vm.startPrank(carol);
+        token2.approve(address(staking2), PRINCIPAL);
+        uint256 carolIndex = staking2.stake(PRINCIPAL);
+        vm.stopPrank();
+        uint256 opened = staking2.rewardLastUpdateTime();
+
+        vm.warp(opened + 12 hours);
+        vm.startPrank(dave);
+        token2.approve(address(staking2), PRINCIPAL);
+        staking2.stake(PRINCIPAL);
+        vm.stopPrank();
+        assertEq(staking2.rewardLastUpdateTime(), opened, "a partial day does not move the clock");
+        assertEq(staking2.rewardAccumulator(), 1000, "index stays 1000 inside the day");
+
+        vm.warp(opened + 1 days);
+        vm.prank(carol);
+        assertEq(staking2.claim(carolIndex), 100 ether, "carol still earns the open day");
     }
 }

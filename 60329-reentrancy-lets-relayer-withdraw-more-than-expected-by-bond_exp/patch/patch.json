@@ -32,8 +32,14 @@
     {
       "contract": "exploit",
       "line": 140,
-      "title": "Same setup: bonds of 30 and 70",
-      "text": "The relayer contract bonds 30 and another relayer bonds 70. totalLocked is 100, as before."
+      "title": "Same setup: the relayer bonds 30",
+      "text": "The relayer contract bonds its own 30. The other relayer's deposit is the next line."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "The other relayer bonds 70",
+      "text": "bond.depositFor bonds the other relayer's 70. totalLocked is 100 only after this deposit."
     },
     {
       "contract": "exploit",
@@ -45,8 +51,8 @@
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "line": 69,
       "occurrence": 1,
-      "title": "Effects first: the request is cleared and the bond debited",
-      "text": "With the nonReentrant lock taken, the patched function sets withdrawalAmount to 0, reduces totalLocked from 100 to 70 and the relayer's bondOf from 30 to 0 before it touches the token."
+      "title": "Effects first: totalLocked falls from 100 to 70",
+      "text": "With the nonReentrant lock taken, this line reduces totalLocked from 100 to 70. The request was already cleared, and the next line debits the relayer's bondOf from 30 to 0."
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",

@@ -6,7 +6,7 @@
   "provenance": {
     "type": "protocol-fix",
     "url": "https://github.com/EaseDeFi/stNXM-Contracts/commit/448a741b44d3588c490b62134ca9e330e270a8ed",
-    "note": "The Sherlock finding (issue 251) recommends validating poolAddress in stakeNxm. EaseDeFi instead removed the parameter: stakeNxm(_amount, _trancheId, _requestTokenId) now stakes into tokenIdToPool[_requestTokenId], and the pool addresses are fixed in initializeExternals (hardcoded Nexus Mutual pools such as 0x5A44…50b3). The PoC's single-pool model has no token IDs, so its `pool` slot plays tokenIdToPool: the patched StNXM sets it once at construction to that same hardcoded pool (STAKING_POOL, a constant) and stakeNxm(amount) uses it. Storage layout is unchanged. Because the patched StNXM no longer has stakeNxm(uint256,address), the patched Exploit reaches the old selector through a one-function interface (IStNXMV1), so it still sends the same calldata. An onlyOwner check would not help in this model: the Exploit deploys StNXM itself."
+    "note": "The Sherlock finding (issue 251) recommends validating poolAddress in stakeNxm. EaseDeFi instead removed the parameter: stakeNxm(_amount, _trancheId, _requestTokenId) now stakes into tokenIdToPool[_requestTokenId], and the pool addresses are fixed in initializeExternals (hardcoded Nexus Mutual pools such as 0x5A44\u202650b3). The PoC's single-pool model has no token IDs, so its `pool` slot plays tokenIdToPool: the patched StNXM sets it once at construction to that same hardcoded pool (STAKING_POOL, a constant) and stakeNxm(amount) uses it. Storage layout is unchanged. Because the patched StNXM no longer has stakeNxm(uint256,address), the patched Exploit reaches the old selector through a one-function interface (IStNXMV1), so it still sends the same calldata. An onlyOwner check would not help in this model: the Exploit deploys StNXM itself."
   },
   "targets": [
     {
@@ -33,13 +33,15 @@
       "contract": "exploit",
       "line": 8,
       "title": "Same attack: StNXM and a fake pool are deployed",
-      "text": "run() deploys StNXM and the attacker's FakePool exactly as in the vulnerable run. The patched StNXM sets its pool once, at construction, to the protocol's staking pool."
+      "text": "run() deploys StNXM and the attacker's FakePool exactly as in the vulnerable run. The patched StNXM sets its pool once, at construction, to the protocol's staking pool.",
+      "occurrence": 5
     },
     {
       "contract": "exploit",
       "line": 10,
       "title": "The attacker tries to stake into the fake pool",
-      "text": "It calls `stakeNxm(100, fakePool)`, the same selector and arguments as before. In the vulnerable run this recorded the fake pool, whose `withdraw` then returned 1000 of invented rewards."
+      "text": "It calls `stakeNxm(100, fakePool)`, the same selector and arguments as before. In the vulnerable run this recorded the fake pool, whose `withdraw` then returned 1000 of invented rewards.",
+      "occurrence": 2
     },
     {
       "contract": "exploit",

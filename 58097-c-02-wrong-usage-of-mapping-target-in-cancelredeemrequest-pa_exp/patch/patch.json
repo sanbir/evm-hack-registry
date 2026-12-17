@@ -43,7 +43,8 @@
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 195,
+      "line": 176,
+      "occurrence": 1,
       "title": "Nothing to cancel: the call reverts",
       "text": "The caller is the operator, and with shares = 0 the allowance comparison has nothing to cover, so the shares == 0 check reverts with AmountTooLow(0) before any burn. run() is rolled back: the victim keeps all 1000 shares and no LOSS is recorded. Had the victim an open request, the operator check would revert with Unauthorized instead: the attacker has no allowance over the victim's shares."
     }

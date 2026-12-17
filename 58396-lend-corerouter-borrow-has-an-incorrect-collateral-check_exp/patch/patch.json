@@ -26,7 +26,7 @@
     "line": 170,
     "title": "Fix: the solvency check uses the real debt",
     "text": "The guard now compares collateral (100e18) with borrowed (1000e18), the hypothetical debt this borrow would create, instead of the rescaled borrowAmount that was 0 on a first borrow. 100e18 < 1000e18, so borrow() reverts with Insufficient collateral before the lToken pays anything out.",
-    "occurrence": 5
+    "occurrence": 1
   },
   "story": [
     {
@@ -38,7 +38,7 @@
     {
       "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
       "line": 170,
-      "occurrence": 5,
+      "occurrence": 1,
       "title": "Fix: the borrow is refused",
       "text": "The guard now compares collateral with borrowed instead of the rescaled borrowAmount, which was 0 on a first borrow. 100e18 < 1000e18, so borrow() reverts with Insufficient collateral before the lToken pays anything; the whole run rolls back and the lToken reserve keeps all 2000e18 of the honest suppliers' lUSD."
     }

@@ -23,7 +23,7 @@
   },
   "fix": {
     "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-    "line": 180,
+    "line": 168,
     "occurrence": 2,
     "title": "Fix: the killed-then-revived gauge keeps its rewards and is paid",
     "text": "killGauge no longer zeroes claimable[gaugeA], so the 100e18 gauge A accrued before the kill is still booked to it after reviveGauge. distribute(gaugeA) pays a gauge only while it is alive; gauge A is alive again, so it receives its full 100 KITTEN instead of 0, and nothing is left stranded in the Voter. The run's check that gauge A received nothing then reverts with \"gauge A unexpectedly received rewards\"."
@@ -49,7 +49,7 @@
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 180,
+      "line": 168,
       "occurrence": 2,
       "title": "Fix: distribute pays the kept rewards",
       "text": "distribute(gaugeA) finds 100e18 claimable on an alive gauge and transfers 100 KITTEN to it; gauge B is paid its 100 KITTEN as before and the Voter is left with 0. The run requires gauge A to have received 0, so it reverts with \"gauge A unexpectedly received rewards\" and no loss is marked at the sink."

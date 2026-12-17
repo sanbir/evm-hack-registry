@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Take the DAO from msg.sender instead of a caller-supplied address",
-  "summary": "`DaosLocker.collect()` drops its `dao` argument and treats `msg.sender` as the DAO, as Shieldify recommended for H-04 (the DAO calls the locker itself). A caller can no longer point the locker at a contract it deployed, so the attacker's `collect(address(fake))` matches no function and reverts before any fee is paid.",
+  "summary": "`DaosLocker.collect()` drops its `dao` argument. The fees belong to a DAO recorded in the source, and only that contract may call `collect()`. The attacker's `collect(address(fake))` matches no function and reverts, and a fake that calls `collect()` itself is refused.",
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/DaosLive-Security-Review.md",
-    "note": "Shieldify recommended creating a function in DaosLive that calls DaosLocker::collect() and using msg.sender instead of a dao argument; the team answered 'Fixed' and the report lists fixes-review commit f65c39d, but the daoslive-sc repository is not public (GitHub API 404) and no verified DaosLocker source was found, so the shipped code could not be checked. The patch applies the recommendation. The reduced model keeps one fee balance that is not tied to any DAO, so it can show only this part of the fix: the caller cannot name another contract as the DAO. In the full DaosLocker, the LP position whose fees are collected must also be tied to the calling DAO (not read from the caller's own lpTokenId()), otherwise a fake contract calling collect() itself could still claim another DAO's position. The patched Exploit reaches the old collect(address) selector through a one-function interface (IDaosLockerV1), so it still sends the same calldata."
+    "note": "Shieldify recommended creating a function in DaosLive that calls DaosLocker::collect() and using msg.sender instead of a dao argument; the team answered 'Fixed' and the report lists fixes-review commit f65c39d, but the daoslive-sc repository is not public (GitHub API 404) and no verified DaosLocker source was found, so the shipped code could not be checked. The patch applies that recommendation and records the DAO that owns these fees as a constant, so a fake caller that implements owner() is refused. The constant is not the deployer: Exploit.run deploys the locker. The patched Exploit still sends the old collect(address) calldata through IDaosLockerV1."
   },
   "targets": [
     {
@@ -23,46 +23,46 @@
   },
   "fix": {
     "contract": "exploit",
-    "line": 10,
+    "line": 19,
     "occurrence": 8,
     "title": "Fix: collect(address) no longer exists",
-    "text": "The patched DaosLocker only has `collect()`, which takes the DAO from `msg.sender`. The `collect(address)` selector the exploit sends matches no function and there is no fallback, so the locker reverts with empty data and `run()` reverts with it: `fees` stays 1000 and `paidTo` is never set to the attacker."
+    "text": "The patched DaosLocker only has `collect()`, and only the recorded DAO may call it. The `collect(address)` selector the exploit sends matches no function and there is no fallback, so the locker reverts with empty data and `run()` reverts with it: `fees` stays 1000 and `paidTo` is never set to the attacker."
   },
   "story": [
     {
       "contract": "exploit",
-      "line": 10,
+      "line": 19,
       "occurrence": 1,
       "title": "Same attack: run() is called",
       "text": "The attacker starts the attack exactly as in the vulnerable run."
     },
     {
       "contract": "exploit",
-      "line": 10,
+      "line": 19,
       "occurrence": 2,
       "title": "The locker is deployed with 1000 in fees",
       "text": "run() deploys a DaosLocker; its `fees` start at 1000, the swap fees that belong to a real DAO's owner."
     },
     {
       "contract": "exploit",
-      "line": 10,
+      "line": 19,
       "occurrence": 5,
       "title": "A fake DAO is deployed",
       "text": "run() deploys a FakeDao that mimics a DaosLive (`token()`, `lpTokenId()`) and whose `owner()` returns the attacker contract."
     },
     {
       "contract": "exploit",
-      "line": 10,
+      "line": 19,
       "occurrence": 7,
       "title": "The exploit names the fake as the DAO",
       "text": "It sends `collect(address(fake))`, the same selector and argument as in the vulnerable run, where the locker paid the fees to `fake.owner()`."
     },
     {
       "contract": "exploit",
-      "line": 10,
+      "line": 19,
       "occurrence": 8,
       "title": "Fix: the call reverts",
-      "text": "The patched locker takes the DAO from `msg.sender` and has no `collect(address)`, so the call reverts with empty data. No fee leaves the locker and `run()` reverts."
+      "text": "The patched locker pays only the recorded DAO and has no `collect(address)`, so the call reverts with empty data. No fee leaves the locker and `run()` reverts."
     }
   ]
 }

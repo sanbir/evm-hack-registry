@@ -24,7 +24,7 @@
   "fix": {
     "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
     "line": 192,
-    "occurrence": 17,
+    "occurrence": 3,
     "title": "Fix: the reserved 9e18 is taken out of the vault balance",
     "text": "This is the price read right after User A's request. The vault holds 9e18 HYPE and `pendingAssets` records the same 9e18 as reserved for A, so `_getUnstakingVaultBalance` returns 9e18 - 9e18 = 0. `getTotalAssetTVL` is 6e18 (the pool) instead of 15e18, and the price is 6e18 / 4e18 = 1.5, not 3.75."
   },
@@ -45,14 +45,14 @@
     {
       "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
       "line": 216,
-      "occurrence": 8,
+      "occurrence": 1,
       "title": "The backing is parked and reserved",
       "text": "The 9e18 HYPE moves to the unstaking vault. recordPending now also adds the 9e18 to the vault's `pendingAssets` total."
     },
     {
       "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
       "line": 192,
-      "occurrence": 17,
+      "occurrence": 3,
       "title": "Fix: reserved backing leaves the TVL",
       "text": "The next price read subtracts the reserved 9e18 from the vault's 9e18 balance, so the vault adds 0. TVL 6e18 over 4e18 shares: the price stays 1.5."
     },

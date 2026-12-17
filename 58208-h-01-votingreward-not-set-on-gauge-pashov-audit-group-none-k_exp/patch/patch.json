@@ -23,49 +23,53 @@
   },
   "fix": {
     "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
-    "line": 159,
-    "occurrence": 7,
+    "line": 147,
+    "occurrence": 1,
     "title": "Fix: the forwarding call reaches a real VotingReward",
     "text": "votingReward was set in the Gauge constructor, so votingReward.notifyRewardAmount(_token0, claimed0) now calls a deployed VotingReward instead of address(0). It pulls the 100e18 of claimed fees from the gauge with transferFrom and books them for voters; the call returns and fee distribution completes."
   },
   "story": [
     {
       "contract": "exploit",
-      "line": 210,
+      "line": 188,
       "title": "Same run: 100e18 of swap fees accrue in the pair",
-      "text": "run() starts as before: it mints 100e18 of token0 fees to the pair and marks them claimable."
+      "text": "run() starts as before: it mints 100e18 of token0 fees to the pair and marks them claimable.",
+      "occurrence": 1
     },
     {
       "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
-      "line": 156,
+      "line": 143,
       "title": "claimFees moves the fees to the gauge (unchanged)",
-      "text": "Gauge.notifyRewardAmount() claims the pair's fees: the 100e18 of token0 move from the pair to the gauge, as in the vulnerable run."
+      "text": "Gauge.notifyRewardAmount() claims the pair's fees: the 100e18 of token0 move from the pair to the gauge, as in the vulnerable run.",
+      "occurrence": 1
     },
     {
       "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
-      "line": 158,
-      "occurrence": 7,
+      "line": 146,
+      "occurrence": 1,
       "title": "The gauge approves its votingReward",
       "text": "The gauge approves votingReward for the 100e18. This time votingReward is the contract the constructor created, not address(0)."
     },
     {
       "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
-      "line": 159,
-      "occurrence": 7,
+      "line": 147,
+      "occurrence": 1,
       "title": "Fix: the forwarding call succeeds",
       "text": "votingReward.notifyRewardAmount(_token0, 100e18) reaches the VotingReward, which pulls the fees from the gauge. Nothing reverts: the fees are distributed."
     },
     {
       "contract": "exploit",
-      "line": 220,
+      "line": 203,
       "title": "No fees left stuck in the pair",
-      "text": "notifyReverted stays false and stuckFees = token0.balanceOf(pair) is 0: the 100e18 now sit in the VotingReward, not in the pair."
+      "text": "notifyReverted stays false and stuckFees = token0.balanceOf(pair) is 0: the 100e18 now sit in the VotingReward, not in the pair.",
+      "occurrence": 1
     },
     {
       "contract": "exploit",
-      "line": 226,
+      "line": 209,
       "title": "The run's own check reverts",
-      "text": "require(notifyReverted) fails with \"notifyRewardAmount did not revert - votingReward call succeeded\". The whole run is rolled back and the sink receives 0 STUCK."
+      "text": "require(notifyReverted) fails with \"notifyRewardAmount did not revert - votingReward call succeeded\". The whole run is rolled back and the sink receives 0 STUCK.",
+      "occurrence": 1
     }
   ]
 }

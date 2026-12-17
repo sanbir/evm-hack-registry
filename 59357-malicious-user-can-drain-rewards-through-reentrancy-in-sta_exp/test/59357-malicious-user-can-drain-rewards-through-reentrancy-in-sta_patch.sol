@@ -11,7 +11,8 @@ import {
     MiniToken,
     StakingERC721,
     MaliciousStaker,
-    IStaking
+    IStaking,
+    IERC721Receiver
 } from "../patch/src/test/59357-malicious-user-can-drain-rewards-through-reentrancy-in-sta.sol";
 
 // Patch verification for finding 59357 (reentrancy in StakingERC721.stake()).
@@ -62,6 +63,19 @@ contract PoC_59357_ReentrancyRewardTheft_Patch is Test {
         assertEq(rewardToken.balanceOf(address(staking)), REWARD_FUND - 1000 ether, "pool pays only the fair reward");
 
         emit log_named_decimal_uint("patched claim (fair)", rewardToken.balanceOf(address(attacker)), 18);
+
+        // 3) claim() from the same callback. The outer stake already holds the guard, so the
+        // stale window is not paid a second time and the pool stays whole.
+        MiniToken rewardToken2 = new MiniToken("RWD");
+        StakingERC721 staking2 = new StakingERC721(rewardToken2);
+        ClaimFromCallback claimer = new ClaimFromCallback(IStaking(address(staking2)));
+        rewardToken2.mint(address(staking2), REWARD_FUND);
+        claimer.initialStake(STAKE_AMT);
+        staking2.advanceTime(ELAPSED);
+        vm.expectRevert(StakingERC721.ReentrancyGuardReentrantCall.selector);
+        claimer.stakeAndClaim();
+        assertEq(rewardToken2.balanceOf(address(staking2)), REWARD_FUND, "claim reentry leaves the pool");
+        assertEq(rewardToken2.balanceOf(address(claimer)), 0, "claim reentry paid nothing");
     }
 
     /// Honest stakers still work: repeated stakes accrue correctly (the guard is released
@@ -93,5 +107,29 @@ contract PoC_59357_ReentrancyRewardTheft_Patch is Test {
         bob.claim();
         assertEq(rewardToken.balanceOf(address(bob)), 1000 ether, "contract staker gets its fair reward");
         assertEq(staking.nextTokenId(), 4, "receipts minted to the contract receiver");
+    }
+}
+
+/// Receiver whose mint callback calls claim() instead of stake(0).
+contract ClaimFromCallback is IERC721Receiver {
+    IStaking public immutable staking;
+    bool public armed;
+
+    constructor(IStaking _staking) {
+        staking = _staking;
+    }
+
+    function initialStake(uint256 amount) external {
+        staking.stake(amount);
+    }
+
+    function stakeAndClaim() external {
+        armed = true;
+        staking.stake(0);
+    }
+
+    function onERC721Received(address, address, uint256, bytes calldata) external returns (bytes4) {
+        if (armed) staking.claim();
+        return IERC721Receiver.onERC721Received.selector;
     }
 }

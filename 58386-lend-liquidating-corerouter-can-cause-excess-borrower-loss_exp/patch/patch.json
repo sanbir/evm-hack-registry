@@ -56,14 +56,14 @@
     {
       "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
       "line": 203,
-      "occurrence": 9,
+      "occurrence": 5,
       "title": "The last redeemer gets the same rate",
       "text": "The honest user's redeem now succeeds: 1000 * 750 / 1000 = 750 shares. The 500 loss is split evenly instead of falling on whoever redeems last."
     },
     {
       "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
       "line": 223,
-      "occurrence": 7,
+      "occurrence": 4,
       "title": "Nobody is stranded; the run reverts",
       "text": "RedeemSuccess fires for the honest user's 750. Back in run(), the check that the first redeemer was paid the full 1000 fails, so it reverts with first redeemer not paid in full and the whole run is rolled back."
     }

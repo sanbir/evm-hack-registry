@@ -30,9 +30,10 @@
   "story": [
     {
       "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
-      "line": 109,
+      "line": 124,
       "title": "Same attack: stake token #100 on deployment A",
-      "text": "run() starts as before. It stakes the legendary Worlds #100 on deployment A with the precomputed signature over (attacker, [100], [3]), the step meant to be legitimate before the replay on B. That signature was made for the old hash, which names no staking contract. `stakerOf` (unchanged) would record the credited staker."
+      "text": "run() starts as before. It stakes the legendary Worlds #100 on deployment A with the precomputed signature over (attacker, [100], [3]), the step meant to be legitimate before the replay on B. That signature was made for the old hash, which names no staking contract. `stakerOf` (unchanged) would record the credited staker.",
+      "occurrence": 1
     },
     {
       "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",

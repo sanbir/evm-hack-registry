@@ -1,13 +1,18 @@
 --- a/test/57915-missing-reward-accumulator-initialization-in-stake-creation.sol
 +++ b/test/57915-missing-reward-accumulator-initialization-in-stake-creation.sol
-@@ -76,13 +76,15 @@
+@@ -76,13 +76,20 @@
          return true;
      }
  
 -    /// @dev `_internalStakeForAddress` never writes `newStore.rewardAccumulator`.
-+    /// @dev FIX: bring the global index up to date and start the new store at it.
++    /// @dev FIX: start the new store at the global index, accruing only on a full day.
      function stake(uint256 amount) external virtual returns (uint256 index) {
-+        _updateRewardAccumulator(); // FIX: accrue up to now before the snapshot
++        uint256 daysElapsed = (block.timestamp - rewardLastUpdateTime) / SECONDS_IN_A_DAY;
++        if (daysElapsed > 0) {
++            // FIX: a partial day must not move the clock. claim() still uses the unguarded helper.
++            rewardAccumulator += rewardRatePerDay * daysElapsed;
++            rewardLastUpdateTime = block.timestamp;
++        }
          STAKING_TOKEN.transferFrom(msg.sender, address(this), amount);
          stakingIndex++;
          StakingStore storage newStore = stakingStores[stakingIndex];

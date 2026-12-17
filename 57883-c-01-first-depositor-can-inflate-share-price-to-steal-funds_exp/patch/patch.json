@@ -2,7 +2,7 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Lock 1,000 dead shares at address(0) on the first deposit",
-  "summary": "The first deposit into `FundContract` now mints `MINIMUM_SHARES = 10**3` shares to `address(0)` out of the depositor's amount and requires `_amount > MINIMUM_SHARES`. The supply can no longer be pushed down to 1 wei of shares, so a donation cannot inflate the price of a lone attacker share; the attacker's 2-wei first deposit reverts.",
+  "summary": "The first deposit into `FundContract` now mints `MINIMUM_SHARES = 10**3` shares to `address(0)` out of the depositor's amount and requires `_amount > MINIMUM_SHARES`. The supply can no longer be pushed down to 1 wei of shares, so a donation cannot inflate the price of a lone attacker share; the attacker's 2-wei first deposit reverts. A later deposit is priced against the balance before the transfer.",
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/HarmonixFinance-Hyperliquid-Security-Review.md",
@@ -25,24 +25,24 @@
     "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
     "line": 114,
     "title": "Fix: the first deposit must cover 1,000 dead shares",
-    "text": "On an empty vault, deposit() now takes MINIMUM_SHARES = 1,000 shares out of the first deposit and mints them to address(0), where they can never be redeemed. The attacker's 2-wei deposit cannot cover them, so the require fails and the whole run() reverts. With the dead shares in place the supply never drops below 1,000, so a donation is spread over at least 1,001 shares and the attacker pays for the inflation instead of the next depositor."
+    "text": "On an empty vault, deposit() now takes MINIMUM_SHARES = 1,000 shares out of the first deposit and mints them to address(0), where they can never be redeemed. The attacker's 2-wei deposit cannot cover them, so the require fails and the whole run() reverts. With the dead shares in place the supply never drops below 1,000. A later deposit is priced against the balance before it arrives, so it can be redeemed in full."
   },
   "story": [
     {
       "contract": "exploit",
-      "line": 175,
+      "line": 180,
       "title": "Same attack: the attacker holds 1,000 USD + 2 wei",
       "text": "run() starts exactly as before. The exploit was funded with the 1,000 USD donation plus 2 wei for the first deposit; the second depositor holds 100 USD."
     },
     {
       "contract": "exploit",
-      "line": 180,
+      "line": 185,
       "title": "Attacker makes the first deposit of 2 wei",
       "text": "The vault is empty, so this deposit decides the starting share supply. In the vulnerable run it minted 2 shares, and one of them was later withdrawn to leave a single share behind."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 112,
+      "line": 113,
       "title": "The 2 wei move to the balance contract (unchanged)",
       "text": "deposit() still pulls the assets first. What changes is the empty-vault branch that follows."
     },

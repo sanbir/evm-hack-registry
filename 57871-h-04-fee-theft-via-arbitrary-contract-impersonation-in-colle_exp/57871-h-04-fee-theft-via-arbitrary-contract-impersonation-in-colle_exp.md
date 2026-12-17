@@ -85,17 +85,24 @@ Apply the invariant before mutating state: accrue interest before adding princip
 ## Fix
 
 **Take the DAO from msg.sender instead of a caller-supplied address.** `DaosLocker.collect()`
-drops its `dao` argument and treats the caller as the DAO, as Shieldify recommended for this
-finding: DaosLive gets a function that calls the locker itself, so the locker reads the DAO's
-data and its owner from `msg.sender`. The payout line, the storage layout and the rest of
-the contract are unchanged.
+drops its `dao` argument. The fees belong to a DAO recorded in the source, and only that
+contract may call `collect()`. A fake that implements `owner()` and calls `collect()` itself is
+refused. `fees` and `paidTo` stay where they are; the DAO constant is appended.
 
 ```diff
 -contract DaosLocker { uint256 public fees=1000; address public paidTo; function collect(address dao) external { IDao d=IDao(dao);
 -        // @> address token = daosLive.token(); tokenId = daosLive.lpTokenId(); recipient = OwnableUpgradeable(dao).owner()
-+contract DaosLocker { uint256 public fees=1000; address public paidTo; function collect() external { IDao d=IDao(msg.sender);
-+        // FIX: the DAO is the caller (msg.sender); a caller can no longer name another contract as the DAO
-         paidTo=d.owner(); fees=0; } }
++contract DaosLocker {
++    uint256 public fees = 1000;
++    address public paidTo;
++    address public constant dao = address(0xD40); // FIX: these fees belong to this DAO
++    function collect() external {
++        require(msg.sender == dao, "not the dao"); // FIX: a fake caller is refused
++        IDao d = IDao(msg.sender);
+         paidTo = d.owner();
+         fees = 0;
++    }
+ }
 ```
 
 The patched copy of the PoC's `Exploit` still sends the same `collect(address)` calldata. It
@@ -108,20 +115,17 @@ function:
 ```
 
 **Why it stops the exploit.** The attack works because the caller chooses which contract the
-locker treats as the DAO, and so who `owner()` names as the fee recipient. With the fix there
-is no such argument: the attacker's `collect(address(fake))` matches no function, the locker
-has no fallback, and the call reverts with empty data. `run()` reverts with it, `fees` stays
-1000 and nothing is paid to the attacker.
+locker treats as the DAO, and so who `owner()` names as the fee recipient. With the fix the
+attacker's `collect(address(fake))` matches no function and reverts with empty data, and a fake
+that calls `collect()` itself is refused because the fees belong to the recorded DAO. `fees`
+stays 1000 and nothing is paid to the attacker.
 
 **Provenance.** The fix is the audit's recommendation. The team answered "Fixed" and the
 [report](https://github.com/shieldify-security/audits-portfolio-md/blob/main/DaosLive-Security-Review.md)
 lists a fixes-review commit (`f65c39d`), but the `daoslive-sc` repository is not public and no
 verified `DaosLocker` source was found, so the shipped code could not be compared. This reduced
-model keeps a single fee balance that is not tied to any DAO, so it shows only the part of the fix
-it can express: a caller can no longer name another contract as the DAO. In the full `DaosLocker`
-the LP position whose fees are collected must also belong to the calling DAO (recorded when the
-DAO locked it, not read back from the caller's own `lpTokenId()`); otherwise a fake contract that
-calls `collect()` itself could still claim another DAO's position.
+model records the DAO that owns the single fee balance as a constant, so a fake caller is refused.
+The constant is not the deployer, because `Exploit.run` deploys the locker.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/57871-h-04-fee-theft-via-arbitrary-contract-impersonation-in-colle.sol](patch/src/test/57871-h-04-fee-theft-via-arbitrary-contract-impersonation-in-colle.sol);
@@ -135,9 +139,9 @@ forge test --offline -vv
 | Test | Result |
 |---|---|
 | `test_exploit` (control, original code) | PASS: `collect(address(fake))` zeroes the 1000 in fees and sets `paidTo` to the attacker contract |
-| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; `harmed` false; the same call on a patched locker fails, `fees` stays 1000, `paidTo` stays zero |
-| `test_patched_daoCollectsOwnFees` | PASS: a DAO contract calling `collect()` itself gets its fees paid to its owner (`fees` 0) |
-| `test_patched_nonDaoCallerCannotCollect` | PASS: an account with no `owner()` calling `collect()` reverts; `fees` stays 1000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; a fake that calls `collect()` itself is refused; `fees` stays 1000, `paidTo` stays zero |
+| `test_patched_daoCollectsOwnFees` | PASS: the recorded DAO calls `collect()` and its owner is paid (`fees` 0) |
+| `test_patched_nonDaoCallerCannotCollect` | PASS: a contract that implements `owner()` but is not the recorded DAO reverts `not the dao`; `fees` stays 1000 |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed locker. "Go to the fix" stops where the `collect(address(fake))`

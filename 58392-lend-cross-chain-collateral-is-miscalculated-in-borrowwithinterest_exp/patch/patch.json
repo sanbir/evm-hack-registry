@@ -30,9 +30,10 @@
   "story": [
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 117,
+      "line": 118,
       "title": "Same scenario: the collaterals branch",
-      "text": "run() sets LendStorage to chain 2, records the borrower's 100e18 cross-chain debt with srcEid = 1 and destEid = 2, and asks borrowWithInterest for it, exactly as before. crossChainBorrows is empty here, so the function walks crossChainCollaterals."
+      "text": "run() sets LendStorage to chain 2, records the borrower's 100e18 cross-chain debt with srcEid = 1 and destEid = 2, and asks borrowWithInterest for it, exactly as before. crossChainBorrows is empty here, so the function walks crossChainCollaterals.",
+      "occurrence": 1
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
@@ -42,8 +43,8 @@
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 117,
-      "occurrence": 6,
+      "line": 118,
+      "occurrence": 3,
       "title": "The repay path reads the debt again",
       "text": "run() then tries the cross-chain repay. CoreRouter.repayCrossChain calls borrowWithInterest for the same borrower and lToken."
     },

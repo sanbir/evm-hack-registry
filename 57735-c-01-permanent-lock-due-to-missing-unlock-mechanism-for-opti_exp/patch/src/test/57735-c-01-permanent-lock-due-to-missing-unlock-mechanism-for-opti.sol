@@ -83,9 +83,10 @@ contract Pool {
             token.transfer(msg.sender, back);
             return back;
         }
-        uint256 out = lockedToken;
-        lockedToken = 0;
-        lockedTokenOf[msg.sender] = 0; // FIX: the exerciser's lock record goes with the unlock
+        // FIX: exercise releases only this writer's collateral, the same way settle does.
+        uint256 out = lockedTokenOf[msg.sender];
+        lockedTokenOf[msg.sender] = 0;
+        _unlockLiquidity(CALL, out);
         token.transfer(msg.sender, out);
         return out;
     }
@@ -125,7 +126,7 @@ contract Exploit {
         stuck = token.balanceOf(address(pool));
         require(locked == N, "not locked");
         require(exercisable == false, "worthless option looked exercisable");
-        require(released == 0, "withdraw succeeded");
+        if (released != 0) revert("withdraw succeeded");
         require(stuck == N, "locked tokens left the pool");
         require(token.balanceOf(address(this)) == 0, "depositor got the tokens back");
     }

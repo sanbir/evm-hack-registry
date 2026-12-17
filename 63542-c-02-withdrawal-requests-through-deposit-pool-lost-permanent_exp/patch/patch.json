@@ -23,9 +23,10 @@
   },
   "fix": {
     "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
-    "line": 181,
+    "line": 180,
     "title": "Fix: the request is recorded for the real user",
-    "text": "The pool now calls requestWithdrawalForUser with the user's address, and the shared request body stores that address as the owner instead of msg.sender (the pool). The user's 6e18 elyAsset is still burned, but the request it pays for belongs to the user."
+    "text": "The pool now calls requestWithdrawalForUser with the user's address, and the shared request body stores that address as the owner instead of msg.sender (the pool). The user's 6e18 elyAsset is still burned, but the request it pays for belongs to the user.",
+    "occurrence": 1
   },
   "story": [
     {
@@ -37,9 +38,10 @@
     },
     {
       "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
-      "line": 181,
+      "line": 180,
       "title": "Fix: the owner is the user, not the pool",
-      "text": "The request is stored with user set to the address the pool passed in. The request belongs to the user who burned the elyAsset, not to the deposit pool."
+      "text": "The request is stored with user set to the address the pool passed in. The request belongs to the user who burned the elyAsset, not to the deposit pool.",
+      "occurrence": 1
     },
     {
       "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
@@ -49,9 +51,10 @@
     },
     {
       "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
-      "line": 191,
+      "line": 192,
       "title": "The user calls completeWithdrawal",
-      "text": "The user calls completeWithdrawal for the request it just made, the step that reverted on the vulnerable code."
+      "text": "The user calls completeWithdrawal for the request it just made, the step that reverted on the vulnerable code.",
+      "occurrence": 1
     },
     {
       "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",

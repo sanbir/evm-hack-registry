@@ -24,13 +24,15 @@
   "fix": {
     "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
     "line": 284,
+    "occurrence": 2,
     "title": "Fix: close sends the unsent 0.5 ETH to the vault",
     "text": "closeTrade hands the trade to _sendUnsentHoldingFeesToVault. 0.5 ETH of the realized fees was never sent. The diamond holds 1 ETH for the trade (2 ETH collateral minus the 1 ETH already sent), the trader's share is 0.5 ETH, so the other 0.5 ETH goes to the vault. The vault ends with the full 1.5 ETH and the diamond with nothing."
   },
   "story": [
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 173,
+      "line": 170,
+      "occurrence": 1,
       "title": "Same run: a 500x trade on 1 ETH",
       "text": "run() starts exactly as before: openTrade locks 1 ETH of collateral at 500x, and 1.5 ETH of holding fees then accrue on the 500 ETH position."
     },
@@ -55,6 +57,7 @@
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
       "line": 284,
+      "occurrence": 2,
       "title": "Fix: the vault gets the missing 0.5 ETH",
       "text": "The diamond holds 1 ETH for the trade (2 ETH collateral minus the 1 ETH already sent) and the trader's share is 0.5 ETH, so 0.5 ETH goes to the vault. The trader gets 0.5 ETH and nothing is left in the diamond, so the run's require(stuckInDiamond == shortfall) reverts and no loss is marked."
     }

@@ -25,7 +25,7 @@
     "contract": "exploit",
     "line": 19,
     "title": "Fix: loadSwapState answers 0 instead of reverting",
-    "text": "The exploit calls `loadSwapState()` while debt (2) exceeds collateral (1), as before. The patched function checks `collateral <= debt` first and returns 0, so the subtraction that underflowed on the original code never runs and the call succeeds.",
+    "text": "This entry is attack() issuing loadSwapState() while debt (2) exceeds collateral (1). The clamp is what the callee does during that call: it returns 0 when collateral <= debt, so the subtraction that underflowed on the original code never runs.",
     "occurrence": 2
   },
   "story": [
@@ -45,15 +45,15 @@
       "contract": "exploit",
       "line": 19,
       "occurrence": 2,
-      "title": "Fix: the swap state loads while undercollateralized",
-      "text": "The patched `loadSwapState()` sees `collateral <= debt` and returns 0 (the x side is worth nothing) instead of computing `1 - 2`, which reverted with an arithmetic underflow on the original code."
+      "title": "Fix: attack() issues loadSwapState",
+      "text": "attack() issues the loadSwapState() call here, while debt (2) exceeds collateral (1). The comparison itself runs in the callee during this call."
     },
     {
       "contract": "exploit",
       "line": 19,
       "occurrence": 3,
       "title": "No denial of service",
-      "text": "The low-level call came back with `ok = true`, so `success = !ok` stores false: the operations that depend on the swap state, including the ones that would raise the collateral ratio, are no longer blocked."
+      "text": "The call returns 0 and ok is true, so success = !ok stores false. The patched callee returned 0 because collateral <= debt, instead of reverting on 1 - 2. The operations that depend on the swap state, including the ones that would raise the collateral ratio, are no longer blocked."
     }
   ]
 }

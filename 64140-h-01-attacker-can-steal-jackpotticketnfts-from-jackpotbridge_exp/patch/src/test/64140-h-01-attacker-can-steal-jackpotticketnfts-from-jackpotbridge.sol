@@ -10,7 +10,8 @@ pragma solidity ^0.8.24;
     optionally approving USDC. Attacker points `to` at the ticket NFT and
     `data` at safeTransferFrom(bridge → thief, victimTokenId); the thief's
     onERC721Received drains the approved USDC so the balance check passes.
-    Vulnerable _bridgeFunds body preserved (@> VULN).
+    The patched _bridgeFunds ignores `to` and `data` and deposits through
+    the relay it created in the constructor.
 //////////////////////////////////////////////////////////////////////////*/
 
 contract MockUSDC {
@@ -87,10 +88,10 @@ contract JackpotBridgeManager {
     error NotAllFundsBridged();
     error InvalidClaimedAmount();
     error NotTicketOwner();
-    error InvalidBridgeTarget();
 
     MockUSDC public immutable usdc;
     JackpotTicketNFT public immutable jackpotTicketNFT;
+    address public immutable relayDepository;
     mapping(uint256 => address) public ticketOwner;
 
     // Simulated jackpot winnings pending claim for the bridge (credited on claim).
@@ -101,6 +102,7 @@ contract JackpotBridgeManager {
     constructor(MockUSDC _usdc, JackpotTicketNFT _nft) {
         usdc = _usdc;
         jackpotTicketNFT = _nft;
+        relayDepository = address(new RelayDepository(_usdc));
     }
 
     /// @dev Seed custody of an NFT + associated claimable USDC winnings.
@@ -134,28 +136,35 @@ contract JackpotBridgeManager {
         _bridgeFunds(_bridgeDetails, claimedAmount);
     }
 
-    // ============================================================
-    //  Vulnerable _bridgeFunds — JackpotBridgeManager.sol L345-L362
-    // ============================================================
-    function _bridgeFunds(RelayTxData memory _bridgeDetails, uint256 _claimedAmount) private {
-        // Validate RelayTxData: the relay call may not use the bridge's authority over custody NFTs or USDC.
-        if (_bridgeDetails.to == address(jackpotTicketNFT) || _bridgeDetails.to == address(usdc)) revert InvalidBridgeTarget();
-        // Approval address is determined off-chain based on whether depository or approvalProxy is being used
-        // If the route requires a direct transfer to a solver the approval address will be 0 and we will
-        // skip approval.
-        if (_bridgeDetails.approveTo != address(0)) {
-            usdc.approve(_bridgeDetails.approveTo, _claimedAmount);
-        }
+    /// @dev User-supplied `to` and `data` are ignored. USDC moves only through depositErc20
+    ///      on the relay created in the constructor, so a claim cannot call the ticket NFT.
+    function _bridgeFunds(RelayTxData memory, uint256 _claimedAmount) private {
+        usdc.approve(relayDepository, _claimedAmount);
 
         uint256 preUSDCBalance = usdc.balanceOf(address(this));
-        (bool success,) = _bridgeDetails.to.call(_bridgeDetails.data); // @> VULN: user-controlled external call; can invoke NFT.safeTransferFrom to steal custody NFTs
+        (bool success,) = relayDepository.call(abi.encodeWithSignature("depositErc20(uint256)", _claimedAmount));
 
         if (!success) revert BridgeFundsFailed();
         uint256 postUSDCBalance = usdc.balanceOf(address(this));
 
         if (preUSDCBalance - postUSDCBalance != _claimedAmount) revert NotAllFundsBridged();
 
-        emit FundsBridged(_bridgeDetails.to, _claimedAmount);
+        emit FundsBridged(relayDepository, _claimedAmount);
+    }
+}
+
+/// @notice Fixed relay endpoint. Pulls the approved USDC and never receives NFT calldata.
+contract RelayDepository {
+    MockUSDC public immutable usdc;
+    mapping(address => uint256) public deposited;
+
+    constructor(MockUSDC _usdc) {
+        usdc = _usdc;
+    }
+
+    function depositErc20(uint256 amount) external {
+        require(usdc.transferFrom(msg.sender, address(this), amount), "pull");
+        deposited[msg.sender] += amount;
     }
 }
 

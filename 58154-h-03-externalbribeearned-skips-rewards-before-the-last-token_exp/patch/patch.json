@@ -24,7 +24,7 @@
   "fix": {
     "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
     "line": 192,
-    "occurrence": 16,
+    "occurrence": 5,
     "title": "Fix: the loop runs through _endIndex",
     "text": "earned() is called for tokenId 1, which has 3 checkpoints (_endIndex = 2). The bound is now i <= _endIndex, so the loop runs 3 times instead of 2. A reward is added one iteration after it is computed, so the extra iteration is the one that adds checkpoint 1's epoch (100e18), the epoch the old bound skipped."
   },
@@ -38,14 +38,14 @@
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "line": 192,
-      "occurrence": 16,
+      "occurrence": 5,
       "title": "Fix: the loop runs through _endIndex",
       "text": "The run reads earned() for tokenId 1. With _endIndex = 2 the loop now covers checkpoints 0, 1 and 2; the vulnerable bound stopped after checkpoint 1."
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 192,
-      "occurrence": 37,
+      "line": 199,
+      "occurrence": 5,
       "title": "Third pass: checkpoint 1's epoch is added",
       "text": "In the third iteration the epoch moves forward again, so reward += prevRewards.balance adds the 100e18 computed for checkpoint 1. The vulnerable loop exited before this pass, which is how one epoch was lost."
     },

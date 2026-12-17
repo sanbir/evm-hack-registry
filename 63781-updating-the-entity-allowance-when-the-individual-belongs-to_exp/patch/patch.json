@@ -24,8 +24,8 @@
   },
   "fix": {
     "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
-    "line": 170,
-    "occurrence": 23,
+    "line": 155,
+    "occurrence": 17,
     "title": "Fix: EntityB is skipped because InvestorA is not part of it",
     "text": "InvestorB is EntityB's catalyst, so the old code added 2000 to EntityB's allowance during InvestorA's transfer. The patched loop also asks `_isPartOf(from, EntityB)`; InvestorA belongs only to EntityA and EntityC, so it returns false and the loop continues without touching EntityB."
   },
@@ -46,22 +46,22 @@
     },
     {
       "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
-      "line": 170,
-      "occurrence": 23,
+      "line": 155,
+      "occurrence": 17,
       "title": "Fix: EntityB is skipped",
       "text": "InvestorA's own entity EntityC and EntityA (InvestorA is a member, InvestorB its catalyst) each get their 2000 as before. For EntityB, `_isPartOf(InvestorA, EntityB)` returns false, so the loop continues without crediting it."
     },
     {
       "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
-      "line": 170,
-      "occurrence": 29,
+      "line": 155,
+      "occurrence": 22,
       "title": "EntityD is skipped too",
       "text": "EntityD, the other entity InvestorB is catalyst of without InvestorA, fails the same membership check and is left at 1,000,000."
     },
     {
-      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
-      "line": 166,
-      "occurrence": 19,
+      "contract": "exploit",
+      "line": 399,
+      "occurrence": 1,
       "title": "No corruption: the run reverts",
       "text": "canTransfer returns true having credited only EntityA and EntityC. EntityB's allowance is still 1,000,000, so the PoC's own check `entityB_after > entityB_before` fails with \"no corruption\" and nothing is minted to the harm probe."
     }

@@ -23,9 +23,9 @@
   },
   "fix": {
     "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
-    "line": 115,
+    "line": 116,
     "title": "Fix: the withdrawal is paid from the buffer first",
-    "text": "queueWithdrawal() takes min(40, hypeBuffer) = 40 HYPE from the 50 HYPE buffer, leaving 10. Nothing is left to undelegate, so the empty VAL_B is never asked for stake and the withdrawal is queued."
+    "text": "hypeBuffer -= fromBuffer takes this withdrawal's 40 HYPE, so the buffer falls from 50 HYPE to 10 HYPE."
   },
   "story": [
     {

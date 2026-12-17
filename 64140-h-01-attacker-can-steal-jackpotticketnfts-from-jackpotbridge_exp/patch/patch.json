@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "kind": "synthetic",
-  "title": "Reject relay calls that target the ticket NFT or USDC",
-  "summary": "`_bridgeFunds` now validates `RelayTxData` before approving or calling anything: if `to` is the ticket NFT or USDC, the contracts on which the bridge's own address holds the custody tickets and the funds, it reverts with `InvalidBridgeTarget`. The attacker's relay call can no longer run `safeTransferFrom(bridge → thief, victimTicket)` with the bridge as `msg.sender`.",
+  "title": "Deposit claims only through the relay created with the bridge",
+  "summary": "`_bridgeFunds` ignores `RelayTxData.to` and `data`. It approves the relay created in the constructor and calls `depositErc20` for the claimed amount, so a claim can no longer run `safeTransferFrom(bridge \u2192 thief, victimTicket)` with the bridge as `msg.sender`.",
   "provenance": {
-    "type": "audit-recommendation",
-    "url": "https://code4rena.com/reports/2025-11-megapot",
-    "note": "Code4rena H-01 recommends validating RelayTxData before the external call or calling only whitelisted addresses; the report has no sponsor fix link. Megapot's released code (coordinationlabs/megapot-v2-public, contracts/JackpotBridgeManager.sol @ 94a4ee9, https://github.com/coordinationlabs/megapot-v2-public/blob/94a4ee93bd3466707f9c98594e2f6ba586283349/contracts/JackpotBridgeManager.sol) removed the arbitrary call altogether: RelayTxData became {bridgeId, amount} and _bridgeFunds approves and calls only the immutable relayDepository via depositErc20. That needs a new constructor argument and a different struct, which the PoC's Exploit (it deploys the bridge and builds RelayTxData{approveTo,to,data}) cannot use without being rewritten, so the patch applies the recommendation's validation branch in place: the relay target may not be either contract on which the bridge's address carries authority (the custody NFT and USDC). A whitelist settable by an owner would not hold here, because the Exploit deploys the bridge and would be its owner."
+    "type": "protocol-fix",
+    "url": "https://github.com/coordinationlabs/megapot-v2-public/blob/94a4ee93bd3466707f9c98594e2f6ba586283349/contracts/JackpotBridgeManager.sol",
+    "note": "Megapot's released JackpotBridgeManager @ 94a4ee9 removed the arbitrary call: RelayTxData became {bridgeId, amount} and _bridgeFunds approves and calls only the immutable relayDepository via depositErc20. This reduction keeps the old struct so the same Exploit still builds the NFT payload, ignores to and data, and creates the relay in the constructor because this model has no separate deployment step. Code4rena H-01's validate-or-whitelist note is the weaker alternative."
   },
   "targets": [
     {
@@ -18,39 +18,39 @@
   "test": "test/64140-h-01-attacker-can-steal-jackpotticketnfts-from-jackpotbridge_patch.sol",
   "outcome": {
     "type": "revert",
-    "revertReason": "InvalidBridgeTarget()",
-    "label": "Reverts with InvalidBridgeTarget: the victim's ticket stays in bridge custody and the thief gets no NFT and no USDC"
+    "revertReason": "harm: NFT not stolen",
+    "label": "Reverts with harm: NFT not stolen: the bridge deposits to its relay instead of calling the ticket NFT, so ticket 42 stays in custody"
   },
   "fix": {
     "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
-    "line": 142,
-    "title": "Fix: the relay call may not target the ticket NFT",
-    "text": "`_bridgeFunds` now checks `RelayTxData.to` first. The attacker set `to` to the JackpotTicketNFT contract, where the bridge's address owns every custody ticket, so the call reverts with `InvalidBridgeTarget` before any USDC approval and before the `safeTransferFrom(bridge → thief, 42)` payload can run. The revert unwinds the whole claim."
+    "line": 145,
+    "title": "Fix: the claim deposits to the fixed relay",
+    "text": "_bridgeFunds approves the relay created in the constructor and calls depositErc20. The attacker's to and data, a safeTransferFrom of ticket 42, are ignored. Ticket 42 does not move, so run() reverts on harm: NFT not stolen."
   },
   "story": [
     {
       "contract": "exploit",
-      "line": 233,
+      "line": 242,
       "title": "Same attack: claimWinnings with a malicious RelayTxData",
       "text": "run() starts as before: tickets 1 (attacker) and 42 (victim) sit in bridge custody, and the attacker claims ticket 1 with approveTo = Thief, to = JackpotTicketNFT, data = safeTransferFrom(bridge, Thief, 42)."
     },
     {
       "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
-      "line": 119,
+      "line": 121,
       "title": "Ticket ownership check passes (unchanged)",
       "text": "The attacker really owns ticket 1, so the claim is allowed. The fix does not change who may claim."
     },
     {
       "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
-      "line": 129,
+      "line": 131,
       "title": "Winnings are credited to the bridge (unchanged)",
-      "text": "The 100 USDC of winnings for ticket 1 land in the bridge, and claimWinnings hands them to `_bridgeFunds` together with the attacker's RelayTxData."
+      "text": "The 100 USDC of winnings for ticket 1 land in the bridge, and claimWinnings hands them to _bridgeFunds together with the attacker's RelayTxData."
     },
     {
       "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
-      "line": 142,
-      "title": "Fix: the relay target is rejected",
-      "text": "`to` is the JackpotTicketNFT contract, so `_bridgeFunds` reverts with `InvalidBridgeTarget` before approving USDC to Thief and before the external call. Ticket 42 never moves; the whole run() reverts and the Thief ends with no NFT and 0 USDC."
+      "line": 145,
+      "title": "Fix: depositErc20 replaces the user-supplied call",
+      "text": "The bridge calls depositErc20 on the relay from its constructor. The safeTransferFrom payload never runs, ticket 42 stays put, and run() reverts on harm: NFT not stolen. The Thief ends with no NFT and 0 USDC."
     }
   ]
 }

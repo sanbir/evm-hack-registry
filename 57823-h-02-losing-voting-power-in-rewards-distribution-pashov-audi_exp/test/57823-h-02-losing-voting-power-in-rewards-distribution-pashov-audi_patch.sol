@@ -4,9 +4,8 @@ pragma solidity ^0.8.24;
 import "forge-std/Test.sol";
 import "forge-std/console2.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): RewardsDistributor.ve_for_at
-// returns the locked amount for a perpetual lock instead of running the decaying
-// `bias - slope * time` formula on its zero point. Everything else is byte-for-byte the
-// vulnerable file, including the Exploit and the run it performs.
+// returns the locked amount for a perpetual lock, and claim pays each id once from the
+// pot snapshotted on the first claim. The Exploit and the run it performs are unchanged.
 import {
     Exploit,
     NormalLocker,
@@ -56,8 +55,8 @@ contract Finding57823PatchTest is Test {
     }
 
     /// Honest users of the patched distributor: a perpetual lock's power is constant over
-    /// time and equal to its locked amount; a non-perpetual lock is still scored by its point;
-    /// either holder claiming against the full pot receives its pro-rata half.
+    /// time and equal to its locked amount; a non-perpetual lock is still scored by its point.
+    /// On one distributor both claims pay 500, the pot ends at 0, and a repeat claim pays 0.
     function test_patched_perpetualLockEarnsItsShare() public {
         RewardToken token = new RewardToken();
         RewardsDistributor dist = new RewardsDistributor(token);
@@ -76,19 +75,15 @@ contract Finding57823PatchTest is Test {
         // An id with no lock still has no power.
         assertEq(dist.ve_for_at(99, T), 0, "no lock, no power");
 
-        // The perpetual holder claims its pro-rata half of the 1000 PEG pot.
-        uint256 paid = dist.claim(perpId, T);
-        assertEq(paid, REWARD / 2, "perpetual claim is half the pot");
+        // Both holders claim on this distributor. Each is paid 500 from the snapshotted pot.
+        uint256 perpPaid = dist.claim(perpId, T);
+        uint256 normalPaid = dist.claim(normalId, T);
+        assertEq(perpPaid, REWARD / 2, "perpetual claim is half the pot");
+        assertEq(normalPaid, REWARD / 2, "decaying claim is half the pot");
         assertEq(token.balanceOf(perpOwner), REWARD / 2, "perpetual owner received 500 PEG");
-
-        // Fresh distributor, decaying holder claims first: also exactly half.
-        RewardToken token2 = new RewardToken();
-        RewardsDistributor dist2 = new RewardsDistributor(token2);
-        NormalLocker normal2 = new NormalLocker();
-        token2.mint(address(dist2), REWARD);
-        dist2.createPerpetual(perpOwner, LOCK);
-        uint256 normalId2 = dist2.createNormal(address(normal2), LOCK);
-        assertEq(dist2.claim(normalId2, T), REWARD / 2, "decaying lock no longer takes the whole pot");
-        assertEq(token2.balanceOf(address(normal2)), REWARD / 2, "decaying holder received 500 PEG");
+        assertEq(token.balanceOf(address(normal)), REWARD / 2, "decaying holder received 500 PEG");
+        assertEq(token.balanceOf(address(dist)), 0, "pot emptied");
+        assertEq(dist.claim(perpId, T), 0, "repeat claim pays 0");
+        assertEq(token.balanceOf(perpOwner), REWARD / 2, "repeat did not pay again");
     }
 }

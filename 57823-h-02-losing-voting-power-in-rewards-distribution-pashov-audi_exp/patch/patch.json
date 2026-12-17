@@ -2,11 +2,11 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Score a perpetual lock at its locked amount in ve_for_at",
-  "summary": "`ve_for_at` now returns `lockedAmount[tokenId]` for a perpetual lock instead of running `bias - slope * time` on the zero point it was stored with. Both the claimant's power and the total in `claim` go through `ve_for_at`, so two equal locks score 1000 each and the decaying lock can no longer take the whole pot.",
+  "summary": "`ve_for_at` now returns `lockedAmount[tokenId]` for a perpetual lock instead of running `bias - slope * time` on the zero point it was stored with. `claim` freezes the pot on the first claim and pays each id once from that snapshot, so two equal locks on one distributor each receive 500 and a repeat claim pays 0.",
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/pashov/audits/blob/master/team/md/Hyperstable-security-review_2025-03-19.md",
-    "note": "Pashov (H-02) recommends handling perpetual locks in the distributor's power and reward math. The report lists a fixes review commit (f2cfa5c) in hyperstable/contracts, but that repository is not public (GitHub 404), so the shipped code could not be read. The patch implements the recommendation the way Velodrome v2 treats permanent locks (a constant balance equal to the locked amount, stored as `permanent` in its VotingEscrow user points): a perpetual lock's power is its locked amount at every timestamp. One line of the PoC's RewardsDistributor changes; layout and interface are unchanged."
+    "note": "Pashov (H-02) recommends handling perpetual locks in the distributor's power and reward math. The report lists a fixes review commit (f2cfa5c) in hyperstable/contracts, but that repository is not public (GitHub 404), so the shipped code could not be read. The patch implements the recommendation the way Velodrome v2 treats permanent locks (a constant balance equal to the locked amount, stored as `permanent` in its VotingEscrow user points): a perpetual lock's power is its locked amount at every timestamp. claim freezes the distributor balance on the first claim and pays each id once from that snapshot, so two equal locks each receive 500 and a repeat claim pays 0. The new snapshot state is private and appended; existing variables and the claim signature stay."
   },
   "targets": [
     {
@@ -23,40 +23,41 @@
   },
   "fix": {
     "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-    "line": 70,
+    "line": 74,
     "title": "Fix: a perpetual lock keeps its locked amount as power",
     "text": "ve_for_at checks perpetual[tokenId] and returns lockedAmount[tokenId], 1000, instead of the 0 that bias - slope * time gives for the zero point a perpetual lock is stored with. The perpetual lock now scores the same 1000 as the equal decaying lock."
   },
   "story": [
     {
       "contract": "exploit",
-      "line": 155,
+      "line": 164,
       "title": "Same run: read the perpetual lock at 7 days",
       "text": "run() starts as before. Both locks escrow 1000; the perpetual one is still stored with bias 0 and slope 0."
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 70,
+      "line": 74,
       "title": "Fix: perpetual power is the locked amount",
       "text": "ve_for_at sees perpetual[tokenId] and returns lockedAmount, 1000, instead of 0 minus 0 times 7 days."
     },
     {
       "contract": "exploit",
-      "line": 156,
+      "line": 165,
       "title": "The decaying lock reads 1000 as before",
       "text": "The non-perpetual lock is scored by its point, bias 1000 and slope 0. Both locks now have equal power."
     },
     {
       "contract": "exploit",
-      "line": 157,
+      "line": 166,
       "title": "The perpetual claim is now paid",
       "text": "The perpetual lock is 1000 of a total of 2000, so its claim transfers 500 PEG instead of 0."
     },
     {
-      "contract": "exploit",
-      "line": 158,
-      "title": "Last claim, then the zero-power check fails",
-      "text": "The decaying lock is paid only its pro-rata share of what is left in the distributor, not the whole pot. run() then requires the perpetual lock to have scored 0. It scored 1000, so require reverts with perpetual power is 0 and the whole run is rolled back: the decaying locker holds 0 PEG and the 1000 PEG pot stays in the distributor."
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 90,
+      "occurrence": 2,
+      "title": "The decaying lock is paid 500",
+      "text": "The decaying lock is the second claim. token.transfer sends 500 PEG from the snapshotted pot, the same half, not the remainder. run() then requires the perpetual lock to have scored 0. It scored 1000, so the require reverts with perpetual power is 0 and the whole run is rolled back: the decaying locker holds 0 PEG and the 1000 PEG pot stays in the distributor."
     }
   ]
 }

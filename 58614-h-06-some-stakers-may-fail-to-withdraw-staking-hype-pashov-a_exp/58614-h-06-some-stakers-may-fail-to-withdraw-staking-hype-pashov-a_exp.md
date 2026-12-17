@@ -140,8 +140,7 @@ forge test --offline -vv
 | `test_patched_shortfallUndelegatedFromValidator` (functionality) | PASS: 70 HYPE with 50 in the buffer undelegates only 20 from VAL_A; with an empty buffer 30 comes fully from VAL_A; a refilled 10 HYPE buffer covers the next 10 HYPE with no validator exit |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same run against the fixed manager. "Go to the fix" stops on the line that takes the withdrawal
-out of the buffer.
+same run against the fixed manager. "Go to the fix" stops on `hypeBuffer -= fromBuffer`.
 
 ## Sources
 

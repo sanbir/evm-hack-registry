@@ -85,17 +85,21 @@ On stake creation set both `rewardAccumulator` and `initialRewardAccumulator` to
 
 ## Fix
 
-**Start each new stake at the current global reward index.** `stake()` first calls
-`_updateRewardAccumulator()`, then writes the up-to-date `rewardAccumulator` into the new store.
-That is the whole change: the storage layout, the interface, `claim` and `unstakePrincipal` are
-as before. This is the fix DIA shipped in
+**Start each new stake at the current global reward index.** `stake()` writes the current
+`rewardAccumulator` into the new store, and accrues that index only when a full day has elapsed.
+A stake inside a partial day leaves `rewardLastUpdateTime` where it is. The storage layout, the
+interface, `claim` and `unstakePrincipal` are as before. The guarded accrue is the one in
 [lumina-staking a29131c](https://github.com/diadata-org/lumina-staking/blob/a29131c47dbe17dfd3a04f1b9bc5b6ad8e65ed26/contracts/DIAStakingCommons.sol).
 
 ```diff
 -    /// @dev `_internalStakeForAddress` never writes `newStore.rewardAccumulator`.
-+    /// @dev FIX: bring the global index up to date and start the new store at it.
++    /// @dev FIX: start the new store at the global index, accruing only on a full day.
      function stake(uint256 amount) external virtual returns (uint256 index) {
-+        _updateRewardAccumulator(); // FIX: accrue up to now before the snapshot
++        uint256 daysElapsed = (block.timestamp - rewardLastUpdateTime) / SECONDS_IN_A_DAY;
++        if (daysElapsed > 0) { // FIX: a partial day must not move the clock
++            rewardAccumulator += rewardRatePerDay * daysElapsed;
++            rewardLastUpdateTime = block.timestamp;
++        }
          STAKING_TOKEN.transferFrom(msg.sender, address(this), amount);
          stakingIndex++;
          StakingStore storage newStore = stakingStores[stakingIndex];
@@ -111,9 +115,10 @@ as before. This is the fix DIA shipped in
 With the fix the store starts at 1,000, the delta is 0 and the claim pays 0 WDIA. The principal
 still comes back, so the staker ends where it started. The run's check that it claimed 1,000
 (`require(claimed == STOLEN)`) reverts with `claimed 1000 historical`, the run is rolled back and
-the pool keeps its 1,000 WDIA. The `_updateRewardAccumulator()` call matters when the index is
-stale: a staker who joins two days after the last update starts at the accrued index (1,200),
-not at the stale 1,000, and is not paid for those two days.
+the pool keeps its 1,000 WDIA. When a full day has elapsed, `stake()` accrues it first: a staker
+who joins two days after the last update starts at index 1,200, not at the stale 1,000. A stake
+12 hours into an open day adds nothing and does not move the clock, so the first staker still
+claims that day (100 WDIA on a 10,000 principal).
 
 **Provenance.** MixBytes marks the finding fixed in
 [a29131c](https://github.com/diadata-org/lumina-staking/commit/a29131c47dbe17dfd3a04f1b9bc5b6ad8e65ed26).
@@ -124,8 +129,9 @@ audited
 `_internalStakeForAddress`, which sets `newStore.rewardAccumulator` and
 `newStore.initialRewardAccumulator` to it. The patch applies those two steps to the PoC's
 `stake()`. `initialRewardAccumulator` only feeds the `getTotalRewards` views, which this model
-does not have, so it is not added. The same code also changes `claim` and
-`_updateRewardAccumulator` for other findings; those changes are left out.
+does not have, so it is not added. The shipped updater returns immediately unless a full day has
+elapsed. The patch uses that guard on `stake()` and does not call this model's helper, which
+would rewrite `rewardLastUpdateTime` on a partial day. `claim()` is unchanged.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/57915-missing-reward-accumulator-initialization-in-stake-creation.sol](patch/src/test/57915-missing-reward-accumulator-initialization-in-stake-creation.sol);
@@ -140,7 +146,7 @@ forge test --offline -vv
 |---|---|
 | `test_new_stake_claims_the_historical_index` (control, original code) | PASS: the new stake claims 1,000 WDIA, net profit 1,000, pool emptied |
 | `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `claimed 1000 historical`; pool keeps 1,000 WDIA; the same calls made directly store index 1,000 and claim 0 |
-| `test_patched_stakersEarnOnlyWhileStaked` (functionality) | PASS: at 100 per day, an early staker earns 300 WDIA over 3 days, a staker joining after 2 days starts at index 1,200 and earns 100; a second claim pays 0 |
+| `test_patched_stakersEarnOnlyWhileStaked` (functionality) | PASS: at 100 per day, an early staker earns 300 WDIA over 3 days, a staker joining after 2 days starts at index 1,200 and earns 100; a stake at +12h leaves the clock, and the first staker still claims 100 WDIA at +24h |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same run against the fixed staking contract. "Go to the fix" stops on the line in `stake()` that

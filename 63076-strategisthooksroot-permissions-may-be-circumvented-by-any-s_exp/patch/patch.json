@@ -26,7 +26,7 @@
     "line": 181,
     "title": "Fix: no global proofs for a sandboxed strategy",
     "text": "The global branch now also requires that the strategy has no hooks root of its own. This strategist's vault has one (hooks A and B only), so the valid global proof for `transferErc20` is never checked. The strategy branch gets an empty proof, `validateHook` returns false and the vault reverts with HOOK_NOT_PERMITTED.",
-    "occurrence": 3
+    "occurrence": 2
   },
   "story": [
     {
@@ -44,7 +44,7 @@
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "line": 181,
-      "occurrence": 3,
+      "occurrence": 2,
       "title": "Fix: the global branch is skipped",
       "text": "The strategy has its own hooks root, so the global proof is not accepted. In the vulnerable code this branch verified the global proof and returned true."
     },

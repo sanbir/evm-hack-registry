@@ -91,8 +91,9 @@ Add an unlock for options whose payoff is 0 or whose exercise window has passed,
 longer returns 0 when `isPayoffAvailable` is false: from maturity on, a worthless or expired option
 is settled. The pool records each writer's call collateral in `lockedTokenOf` (a mapping appended
 after the last state variable), and the new `_unlockLiquidity` is the counterpart of
-`_lockLiquidity`. Profitable exercise inside the window is unchanged apart from clearing the
-exerciser's record. No existing variable is moved and no function signature changes.
+`_lockLiquidity`. A profitable exercise inside the window releases only that writer's
+`lockedTokenOf` through `_unlockLiquidity`, so one writer cannot take another's collateral.
+No existing variable is moved and no function signature changes.
 
 ```diff
      uint256 public lockedUsd;
@@ -122,9 +123,12 @@ exerciser's record. No existing variable is moved and no function signature chan
 +            token.transfer(msg.sender, back);
 +            return back;
          }
-         uint256 out = lockedToken;
-         lockedToken = 0;
-+        lockedTokenOf[msg.sender] = 0; // FIX: the exerciser's lock record goes with the unlock
+-        uint256 out = lockedToken;
+-        lockedToken = 0;
++        // FIX: exercise releases only this writer's collateral, the same way settle does.
++        uint256 out = lockedTokenOf[msg.sender];
++        lockedTokenOf[msg.sender] = 0;
++        _unlockLiquidity(CALL, out);
          token.transfer(msg.sender, out);
          return out;
      }
@@ -142,8 +146,8 @@ exerciser's record. No existing variable is moved and no function signature chan
 **Why it stops the exploit.** The harm is the failed exit: a worthless call inside the window gets
 0 back from `exerciseOrLiquidate(0)` and its 1000 underlying stay locked. With the fix the same call
 settles the option at maturity, `lockedToken` drops from 1000 to 0 and the 1000 go back to the
-depositor. The run's check that nothing was released (`require(released == 0)`) reverts with
-`withdraw succeeded` and the whole run is rolled back. Replaying the same steps without that check,
+depositor. The run's check that nothing was released (`if (released != 0) revert("withdraw succeeded")`)
+reverts with `withdraw succeeded` and the whole run is rolled back. Replaying the same steps without that check,
 `exerciseOrLiquidate(0)` returns 1000, the pool holds 0 and the depositor holds 1000.
 
 **Provenance.** Pashov Audit Group's recommendation for C-01: implement an unlock mechanism for
@@ -151,9 +155,9 @@ options that expire worthless or are not exercised in the window. The report nam
 commit in the Hyperhyperfi/protocol repository, but that repository is not public and the report
 gives no fix detail for this finding, so the code is ours. It follows the write-up's Remediation:
 the unlock sits on the existing permissionless exit rather than a new owner-only function. In this
-reduction the collateral belongs to the depositor who opened the call, so the settle returns it to
-that writer; in the real protocol the unlock only decreases `lockedToken`, which frees the pool's
-liquidity for LP withdrawals.
+reduction the collateral belongs to the depositor who opened the call, so settle and a profitable
+exercise both return that writer's `lockedTokenOf`, not the global lock. In the real protocol the
+unlock only decreases `lockedToken`, which frees the pool's liquidity for LP withdrawals.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is
 [patch/src/test/57735-c-01-permanent-lock-due-to-missing-unlock-mechanism-for-opti.sol](patch/src/test/57735-c-01-permanent-lock-due-to-missing-unlock-mechanism-for-opti.sol);
@@ -170,7 +174,8 @@ forge test --offline -vv
 | `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `withdraw succeeded`; the same steps release 1000, `lockedToken` 0, pool 0, depositor 1000 |
 | `test_patched_settleReturnsOnlyOwnCollateral` (functionality) | PASS: two writers (1000 and 500); each settle returns only the caller's own collateral, a second settle returns 0 |
 | `test_patched_expiredOptionIsSettled` (functionality) | PASS: a profitable option past its window settles and returns its 1000 |
-| `test_patched_exerciseAndPreMaturityUnchanged` (functionality) | PASS: nothing is released before maturity; a profitable exercise in the window still releases the 1000 |
+| `test_patched_exerciseAndPreMaturityUnchanged` (functionality) | PASS: nothing is released before maturity; one writer's profitable exercise in the window still releases their 1000 |
+| `test_patched_exercisePaysOnlyOwnCollateral` (functionality) | PASS: Alice exercises 1000 of 1500 locked; Bob's 500 stays locked and his later settle pays 500 |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same run against the fixed pool. "Go to the fix" stops in `exerciseOrLiquidate`, where the

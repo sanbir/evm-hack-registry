@@ -74,36 +74,43 @@ The second depositor loses the full 100 assets. Their share balance is 0, so the
 
 **Lock 1,000 dead shares at address(0) on the first deposit.** On an empty vault, `deposit()`
 now takes `MINIMUM_SHARES = 10**3` shares out of the first deposit and mints them to `address(0)`,
-and the first deposit must be larger than that. The price formula in `_updateNav`, `withdraw()`,
-the storage layout and the external interface are unchanged; the only addition is a constant.
+and the first deposit must be larger than that. A later deposit is priced against the balance
+before the transfer, so it mints shares it can redeem in full. The storage layout and the
+external interface are unchanged; `MINIMUM_SHARES` is an internal constant.
 
 ```diff
      mapping(address => uint256) public balanceOf;
-+    uint256 public constant MINIMUM_SHARES = 10 ** 3; // FIX: dead shares locked by the first deposit
++    uint256 internal constant MINIMUM_SHARES = 10 ** 3; // FIX: dead shares locked by the first deposit
 ```
 
 ```diff
      function deposit(uint256 _amount, address _receiver) public returns (uint256 shares) {
-         asset.transferFrom(msg.sender, balanceContract, _amount);
-         if (_totalSupply == 0) {
+-        asset.transferFrom(msg.sender, balanceContract, _amount);
+-        if (_totalSupply == 0) {
 -            shares = _amount;
++        if (_totalSupply == 0) {
++            asset.transferFrom(msg.sender, balanceContract, _amount);
 +            require(_amount > MINIMUM_SHARES, "first deposit too small"); // FIX
 +            shares = _amount - MINIMUM_SHARES;
 +            _totalSupply = MINIMUM_SHARES; // FIX: 10**3 shares minted to address(0), never redeemable
 +            balanceOf[address(0)] = MINIMUM_SHARES;
              pricePerShare = 10 ** decimals();
          } else {
-             _updateNav();
+-            _updateNav();
+-            shares = (_amount * 10 ** decimals()) / pricePerShare;
++            uint256 navBefore = asset.balanceOf(balanceContract); // plus the other nav terms
++            shares = (_amount * _totalSupply) / navBefore; // FIX: price before the transfer
++            asset.transferFrom(msg.sender, balanceContract, _amount);
 ```
 
 **Why it stops the exploit.** The attack needs the whole supply to shrink to 1 share before the
 donation, so that `nav / totalSupply()` prices that share at about 1,000 USD. With the fix the
-1,000 dead shares can never be redeemed, so the supply never drops below 1,001 and a donation is
-spread over all of them. The PoC's 2-wei first deposit cannot even cover the dead shares: `run()`
-reverts with `first deposit too small`, no shares are minted, and the second depositor keeps its
-100 USD. Run with a first deposit that does pass the check (1,001 wei, 1 attacker share), the same
-1,000 USD donation gives the victim 90 shares instead of 0, and the attacker ends about 999 USD
-down, because the dead shares own most of the donation.
+1,000 dead shares can never be redeemed, so the supply never drops below 1,000. The PoC's 2-wei
+first deposit cannot even cover the dead shares: `run()` reverts with `first deposit too small`,
+no shares are minted, and the second depositor keeps its 100 USD. Run with a first deposit that
+does pass the check (1,001 wei, 1 attacker share), the same 1,000 USD donation gives the victim
+100 shares instead of 0, and the attacker ends 999.00 USD down. With no donation, the next 100 USD
+deposit mints and redeems 100 USD, and the attacker's 1 share withdraws at most 1 wei.
 
 **Provenance.** Shieldify recommended minting 10\*\*3 shares to the zero address after deployment,
 and Harmonix marked C-01 Fixed (fix-review commit `9fd411c` in the
@@ -127,8 +134,9 @@ forge test --offline -vv
 |---|---|
 | `test_exploit_second_depositor_gets_zero_shares` (control, original code) | PASS: second depositor has 0 shares, attacker profit 100 USD |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `first deposit too small`; the second depositor keeps 100 USD, attacker profit 0, no shares minted |
-| `test_patched_donationAttackUnprofitable` | PASS: with a 1,001-wei first deposit and the same 1,000 USD donation, the second depositor gets 90 shares and the attacker loses 998.99 USD |
-| `test_patched_firstDepositorCanDepositAndWithdraw` | PASS: a 10 USD first deposit mints 10e18 - 1,000 shares at a 1:1 price and redeems them all; 1,000 wei stays behind the dead shares |
+| `test_patched_donationAttackUnprofitable` | PASS: with a 1,001-wei first deposit and the same 1,000 USD donation, the second depositor gets 100 shares and the attacker loses 999.00 USD |
+| `test_patched_firstDepositorCanDepositAndWithdraw` | PASS: a 10 USD first deposit redeems at 1:1; a later 10e18 deposit into the 1,000-wei dead-share vault mints and redeems 10e18 |
+| `test_patched_smallFirstDepositDoesNotStealTheNext` | PASS: deposit(1001) then 100e18 with no donation; the next depositor redeems 100e18 and the attacker withdraws at most 1 wei |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed `FundContract`. "Go to the fix" stops on the new check in

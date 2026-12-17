@@ -43,8 +43,8 @@
     {
       "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
       "line": 69,
-      "title": "payoutBalance computes 20e18",
-      "text": "The pro-rata payout is 100 * 20e18 / 100 = 20e18 (line 70), larger than type(uint64).max. This is the value that overflowed the old uint64 field."
+      "title": "The payout record is loaded",
+      "text": "pInfo is the payout just stored: amount 20e18 and totalSupply 100. The pro-rata expression on the next source line equals 20e18, and that is the value that overflowed the old uint64 field."
     },
     {
       "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",

@@ -54,17 +54,17 @@
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 424,
-      "occurrence": 13,
-      "title": "The closed slice's realized PnL is used up",
-      "text": "The stored realizedPnlCollateral shrinks by the closed fraction of the position (all of it here), so a later decrease cannot subtract it, or pay it, again."
-    },
-    {
-      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "line": 420,
       "occurrence": 4,
       "title": "Only 150e18 leaves the diamond",
       "text": "The diamond pays the trader 150e18 from its reserve. Back in run(), the PoC's own check require(buggyPayout == 200e18) fails with \"buggy payout mismatch\" and the whole run reverts: no PnL is paid twice."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 424,
+      "occurrence": 1,
+      "title": "The closed slice's realized PnL is used up",
+      "text": "The stored realizedPnlCollateral shrinks by the closed fraction of the position (all of it here), so a later decrease cannot subtract it, or pay it, again."
     }
   ]
 }

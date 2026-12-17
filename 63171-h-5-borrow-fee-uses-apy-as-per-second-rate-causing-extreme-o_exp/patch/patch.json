@@ -23,9 +23,10 @@
   },
   "fix": {
     "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
-    "line": 95,
+    "line": 93,
     "title": "Fix: the rate is per second, so 1 second is 1 second of interest",
-    "text": "calculateRateX64 now returns ANNUAL_RATE_X64 / 365 days = 133701123966 (Q64.64), the per-second rate. timeDiff * rate with timeDiff = 1 gives takerRateX64 = 133701123966, about 7.2e-9, instead of the full annual 0.2286 the vulnerable run used."
+    "text": "calculateRateX64 now returns ANNUAL_RATE_X64 / 365 days = 133701123966 (Q64.64), the per-second rate. timeDiff * rate with timeDiff = 1 gives takerRateX64 = 133701123966, about 7.2e-9, instead of the full annual 0.2286 the vulnerable run used.",
+    "occurrence": 6
   },
   "story": [
     {
@@ -42,9 +43,10 @@
     },
     {
       "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
-      "line": 95,
+      "line": 93,
       "title": "Fix: timeDiff * per-second rate",
-      "text": "The walker formula is unchanged, but the curve now returns the SPR (annual / 365 days). takerRateX64 = 1 * 133701123966, one second of interest."
+      "text": "The walker formula is unchanged, but the curve now returns the SPR (annual / 365 days). takerRateX64 = 1 * 133701123966, one second of interest.",
+      "occurrence": 6
     },
     {
       "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",

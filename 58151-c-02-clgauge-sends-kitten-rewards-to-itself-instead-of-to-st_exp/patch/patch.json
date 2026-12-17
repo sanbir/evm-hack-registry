@@ -36,9 +36,10 @@
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 171,
-      "title": "The claim updates accounting (unchanged)",
-      "text": "getReward() reaches _getReward, which reads the position's ticks and updates its reward bookkeeping before resolving the recipient, as before."
+      "line": 168,
+      "occurrence": 1,
+      "title": "The claim reads the position's ticks",
+      "text": "getReward() reaches _getReward, which reads the position's ticks from nfp.positions before resolving the recipient, as before."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",

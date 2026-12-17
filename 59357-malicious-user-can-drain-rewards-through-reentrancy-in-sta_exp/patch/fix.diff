@@ -9,11 +9,20 @@
          Staker storage staker = stakers[msg.sender];
  
          staker.owedRewards += _checkRewards(staker); // @> accrue against the not-yet-updated timestamp
+@@ -102,7 +102,7 @@
+         staker.lastUpdatedTimestamp = currentTime; // @> lastUpdatedTimestamp written only at the END of stake()
+     }
+ 
+-    function claim() external {
++    function claim() external nonReentrant {
+         Staker storage staker = stakers[msg.sender];
+         staker.owedRewards += _checkRewards(staker);
+         staker.lastUpdatedTimestamp = currentTime;
 @@ -112,6 +112,19 @@
          rewardToken.transfer(msg.sender, amount);
      }
  
-+    // FIX: OpenZeppelin ReentrancyGuard (v5) on stake(), as Zero shipped in zModules 0a9a94b.
++    // FIX: OpenZeppelin ReentrancyGuard (v5) on stake() and claim(). Zero guarded stake()/unstake().
 +    error ReentrancyGuardReentrantCall();
 +    uint256 private constant NOT_ENTERED = 1;
 +    uint256 private constant ENTERED = 2;

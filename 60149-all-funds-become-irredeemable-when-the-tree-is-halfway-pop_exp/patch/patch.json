@@ -33,7 +33,7 @@
       "contract": "exploit",
       "line": 150,
       "title": "Same deposits as before",
-      "text": "`run()` deploys the same tree and inserts the same 10 commitments, 1 ETH each, crossing the halfway point of the 16-leaf tree."
+      "text": "The loop hashes the first of the same 10 commitments, 1 ETH each. merkle.insert is the next line, and the deposits cross the halfway point of the 16-leaf tree."
     },
     {
       "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
@@ -58,7 +58,7 @@
     },
     {
       "contract": "exploit",
-      "line": 158,
+      "line": 157,
       "title": "Published root is set: nothing is locked",
       "text": "`publishedRoot = tree(4)` is now the real root (the same value an independent rebuild of the tree gives), so `allFundsLocked` is false and every commitment has a valid membership proof. The marker mint that follows still records 10 ETH, because `run()` mints it unconditionally."
     }

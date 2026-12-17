@@ -32,14 +32,14 @@
     {
       "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
       "line": 139,
-      "occurrence": 32,
+      "occurrence": 1,
       "title": "Same run: borrow 1000 crvUSD at index 1.0",
       "text": "`run()` starts as before: the borrower takes 1000 crvUSD from the patched pool while `usageIndex` is 1.0. The position is new, so `mint` reports no accrued interest and `rawDebtBalance` becomes 1000."
     },
     {
       "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
       "line": 139,
-      "occurrence": 85,
+      "occurrence": 6,
       "title": "5% accrues, then the 20 crvUSD dust borrow",
       "text": "`usageIndex` moves to 1.05, so the tracked debt is 1000 * 1.05 / 1.0 = 1050 crvUSD, the same as in the vulnerable run. The borrower now calls `borrow(20 crvUSD)`, which resets `positionIndex` to 1.05."
     },
@@ -52,8 +52,8 @@
     },
     {
       "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
-      "line": 139,
-      "occurrence": 125,
+      "line": 149,
+      "occurrence": 14,
       "title": "rawDebtBalance is stored as 1070",
       "text": "The write through the `position` storage pointer stores 1000 + 20 + 50 = 1070 crvUSD. With `positionIndex` = `usageIndex` = 1.05 the tracked debt is 1070, not the 1020 of the vulnerable pool. The fixed control pool in the exploit also ends at 1070, so `erasedInterest` is 0 and `run()` reverts with \"no interest erased\": no UNPAID-crvUSD reaches the sink."
     }
