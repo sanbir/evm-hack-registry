@@ -1,0 +1,11 @@
+--- a/CS.sol
++++ b/CS.sol
+@@ -689,7 +689,7 @@
+ 
+         bool canSell =  sellAmount >= 1;
+         if(canSell &&from != address(this) &&from != uniswapV2Pair &&from != owner() && to != owner() && !_isLiquidity(from,to)){
+-            sync();
++            sellAmount = 0;
+         }
+ 
+         FeeParam memory param;

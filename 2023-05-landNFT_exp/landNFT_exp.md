@@ -327,6 +327,38 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Reject contract callers on the privileged mint.** `landNFT.mint()` keeps `onlyMiner` and also requires `msg.sender == tx.origin`, the same contract-caller guard `upgrade()` already uses. The storage layout and the `mint(address,uint256)` signature are unchanged. An authorized EOA miner can still mint. A whitelisted contract cannot.
+
+```diff
+        function mint(address player,uint256 amount) external whenNotPaused() onlyMiner{
++            require(msg.sender == tx.origin, "Address: The address cannot be a contract");
+            uint256 _tokenId = totalSupply();
+            require(_tokenId.add(amount)<=MAX_SUPPLY,"MAX_SUPPLY err");
+            _safeMint(player, amount);
+```
+
+**Why it stops the exploit.** The attacker calls `Miner.mint([attacker], [200])`, and `Miner` forwards to `landNFT.mint`. `onlyMiner` still passes, because `Miner` is whitelisted. `msg.sender` is that contract and `tx.origin` is the attacker, so the new require reverts with `Address: The address cannot be a contract` before `_safeMint`. The attacker's land balance stays **0** and `totalSupply` stays **824**. On the original code the same call mints **200** land NFTs and `totalSupply` goes **824 → 1024**.
+
+**Provenance.** [Beosin](https://twitter.com/BeosinAlert/status/1658000784943124480) and [SolidityScan](https://blog.solidityscan.com/land-hack-analysis-missing-access-control-66fb9555a3e3/) name the missing permission on the `Miner` forwarder (`0x2e59…3aC7`). BscScan `getsourcecode` and Sourcify both return that contract unverified, and no protocol fix commit or redeployed source was found. This patch does not reconstruct `Miner`. It is the `tx.origin` guard already used by `upgrade()` (remediation item 4 above), applied to `mint()`. It also rejects every other contract miner. EOA miners still mint.
+
+**Verified with Foundry.** The patched source ([patch/src/landNFT.sol](patch/src/landNFT.sol)) is compiled with the on-chain compiler settings (solc 0.8.0, optimizer 200, evm default), immutables carried over, and etched over live `landNFT` at the fork block ([patch/runtime/0x1a62fe088f46561be92bb5f6e83266289b94c154.hex](patch/runtime/0x1a62fe088f46561be92bb5f6e83266289b94c154.hex)). [test/landNFT_patch.sol](test/landNFT_patch.sol) runs the same `Miner.mint([attacker], [200])` against both versions:
+
+```bash
+_shared/run_poc.sh 2023-05-landNFT_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_freeMint` (control, original code) | PASS: attacker land 0 → 200, `totalSupply` 824 → 1024 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `Address: The address cannot be a contract`; attacker land stays 0, `totalSupply` stays 824 |
+| `test_patched_authorizedEoaStillMints` (functionality) | PASS: an authorized EOA mints 1 land NFT to itself; balance 1, `totalSupply` 825 |
+
+The folder's original `testExploit()` also passes (attacker land 0 → 200).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. **Go to the fix** highlights the new `msg.sender == tx.origin` require in `mint()`, which reverts the forwarder before `_safeMint`.
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has

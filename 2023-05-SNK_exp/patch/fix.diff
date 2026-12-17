@@ -1,0 +1,53 @@
+--- a/SNKMiner.sol
++++ b/SNKMiner.sol
+@@ -391,7 +391,9 @@
+         deployer = _deployer;
+     }
+ 
+-    modifier updateReward(address account) {
++    // Same checkpoint updateReward used to inline. Called on the direct parent
++    // before that parent's child-balance sum changes.
++    function _updateReward(address account) internal {
+         if (block.timestamp > starttime) {
+             rewardPerTokenStored = rewardPerToken();
+ 
+@@ -415,6 +417,15 @@
+                 nodeUserRewardPerTokenPaid4[account] = nodeRewardPerTokenStored4;
+             }
+         }
++    }
++
++    function _settleParent(address user) internal {
++        address parent = inv.getInviter(user);
++        if (parent != address(0)) _updateReward(parent);
++    }
++
++    modifier updateReward(address account) {
++        _updateReward(account);
+         _;
+     }
+ 
+@@ -454,6 +465,7 @@
+ 
+     function stake(uint256 amount) public updateReward(msg.sender) checkStop {
+         require(amount > 0, "The number must be greater than 0");
++        _settleParent(msg.sender);
+ 
+         // uint256 onode = getUserNode(msg.sender);
+         uint256 onode = userPeerNode[msg.sender];
+@@ -522,6 +534,7 @@
+     function exit() public updateReward(msg.sender) {
+         uint256 amount = balanceOf(msg.sender);
+         require(amount > 0, "Cannot withdraw 0");
++        _settleParent(msg.sender);
+ 
+         // uint256 onode = getUserNode(msg.sender);
+         uint256 onode = userPeerNode[msg.sender];
+@@ -793,6 +806,7 @@
+     function bindParent(address parent) public {
+         address inviter = inv.getInviter(msg.sender);
+         if (inviter == address(0) && parent != address(0)) {
++            _updateReward(parent);
+             inv.invite(msg.sender, parent);
+         }
+     }

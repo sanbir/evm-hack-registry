@@ -1,0 +1,10 @@
+--- a/landNFT.sol
++++ b/landNFT.sol
+@@ -1590,6 +1590,7 @@
+         }
+ 
+         function mint(address player,uint256 amount) external whenNotPaused() onlyMiner{
++            require(msg.sender == tx.origin, "Address: The address cannot be a contract");
+             uint256 _tokenId = totalSupply();
+             require(_tokenId.add(amount)<=MAX_SUPPLY,"MAX_SUPPLY err");
+             _safeMint(player, amount);

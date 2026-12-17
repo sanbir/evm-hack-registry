@@ -294,6 +294,71 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Restrict mint() to the constructor's premint recipient.** `mint()` now requires
+`msg.sender == MINTER` before `_mint`. `MINTER` is a constant equal to the address the
+constructor minted the whole 62,000,000 MEL supply to. Nothing else changes: no storage
+layout change, no new immutable, and the external signature of `mint` stays the same.
+
+```diff
+     }
+
++    address constant MINTER = 0x09ceac97AE16D86126edc0CDF12acb81efD7E15d;
+
+     function mint(
+         address account,
+         uint256 amount,
+         string memory txId
+     ) public returns (bool) {
++        require(msg.sender == MINTER, "not minter");
+         _mint(account, amount);
+         emit Minted(account, amount, txId);
+         return true;
+     }
+```
+
+**Why it stops the exploit.** The attack calls `mint(this, pairMel * 50, "")` from the exploit
+contract, then sells that MEL into the pair. `MINTER` is
+`0x09ceac97AE16D86126edc0CDF12acb81efD7E15d`, not the exploit, so the call reverts with
+`not minter` before `_mint`. Supply stays 62,000,000 MEL, the exploit holds no MEL, and the
+pair's 92,302.979570391110751867 USDT is not swapped. On the unpatched code the same call
+mints 146,965,900.202189951 MEL and the swap leaves the pair with 1,814.309180744788417728 USDT.
+
+**Provenance.** No Melo post-mortem, fix commit, or patched redeploy was found. PeckShield's
+alert, the Verichains May 2023 digest, and the Kalos incident note name the public `mint` and
+stop there; Verichains records that the project Twitter had been inactive since September 2021.
+The verified `cERC20` at this address is still the exploited contract. At the fork block
+`totalSupply()` is exactly 62,000,000e18, the constructor's `amount * 10**decimals` premint to
+its `account` argument (decoded from the verified constructor arguments), so `mint()` had never
+been called. The contract stores no owner. An etched runtime does not run the constructor, so a
+new storage role would be `address(0)` and nobody could mint. The constant is that constructor
+`account`. The `txId` argument is what suggests a bridge minter; the chain does not record one.
+
+**Verified with Foundry.** The patched source ([patch/src/cERC20.sol](patch/src/cERC20.sol))
+is compiled with the on-chain compiler settings and etched over MEL at the fork block
+([patch/runtime/0x9a1aef8c9ada4224ad774afdac07c24955c92a54.hex](patch/runtime/0x9a1aef8c9ada4224ad774afdac07c24955c92a54.hex)).
+[test/Melo_patch.sol](test/Melo_patch.sol) runs the same attack against both versions. The test
+contract is Foundry's usual deploy address, which already holds 0.01 USDT in this fork, so the
+vulnerable final balance is the 90,488.670389646322334139 swap plus that 0.01. The Playground
+exploit is a fresh contract; its patched profit is 0.
+
+```bash
+_shared/run_poc.sh 2023-05-Melo_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_mintDrainsPair` (control, original code) | PASS: attacker USDT 0.01 → 90,488.680389646322334139; pair USDT 92,302.979570391110751867 → 1,814.309180744788417728; supply 62,000,000 → 208,965,900.202189951396348800 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `not minter`; attacker USDT stays 0.01; pair USDT stays 92,302.979570391110751867; supply stays 62,000,000 |
+| `test_patched_minterCanMintAndHoldersCanTransfer` (mint and transfer still work) | PASS: the premint recipient mints 1,000 MEL to alice, alice transfers 400 to bob (alice 600, bob 400), supply is 62,001,000; a stranger's mint reverts; the pair is unchanged |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `mint()`. "Go to the fix" lands on the `require(msg.sender == MINTER)`
+that reverts with `not minter` before any MEL is created.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

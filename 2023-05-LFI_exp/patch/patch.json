@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Baseline an untracked balance's rewardDebt to the current accumulator",
+  "summary": "cleanUserMapping() no longer writes rewardDebt = 0. A balance whose debt is still zero is pinned to balance * accRewardsPerShare / ACC_REWARD_PRECISION (after updateFarm()), and getRewards() uses the same baseline, so a fresh receiver cannot claim historical rewards.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://etherauthority.io/wp-content/uploads/2023/06/LunaFi-VLFI-Token.pdf",
+    "note": "EtherAuthority's revised audit (8 June 2023) identifies the 22 May 2023 exploit as claiming rewards on a balance the caller had not staked, and says the revised VLFI pays rewards only for the user's accounted stake. That revised source was not published. The proxy was later upgraded to unverified implementation 0xd346309df75eb6832bdc90dd8ba3b8e0264c97e3 (about 5 KB, not a readable patch of VLFI_8). This patch applies the recommendation to the bug the PoC hits: do not treat a missing rewardDebt as zero; baseline it to the current accumulator, which is what _transfer already does for a receiver. getRewards() is updated so the view does not keep advertising the phantom payout. Ancilia analysis: https://twitter.com/AnciliaInc/status/1660767088699666433"
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe6e5f921c8cd480030efb16166c3f83abc85298d",
+      "chainId": 137,
+      "contractName": "VLFI_8",
+      "files": ["contracts/VLFI_V8.sol"]
+    }
+  ],
+  "test": "test/LFI_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "0 LFI profit: each of the 200 claims pays nothing, the attacker's 86,000 LFI stays staked"
+  },
+  "fix": {
+    "contract": "0xe6e5f921c8cd480030efb16166c3f83abc85298d",
+    "file": "contracts/VLFI_V8.sol",
+    "line": 861,
+    "occurrence": 1,
+    "title": "Fix: zero debt is pinned to the current accumulator",
+    "text": "The first Claimer was minted VLFI and still has rewardDebt 0. cleanUserMapping() now sets that debt to balance * accRewardsPerShare / 1e18 instead of wiping it to 0, so the following payout is 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 60,
+      "title": "Same attack: stake once into a fresh Claimer",
+      "text": "run() stakes its 86,000 LFI on behalf of a new Claimer. The mint gives that Claimer a VLFI balance and leaves its rewardDebt at 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 62,
+      "occurrence": 1,
+      "title": "Delegatecall into the first Claimer",
+      "text": "claimer.delegate() delegatecalls claimReward(), so the VLFI calls run as the Claimer. This address has never been cleaned and holds the whole balance."
+    },
+    {
+      "contract": "0xe6e5f921c8cd480030efb16166c3f83abc85298d",
+      "file": "contracts/VLFI_V8.sol",
+      "line": 861,
+      "occurrence": 1,
+      "title": "Fix: the zero debt is baselined, not cleared",
+      "text": "cleanUserMapping() sees balance > 0 and rewardDebt == 0 and writes rewardDebt = balance * accRewardsPerShare / 1e18. The historical reward is no longer claimable."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "occurrence": 1,
+      "title": "claimRewards() pays nothing",
+      "text": "Pending is balance * accRewardsPerShare / 1e18 minus the debt just written, which is 0. The attacker EOA receives no LFI."
+    },
+    {
+      "contract": "exploit",
+      "line": 75,
+      "occurrence": 1,
+      "title": "The balance moves to the next Claimer with a real debt",
+      "text": "_transfer() adds amount * accRewardsPerShare / 1e18 to the new Claimer's rewardDebt. The next hop leaves that debt in place, so the other 199 claims pay 0 as well."
+    }
+  ]
+}

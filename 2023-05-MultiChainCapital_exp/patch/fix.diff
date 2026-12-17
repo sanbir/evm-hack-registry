@@ -1,0 +1,10 @@
+--- a/MultiChainCapital.sol
++++ b/MultiChainCapital.sol
+@@ -797,6 +797,7 @@
+             (uint256 rAmount,,,,,) = _getValues(tAmount);
+             _rOwned[sender] = _rOwned[sender].sub(rAmount);
+             _rTotal = _rTotal.sub(rAmount);
++            _tTotal = _tTotal.sub(tAmount);
+             _tFeeTotal = _tFeeTotal.add(tAmount);
+         }
+ 

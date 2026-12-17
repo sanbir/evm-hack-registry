@@ -371,6 +371,61 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Reject claim valuation tokens other than USDT or SELLC.** `claim()` now requires `token1` to be the
+contract's stored `USDT` or `SELLC` address, the same allow-list `stake()` and `sell()` already
+enforce. Nothing else changes: no storage layout change, no external-interface change, and the
+spot `getAmountsOut` quote for an allowed pair is the same call as before.
+
+```diff
+     function claim(address token,address token1) public    {
++        require(token1== USDT || token1==SELLC);
+         require(listToken[token]);
+         require(users[token][msg.sender].mnu > 0);
+         require(block.timestamp > stakedOfTime[token][msg.sender]);
+```
+
+**Why it stops the exploit.** The attack stakes, then calls `claim(QIQI, TOKENA)` so
+`getTokenPrice` reads the attacker-seeded `TOKENA/QIQI` pair. `TOKENA` is neither `USDT` nor
+`SELLC`, so the new `require` reverts with empty data before `getAmountsOut` runs. The revert
+unwinds the flash loan. On the unpatched code the same 10-position attack leaves the attacker
+with **1,983.333323333333320000 QIQI** and leaves `StakingRewards` **3,530.648342572051605414 QIQI**
+below its fork-block balance. On the patched code the flash reverts, the attacker holds **0 QIQI**,
+and the reserve stays at the post-stake balance **34,359,733.615648260484782076 QIQI**.
+
+**Provenance.** [SolidityScan's Sell Token analysis](https://blog.solidityscan.com/sell-token-hack-analysis-a4956648a25/)
+and the [BlockSec thread](https://twitter.com/BlockSecTeam/status/1657715018908180480) name the missing
+`token1` check: the attacker passed a fake token where an allowed quote asset was expected. No
+protocol fix commit or patched redeploy of `0xeaf83465025b4Bf9020fdF9ea5fB6e71dC8a0779` was found.
+The patch copies the allow-list already present in `stake()` (line 472) and `sell()` (line 604).
+The code change is ours. `infos()` is a view and is left as it was.
+
+**Verified with Foundry.** The patched source ([patch/src/StakingRewards.sol](patch/src/StakingRewards.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`StakingRewards` at the fork block
+([patch/runtime/0xeaf83465025b4bf9020fdf9ea5fb6e71dc8a0779.hex](patch/runtime/0xeaf83465025b4bf9020fdf9ea5fb6e71dc8a0779.hex)).
+[test/SELLC02_patch.sol](test/SELLC02_patch.sol) runs the same 10-position attack against both versions.
+Helper contracts are deployed with CREATE2 because the dump already has code at this test contract's
+first CREATE address.
+
+```bash
+_shared/run_poc.sh 2023-05-SELLC02_exp --match-path test/SELLC02_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_claimDrainsReserve` (control, original code) | PASS: attacker holds 1,983.333323333333320000 QIQI; reserve ends 3,530.648342572051605414 QIQI below the fork block |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: flash reverts with empty data; attacker QIQI stays 0; reserve stays 34,359,733.615648260484782076 QIQI |
+| `test_patched_honestClaimPaysSpotReward` (SELLC quote still pays) | PASS: after 100 USDT staked and one hour, `infos` coin is 1.158109727155398000 QIQI and the user receives exactly half, 0.579054863577699000 QIQI; the reserve pays 0.839629552187663550 QIQI including the referral. `claim(QIQI, TOKENA)` reverts and moves nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same single-position attack against the fixed `claim()`. "Go to the fix" lands on the new
+`require`. The walkthrough follows the flash and the rigged pair until `claim(QIQI, TOKENA)`
+reverts and the reserve keeps its QIQI.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

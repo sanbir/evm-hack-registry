@@ -1,0 +1,10 @@
+--- a/StakingRewards.sol
++++ b/StakingRewards.sol
+@@ -621,6 +621,7 @@
+         IERC20(token).transfer(msg.sender,coin);
+     }
+     function claim(address token,address token1) public    {
++        require(token1== USDT || token1==SELLC);
+         require(listToken[token]);
+         require(users[token][msg.sender].mnu > 0);
+         require(block.timestamp > stakedOfTime[token][msg.sender]);

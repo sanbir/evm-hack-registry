@@ -350,6 +350,60 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Restart the lock on every stake top-up.** `Lock_Token`'s reinvest branch, on all three plans, now sets `start_time = block.timestamp` and `end_time = block.timestamp` plus the plan length (180, 270, or 365 days) instead of copying the stored timestamps. Storage layout and the external interface are unchanged.
+
+```diff
+           else {
+-              uint256 startTime = sixMonth[msg.sender].start_time;
+-              uint256 endTime = sixMonth[msg.sender].end_time;
++              uint256 startTime = block.timestamp;
++              uint256 endTime = block.timestamp + 180 days;
+               sixMonth[msg.sender] = TimeLock_Six_Month(msg.sender,total,startTime,endTime,1);
+           }
+```
+
+```diff
+            else {
+-              uint256 startTime = nineMonth[msg.sender].start_time;
+-              uint256 endTime = nineMonth[msg.sender].end_time;
++              uint256 startTime = block.timestamp;
++              uint256 endTime = block.timestamp + 270 days;
+               nineMonth[msg.sender] = TimeLock_Nine_Month(msg.sender,total,startTime,endTime,1);
+            }
+```
+
+```diff
+           else {
+-              uint256 startTime = twelveMonth[msg.sender].start_time;
+-              uint256 endTime = twelveMonth[msg.sender].end_time;
++              uint256 startTime = block.timestamp;
++              uint256 endTime = block.timestamp + 365 days;
+               twelveMonth[msg.sender] = TimeLock_Twelve_Month(msg.sender,total,startTime,endTime,1);
+           }
+```
+
+**Why it stops the exploit.** The attack deposits 219,349 BTP into a plan-1 slot whose `end_time` is already in the past, then calls `withdraw(1)` in the same transaction. The reinvest branch now writes `end_time = block.timestamp + 180 days`, so `withdraw` hits `require(block.timestamp >= end_time, "You cant unstake now")` and the whole flash swap reverts. The attacker keeps 0 BTP. `Staking`'s balance stays 12,468.550000000000000003 BTP; on the unpatched code that same call pays out 10,967.45 BTP of ROI and the attacker keeps 10,417.703132832080199502 BTP.
+
+**Provenance.** No Bitpaidio fix commit or patched redeploy was found. `Staking` is not a proxy. BlockSec's disclosure names the stale lock ([tweet](https://twitter.com/BlockSecTeam/status/1657411284076478465)); the Kalos May 2023 note only restates that `Lock_Token` does not update the lock time. This patch is remediation item 1 above, applied to every plan. A zero-amount `require` (item 2) was not added: a zero deposit pays no ROI, and the next real deposit now starts a full term of its own. The anvil dump omits `Plan2_Roi` (slot 4) and `Plan3_Roi` (slot 5) because the exploit never reads them. Nothing in the contract writes those slots, `eth_getStorageAt` on BSC still returns the constructor values 10 and 20, and the functionality test restores them with `vm.store`. The patched attack itself only uses plan 1, whose ROI slot is already in the dump.
+
+**Verified with Foundry.** The patched source ([patch/src/Staking.sol](patch/src/Staking.sol)) is compiled with the on-chain contract's compiler settings (solc 0.8.14, optimizer 200) and etched over `Staking` at the fork block ([patch/runtime/0x9d6d817ea5d4a69ff4c4509bea8f9b2534cec108.hex](patch/runtime/0x9d6d817ea5d4a69ff4c4509bea8f9b2534cec108.hex)). [test/Bitpaidio_patch.sol](test/Bitpaidio_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-05-Bitpaidio_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_instantRoi` (control, original code) | PASS: attacker keeps 10,417.703132832080199502 BTP; `Staking` loses 10,967.45 BTP of ROI |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `You cant unstake now`; attacker BTP stays 0; `Staking` stays 12,468.550000000000000003 BTP |
+| `test_patched_topUpLocksFullTerm` (deposit, top-up, withdraw) | PASS: a top-up restarts the lock; withdrawing at the old end reverts; after the new term, 2,000 BTP pays 2,100 / 2,200 / 2,400 on plans 1 / 2 / 3 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same flash-loan against the fixed `Lock_Token`. "Go to the fix" lands on the new `end_time = block.timestamp + 180 days` in the plan-1 reinvest branch; the walkthrough ends when `withdraw` reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

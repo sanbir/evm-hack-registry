@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse shift() when the active bin is above the protocol range",
+  "summary": "shift() reverts when the active bin is above maxBin, so the controller will not pull its liquidity and redeploy 10% of the ETH as anchor bins just below an attacker-chosen price. A shift whose active bin is still inside the protocol's own bins runs as before.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://paragraph.com/@baseline-protocol/jimbo-v2-exploit-post-mortem",
+    "note": "The post-mortem names the cause: shift() places anchor ETH 1\u20135 bins below an active bin the attacker set with external liquidity far above maxBin. The team published no patched controller (the response was an investigation and a planned relaunch), so this guard is the code change that removes that cause. pair.getPriceFromId is a pure function of the bin id; the trace's first shift (active 8387716, still <= maxBin 8387766) leaves the floor at 8387711, and the draining BinsSet (anchor 8388602) is the later shift at active 8388607."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x271944d9d8ca831f7c0dbcb20c4ee482376d6de7",
+      "chainId": 42161,
+      "contractName": "JimboController",
+      "files": [
+        "src/JimboController.sol"
+      ]
+    }
+  ],
+  "test": "test/Jimbo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "active bin out of range",
+    "label": "Reverts with active bin out of range: the ceiling shift never runs, and the flash loan rolls the pair's WETH back"
+  },
+  "fix": {
+    "contract": "0x271944d9d8ca831f7c0dbcb20c4ee482376d6de7",
+    "file": "src/JimboController.sol",
+    "line": 317,
+    "occurrence": 4,
+    "title": "Fix: the ceiling shift reverts",
+    "text": "The second shift() reads an active bin of 8388607, above maxBin 8387766. require(activeBin <= maxBin) reverts with 'active bin out of range' before any liquidity is removed, so no anchor ETH is deployed under the attacker's ceiling bin. The revert unwinds the flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Same attack: flash-loan 10,000 WETH",
+      "text": "run() borrows 10,000 WETH from Aave, the same way as the vulnerable run. Nothing in the patch touches the flash loan."
+    },
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "JIMBO is parked at the LB ceiling",
+      "text": "The exploit buys a fraction of a JIMBO and adds it as one-sided liquidity at bin 8,388,607 (2^23-1), 841 bins above the protocol's maxBin of 8,387,766."
+    },
+    {
+      "contract": "exploit",
+      "line": 207,
+      "title": "The active bin moves just above the trigger",
+      "text": "Buying the JIMBO reserves from the active bin through triggerBin lands the active bin at 8,387,716. That is above the trigger and still inside maxBin, so a shift here is the ordinary case."
+    },
+    {
+      "contract": "exploit",
+      "line": 215,
+      "title": "The in-range shift still runs",
+      "text": "shift() sees active 8,387,716 <= maxBin 8,387,766, passes the new check, and rebalances in place: floor stays 8,387,711 and the anchors stay next to that price. This is the shift the protocol is supposed to allow."
+    },
+    {
+      "contract": "exploit",
+      "line": 223,
+      "title": "The buy jumps the active bin to the ceiling",
+      "text": "The exploit buys the JIMBO the controller just redeployed, plus 1 wei. The extra wei is filled from the ceiling bin, and the active bin becomes 8,388,607."
+    },
+    {
+      "contract": "exploit",
+      "line": 231,
+      "title": "The second shift is the one that used to pay",
+      "text": "controller.shift() is called with the active bin sitting on the attacker's liquidity. On the unpatched controller this is the call that places anchor ETH at bins 8,388,602\u20138,388,606."
+    },
+    {
+      "contract": "0x271944d9d8ca831f7c0dbcb20c4ee482376d6de7",
+      "file": "src/JimboController.sol",
+      "line": 317,
+      "occurrence": 4,
+      "title": "Fix: that shift reverts",
+      "text": "activeBin 8,388,607 is above maxBin 8,387,766, so require reverts with 'active bin out of range'. No liquidity moves, the flash loan unwinds, and the pair's WETH is unchanged."
+    }
+  ]
+}

@@ -363,6 +363,54 @@ make the swap output land in a position they control.
 
 ---
 
+## Fix
+
+**Accept deposits only from farms the deployer has registered.** `buyTokensAndDepositOnBehalf` and `buyLpTokensAndDepositOnBehalf` now require `isAllowedFarm[farm]` before they take tokens, swap, or approve. `isAllowedFarm` is a new mapping, filled by `setAllowedFarm`. The admin is the FarmZAP deployer, stored as a constant because an etched runtime does not re-run the constructor. The two deposit signatures are unchanged, and no existing storage variable moves (the contract previously had only immutables).
+
+```diff
+     IBabyDogeFactory public immutable factory;
++    address private constant FARM_ADMIN = 0x85d30747868a5081f53BC7B9450301e761620a4f;
++    mapping(address => bool) public isAllowedFarm;
+
+     receive() payable external {}
+
++    function setAllowedFarm(address farm, bool allowed) external {
++        require(msg.sender == FARM_ADMIN, "!admin");
++        isAllowedFarm[farm] = allowed;
++    }
+
+     ) external payable returns(uint256) {
++        require(isAllowedFarm[address(farm)], "Farm not allowed");
+         (
+             uint256 lpAmount,
+             TokensAddresses memory tokens,
+
+     ) external payable returns(uint256) {
++        require(isAllowedFarm[address(farm)], "Farm not allowed");
+         if (msg.value > 0) {
+             require(address(WBNB) == path[0], "Input token != WBNB");
+             require(amountIn == msg.value, "Invalid msg.value");
+```
+
+**Why it stops the exploit.** The attack's first step calls `buyTokensAndDepositOnBehalf{value: 80,000}` with `farm` set to the attacker. `isAllowedFarm` for that address is false, so the call reverts with `Farm not allowed` before WBNB is wrapped, before the router swap, and before `_approveIfRequired` grants any allowance. The Radiant flash loan unwinds with it. The attacker finishes with **0 WBNB**. FarmZAP's BABYDOGE and WBNB balances stay **0**, which is what they were at the fork block. On the unpatched runtime the same calls finish with **428.359232393301834793 WBNB**.
+
+**Provenance.** MetaTrust (30 May 2023), Verichains, and Kalos describe the profit as coming from FarmZAP's BabyDoge fee exemption. The team's response was operational: at block 28,599,936 the Safe at `0x505d1180061727c59ce04e7acfc117283cf797f0` called `CoinToken.includeInFee(FarmZAP)` (tx [`0x0c7fa7a334a31c60d9e7f7fd58063aef8cc78680f8e506c4bf4f4761aafe89f2`](https://bscscan.com/tx/0x0c7fa7a334a31c60d9e7f7fd58063aef8cc78680f8e506c4bf4f4761aafe89f2)). That flag makes later transfers that touch FarmZAP pay the token tax. It does not check `farm`. No patched FarmZAP source or redeploy showed up in [Baby-doge/BabyDoge-SmartContracts](https://github.com/Baby-doge/BabyDoge-SmartContracts) or the BabyDoge docs, which still list this address. This patch is the code form of remediation item 1 above: a farm allowlist. The admin constant is the deployer `0x85d30747868a5081f53BC7B9450301e761620a4f` (creation tx [`0x2e2792453a521f89de736a27086dacdbea78d0304eb8cb377953c02ede8c07c7`](https://bscscan.com/tx/0x2e2792453a521f89de736a27086dacdbea78d0304eb8cb377953c02ede8c07c7), block 22,360,184). The list starts empty, so a farm works only after that deployer calls `setAllowedFarm`. The max-approval helper is left as it was; a registered farm is the intended spender.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/FarmZap.sol](patch/src/contracts/FarmZap.sol)) is compiled with the on-chain contract's compiler settings, immutables carried over, and etched over the live `FarmZAP` at the fork block ([patch/runtime/0x451583b6da479eaa04366443262848e27706f762.hex](patch/runtime/0x451583b6da479eaa04366443262848e27706f762.hex)). [test/BabyDogeCoin_patch.sol](test/BabyDogeCoin_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-05-BabyDogeCoin_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: attacker ends with 428.359232393301834793 WBNB; FarmZAP BABYDOGE and WBNB stay 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Farm not allowed`; attacker WBNB is 0; FarmZAP BABYDOGE and WBNB stay 0 |
+| `test_patched_allowlistedDepositCreditsUser` (functionality) | PASS: a non-admin `setAllowedFarm` reverts `!admin`; after the deployer registers a farm, 1 BNB buys 149,797,564,379.124723951 BABYDOGE, the farm holds that amount and credits the caller, and FarmZAP's BABYDOGE stays 0. An unlisted `buyLpTokensAndDepositOnBehalf` reverts `Farm not allowed` |
+| `testExploit` (original PoC, same folder) | PASS: 428.359232393301834793 WBNB |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed zap. "Go to the fix" jumps to the `isAllowedFarm` require at the start of `buyTokensAndDepositOnBehalf`, which reverts with `Farm not allowed` before the swap.
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

@@ -1,0 +1,35 @@
+--- a/contracts/VLFI_V8.sol
++++ b/contracts/VLFI_V8.sol
+@@ -274,8 +274,9 @@
+             (balanceOf(_benefiter) * accRewardPerShare) / ACC_REWARD_PRECISION
+         );
+         int256 rewardDebt = user.rewardDebt;
+-        if (userCleanMapping[_benefiter] != true) {
+-            rewardDebt = 0;
++        // Untracked balance is not owed the historical reward (same baseline as cleanUserMapping).
++        if (balanceOf(_benefiter) > 0 && rewardDebt == 0) {
++            rewardDebt = accumulatedReward;
+         }
+         pending =
+             uint256(accumulatedReward - rewardDebt) +
+@@ -849,11 +850,18 @@
+ 
+     ///@notice farmUtil internal function call
+     function cleanUserMapping() internal {
++        uint256 bal = balanceOf(msg.sender);
+         if (userCleanMapping[msg.sender] != true) {
+-            userInfo[msg.sender].amount = balanceOf(msg.sender);
+-            userInfo[msg.sender].rewardDebt = 0;
++            userInfo[msg.sender].amount = bal;
+             userCleanMapping[msg.sender] = true;
+         }
++        // rewardDebt == 0 with a live balance is the migration bug: claim would pay
++        // balance * accRewardsPerShare. Baseline to the current accumulator instead.
++        if (bal > 0 && userInfo[msg.sender].rewardDebt == 0) {
++            userInfo[msg.sender].rewardDebt = int256(
++                (bal * updateFarm().accRewardsPerShare) / ACC_REWARD_PRECISION
++            );
++        }
+     }
+ 
+     ///@notice getNextCooldownTimestamp function to get the next cooldown start timestamp of the user

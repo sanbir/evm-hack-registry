@@ -357,6 +357,45 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Pay sell() only in USDT or SELLC, and only to a recorded staker.** `sell()` now reverts unless `users[token][msg.sender].tz` is at least 100 ether and `token1` is `USDT` or `SELLC`. `addLiquidity()` no longer writes `listToken`. Storage layout and the external selectors are unchanged.
+
+```diff
+         if(myReward[_token]== address(0)){
+           myReward[_token]=token1;
+         }
+-        listToken[_token]=true;
+         users[_token][0x2F98Fa813Ced7Aa9Fd6788aB624b2F3F292B9239].tz+= 100 ether;
+     }
+     function sell(address token,address token1,uint amount)public {
++        require(token != address(0) && token1 != address(0));
++        require(users[token][msg.sender].tz >= 100 ether);
+         require(listToken[token]);
++        require(token1 == USDT || token1 == SELLC);
+         bool isok=IERC20(token).transferFrom(msg.sender, address(this), amount);
+```
+
+**Why it stops the exploit.** The attack calls `sell(attacker, SellQILP, swapAmountIn)`. The attacker never staked, so `tz` is 0 and the new stake check reverts with empty data before `getTokenPriceSellc` or any transfer. `StakingRewards` keeps its **25,790,674.069452909038303632 SellQILP**. A later check would also reject `SellQILP` as `token1`, because the payout token has to be `USDT` or `SELLC`.
+
+**Provenance.** This is the `sell` / `addLiquidity` change from the project's redeployed `StakingRewards` at [`0xeaf83465…0779`](https://bscscan.com/address/0xeaf83465025b4bf9020fdf9ea5fb6e71dc8a0779#code). No fix commit was published. That redeploy was itself drained three days later through `claim()` (see `2023-05-SELLC02`); this patch ports only the checks that close this `sell()` drain, and leaves the original storage layout in place.
+
+**Verified with Foundry.** Patched source [patch/src/StakingRewards.sol](patch/src/StakingRewards.sol), runtime etched from [patch/runtime/0x274b3e185c9c8f4ddef79cb9a8dc0d94f73a7675.hex](patch/runtime/0x274b3e185c9c8f4ddef79cb9a8dc0d94f73a7675.hex), tests in [test/SELLC_patch.sol](test/SELLC_patch.sol). The attack contract is deployed with CREATE2 because the test contract's nonce-1 address already has code in the fork dump.
+
+```bash
+_shared/run_poc.sh 2023-05-SELLC_exp --match-path test/SELLC_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsLp` (control, original code) | PASS: attacker ends with 332.581723974010235854 WBNB; StakingRewards SellQILP 25,790,674.069452909038303632 → 318,877.544762308859654852 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: empty revert; SellQILP stays 25,790,674.069452909038303632; the 3 WBNB seed is unspent |
+| `test_patched_stakerSellsQiqiForSellc` (functionality) | PASS: a caller with `tz` of 100 ether selling 1,000 QIQI for SELLC receives 59.610700830446016388 SELLC and the SellQILP balance is unchanged; the same caller asking to be paid in SellQILP reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `sell()`. "Go to the fix" lands on the stake check that reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

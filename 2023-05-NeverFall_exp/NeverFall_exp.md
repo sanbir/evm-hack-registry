@@ -368,6 +368,76 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Sell NF through the pool instead of redeeming LP at the spot reserve.** `sell()` no longer burns NeverFall's Pancake LP in an amount sized from the pair's live NF balance. It swaps 85% of the caller's NF into the pair and pays that USDT to the seller, and swaps the other 15% with the USDT paid to marketing. Nothing else changes: same storage layout, same external interface, no new state. `buy()` is untouched.
+
+```diff
+     function sell(uint256 amount) public returns(uint256){
+         super._transfer(msg.sender, address(this), amount);
+-        //撤池子 退给用户U
+-        uint256 balanceNF = this.balanceOf(uniswapV2Pair);
+-        uint256 pairTotalSupply = IERC20(uniswapV2Pair).totalSupply();
+-        uint256 needLiquidity = amount * pairTotalSupply / balanceNF;
+-        
+-        uint256 beforeU = IERC20(usdtAddress).balanceOf(address(this));
+-        removeLiquidity(needLiquidity,amount * 90 / 100,0);
+-        uint256 afterU = IERC20(usdtAddress).balanceOf(address(this));
+-        uint256 outU =  afterU - beforeU;
+-
+-        IERC20(usdtAddress).safeTransfer(msg.sender, outU * sellFee / 100);
+-         //营销
+-        IERC20(usdtAddress).safeTransfer(marketingAddress,outU * sellMarketingFee / 100);
++        // Swap the NF through the pool. The pair cannot pay this contract, so the
++        // seller's share and marketing's share are swapped straight to them.
++        uint256 outU = sellSwap(amount * sellFee / 100, msg.sender);
++        uint256 marketAmt = amount * sellMarketingFee / 100;
++        if (marketAmt != 0) sellSwap(marketAmt, marketingAddress);
+         emit SellNF(msg.sender,amount,outU);
+-        return outU * sellFee / 100;  
++        return outU;
+     }
+
++    function sellSwap(uint256 tokenAmount, address to) private returns (uint256 usdtOut){
++        _approve(address(this), uniswapV2Router, type(uint256).max);
++        uint256 beforeU = IERC20(usdtAddress).balanceOf(to);
++        address[] memory path = new address[](2);
++        path[0] = address(this);
++        path[1] = usdtAddress;
++        IPancakeRouter(uniswapV2Router).swapExactTokensForTokensSupportingFeeOnTransferTokens(
++            tokenAmount,
++            0,
++            path,
++            to,
++            block.timestamp
++        );
++        return IERC20(usdtAddress).balanceOf(to) - beforeU;
++    }
+```
+
+**Why it stops the exploit.** The original `sell()` redeems `amount / balanceNF` of every LP token, and `balanceNF` is the pair's NF balance, which a swap can crash in the same transaction. That burn pays the seller other depositors' USDT with no price impact. With the fix, `sell()` is an ordinary NF-to-USDT swap: selling NF back into a pool you just bought out of pays the price impact in reverse plus the pair fee, and NeverFall's LP is never touched. The pair refuses to send its output to NeverFall itself (`Pancake: INVALID_TO`, because NeverFall is `token1`), so the 85% leg is swapped straight to the seller and the 15% leg straight to marketing.
+
+In the PoC transaction the repayment of 1,604,800 USDT reverts with `BEP20: transfer amount exceeds balance`. The attacker ends with 0 USDT and NeverFall keeps all 8,320,140.689525074913430188 LP. Run without the flash loan, the same `buy(200,000)`, 1,400,000 USDT market-buy and `sell(75,500,000)` leaves the attacker 908,062.746356344605027531 USDT of the 1,600,000 spent, and the LP minted by `buy()` (12,238,655.349292087635875795) is not burned. Doing the pump in the next block does not help: 100,000 USDT in, 20,498.875608375367767149 USDT left.
+
+**Provenance.** No fix, fixed redeploy or statement from the protocol was found. NeverFallToken is not a proxy. [Beosin's alert](https://twitter.com/BeosinAlert/status/1653619782317662211) (the DeFiHackLabs citation), the [登链 replay](https://learnblockchain.cn/article/5737), SlowMist's hacked listing and the [s0sta note](https://web3.s0sta.com/research/incidents/neverfall-2023/) name the manipulable sell pricing and do not ship a patch. The code change is ours. A check that merely reverts when the pair was updated in the same block would stop this flash loan and still let a later block sell at the pumped reserve, which `test_patched_laterBlockSellDoesNotBurnLp` covers. A per-user LP ledger was not used: storage added by an etch starts at 0, so it cannot see LP already minted for existing holders, and the attacker's own `buy()` would be credited the whole new balance. `sellSwap` passes `amountOutMin` 0, as `removeLiquidity` passed `amountBMin` 0 and `sell()` has no slippage argument. `removeLiquidity` is left in the source and is now unused. `buy()`'s returned `uint256` is larger than the NF actually transferred: the return subtracts `pairTempAddress`'s balance after that balance has already been swept. The functionality test sells the balance the buyer holds.
+
+**Verified with Foundry.** The patched source ([patch/src/NeverFallToken.sol](patch/src/NeverFallToken.sol)) is compiled with the on-chain contract's exact compiler settings and etched over the live `NeverFallToken` at the fork block ([patch/runtime/](patch/runtime/0x5abde8b434133c98c36f4b21476791d95d888bf5.hex)). [test/NeverFall_patch.sol](test/NeverFall_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-05-NeverFall_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `testExploit` (original PoC, same run) | PASS: attacker USDT 74,250.894511677726514604 |
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker USDT 74,250.894541677726514604; NeverFall LP 8,320,140.689525074913430188 → 40,778.100309290125521392; NF/USDT pool USDT down 383,353.993578444384134829 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance` at the repayment; attacker 0 USDT; NeverFall keeps 8,320,140.689525074913430188 LP; pool reserves and the flash lender unchanged |
+| `test_patched_roundTripDoesNotProfit` (same steps, no flash loan) | PASS: 908,062.746356344605027531 USDT left of 1,600,000; LP after `buy()` 12,238,655.349292087635875795, unchanged by `sell()` |
+| `test_patched_laterBlockSellDoesNotBurnLp` (pump in the next block) | PASS: 20,498.875608375367767149 USDT left of 100,000 after selling 7,990,499.363703782895771334 NF; LP unchanged |
+| `test_patched_honestSellReturnsUsdt` (functionality) | PASS: a 10,000 USDT `buy()` credits 3,995,077.633017707964419407 NF; `sell()` pays 7,340.304362848376337494 USDT, equal to the router's quote for 85% of that NF; marketing's USDT balance increases; the LP minted by `buy()` stays |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `sell()`. "Go to the fix" jumps to the `sellSwap` call, where 85% of the 75.5M NF is sold through the pool instead of burning NeverFall's LP.
+
 ## How to reproduce
 
 ```bash

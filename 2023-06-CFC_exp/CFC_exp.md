@@ -335,6 +335,45 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Do not burn the pair's CFC or resync its reserve on a sell.** `sync()` still runs on a sell that is not an add-liquidity, but it no longer subtracts `sellAmount` from `_tOwned[uniswapV2Pair]`, does not credit `mineAdd` or `0xdead` from the pair, and does not call `pair.sync()`. The seller-paid tax in `_transfer` is unchanged. Nothing else changes: same storage layout, same external interface.
+
+```diff
+             if(sellAmount >_tTotal - _tOwned[address(0xdead)] - minSwap){
+                 sellAmount = _tTotal - _tOwned[address(0xdead)] - minSwap;
+             } 
+-            _tOwned[uniswapV2Pair] -=sellAmount;
+-            _tOwned[mineAdd] +=sellAmount.div(2);
+-            _tOwned[address(0xdead)] +=sellAmount.div(2);
+-            emit Transfer(uniswapV2Pair, mineAdd, sellAmount.div(2));
+-            emit Transfer(uniswapV2Pair, address(0xdead), sellAmount.div(2));
++            // Do not burn the pair's CFC or resync its reserve.
+             sellAmount = 0;
+-            IUniswapV2Pair(uniswapV2Pair).sync();
+         }
+```
+
+**Why it stops the exploit.** The skim loop's second `CFC.transfer` sends `balanceOf(pair) - 1`. On the original token, the first sell has already burned the pair's CFC reserve down until the attacker holds about that much, and `skim()` hands the surplus back. With the burn removed, the pair still holds its 100,246.518127533892079722 CFC after the first sell and skim, and the attacker does not. That transfer reverts with `Insufficient Balance`. The five DODO flash-loans unwind with it. After the revert the pair's SAFE reserve is still 3,466.655815335789642356, its CFC reserve is still 100,246.518127533892079722, and the pair's CFC balance equals that reserve.
+
+**Provenance.** Hexagate's thread (https://twitter.com/hexagate_/status/1669280632738906113), DeFiHackLabs, SlowMist, and AuditDapp name the burn-from-pair plus `skim()` loop. No fix commit or patched redeploy of `0xdd9B223AEC6ea56567A62f21Ff89585ff125632c` was found, and the verified source is not a proxy, so this bytecode was never upgraded. The patch is the deletion above. The walkthrough's post-mint SAFE figure of 1,808 is 1,808 wei (the control run ends at 0.000000000000001808 SAFE), not 1,808 SAFE; the CFC reserve of 31,986.269645117679485227 matches that row.
+
+**Verified with Foundry.** The patched source ([patch/src/CFC.sol](patch/src/CFC.sol)) is compiled with the on-chain contract's compiler settings and etched over the live `CFC` at the fork block ([patch/runtime/0xdd9b223aec6ea56567a62f21ff89585ff125632c.hex](patch/runtime/0xdd9b223aec6ea56567a62f21ff89585ff125632c.hex)). [test/CFC_patch.sol](test/CFC_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-06-CFC_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_skimDrainsSafe` (control, original code) | PASS: attacker BEP20USDT 0 → 6,124.398799521459371489; pair SAFE 3,466.655815335789642356 → 0.000000000000001808; pair CFC 100,246.518127533892079722 → 31,986.269645117679485227 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `Insufficient Balance`; SAFE and CFC reserves stay 3,466.655815335789642356 and 100,246.518127533892079722; attacker USDT stays 0 |
+| `test_patched_honestSellKeepsReserves` (transfer and sell still work) | PASS: a 100 CFC wallet transfer is not taxed; selling 1,000 CFC pays 32.453672379641273524 SAFE. The CFC reserve rises by 964.863270000000000081, which is the 950 CFC that arrives after the 5% tax plus the 14.863270000000000081 CFC the contract already held and auto-swaps into the pair (100,246.518127533892079722 → 101,211.381397533892079803). SAFE left in the pair is 3,433.689512418757484765 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `sync()`. "Go to the fix" lands on `sellAmount = 0`, where the pair debit and `pair.sync()` used to run. The walkthrough follows the flash-loans and the first sell, then the skim that returns only the deposit, and stops on the reverting transfer.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

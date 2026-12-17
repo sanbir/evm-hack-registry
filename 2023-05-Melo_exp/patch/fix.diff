@@ -1,0 +1,18 @@
+--- a/cERC20.sol
++++ b/cERC20.sol
+@@ -309,12 +309,15 @@
+         _balances[recipient] = _balances[recipient].add(amount);
+         emit Transfer(sender, recipient, amount);
+     }
++
++    address constant MINTER = 0x09ceac97AE16D86126edc0CDF12acb81efD7E15d;
+ 
+     function mint(
+         address account,
+         uint256 amount,
+         string memory txId
+     ) public returns (bool) {
++        require(msg.sender == MINTER, "not minter");
+         _mint(account, amount);
+         emit Minted(account, amount, txId);
+         return true;

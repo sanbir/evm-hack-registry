@@ -1,0 +1,11 @@
+--- a/ExchangeBetweenPools.sol
++++ b/ExchangeBetweenPools.sol
+@@ -235,7 +235,7 @@
+ 
+     uint256 camount = usdc.balanceOf(address(this));
+     usdc.safeApprove(address(curve), camount);
+-    curve.exchange_underlying(1, 2, camount, 0);
++    curve.exchange_underlying(1, 2, camount, camount * 99 / 100);
+ 
+     uint256 namount = usdt.balanceOf(address(this));
+     usdt.safeTransfer(to_bank, namount);

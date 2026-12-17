@@ -1,0 +1,21 @@
+--- a/StakingRewards.sol
++++ b/StakingRewards.sol
+@@ -558,7 +558,6 @@
+         if(myReward[_token]== address(0)){
+           myReward[_token]=token1;
+         }
+-        listToken[_token]=true;
+         users[_token][0x2F98Fa813Ced7Aa9Fd6788aB624b2F3F292B9239].tz+= 100 ether;
+     }
+     function _addL(address _token,address token1,uint amount0, uint amount1,address to)internal   {
+@@ -566,7 +565,10 @@
+         IRouters.addLiquidity(_token,token1,amount0,amount1,0, 0,to,block.timestamp+100);
+     }
+     function sell(address token,address token1,uint amount)public {
++        require(token != address(0) && token1 != address(0));
++        require(users[token][msg.sender].tz >= 100 ether);
+         require(listToken[token]);
++        require(token1 == USDT || token1 == SELLC);
+         bool isok=IERC20(token).transferFrom(msg.sender, address(this), amount);
+         require(isok);
+         address pair=ISwapFactory(IRouters.factory()).getPair(token,token1);

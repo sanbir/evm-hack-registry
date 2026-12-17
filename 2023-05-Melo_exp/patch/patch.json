@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restrict mint() to the constructor's premint recipient",
+  "summary": "mint() now requires msg.sender to be the address the constructor minted the 62,000,000 MEL supply to. Any other caller reverts with \"not minter\" before _mint, so a stranger cannot print MEL and sell it into the MEL/USDT pair.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/peckshield/status/1654667621139349505",
+    "note": "PeckShield's alert, the Verichains May 2023 week-2 digest, the Kalos May 2023 incident report, DeFiHackLabs and s0sta all name the public mint and none links a fix commit or a patched redeploy. Verichains notes the Melo Twitter account had been inactive since September 2021. The verified cERC20 at this address is still the exploited contract. A different token named Melo (0x38a62b2030068e7b7a5268df7ab7a48bc6e396b4) already gates mint with onlyOwner; that contract is not this one. At the fork block totalSupply() is exactly 62,000,000e18, the amount the constructor minted (62,000,000 * 10**decimals) to its account argument 0x09ceac97ae16d86126edc0cdf12acb81efd7e15d, decoded from the verified ConstructorArguments, so public mint() had never been called. The contract stores no owner or minter. An etch cannot run the constructor, so a new storage role would sit at address(0) and mint would be dead for everyone. The patch keeps the function and the storage layout, and checks msg.sender against that constructor account as a constant. The code fix is ours."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x9a1aef8c9ada4224ad774afdac07c24955c92a54",
+      "chainId": 56,
+      "contractName": "cERC20",
+      "files": ["cERC20.sol"]
+    }
+  ],
+  "test": "test/Melo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not minter",
+    "label": "Reverts with \"not minter\": no MEL minted, the pair keeps its 92,302.98 USDT"
+  },
+  "fix": {
+    "contract": "0x9a1aef8c9ada4224ad774afdac07c24955c92a54",
+    "file": "cERC20.sol",
+    "line": 320,
+    "title": "Fix: mint() rejects every caller except the premint recipient",
+    "text": "require(msg.sender == MINTER) runs before _mint. MINTER is the address the constructor minted 62,000,000 MEL to (0x09ceac97ae16d86126edc0cdf12acb81efd7e15d). The exploit contract is not that address, so the call reverts with \"not minter\". totalSupply stays 62,000,000 MEL and the pair's USDT is never swapped."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "Same attack: size the dump at 50× the pair's MEL",
+      "text": "run() reads the MEL/USDT pair's MEL balance and multiplies by 50, exactly as in the vulnerable run. That balance is 2,939,318.004043799 MEL, so the mint it will request is 146,965,900.202189951 MEL."
+    },
+    {
+      "contract": "0x9a1aef8c9ada4224ad774afdac07c24955c92a54",
+      "file": "cERC20.sol",
+      "line": 231,
+      "title": "The pair's MEL balance is unchanged",
+      "text": "balanceOf returns _balances[pair], 2,939,318.004043799 MEL. The patch does not move existing balances. This read is what sizes the mint."
+    },
+    {
+      "contract": "exploit",
+      "line": 66,
+      "title": "The exploit calls the public mint",
+      "text": "run() calls mint(this, mintAmount, \"\") with the 146,965,900.202189951 MEL it just computed. The caller is the exploit contract, not the premint recipient."
+    },
+    {
+      "contract": "0x9a1aef8c9ada4224ad774afdac07c24955c92a54",
+      "file": "cERC20.sol",
+      "line": 320,
+      "title": "Fix: the caller is not the minter",
+      "text": "require(msg.sender == MINTER) fails with \"not minter\". _mint never runs, so totalSupply stays 62,000,000 MEL, the exploit holds no MEL, and the swap that would have taken 90,488.67 USDT never starts. The pair keeps its 92,302.979570391 USDT."
+    }
+  ]
+}

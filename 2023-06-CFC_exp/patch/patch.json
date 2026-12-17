@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Do not burn the pair's CFC or resync its reserve on a sell",
+  "summary": "sync() no longer subtracts sellAmount from the pair's CFC balance or calls pair.sync(). A sell still pays CFC's transfer tax, but the AMM reserve stays intact, so the transfer/skim loop cannot manufacture a balance-above-reserve surplus out of the pool's own CFC.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/hexagate_/status/1669280632738906113",
+    "note": "Hexagate's thread is the public analysis (also DeFiHackLabs, SlowMist, AuditDapp, s0sta, ThreatWire, Blackpaper). None of them links a fix commit or a patched redeploy. CFC at 0xdd9b223aec6ea56567a62f21ff89585ff125632c is not a proxy, so the exploited bytecode cannot be upgraded. The code fix is ours: delete the pair-balance debit, the mine/dead credit taken from the pair, and pair.sync() inside sync(). The seller-paid tax in _transfer is unchanged. No storage-layout or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xdd9b223aec6ea56567a62f21ff89585ff125632c",
+      "chainId": 56,
+      "contractName": "CFC",
+      "files": ["CFC.sol"]
+    }
+  ],
+  "test": "test/CFC_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Insufficient Balance",
+    "label": "Reverts with Insufficient Balance: the skim loop cannot pull the pair's CFC, and the CFC/SAFE reserves stay put"
+  },
+  "fix": {
+    "contract": "0xdd9b223aec6ea56567a62f21ff89585ff125632c",
+    "file": "CFC.sol",
+    "line": 762,
+    "occurrence": 1,
+    "title": "Fix: sync() does not debit the pair",
+    "text": "On the first sell into the pair, sync() only clears sellAmount. It does not subtract that amount from _tOwned[uniswapV2Pair], does not pay mineAdd or 0xdead out of the pair, and does not call pair.sync(). The pair's CFC reserve stays at the post-flash-swap level, so skim() can return only the CFC the attacker just deposited."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "Same attack: chain five DODO flash-loans",
+      "text": "run() still opens the nested stack of five DPP flash-loans of BEP20USDT. The patched CFC is not touched yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "Seed SAFE with 13,000 USDT",
+      "text": "The innermost callback swaps 13,000 BEP20USDT for SAFE on the SAFE/USDT pair, the same seed the vulnerable run uses to repay the CFC flash-borrow."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "Flash-borrow CFC from the CFC/SAFE pair",
+      "text": "CakeLP.swap pulls CFC out and the pancakeCall repays it with the seeded SAFE. This is an ordinary flash swap: the pair's reserves move together, and the attacker is left holding the borrowed CFC."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "First sell into the pair",
+      "text": "The attacker transfers their whole CFC balance to the pair. That is a sell, so CFC._transfer calls sync() before the tokens arrive."
+    },
+    {
+      "contract": "0xdd9b223aec6ea56567a62f21ff89585ff125632c",
+      "file": "CFC.sol",
+      "line": 762,
+      "occurrence": 1,
+      "title": "Fix: the pair's CFC is left alone",
+      "text": "sync() clears sellAmount and returns. The pair's own balance is not reduced and pair.sync() is not called, so the recorded CFC reserve does not collapse below the real balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "skim returns only the deposit",
+      "text": "CakeLP.skim sends the attacker the CFC that just landed in the pair (balance minus reserve). That is their own deposit after tax, not the pool's reserve. The CFC reserve is still tens of thousands of tokens."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "The loop cannot transfer the pair's balance",
+      "text": "The next iteration tries to transfer the pair's full CFC balance minus 1 wei. The attacker does not hold that much, because the reserve was never burned down to their balance. CFC reverts with Insufficient Balance, the flash-loans unwind, and both reserves stay at their pre-attack values."
+    }
+  ]
+}

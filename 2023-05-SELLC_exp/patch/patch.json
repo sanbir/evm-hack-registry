@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay sell() only in USDT or SELLC, and only to a recorded staker",
+  "summary": "sell() now reverts unless the caller has users[token][msg.sender].tz of at least 100 ether and token1 is USDT or SELLC. addLiquidity() no longer writes listToken. The attacker has no recorded stake and asks to be paid in SellQILP, so the custodied LP is never transferred.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://bscscan.com/address/0xeaf83465025b4bf9020fdf9ea5fb6e71dc8a0779#code",
+    "note": "No post-mortem commit was published. After the 11 May 2023 drain of 0x274b3e18… the project redeployed StakingRewards at 0xeaf83465… (verified source). That sell() adds require(users[token][msg.sender].tz >= 100 ether) and require(token1 == USDT || token1 == SELLC), and addLiquidity() no longer sets listToken[_token]=true (listing stays on setListToken). This patch ports only those checks onto the original contract. It does not copy the redeploy's new storage (auditor, TokenOwner, bunToken) or its still-vulnerable claim() pricing, which was exploited three days later (2023-05-SELLC02). The code fix is adapted to this bytecode: no new state variables, no constructor change, same external selectors."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x274b3e185c9c8f4ddef79cb9a8dc0d94f73a7675",
+      "chainId": 56,
+      "contractName": "StakingRewards",
+      "files": ["StakingRewards.sol"]
+    }
+  ],
+  "test": "test/SELLC_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the stake check: StakingRewards keeps its SellQILP"
+  },
+  "fix": {
+    "contract": "0x274b3e185c9c8f4ddef79cb9a8dc0d94f73a7675",
+    "file": "StakingRewards.sol",
+    "line": 569,
+    "title": "Fix: sell() requires a recorded stake of at least 100 tokens",
+    "text": "The redeployed sell() rejects a caller whose users[token][msg.sender].tz is below 100 ether before it prices or transfers anything. This attacker never staked, so tz is 0 and the require reverts with empty data. A later require (token1 must be USDT or SELLC) would also reject the SellQILP payout, but this run never reaches it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/SELLC.sol",
+      "line": 178,
+      "title": "Bootstrap: swap 3 WBNB for SELLC",
+      "text": "run() still swaps the dealt 3 WBNB into SELLC on the official Pancake router, the same first step as the vulnerable run."
+    },
+    {
+      "contract": "0x274b3e185c9c8f4ddef79cb9a8dc0d94f73a7675",
+      "file": "StakingRewards.sol",
+      "line": 561,
+      "title": "addLiquidity no longer allow-lists the caller",
+      "text": "The attacker still calls addLiquidity with its own contract as the token. The function still adds liquidity, and the stake credit on this line still goes to the hardcoded address 0x2F98…9239, not to msg.sender. The line that used to set listToken[_token]=true is gone."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/SELLC.sol",
+      "line": 202,
+      "title": "The one-sided customLP is still created",
+      "text": "The attacker still creates a pair of its own token against SellQILP and seeds it one-sided. That pool is never quoted: sell() reverts before getTokenPriceSellc."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/SELLC.sol",
+      "line": 224,
+      "title": "The first sell() asks to be paid in SellQILP",
+      "text": "init2() calls sell(attacker, SellQILP, swapAmountIn), the same call that used to transfer about 1,089 SellQILP out of the contract."
+    },
+    {
+      "contract": "0x274b3e185c9c8f4ddef79cb9a8dc0d94f73a7675",
+      "file": "StakingRewards.sol",
+      "line": 569,
+      "title": "Fix: the caller has no recorded stake",
+      "text": "users[token][msg.sender].tz is 0, below the 100 ether minimum, so this require reverts. StakingRewards keeps the SellQILP it holds for stakers. Nothing is transferred."
+    }
+  ]
+}

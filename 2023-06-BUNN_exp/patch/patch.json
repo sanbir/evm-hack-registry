@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make deliver() owner-only",
+  "summary": "`deliver()` gets the token's own `onlyOwner()` modifier, which `excludeAccount()`, `_setTaxFee()` and `_setBurnFee()` already carry. A stranger can no longer shrink `_rTotal`, so it cannot inflate the BUNN/WBNB pair's `balanceOf` and pass that phantom balance off as swap input.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/DecurityHQ/status/1671803688996806656",
+    "note": "No Bunny Protocol team post-mortem, fix commit or patched redeploy was found. The incident reference is the Decurity alert linked here (the DeFiHackLabs entry cites nothing else; X is not readable without a login). The code change is ours: remediation item 2 of the registry write-up (remove or gate deliver()), implemented with the contract's existing onlyOwner() modifier; nothing else changes (no storage layout, constructor or interface change). It matches the fix used for the same RFI-template incidents 2023-01-BEVO, 2023-01-TINU, 2023-01-SHOCO, 2023-02-FDP, 2023-04-OLIFE and 2023-05-HODLCapital. BSC eth_call owner() today returns 0x06be5389d3a41c1b586ed68848d748b5a420bc9c, which is _excluded[1] in the fork snapshot (zero _tOwned), so that address could not call deliver() until it was included. Archive eth_getStorageAt for block 29,304,627 failed (missing trie node). The PoC's sparse state does not record Ownable slot 0, so in the fork owner() reads address(0). Excluding the pair from reflections is an owner transaction on live state, not a code change, and is not part of this patch. At the fork block _taxFee and _burnFee are 0, so transfers do not move the rate; deliver() is the permissionless rate sink this attack uses."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc54aaecf5fa1b6c007d019a9d14dfb4a77cc3039",
+      "chainId": 56,
+      "contractName": "BunnyProtocol",
+      "files": ["BunnyProtocol.sol"]
+    }
+  ],
+  "test": "test/BUNN_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Ownable: caller is not the owner",
+    "label": "Reverts with \"Ownable: caller is not the owner\": the flash-swap unwinds and the BUNN/WBNB pair keeps its 53.453031216447006008 WBNB"
+  },
+  "fix": {
+    "contract": "0xc54aaecf5fa1b6c007d019a9d14dfb4a77cc3039",
+    "file": "BunnyProtocol.sol",
+    "line": 550,
+    "title": "Fix: deliver() is owner-only",
+    "text": "deliver() now runs the token's existing onlyOwner() check before it touches _rOwned or _rTotal. The exploit contract is not the owner, so the call reverts with \"Ownable: caller is not the owner\". The pair's BUNN balanceOf never rises, and the revert unwinds the optimistic 44 WBNB transfer. The second swap never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "Same attack: flash-swap 44 WBNB out",
+      "text": "run() calls pair.swap(44 WBNB out, 1e12 BUNN out, this, 0x0), exactly as in the vulnerable run. The pair optimistically sends both tokens, then calls pancakeCall before it checks K."
+    },
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "The callback calls deliver(990e9)",
+      "text": "pancakeCall calls BUNN.deliver(990e9). On the original code this shrinks _rTotal and lifts the pair's BUNN balanceOf from 7,708,350,182,684 to 52,240,860,222,579, which swap() then counts as the attacker's input."
+    },
+    {
+      "contract": "0xc54aaecf5fa1b6c007d019a9d14dfb4a77cc3039",
+      "file": "BunnyProtocol.sol",
+      "line": 550,
+      "title": "Fix: deliver() reverts for a non-owner",
+      "text": "onlyOwner() rejects the exploit contract with \"Ownable: caller is not the owner\" before _rTotal is touched. The revert unwinds the flash-swap: the pair keeps its 53.453031216447006008 WBNB and its BUNN reflection balance, and the second 8 WBNB swap never starts."
+    }
+  ]
+}

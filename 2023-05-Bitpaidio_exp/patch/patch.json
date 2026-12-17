@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restart the lock on every stake top-up",
+  "summary": "Lock_Token's reinvest branch now sets start_time to block.timestamp and end_time to block.timestamp plus the plan length (180, 270, or 365 days) instead of copying the stored timestamps. A deposit into an already-expired slot is locked for a full term, so withdraw reverts in the same transaction and no ROI is paid.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/BlockSecTeam/status/1657411284076478465",
+    "note": "Searched BlockSec's disclosure, the Kalos May 2023 incident note, DeFiHackLabs, and BscScan for a Bitpaidio fix commit or patched redeploy. Staking is not a proxy (BscScan Proxy=0) and no fixed source was found. The patch is the write-up's remediation item 1, applied to all three plans. A zero-amount guard was not added: a zero deposit pays no ROI, and the next real deposit now starts its own full term. The playground attack only reads plan 1. Plan1_Roi (slot 3) is in the fork dump and is 5. Plan2_Roi (slot 4 = 10) and Plan3_Roi (slot 5 = 20) are absent from that sparse dump; nothing in the contract writes them, and eth_getStorageAt on bsc-dataseed still returns those constructor values. The forge functionality test restores slots 4 and 5 with vm.store. No storageOverrides: the patched attack does not read them."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x9d6d817ea5d4a69ff4c4509bea8f9b2534cec108",
+      "chainId": 56,
+      "contractName": "Staking",
+      "files": ["Staking.sol"]
+    }
+  ],
+  "test": "test/Bitpaidio_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "You cant unstake now",
+    "label": "Reverts with \"You cant unstake now\": the 219,349 BTP stays locked and Staking keeps its reserve"
+  },
+  "fix": {
+    "contract": "0x9d6d817ea5d4a69ff4c4509bea8f9b2534cec108",
+    "file": "Staking.sol",
+    "line": 349,
+    "title": "Fix: the top-up gets a new 180-day end_time",
+    "text": "The reinvest branch no longer copies the stored end_time. endTime is block.timestamp + 180 days, and that value is written onto the position together with the new amount. The 219,349 BTP is locked until then, so the position is not matured."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "Same attack: flash-borrow 219,349 BTP",
+      "text": "run() calls Pair.swap for 219,349 BTP. The exploit contract's plan-1 slot was primed earlier (unrecorded here) with reinvest = 1 and an end_time already in the past."
+    },
+    {
+      "contract": "exploit",
+      "line": 65,
+      "title": "Approve Staking for the borrowed BTP",
+      "text": "pancakeCall() approves Staking for the full flash-loaned balance, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 66,
+      "title": "Deposit the borrowed BTP into the aged slot",
+      "text": "Lock_Token(1, 219,349 BTP) still takes the reinvest branch, because reinvest is still 1 from the priming deposit."
+    },
+    {
+      "contract": "0x9d6d817ea5d4a69ff4c4509bea8f9b2534cec108",
+      "file": "Staking.sol",
+      "line": 349,
+      "title": "Fix: the top-up starts a fresh 180-day lock",
+      "text": "endTime is set to block.timestamp + 180 days instead of the expired stored value. The 219,349 BTP is written with that future end_time, so the position is not withdrawable yet."
+    },
+    {
+      "contract": "0x9d6d817ea5d4a69ff4c4509bea8f9b2534cec108",
+      "file": "Staking.sol",
+      "line": 418,
+      "title": "withdraw reverts: the lock has not elapsed",
+      "text": "withdraw(1) hits require(block.timestamp >= end_time, \"You cant unstake now\"). The new end_time is 180 days ahead, so the call reverts. The flash loan, the deposit and the ROI payout all roll back, and Staking keeps its BTP reserve."
+    }
+  ]
+}

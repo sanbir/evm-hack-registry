@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject an oracle price cheaper than the LCT/WBNB pool",
+  "summary": "buyTokens() reads the oracle once and reverts unless that price is at least the LCT/WBNB pool's spot (wei of BNB per LCT). The payout uses the checked price, so an oracle forced to 1 can no longer sell the inventory for dust.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://blog.solidityscan.com/local-traders-hack-analysis-missing-access-control-4a863ea22184/",
+    "note": "Post-mortems (Numen https://twitter.com/numencyber/status/1661213691893944320, SolidityScan, Verichains June 2023 digest, PrismBlocks' decompilation) name the cause as the unverified oracle implementation 0x312dc370…: selector 0xb5863c10 rewrites the admin with no check, after which 0x925d400c (already onlyAdmin, revert \"You are not admin\") sets the price to 1. The team redeployed a staking contract (LOCAL TRADERS, 23 Jun 2023) and never published a source fix of the oracle or of LCTExchange. The oracle bytecode is unverified, so it is not reconstructed here. A floor at the 46,280,000,000,000 wei figure in the buyTokens comment (and in the write-up's storage read) would reject honest buys: getTokenPrice() at block 28,460,897 returns 22,380,000,000,000. This patch instead refuses a quote below the LCT/WBNB pool spot. token0 of 0x64b266… is LCT. At or above that spot, buying the inventory and dumping it back into the same pool cannot profit after the 0.25% fee."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xce3e12bd77dd54e20a18cb1b94667f3e697bea06",
+      "chainId": 56,
+      "contractName": "LCTExchange",
+      "files": ["LCTExchange.sol"]
+    }
+  ],
+  "test": "test/LocalTrader_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "price below pool",
+    "label": "buyTokens reverts with \"price below pool\": the exchange keeps its 32.65M LCT and the pool keeps its WBNB"
+  },
+  "fix": {
+    "contract": "0xce3e12bd77dd54e20a18cb1b94667f3e697bea06",
+    "file": "LCTExchange.sol",
+    "line": 316,
+    "title": "Fix: a 1-wei oracle price is below the pool",
+    "text": "buyTokens() has read the oracle into price (1) and the LCT/WBNB reserves. require(price * reserveLct >= reserveBnb * 1e18) fails: 1 wei per LCT is far below the pool. The call reverts with \"price below pool\" before any LCT is transferred."
+  },
+  "story": [
+    {
+      "contract": "0xce3e12bd77dd54e20a18cb1b94667f3e697bea06",
+      "file": "LCTExchange.sol",
+      "line": 309,
+      "title": "Same buy: dust BNB is enough to enter buyTokens",
+      "text": "The two earlier calls already seized the oracle and set its price to 1. buyTokens() is then called with 32,650,798 wei, the exchange's whole-LCT inventory. msg.value > 0 still passes."
+    },
+    {
+      "contract": "0xce3e12bd77dd54e20a18cb1b94667f3e697bea06",
+      "file": "LCTExchange.sol",
+      "line": 277,
+      "title": "The oracle still answers 1",
+      "text": "getLivePriceFromInheritance() calls the hijacked oracle's getTokenPrice(). Nothing in this patch changes the oracle; it returns the attacker-set divisor of 1, and that value is what the sale will use."
+    },
+    {
+      "contract": "0xce3e12bd77dd54e20a18cb1b94667f3e697bea06",
+      "file": "LCTExchange.sol",
+      "line": 315,
+      "title": "The sale reads the real LCT/WBNB reserves",
+      "text": "getReserves() on the Pancake pair (token0 is LCT, token1 is WBNB) returns the pool the attacker later tries to dump into. Those reserves are unchanged: the attacker has no LCT yet."
+    },
+    {
+      "contract": "0xce3e12bd77dd54e20a18cb1b94667f3e697bea06",
+      "file": "LCTExchange.sol",
+      "line": 316,
+      "title": "Fix: the sale reverts",
+      "text": "require(price * reserveLct >= reserveBnb * 1e18) fails. A price of 1 wei per LCT is far under the pool, so no LCT leaves the exchange and the 32,650,798 wei comes back. The later swap of 32.65M LCT has nothing to sell."
+    }
+  ]
+}

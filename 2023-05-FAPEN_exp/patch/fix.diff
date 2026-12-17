@@ -1,0 +1,31 @@
+--- a/FatherPepeInu.sol
++++ b/FatherPepeInu.sol
+@@ -104,12 +104,17 @@
+     }
+ 
+     function unstake(uint256 amount) external onlyValidAmount(amount) {
+-        require(balances[address(this)] >= amount, "Not enough staked balance to unstake");
++        require(staked[msg.sender] >= amount, "Not enough staked balance to unstake");
+ 
+-        balances[msg.sender] += amount;
+-        balances[address(this)] -= amount;
++        staked[msg.sender] -= amount;
++        _transfer(address(this), msg.sender, amount);
+     }
+ 
++    function stake(uint256 amount) external onlyValidAmount(amount) {
++        _transfer(msg.sender, address(this), amount);
++        staked[msg.sender] += amount;
++    }
++
+     function renounceOwnership() external onlyOwner {
+         owner = address(0);
+     }
+@@ -146,4 +151,7 @@
+         require(newFeeDeveloper <= 100, "Invalid fee percentage");
+         feeDeveloper = newFeeDeveloper;
+     }
++
++    // Next state variable after `owner`. Per-caller stake; the fee treasury is not a stake.
++    mapping(address => uint256) public staked;
+ }

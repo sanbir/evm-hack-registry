@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accept deposits only from farms the deployer has registered",
+  "summary": "`buyTokensAndDepositOnBehalf` and `buyLpTokensAndDepositOnBehalf` now `require(isAllowedFarm[farm])` before they take tokens, swap, or approve. The attacker's contract is not registered, so the call reverts with `Farm not allowed` and the unlimited allowance is never granted. `isAllowedFarm` is a new mapping; the FarmZAP deployer registers farms via `setAllowedFarm`. Existing storage and the two deposit signatures are unchanged.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://medium.com/@MetatrustL/cracking-the-code-delving-into-the-elaborate-scheme-behind-babydoge-coins-flash-loan-attack-9c94f59041ff",
+    "note": "No FarmZAP code fix or redeploy was found in the Baby-doge/BabyDoge-SmartContracts repo, the BabyDoge docs (FarmZAP is still 0x451583B6DA479eAA04366443262848e27706f762), MetaTrust (30 May 2023), Verichains, or Kalos. Those write-ups name FarmZAP's BabyDoge fee exemption as the profit source. The team's response was operational: Safe 0x505d1180… execTransaction at block 28,599,936 (tx 0x0c7fa7a334a31c60d9e7f7fd58063aef8cc78680f8e506c4bf4f4761aafe89f2) calls CoinToken.includeInFee(FarmZAP). That storage flag does not check `farm`. This registry write-up's root cause is the unvalidated `farm`; this patch is the code fix of that cause. FarmZAP has no owner and an etched runtime does not re-run the constructor, so the allowlist admin is the deployer constant 0x85d30747868a5081f53bc7b9450301e761620a4f (creation tx 0x2e2792453a521f89de736a27086dacdbea78d0304eb8cb377953c02ede8c07c7, block 22,360,184). The list starts empty."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x451583b6da479eaa04366443262848e27706f762",
+      "chainId": 56,
+      "contractName": "FarmZAP",
+      "files": ["contracts/FarmZap.sol"]
+    }
+  ],
+  "test": "test/BabyDogeCoin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Farm not allowed",
+    "label": "Reverts with Farm not allowed: the 80,000 WBNB flash loan unwinds, FarmZAP's balances stay put, attacker profit is 0"
+  },
+  "fix": {
+    "contract": "0x451583b6da479eaa04366443262848e27706f762",
+    "file": "contracts/FarmZap.sol",
+    "line": 198,
+    "title": "Fix: an unregistered farm is rejected before the swap",
+    "text": "`buyTokensAndDepositOnBehalf` requires `isAllowedFarm[farm]` before it wraps BNB, swaps, or approves. The attacker's contract was never registered by the deployer, so this require reverts with Farm not allowed. No BABYDOGE is bought into FarmZAP and no allowance is granted."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "Same attack: flash-loan 80,000 WBNB",
+      "text": "`run()` calls Radiant for 80,000 WBNB, the same flash loan as the vulnerable run. The callback is where the zap used to happen."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "Unwrap the borrowed WBNB",
+      "text": "`executeOperation` withdraws 80,000 WBNB to BNB, the same first step as the vulnerable callback."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Call the zap with farm set to the attacker",
+      "text": "`buyTokensAndDepositOnBehalf{value: 80,000}` is called with `farm` equal to this contract, the call that used to leave the swap output in FarmZAP under a max allowance."
+    },
+    {
+      "contract": "0x451583b6da479eaa04366443262848e27706f762",
+      "file": "contracts/FarmZap.sol",
+      "line": 198,
+      "title": "Fix: the farm is not allowlisted",
+      "text": "`isAllowedFarm[farm]` is false, so the call reverts with Farm not allowed before any wrap, swap, or approval. The flash loan unwinds. FarmZAP's token balances do not change and the attacker is left with 0 WBNB."
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject contract callers on the privileged mint",
+  "summary": "landNFT.mint() now requires msg.sender == tx.origin, the same contract-caller guard upgrade() already uses. onlyMiner stays, so an authorized EOA can still mint, but a whitelisted contract such as Miner can no longer forward a public mint.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/BeosinAlert/status/1658000784943124480",
+    "note": "Beosin (https://twitter.com/BeosinAlert/status/1658000784943124480) and SolidityScan (https://blog.solidityscan.com/land-hack-analysis-missing-access-control-66fb9555a3e3/) name the cause as missing permission on Miner 0x2e599883715d2f92468fa5ae3f9aab4e930e3ac7, which forwards mint(address[],uint256[]) to landNFT.mint. BscScan getsourcecode and Sourcify both return that contract unverified (solc 0.8.19 metadata, 1039-byte runtime, no published fix commit or redeploy). Reconstructing it is not allowed, and an etch needs explorer source, so the patch is the smallest change on verified landNFT: the tx.origin guard upgrade() already uses. It is our code fix, not a change the protocol published. Storage layout and the mint signature are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1a62fe088f46561be92bb5f6e83266289b94c154",
+      "chainId": 56,
+      "contractName": "landNFT",
+      "files": ["landNFT.sol"]
+    }
+  ],
+  "test": "test/landNFT_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Address: The address cannot be a contract",
+    "label": "Reverts with \"Address: The address cannot be a contract\": attacker land balance stays 0 and totalSupply stays 824"
+  },
+  "fix": {
+    "contract": "0x1a62fe088f46561be92bb5f6e83266289b94c154",
+    "file": "landNFT.sol",
+    "line": 1593,
+    "title": "Fix: a contract may not call mint",
+    "text": "mint() still requires onlyMiner, then requires msg.sender == tx.origin. Miner (0x2e59…3aC7) is a whitelisted miner, so onlyMiner passes, but msg.sender is that contract and tx.origin is the attacker, so the new require reverts before _safeMint. No land NFT is created."
+  },
+  "story": [
+    {
+      "contract": "0x1a62fe088f46561be92bb5f6e83266289b94c154",
+      "file": "landNFT.sol",
+      "line": 508,
+      "title": "The same public mint reaches landNFT",
+      "text": "The attacker still calls Miner.mint([attacker], [200]). Miner forwards to landNFT.mint(attacker, 200). The collection is not paused, so whenNotPaused passes, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x1a62fe088f46561be92bb5f6e83266289b94c154",
+      "file": "landNFT.sol",
+      "line": 1347,
+      "title": "onlyMiner still passes for the whitelisted forwarder",
+      "text": "miner[msg.sender] is true because the owner whitelisted Miner. That check is unchanged and still does not ask who called Miner."
+    },
+    {
+      "contract": "0x1a62fe088f46561be92bb5f6e83266289b94c154",
+      "file": "landNFT.sol",
+      "line": 1593,
+      "title": "Fix: the contract caller is rejected",
+      "text": "msg.sender is Miner and tx.origin is the attacker, so require(msg.sender == tx.origin) reverts with \"Address: The address cannot be a contract\". _safeMint never runs. The attacker’s land balance stays 0 and totalSupply stays 824."
+    }
+  ]
+}

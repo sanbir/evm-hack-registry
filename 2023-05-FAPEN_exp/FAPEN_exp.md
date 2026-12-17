@@ -279,6 +279,71 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Pay `unstake()` only from the caller's recorded stake.** `unstake()` now requires
+`staked[msg.sender] >= amount`, decrements that stake, and pays the caller through the
+existing `_transfer`. `stake()` is the only function that increases `staked`. The mapping
+is appended after `owner` (slot 10), so the existing slots stay put. `unstake`'s signature
+is unchanged, and there are no new immutables.
+
+```diff
+     function unstake(uint256 amount) external onlyValidAmount(amount) {
+-        require(balances[address(this)] >= amount, "Not enough staked balance to unstake");
++        require(staked[msg.sender] >= amount, "Not enough staked balance to unstake");
+
+-        balances[msg.sender] += amount;
+-        balances[address(this)] -= amount;
++        staked[msg.sender] -= amount;
++        _transfer(address(this), msg.sender, amount);
+     }
+
++    function stake(uint256 amount) external onlyValidAmount(amount) {
++        _transfer(msg.sender, address(this), amount);
++        staked[msg.sender] += amount;
++    }
+```
+
+**Why it stops the exploit.** The attack calls `unstake` with the contract's own balance,
+9,521,992.386510669 FAPEN, without ever staking. `staked[attacker]` is 0, so the new
+require reverts with `Not enough staked balance to unstake` before any balance moves.
+The fee treasury stays 9,521,992.386510669 FAPEN, the attacker stays at 0 BNB, and the
+FAPEN/WBNB pair keeps its 5.450932044005715904 WBNB. The same call on the original code
+drains that treasury and ends at 2.042256597375684021 BNB. A later `stake` only returns
+what that caller deposited: the accumulated transfer fees are not part of any stake, so
+they are no longer a public payout.
+
+**Provenance.** No fix commit, patched redeploy, or post-mortem code change was published.
+[Hexagate's alert](https://twitter.com/hexagate_/status/1663501550600302601) names the
+backwards balance check; `FatherPepeInu` is not a proxy, so the deployed bytecode was
+never replaced. The patch is remediation item 1 above, checked against the verified
+source (there is no pre-existing stake mapping; pages that show one are describing a
+different contract). An `onlyOwner` fee withdrawal (item 3) was not added: it is not a
+fix the protocol shipped, and at this block `owner` is already `address(0)` while
+`feeSeller` is 0 and `feeBuyer` is 1, so that path could not be used anyway.
+
+**Verified with Foundry.** The patched source
+([patch/src/FatherPepeInu.sol](patch/src/FatherPepeInu.sol)) is compiled with the
+on-chain contract's exact compiler settings (solc 0.8.9, optimizer off; the unpatched
+source reproduces the on-chain bytecode) and etched over the live token at the fork
+block ([patch/runtime/](patch/runtime/0xf3f1abae8bfeca054b330c379794a7bf84988228.hex)).
+[test/FAPEN_patch.sol](test/FAPEN_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-05-FAPEN_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_unstakeDrainsTreasury` (control, original code) | PASS: attacker 0 → 2.042256597375684021 BNB; pair loses the same WBNB; 95,219.923865106 FAPEN is left in the contract as the sell fee |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `Not enough staked balance to unstake`; attacker stays at 0 BNB and 0 FAPEN; treasury stays 9,521,992.386510669 FAPEN; pair stays 5.450932044005715904 WBNB |
+| `test_patched_stakeUnstakeAndTransferStillWork` (stake, unstake, and transfer still work) | PASS: a 50,000 FAPEN stake is unstaked back in full; a 10,000 FAPEN `transferFrom` still charges the 1% buyer fee (100 FAPEN) into the contract, and that fee cannot be unstaked; `feeBuyer` stays 1, `feeSeller` stays 0, `owner` stays `address(0)` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `unstake()`. "Go to the fix" stops on the stake check, where the call reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

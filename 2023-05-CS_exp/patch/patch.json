@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Clear the stale sell amount instead of burning the pair",
+  "summary": "The transfer that used to call sync() now only zeroes sellAmount. A later self-transfer can no longer delete CS from the Pancake pair or force-sync a thinner reserve.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.solidityscan.com/cs-token-hack-analysis-258cb18a1146/",
+    "note": "SolidityScan, BlockSec, Beosin and Numen all name the same cause: sync() sizes a burn of the pair's CS from a stale global sellAmount, and any later transfer (including a 2-wei self-transfer) fires it. No fix commit or patched redeploy was found; the pool was drained and the token was not upgraded. The code change is ours: drop the uncompensated pair burn and clear sellAmount in that same branch. Updating sellAmount to the current transfer and still burning the pair would not be a fix — a self-transfer sized to the pool balance could still delete the reserve. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8bc6ce23e5e2c4f0a96429e3c9d482d74171215e",
+      "chainId": 56,
+      "contractName": "CS",
+      "files": ["CS.sol"]
+    }
+  ],
+  "test": "test/CS_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts repaying the flash loan: the pair keeps its BUSD, the attacker keeps none"
+  },
+  "fix": {
+    "contract": "0x8bc6ce23e5e2c4f0a96429e3c9d482d74171215e",
+    "file": "CS.sol",
+    "line": 692,
+    "occurrence": 2,
+    "title": "Fix: the stale sell is cleared and the pool is not burned",
+    "text": "The 2-wei self-transfer enters the branch that used to call sync(). That call burned sellAmount * 80% of CS out of the pair and force-synced reserves. The branch now only sets sellAmount back to 0, so the pair's CS balance stays put and the next sell is priced off the real reserve. (The same line also runs once inside the sell itself, occurrence 1, and does not burn there either.)"
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "Flash-swap 80,000,000 BUSD",
+      "text": "run() calls pair.swap() with non-empty data and borrows 80,000,000 BUSD. The callback is the same attack as on the vulnerable token."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "Buy CS 99 times",
+      "text": "The callback buys 5,000 CS ninety-nine times, spending the borrowed BUSD and thinning the pool. Those buys do not enter the old burn branch."
+    },
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "Dump the remaining BUSD into CS",
+      "text": "The rest of the borrowed BUSD is swapped for CS and sent to a throwaway address. The pool is left CS-scarce, and those CS tokens are not the attacker's."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "Sell 3,000 CS",
+      "text": "The exploit sells 3,000 CS through the router. The sell still records sellAmount, and the pair receives the CS the sale actually paid."
+    },
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "Self-transfer 2 wei",
+      "text": "A 2-wei self-transfer used to be enough to fire sync() and delete 2,400 CS from the pool. It is still an ordinary transfer."
+    },
+    {
+      "contract": "0x8bc6ce23e5e2c4f0a96429e3c9d482d74171215e",
+      "file": "CS.sol",
+      "line": 692,
+      "occurrence": 2,
+      "title": "Fix: the stale sell is cleared and the pool is not burned",
+      "text": "Inside the self-transfer, the branch that used to call sync() now only sets sellAmount back to 0. No CS leaves the pair and pair.sync() is not called, so this 2-wei transfer does not inflate the CS price."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "The flash loan cannot be repaid",
+      "text": "Without the burns, selling the attacker's CS does not pull 80,240,000 BUSD back out of the pool. The repayment transfer reverts with BEP20: transfer amount exceeds balance, and the whole swap rolls back."
+    }
+  ]
+}

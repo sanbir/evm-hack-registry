@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Require the batch-send source to be the caller",
+  "summary": "tokenTransfer() now reverts unless `_from` is `msg.sender`, before any tokens are pulled. A caller can still fan out their own approved tokens, but can no longer spend another address's standing allowance to MultiSender.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/verichains-weekly-security-digest-dc1",
+    "note": "Verichains (14 Jul 2023) says the sender check inside tokenTransfer was wrong; Decurity's alert the day of the hack (https://x.com/DecurityHQ/status/1674781369023729667) shows batchTokenTransfer moving the token creator's MyAi. No patched redeploy or fix commit of 0xDb103fd28Ca4B18115F5Ce908baaeed7E0f1f101 was found — the deployed bytecode is immutable. The code change is the check those write-ups describe: require(_from == msg.sender) before the pull. The fee-on-transfer scaling in the distribution loop is unchanged; it is not what lets a third party spend the allowance."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xdb103fd28ca4b18115f5ce908baaeed7e0f1f101",
+      "chainId": 56,
+      "contractName": "MultiSender",
+      "files": ["MultiSender.sol"]
+    }
+  ],
+  "test": "test/MyAi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "unauthorized",
+    "label": "Reverts with unauthorized: the victim's MyAi and allowance stay put, and the pool keeps its WBNB"
+  },
+  "fix": {
+    "contract": "0xdb103fd28ca4b18115f5ce908baaeed7e0f1f101",
+    "file": "MultiSender.sol",
+    "line": 333,
+    "title": "Fix: the source of the batch must be the caller",
+    "text": "tokenTransfer() now requires `_from == msg.sender` before it reads the allowance or calls transferFrom. The attacker passed the victim as `_from`, so this require reverts with unauthorized. The fee transfers earlier in the same call are unwound with it. No MyAi moves, and the MyAi/WBNB pool is never touched."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 60,
+      "title": "Same attack: approve the router and MultiSender",
+      "text": "run() starts exactly as before. The attacker approves PancakeRouter and MultiSender for MyAi. That approval is what used to satisfy the helper's check on the caller's own allowance."
+    },
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Call the batch helper with the victim as the source",
+      "text": "The attacker calls batchTokenTransfer, forwarding 1 BNB for the fee, with `_from` set to the victim and 100 recipient slots that all point back at the attacker."
+    },
+    {
+      "contract": "0xdb103fd28ca4b18115f5ce908baaeed7e0f1f101",
+      "file": "MultiSender.sol",
+      "line": 312,
+      "title": "The helper still forwards its fee",
+      "text": "batchTokenTransfer sends platformFees and devFees before it touches tokens. Those calls run, then the new check below reverts and the whole transaction, including the fee, is unwound."
+    },
+    {
+      "contract": "0xdb103fd28ca4b18115f5ce908baaeed7e0f1f101",
+      "file": "MultiSender.sol",
+      "line": 333,
+      "title": "Fix: a third-party source is rejected",
+      "text": "require(_from == msg.sender) fails. The caller is the attacker and `_from` is the victim. transferFrom never runs, so the victim's MyAi and the standing allowance stay where they were, and the thin pool keeps its WBNB."
+    }
+  ]
+}

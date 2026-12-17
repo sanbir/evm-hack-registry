@@ -343,6 +343,70 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Read the account's allowance for the caller in burnFrom.** `burnFrom` now loads
+`_allowances[account][msg.sender]` and writes that value, minus `amount`, back to the same slot.
+Storage layout and the external interface are unchanged.
+
+```diff
+     function burnFrom(address account, uint256 amount) public virtual {
+-        uint256 currentAllowance = _allowances[_msgSender()][account];
++        uint256 currentAllowance = _allowances[account][_msgSender()];
+         _approve(account, _msgSender(), currentAllowance - amount);
+         _burn(account, amount);
+     }
+```
+
+**Why it stops the exploit.** The attack calls `approve(pair, MAX)` and then `burnFrom(pair, 0)`.
+With the keys in this order, that burn reads `allowance[pair][attacker]`, which is 0, stores 0, and
+burns 0 DEI. The next `transferFrom` of the pair's DEI reverts with
+`LERC20: transfer amount exceeds allowance`. `sync()` and the USDC `swap` never run. The pair keeps
+4,602,837.090538811392635120 DEI and 5,047,470.472573 USDC; the attacker keeps 0 USDC.
+
+**Provenance.** [Rekt's post-mortem](https://rekt.news/deus-dao-r3kt) names the swapped `msgSender` /
+`account` arguments of `_allowances` in `burnFrom`. [CertiK](https://www.certik.com/blog/stablecoin-stumble-the-code-bug-led-to-usd6-5-million-loss-on-deus-finance)
+states the correction as `_allowances[account][_msgSender()]`. Deus's upgrade
+[`0xe14090…d565`](https://arbiscan.io/tx/0xe14090b647f07ba742d5ee30071b5473c3c0e89f7a4b357e838e6c4b4223d565)
+(Arbitrum block 87,666,170) points the proxy at `0x7a6f1217c97de6ae9bf7bc2b526c72a0fb8c4093`. That
+implementation comments out `burn` and `burnFrom` and makes `_transfer` revert, so DEI can no longer
+move; the commented `burnFrom` still indexes `_allowances[msg.sender][_msgSender()]`. The patch here
+is the one-line key swap, applied to the implementation live at the fork block,
+`0xbc1b62db243b51dabcd9540473324f36e094ec55`.
+
+Two notes on the sections above. At fork block 87,626,024 the proxy's EIP-1967 implementation slot
+holds `0xbc1b62db…ec55`, the delegatecall target in the trace. `0x7a6f1217…4093` in the Key info
+table is the implementation installed by the upgrade above, about 40,000 blocks later. The verified
+`burnFrom` reads `_allowances[_msgSender()][account]` and copies the caller's own `approve(pair, MAX)`
+into `allowance[pair][attacker]`. The sketch under "The vulnerable code" shows the opposite index
+order. The on-chain source is the one this patch changes.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/LDEI/LERC20Upgradable.sol](patch/src/contracts/LDEI/LERC20Upgradable.sol))
+is compiled with the on-chain implementation's exact compiler settings (solc 0.8.4, optimizer,
+100,000 runs) and etched over `0xbc1b62db…ec55`
+([patch/runtime/](patch/runtime/0xbc1b62db243b51dabcd9540473324f36e094ec55.hex)).
+[test/DEI_patch.sol](test/DEI_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-05-DEI_exp --match-path test/DEI_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsUsdc` (control, original code) | PASS: attacker 0 → 5,047,470.472572 USDC; pair USDC left at 0.000001 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `LERC20: transfer amount exceeds allowance`; pair stays at 4,602,837.090538811392635120 DEI and 5,047,470.472573 USDC; attacker USDC stays 0 |
+| `test_patched_burnFromSpendsAllowance` (honest burn) | PASS: a 4 DEI allowance spends 3 DEI (balance 10 → 7, allowance 4 → 1); `burnFrom(pair, 0)` after `approve(pair, MAX)` leaves `allowance[pair][caller]` at 0 |
+
+The original `testExploit` in [test/DEI_exp.sol](test/DEI_exp.sol) still passes in the same run
+(attacker ends on 5,047,470.472572 USDC).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `burnFrom`. "Go to the fix" lands on the swapped allowance read;
+`transferFrom` of the pair's DEI reverts and the USDC stays in the pair.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

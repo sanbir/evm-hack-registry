@@ -1,0 +1,12 @@
+--- a/src/JimboController.sol
++++ b/src/JimboController.sol
+@@ -312,6 +312,9 @@
+ 
+             // Get the active bin
+             uint24 activeBin = pair.getActiveId();
++            // Anchor ETH is placed just below this bin. External liquidity above
++            // maxBin can park the price there; do not shift against that bin.
++            require(activeBin <= maxBin, "active bin out of range");
+ 
+             // Remove all non-floor bin liquidity (max bin -> anchor bin)
+             _removeNonFloorLiquidity();

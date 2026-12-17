@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make approveToken internal",
+  "summary": "approveToken changes from public to internal, so only the market's own Curve swap routines can set an allowance. An external call no longer matches a function and reverts before any approval is written.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/verichains-weekly-security-digest-57a",
+    "note": "Verichains (23 Jun 2023) states approveToken was declared public instead of internal. SolidityScan (https://blog.solidityscan.com/depusdt-and-levusdc-hack-analysis-d27032d8f2cd) recommends a generic onlyOwner modifier; that would also reject the market's own swaps, because changeUSDT2USDC/changeUSDC2USDT run with msg.sender equal to the other market, not the admin. Numen Cyber: https://twitter.com/numencyber/status/1669278694744150016. Neither proxy was upgraded after the hack: the EIP-1967 implementation slots still point at 0x94290106d2a32bc89be9f1c3a3f3394f64578aa6 and 0x27c55a6bd85e79c70c9b2caa003d55a2ece01565, and there are no Upgraded events from block 17,484,161. The code change is the visibility fix Verichains names; the protocol did not ship it. The same one-word edit is applied to both implementations. CurveSwap.sol is identical in both verified sources, so they share one patched file."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x94290106d2a32bc89be9f1c3a3f3394f64578aa6",
+      "chainId": 1,
+      "contractName": "DepErc20",
+      "files": ["contracts/CurveSwap.sol"]
+    },
+    {
+      "kind": "etch",
+      "address": "0x27c55a6bd85e79c70c9b2caa003d55a2ece01565",
+      "chainId": 1,
+      "contractName": "LevErc20",
+      "files": ["contracts/CurveSwap.sol"]
+    }
+  ],
+  "test": "test/DEPUSDT_LEVUSDC_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts with empty data on approveToken: ProxyDEPUSDT keeps 69,961.509697 USDT and ProxyLEVUSDC keeps 36,142.023929 USDC"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 44,
+    "title": "Fix: approveToken is no longer an external function",
+    "text": "run() still calls ProxyDEPUSDT.approveToken(USDT, address(this), type(uint256).max). DepErc20's patched CurveSwap declares that helper internal, so the delegatecall matches no function and reverts with empty data. No allowance is stored. transferFrom never runs, and the LEVUSDC drain is never reached."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 44,
+      "title": "Same attack: self-approve on ProxyDEPUSDT",
+      "text": "run() calls approveToken on the USDT market and passes itself as spender with type(uint256).max, the call that used to grant an unlimited allowance over the proxy's own USDT."
+    },
+    {
+      "contract": "exploit",
+      "line": 44,
+      "title": "Fix: the call reverts",
+      "text": "approveToken is internal on the etched DepErc20. The proxy's delegatecall finds no matching function and reverts with empty data. The proxy's 69,961.509697 USDT stays put, the USDC drain never starts, and ProxyLEVUSDC keeps its 36,142.023929 USDC."
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+--- a/contracts/LDEI/LERC20Upgradable.sol
++++ b/contracts/LDEI/LERC20Upgradable.sol
+@@ -318,7 +318,7 @@
+     }
+ 
+     function burnFrom(address account, uint256 amount) public virtual {
+-        uint256 currentAllowance = _allowances[_msgSender()][account];
++        uint256 currentAllowance = _allowances[account][_msgSender()];
+         _approve(account, _msgSender(), currentAllowance - amount);
+         _burn(account, amount);
+     }

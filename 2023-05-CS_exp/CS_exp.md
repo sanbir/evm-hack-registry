@@ -346,6 +346,38 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Clear the stale sell amount instead of burning the pair.** The `_transfer` branch that used to call `sync()` now only sets `sellAmount` back to 0. `sync()` was what deleted `sellAmount × 80%` of CS from the Pancake pair and force-synced the reserve. Nothing else changes: the storage layout and the external interface stay the same, and the buy, sell, and transfer fees are untouched.
+
+```diff
+        bool canSell =  sellAmount >= 1;
+        if(canSell &&from != address(this) &&from != uniswapV2Pair &&from != owner() && to != owner() && !_isLiquidity(from,to)){
+-            sync();
++            sellAmount = 0;
+        }
+```
+
+**Why it stops the exploit.** The harvest loop sells 3,000 CS, which records `sellAmount`, then self-transfers 2 wei. That self-transfer used to call `sync()` and burn 2,400 CS out of the pair, so the next sell was priced against a pool that had been made scarce again. The same branch now only clears `sellAmount`. Selling the attacker's CS puts those tokens back into the pair, and the repayment of 80,240,000 BUSD no longer fits in the balance. The call reverts with `BEP20: transfer amount exceeds balance`, and the pool stays at its fork balances: 1,772,966.659656957581005191 BUSD and 2,818,575.491832116017283854 CS.
+
+**Provenance.** SolidityScan, BlockSec, Beosin, and Numen all name this cause: `sync()` sizes a burn of the pair's CS from a stale global `sellAmount`, and the next ordinary transfer fires it ([SolidityScan](https://blog.solidityscan.com/cs-token-hack-analysis-258cb18a1146/)). No fix commit or patched redeploy was found; the pool was drained and this token was not upgraded. The code change above is ours. Keeping a pair burn and only "updating `sellAmount` to the current transfer" would not be a fix: a self-transfer sized to the pool balance could still delete the reserve.
+
+**Verified with Foundry.** The patched source ([patch/src/CS.sol](patch/src/CS.sol)) is compiled with the on-chain contract's exact compiler settings, the `uniswapV2Router` immutable carried over, and etched over the live `CS` token at the fork block ([patch/runtime/](patch/runtime/0x8bc6ce23e5e2c4f0a96429e3c9d482d74171215e.hex)). [test/CS_patch.sol](test/CS_patch.sol) runs the same attack against both versions. The original `testExp` still passes (0.01 → 684,175.116324164899752569 BUSD).
+
+```bash
+_shared/run_poc.sh 2023-05-CS_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker ends with 684,175.106125926657465001 BUSD; the pool loses 924,175.106125926657465001 BUSD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; attacker BUSD stays 0; pool BUSD and CS stay at the fork balances above |
+| `test_patched_sellThenTransferLeavesThePool` (buy, sell, then a 2-wei self-transfer) | PASS: a 1,000 CS buy delivers 990 CS; selling 100 CS returns 60.904478550729583605 BUSD and adds exactly 97 CS to the pair; the self-transfer leaves `sellAmount` at 0 and does not move the pool |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed token. "Go to the fix" lands on `sellAmount = 0`, where `sync()` used to burn the pair; the walkthrough follows the attack through the 2-wei self-transfer and ends when the flash-loan repayment reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

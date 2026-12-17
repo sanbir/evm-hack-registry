@@ -1,0 +1,75 @@
+--- a/SellToken.sol
++++ b/SellToken.sol
+@@ -472,7 +472,7 @@
+         address bnbOrUsdt=mkt.getPair(_token);
+         require(bnbOrUsdt == _WBNB || bnbOrUsdt==_USDT);
+         tokenPrice[_msgSender()][_token]=getToken2Price(_token,bnbOrUsdt,1 ether);
+-        tokenPriceTime[_msgSender()][_token]=block.timestamp+30;
++        tokenPriceTime[_msgSender()][_token]=block.timestamp+30; _checkpoint(_msgSender(),_token,bnbOrUsdt);
+     }
+     function ShortStart(address coin,address addr,uint terrace)payable public {
+         address bnbOrUsdt=mkt.getPair(coin);
+@@ -487,8 +487,8 @@
+         Short[addr][coin].coin=coin;
+         Short[addr][coin].bnb+=bnb*98/100;
+         tokenPrice[addr][coin]=0;
+-        uint newTokenValue=getTokenPrice(coin,bnbOrUsdt,bnb*98/100);
+-        Short[addr][coin].tokenPrice+=newTokenValue;
++        uint newTokenValue=_priced(addr,coin,bnbOrUsdt,bnb*98/100);
++        Short[addr][coin].tokenPrice+=newTokenValue; _checkpoint(addr,coin,bnbOrUsdt);
+         Short[addr][coin].time=block.timestamp;
+         address[] memory add=mySells[addr].coin;
+         bool isCoin;
+@@ -617,7 +617,7 @@
+         
+     }
+     function getMyShort(address _tokens,address bnbOrUsdt,uint bnb,uint oldPrice) view private  returns(uint){
+-        uint nowPrice=getTokenPrice(_tokens,bnbOrUsdt,bnb);
++        uint nowPrice=_twapPerEther(_msgSender(),_tokens,bnbOrUsdt)*bnb/1 ether;
+         uint zt=nowPrice * 1 ether / oldPrice;
+         return bnb*zt/1 ether;
+     }
+@@ -697,4 +697,42 @@
+         }
+         return (IERC20(token).symbol(),pair,IERC20(token).balanceOf(msg.sender));
+     }
+-}
++    mapping(address=>mapping(address=>uint)) internal obsCum;
++    mapping(address=>mapping(address=>uint)) internal obsTs;
++    function _checkpoint(address user,address token,address quote) internal {
++        uint c=_cum(token,quote);
++        obsCum[user][token]=c;
++        obsTs[user][token]=block.timestamp;
++    }
++    function _pairFor(address a,address b) internal pure returns(address){
++        (address t0,address t1)=a<b?(a,b):(b,a);
++        return address(uint160(uint(keccak256(abi.encodePacked(hex"ff",address(0xcA143Ce32Fe78f1f7019d7d551a6402fC5350c73),keccak256(abi.encodePacked(t0,t1)),hex"00fb7f630766e6a796048ea87d01acd3068e8ff67d078148a3fa3f4a84f69bd5")))));
++    }
++    function _cum(address token,address quote) internal view returns(uint c){
++        address pair=_pairFor(token,quote);
++        bool t0=token<quote;
++        IPairOracle p=IPairOracle(pair);
++        c=t0?p.price1CumulativeLast():p.price0CumulativeLast();
++        (uint112 r0,uint112 r1,uint32 tLast)=p.getReserves();
++        if(tLast!=uint32(block.timestamp) && (t0?r1:r0)>0){
++            uint rIn=t0?uint(r1):uint(r0);
++            uint rOut=t0?uint(r0):uint(r1);
++            c+=((rOut<<112)/rIn)*(uint32(block.timestamp)-tLast);
++        }
++    }
++    function _twapPerEther(address user,address token,address quote) internal view returns(uint){
++        uint nowCum=_cum(token,quote);
++        uint elapsed=block.timestamp-obsTs[user][token];
++        require(elapsed>=30,"oracle window");
++        uint avg=(nowCum-obsCum[user][token])/elapsed;
++        uint lo=avg & ((1<<112)-1);
++        return (avg>>112)*1 ether+(lo*1 ether>>112);
++    }
++    function _priced(address user,address token,address quote,uint bnbIn) internal view returns(uint){
++        uint twap=_twapPerEther(user,token,quote);
++        uint spot=getTokenPrice(token,quote,1 ether);
++        require(spot*100<=twap*105 && twap*100<=spot*105,"price deviates from twap");
++        return twap*bnbIn/1 ether;
++    }
++}
++interface IPairOracle{function getReserves()external view returns(uint112,uint112,uint32);function price0CumulativeLast()external view returns(uint);function price1CumulativeLast()external view returns(uint);}

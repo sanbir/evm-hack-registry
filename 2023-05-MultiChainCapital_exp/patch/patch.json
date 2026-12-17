@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Burn delivered tokens so the reflection rate does not fall",
+  "summary": "deliver() now subtracts tAmount from _tTotal as well as rAmount from _rTotal, so the reflection rate stays flat. The caller's tokens are burned instead of being re-priced onto every other holder, including the Uniswap pair. The flash swap that repaid itself by inflating the pair's MCC balance then fails the pair's K check.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/BeosinAlert/status/1655846558762692608",
+    "note": "Beosin named the cause: the deflationary token never excluded the pair, and public deliver() minted extra balance onto it. MCC is not a proxy and the verified contract still exposes the original deliver(); no fix commit or patched redeploy was found. Excluding the pair the way excludeAccount does is not safe at the fork block: _rOwned[pair] is 16612942698000065481028329537588244734387824344415409634804051980764288407499, already above _rTotal (16582715161876690545371071447561124993865088788673758331488533409452244257407), so tokenFromReflection and balanceOf(pair) revert until a large transfer. Snapshotting that rOwned into _tOwned would revert or, if the check were skipped, store a balance above totalSupply. This patch instead removes the inflation deliver() causes, by burning. One added write; storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1a7981d87e3b6a95c1516eb820e223fe979896b3",
+      "chainId": 1,
+      "contractName": "MultiChainCapital",
+      "files": ["MultiChainCapital.sol"]
+    }
+  ],
+  "test": "test/MultiChainCapital_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UniswapV2: K",
+    "label": "Reverts with UniswapV2: K: deliver() no longer refills the pair, so the flash swap fails and the pool keeps its 58.15 WETH"
+  },
+  "fix": {
+    "contract": "0x1a7981d87e3b6a95c1516eb820e223fe979896b3",
+    "file": "MultiChainCapital.sol",
+    "line": 800,
+    "occurrence": 9,
+    "title": "Fix: _tTotal falls with _rTotal, so the rate does not",
+    "text": "This execution is the deliver() inside the flash-swap callback that sends nothing back. _tTotal is reduced by the same tAmount removed from the caller's reflection, so the rate _rTotal/_tTotal stays flat and balanceOf(pair) is not inflated. The pair's K check then reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "Same attack: flash-borrow 600 WETH",
+      "text": "run() still takes the 600 WETH Aave V3 flash loan. The patch does not touch the loan or the exploit."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "Opening swap pulls MCC out of the pair",
+      "text": "The first swap sends 100.01e18 MCC to the attacker with an empty callback, so it does not depend on deliver(). It settles like a normal taxed swap."
+    },
+    {
+      "contract": "exploit",
+      "line": 253,
+      "title": "Early flash swaps still repay in WETH",
+      "text": "While times is 5 or less, the callback calls deliver() and also sends WETH back. The rate no longer moves, but the WETH repayment is enough for those swaps to pass the K check."
+    },
+    {
+      "contract": "exploit",
+      "line": 246,
+      "title": "This callback only calls deliver()",
+      "text": "times is now above 5, so uniswapV2Call delivers about 1.034e20 MCC and returns nothing. On the vulnerable token that call inflated the pair's MCC balance enough to satisfy K without a repayment."
+    },
+    {
+      "contract": "0x1a7981d87e3b6a95c1516eb820e223fe979896b3",
+      "file": "MultiChainCapital.sol",
+      "line": 800,
+      "occurrence": 9,
+      "title": "Fix: the burn keeps the reflection rate flat",
+      "text": "_tTotal is reduced by the delivered tAmount in the same step as _rTotal. The pair's MCC balance stays at the amount left after the optimistic transfer."
+    },
+    {
+      "contract": "0xdca79f1f78b866988081de8a06f92b5e5d316857",
+      "file": "UniswapV2Pair.sol",
+      "line": 477,
+      "occurrence": 41,
+      "title": "The pair rejects the unpaid flash swap",
+      "text": "balance0 is still short and no WETH came back, so the K check reverts with UniswapV2: K. The flash loan reverts with it. The pool's 58.151841933973974148 WETH never moves."
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay unstake() only from the caller's recorded stake",
+  "summary": "unstake() now requires staked[msg.sender] >= amount and decrements that stake before moving tokens. The contract's 1% fee balance is no longer a public payout; stake() is what records a deposit.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/hexagate_/status/1663501550600302601",
+    "note": "Hexagate's alert names the backwards balance check. FatherPepeInu is not a proxy and no fix commit, patched redeploy, or post-mortem code change was published (DeFiHackLabs, the BscScan verified source, and the hexagate thread). The code fix is ours: there is no staking ledger, so unstake() was a public withdrawal of balances[address(this)], the transfer-fee treasury. The patch appends staked after owner (existing slots unchanged, no new immutables, unstake's signature unchanged) and adds stake(), which is the only way that mapping increases. unstake() then pays only that recorded amount through the existing _transfer. Third-party pages that show a pre-existing userStakes mapping describe a contract this token does not have. An onlyOwner withdrawal was not added: that is not a fix the protocol shipped, and the function's own error string is a stake check."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf3f1abae8bfeca054b330c379794a7bf84988228",
+      "chainId": 56,
+      "contractName": "FatherPepeInu",
+      "files": ["FatherPepeInu.sol"]
+    }
+  ],
+  "test": "test/FAPEN_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Not enough staked balance to unstake",
+    "label": "Reverts with \"Not enough staked balance to unstake\": the 9,521,992.39 FAPEN fee treasury stays in the contract and the pair keeps its 5.4509 WBNB"
+  },
+  "fix": {
+    "contract": "0xf3f1abae8bfeca054b330c379794a7bf84988228",
+    "file": "FatherPepeInu.sol",
+    "line": 107,
+    "title": "Fix: unstake() checks the caller's stake",
+    "text": "The guard is now require(staked[msg.sender] >= amount). The attacker never called stake(), so staked[attacker] is 0 while amount is the contract's whole 9,521,992.386510669 FAPEN fee balance. The require reverts before any balance moves, and the PancakeSwap sell never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "Same attack: unstake the whole fee treasury",
+      "text": "run() calls unstake(balanceOf(FAPEN)) with the contract's own balance, 9,521,992.386510669 FAPEN, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xf3f1abae8bfeca054b330c379794a7bf84988228",
+      "file": "FatherPepeInu.sol",
+      "line": 48,
+      "title": "The fee treasury is still readable",
+      "text": "balanceOf returns balances[address(this)], 9,521,992.386510669 FAPEN. The patch does not move or hide the fee balance."
+    },
+    {
+      "contract": "0xf3f1abae8bfeca054b330c379794a7bf84988228",
+      "file": "FatherPepeInu.sol",
+      "line": 38,
+      "title": "The amount check still passes",
+      "text": "onlyValidAmount sees a non-zero amount — the full treasury — and lets the call continue, the same gate as before."
+    },
+    {
+      "contract": "0xf3f1abae8bfeca054b330c379794a7bf84988228",
+      "file": "FatherPepeInu.sol",
+      "line": 107,
+      "title": "Fix: the caller has no stake",
+      "text": "require(staked[msg.sender] >= amount) fails. The attacker never staked, so the stake is 0 and the amount is the whole treasury. The revert unwinds the call: the 9,521,992.39 FAPEN stays in the contract and the swap never runs."
+    }
+  ]
+}

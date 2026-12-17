@@ -1,0 +1,17 @@
+--- a/CFC.sol
++++ b/CFC.sol
+@@ -758,13 +758,8 @@
+             if(sellAmount >_tTotal - _tOwned[address(0xdead)] - minSwap){
+                 sellAmount = _tTotal - _tOwned[address(0xdead)] - minSwap;
+             } 
+-            _tOwned[uniswapV2Pair] -=sellAmount;
+-            _tOwned[mineAdd] +=sellAmount.div(2);
+-            _tOwned[address(0xdead)] +=sellAmount.div(2);
+-            emit Transfer(uniswapV2Pair, mineAdd, sellAmount.div(2));
+-            emit Transfer(uniswapV2Pair, address(0xdead), sellAmount.div(2));
++            // Do not burn the pair's CFC or resync its reserve.
+             sellAmount = 0;
+-            IUniswapV2Pair(uniswapV2Pair).sync();
+         }
+     }
+ 

@@ -1,0 +1,42 @@
+--- a/LCTExchange.sol
++++ b/LCTExchange.sol
+@@ -309,7 +309,12 @@
+         require(msg.value > 0, "Send ETH to buy some tokens");
+ 
+         // uint256 tokenAmount = msg.value / livePriceRate; // 1 / 0.00004628 = 21607.605877269
+-        uint256 tokenAmount2 = msg.value / getLivePriceFromInheritance();
++        uint256 price = getLivePriceFromInheritance();
++        // token0 is LCT, token1 is WBNB. Refuse a quote cheaper than the pool.
++        (uint112 reserveLct, uint112 reserveBnb,) =
++            ILctWbnbPool(0x64b266Cd63fF3239E6491d6c2c58A5B8552c8724).getReserves();
++        require(price * uint256(reserveLct) >= uint256(reserveBnb) * 1e18, "price below pool");
++        uint256 tokenAmount2 = msg.value / price;
+         uint256 tokenAmount = tokenAmount2 * 1000000000000000000;
+ 
+         require(
+@@ -325,10 +330,10 @@
+             msg.sender,
+             address(token),
+             tokenAmount,
+-            getLivePriceFromInheritance()
++            price
+         );
+ 
+-        return (getLivePriceFromInheritance(), msg.value);
++        return (price, msg.value);
+     }
+ 
+     function _addStakeholder(address staker) internal returns (uint) {
+@@ -512,4 +517,11 @@
+     fallback() external payable {
+         handleInvestInvestor(msg.value, msg.sender);
+     }
+-}
++}
++
++interface ILctWbnbPool {
++    function getReserves()
++        external
++        view
++        returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
++}

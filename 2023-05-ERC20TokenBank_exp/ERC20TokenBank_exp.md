@@ -307,6 +307,64 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Require the Curve swap to return at least 99% of the USDC sold.** `doExchange()` now passes
+`camount * 99 / 100` as `min_dy` instead of `0`. USDC and USDT both have 6 decimals, and this
+contract only sells USDC for USDT (`note` is `"Only for USDC to USDT"`), so a fill worse than 1%
+from par reverts inside the yPool. Nothing else changes: no storage layout change, no new
+function, no constructor change.
+
+```diff
+     uint256 camount = usdc.balanceOf(address(this));
+     usdc.safeApprove(address(curve), camount);
+-    curve.exchange_underlying(1, 2, camount, 0);
++    curve.exchange_underlying(1, 2, camount, camount * 99 / 100);
+```
+
+**Why it stops the exploit.** The attack still flash-borrows 120,000 USDC, dumps it into the yPool,
+and calls `doExchange(119_023_523_157)`. That call pulls the bank's 119,023.523157 USDC and asks
+Curve for at least 117,833.287925 USDT. On the unpatched contract the same skewed pool pays
+47.391215 USDT, so the patched call reverts with `Exchange resulted in fewer coins than expected`.
+The revert rolls back the flash loan, the skew and `issue()`. The bank still holds 119,023.523157 USDC,
+`to_bank` receives no USDT, and the attacker keeps 0 USDC.
+
+**Provenance.** No protocol fix, patched redeploy, or post-mortem beyond the incident alerts was
+found. DeFiHackLabs links only the [BlockSec alert](https://twitter.com/BlockSecTeam/status/1663810037788311561);
+CertiK's 2023-05-31 note and the Verichains June 2023 digest describe the public `doExchange` with
+unlimited slippage and name no code change. The verified source of `ExchangeBetweenPools` is still
+the exploited contract, so this bound is ours. A `get_dy_underlying` read inside `doExchange` would
+quote the pool the attacker has already skewed, and would not stop the sandwich. `get_virtual_price()`
+(mentioned in Remediation above) is the LP-share price, not the USDC/USDT out-amount, so it is not
+a usable `min_dy`. `onlyOwner` was not added: it would not stop a sandwich of the owner's own call.
+On the unskewed pool at the fork block, `get_dy_underlying(1, 2, dx)` returns 99.92% for 100 USDC,
+99.91% for 10,000 USDC and 99.80% for 50,000 USDC, and only 71,074.953736 USDT (59.7%) for the full
+119,023.523157 USDC, so the 1% floor also refuses a single dump of the whole bank. The patched runtime
+recompiles to the on-chain bytecode apart from this line (solc 0.5.10, optimizer 200 runs, evm default).
+
+**Verified with Foundry.** The patched source
+([patch/src/ExchangeBetweenPools.sol](patch/src/ExchangeBetweenPools.sol))
+is compiled with the on-chain contract's compiler settings and etched over the live
+`ExchangeBetweenPools` at the fork block
+([patch/runtime/0x765b8d7cd8ff304f796f4b6fb1bcf78698333f6d.hex](patch/runtime/0x765b8d7cd8ff304f796f4b6fb1bcf78698333f6d.hex)).
+[test/ERC20TokenBank_patch.sol](test/ERC20TokenBank_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-05-ERC20TokenBank_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsBank` (control, original code) | PASS: attacker ends with 111,500.390369 USDC; the bank's USDC goes from 119,023.523157 to 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Exchange resulted in fewer coins than expected`; bank USDC stays 119,023.523157, attacker USDC stays 0 |
+| `test_patched_honestExchangeSucceeds` (unskewed rebalance) | PASS: `doExchange(10_000e6)` sells 10,000 USDC and `to_bank` receives 9,991.315280 USDT |
+
+The folder's original `testExploit()` also passed (attacker 111,500.390369 USDC). 4 passed, 0 failed.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `doExchange()`. "Go to the fix" lands on the `min_dy` argument;
+the walkthrough follows the flash loan and the skew until Curve rejects the fill.
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated PoCs that

@@ -1,0 +1,35 @@
+--- a/Staking.sol
++++ b/Staking.sol
+@@ -345,8 +345,8 @@
+           sixMonth[msg.sender] = TimeLock_Six_Month(msg.sender,total,startTime,endTime,1);
+           }
+           else {
+-              uint256 startTime = sixMonth[msg.sender].start_time;
+-              uint256 endTime = sixMonth[msg.sender].end_time;
++              uint256 startTime = block.timestamp;
++              uint256 endTime = block.timestamp + 180 days;
+               sixMonth[msg.sender] = TimeLock_Six_Month(msg.sender,total,startTime,endTime,1);
+           }
+           ERC20interface.transferFrom(msg.sender, contractAddress, _amount);
+@@ -361,8 +361,8 @@
+           nineMonth[msg.sender] = TimeLock_Nine_Month(msg.sender,total,startTime,endTime,1);
+            }
+            else {
+-              uint256 startTime = nineMonth[msg.sender].start_time;
+-              uint256 endTime = nineMonth[msg.sender].end_time;
++              uint256 startTime = block.timestamp;
++              uint256 endTime = block.timestamp + 270 days;
+               nineMonth[msg.sender] = TimeLock_Nine_Month(msg.sender,total,startTime,endTime,1);
+            }
+           ERC20interface.transferFrom(msg.sender, contractAddress, _amount);
+@@ -377,8 +377,8 @@
+           twelveMonth[msg.sender] = TimeLock_Twelve_Month(msg.sender,total,startTime,endTime,1);
+           }
+           else {
+-              uint256 startTime = twelveMonth[msg.sender].start_time;
+-              uint256 endTime = twelveMonth[msg.sender].end_time;
++              uint256 startTime = block.timestamp;
++              uint256 endTime = block.timestamp + 365 days;
+               twelveMonth[msg.sender] = TimeLock_Twelve_Month(msg.sender,total,startTime,endTime,1);
+           }
+           ERC20interface.transferFrom(msg.sender, contractAddress, _amount);

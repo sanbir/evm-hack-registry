@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Read the account's allowance for the caller in burnFrom",
+  "summary": "`burnFrom` now reads and writes `_allowances[account][msg.sender]` (what `account` approved the caller to burn) instead of the caller's own outbound allowance. `burnFrom(pair, 0)` therefore leaves `allowance[pair][attacker]` at 0, and the following `transferFrom` of the pair's DEI reverts.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://rekt.news/deus-dao-r3kt",
+    "note": "Rekt, CertiK (https://www.certik.com/blog/stablecoin-stumble-the-code-bug-led-to-usd6-5-million-loss-on-deus-finance) and Consensys Diligence all name the swapped allowance keys. Deus's incident response was operational: upgrade tx 0xe14090b647f07ba742d5ee30071b5473c3c0e89f7a4b357e838e6c4b4223d565 (Arbitrum block 87666170) replaced the implementation with 0x7a6f1217c97de6ae9bf7bc2b526c72a0fb8c4093, which comments out burn/burnFrom and makes _transfer revert. That bricks transfers; the commented burnFrom still indexes the mapping with msg.sender twice, so it is not a corrected burnFrom. This patch is the one-line key swap CertiK states (_allowances[account][_msgSender()]), applied to the exploited implementation 0xbc1b62db243b51dabcd9540473324f36e094ec55. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xbc1b62db243b51dabcd9540473324f36e094ec55",
+      "chainId": 42161,
+      "contractName": "DEIStablecoin",
+      "files": ["contracts/LDEI/LERC20Upgradable.sol"]
+    }
+  ],
+  "test": "test/DEI_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "LERC20: transfer amount exceeds allowance",
+    "label": "Reverts with LERC20: transfer amount exceeds allowance: the pair keeps its 4,602,837 DEI and 5,047,470 USDC"
+  },
+  "fix": {
+    "contract": "0xbc1b62db243b51dabcd9540473324f36e094ec55",
+    "file": "contracts/LDEI/LERC20Upgradable.sol",
+    "line": 321,
+    "title": "Fix: burnFrom reads the account's allowance for the caller",
+    "text": "currentAllowance is now _allowances[account][msg.sender]. The pair never approved the attacker, so this read is 0. The next line writes 0 back and the burn of 0 DEI changes nothing. The caller's own approve(pair, MAX) is no longer copied onto the pair."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 66,
+      "title": "Same attack: approve the pair for MAX",
+      "text": "run() calls DEI.approve(pair, MAX). That only sets allowance[attacker][pair]. On the patched token this approval is no longer readable as the pair's allowance."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "burnFrom(pair, 0) still runs",
+      "text": "The attacker calls burnFrom(pair, 0), the call that used to mirror the MAX approval back onto the pair."
+    },
+    {
+      "contract": "0xbc1b62db243b51dabcd9540473324f36e094ec55",
+      "file": "contracts/LDEI/LERC20Upgradable.sol",
+      "line": 321,
+      "title": "Fix: the allowance read uses the account's slot",
+      "text": "burnFrom reads _allowances[account][msg.sender], which is allowance[pair][attacker]. The pair never approved the attacker, so currentAllowance is 0, not the MAX the attacker approved the pair for."
+    },
+    {
+      "contract": "0xbc1b62db243b51dabcd9540473324f36e094ec55",
+      "file": "contracts/LDEI/LERC20Upgradable.sol",
+      "line": 322,
+      "title": "Zero is written back, nothing is granted",
+      "text": "_approve(pair, attacker, 0 - 0) stores 0. allowance[pair][attacker] stays 0, and _burn(pair, 0) destroys no DEI."
+    },
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "transferFrom reverts; the pool is untouched",
+      "text": "transferFrom of the pair's ~4,602,837 DEI hits require(allowance >= amount) and reverts with LERC20: transfer amount exceeds allowance. sync() and the USDC swap never run. The pair keeps its 4,602,837.09 DEI and 5,047,470.47 USDC."
+    }
+  ]
+}

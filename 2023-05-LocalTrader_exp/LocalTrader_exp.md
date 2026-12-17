@@ -320,6 +320,53 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Reject an oracle price cheaper than the LCT/WBNB pool.** `buyTokens()` reads `getTokenPrice()` once into `price` and reverts unless that price is at least the Pancake LCT/WBNB spot (`reserveWBNB * 1e18 / reserveLCT`, and `token0` of the pair is LCT). The payout, the `TokensPurchased` rate, and the return value all use that same reading. Storage layout and the `buyTokens()` signature are unchanged; there is no new immutable. The oracle proxy is not modified.
+
+```diff
+         require(msg.value > 0, "Send ETH to buy some tokens");
+
+         // uint256 tokenAmount = msg.value / livePriceRate; // 1 / 0.00004628 = 21607.605877269
+-        uint256 tokenAmount2 = msg.value / getLivePriceFromInheritance();
++        uint256 price = getLivePriceFromInheritance();
++        // token0 is LCT, token1 is WBNB. Refuse a quote cheaper than the pool.
++        (uint112 reserveLct, uint112 reserveBnb,) =
++            ILctWbnbPool(0x64b266Cd63fF3239E6491d6c2c58A5B8552c8724).getReserves();
++        require(price * uint256(reserveLct) >= uint256(reserveBnb) * 1e18, "price below pool");
++        uint256 tokenAmount2 = msg.value / price;
+         uint256 tokenAmount = tokenAmount2 * 1000000000000000000;
+```
+
+```diff
+-            getLivePriceFromInheritance()
++            price
+         );
+
+-        return (getLivePriceFromInheritance(), msg.value);
++        return (price, msg.value);
+```
+
+`ILctWbnbPool` is a `getReserves()` view declared at the end of the file.
+
+**Why it stops the exploit.** The attack still seizes the oracle and sets its price to 1, then calls `buyTokens` with 32,650,798 wei. At the fork the pool holds 38,546,702.805214331058300818 LCT and 836.818761807082992305 WBNB, so the spot is 21,709,217,673,836 wei per LCT. A price of 1 fails `require(..., "price below pool")` before any LCT moves. The exchange keeps its 32,650,798.7462 LCT, the attacker's BNB stays at the 1 BNB seed, and the pair's WBNB does not move. The same attack on the original code ends at 384.240645066367446966 BNB and leaves the exchange with 0.7462 LCT.
+
+**Provenance.** Post-mortems (Numen, [SolidityScan](https://blog.solidityscan.com/local-traders-hack-analysis-missing-access-control-4a863ea22184/), Verichains' June 2023 digest, PrismBlocks' decompilation) name the cause as the unverified oracle implementation `0x312DC370…`: selector `0xb5863c10` rewrites the admin with no check, and `0x925d400c` (already `onlyAdmin`) then sets the price to 1. The team redeployed a staking contract and did not publish a source fix of the oracle or of `LCTExchange`. The oracle bytecode is not reconstructed here. A floor at the 46,280,000,000,000 wei figure in the comment above (and in this write-up's storage table) would reject ordinary buys: `getTokenPrice()` at block 28,460,897 returns **22,380,000,000,000**, about 3.1% above the pool spot. The patch uses that spot instead.
+
+**Verified with Foundry.** The patched source ([patch/src/LCTExchange.sol](patch/src/LCTExchange.sol)) is compiled with the on-chain contract's compiler settings (`v0.8.3+commit.8d00100c`, optimizer off) and etched over `LCTExchange` at the fork block ([patch/runtime/0xce3e12bd77dd54e20a18cb1b94667f3e697bea06.hex](patch/runtime/0xce3e12bd77dd54e20a18cb1b94667f3e697bea06.hex)). Tests: [test/LocalTrader_patch.sol](test/LocalTrader_patch.sol).
+
+```bash
+_shared/run_poc.sh 2023-05-LocalTrader_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_cheapOracleDrainsInventory` (control, original code) | PASS: attacker BNB 1 → 384.240645066367446966; exchange left with 0.7462 LCT; pair WBNB left at 453.578116740682894541 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `price below pool`; exchange LCT stays 32,650,798.7462; attacker BNB stays 1 |
+| `test_patched_honestBuyAtListedPrice` (functionality) | PASS: at the live price 22,380,000,000,000, 1 BNB buys 44,682 LCT and the BNB stays in the exchange |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. **Go to the fix** lands on the `require` that compares `price` with the LCT/WBNB reserves and reverts with `price below pool`.
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

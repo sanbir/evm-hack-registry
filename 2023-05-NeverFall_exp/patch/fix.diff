@@ -1,0 +1,53 @@
+--- a/NeverFallToken.sol
++++ b/NeverFallToken.sol
+@@ -1137,21 +1137,13 @@
+ 
+     function sell(uint256 amount) public returns(uint256){
+         super._transfer(msg.sender, address(this), amount);
+-        //撤池子 退给用户U
+-        uint256 balanceNF = this.balanceOf(uniswapV2Pair);
+-        uint256 pairTotalSupply = IERC20(uniswapV2Pair).totalSupply();
+-        uint256 needLiquidity = amount * pairTotalSupply / balanceNF;
+-        
+-        uint256 beforeU = IERC20(usdtAddress).balanceOf(address(this));
+-        removeLiquidity(needLiquidity,amount * 90 / 100,0);
+-        uint256 afterU = IERC20(usdtAddress).balanceOf(address(this));
+-        uint256 outU =  afterU - beforeU;
+-
+-        IERC20(usdtAddress).safeTransfer(msg.sender, outU * sellFee / 100);
+-         //营销
+-        IERC20(usdtAddress).safeTransfer(marketingAddress,outU * sellMarketingFee / 100);
++        // Swap the NF through the pool. The pair cannot pay this contract, so the
++        // seller's share and marketing's share are swapped straight to them.
++        uint256 outU = sellSwap(amount * sellFee / 100, msg.sender);
++        uint256 marketAmt = amount * sellMarketingFee / 100;
++        if (marketAmt != 0) sellSwap(marketAmt, marketingAddress);
+         emit SellNF(msg.sender,amount,outU);
+-        return outU * sellFee / 100;  
++        return outU;
+     }
+ 
+ 
+@@ -1183,6 +1175,22 @@
+         );
+     }
+ 
++    function sellSwap(uint256 tokenAmount, address to) private returns (uint256 usdtOut){
++        _approve(address(this), uniswapV2Router, type(uint256).max);
++        uint256 beforeU = IERC20(usdtAddress).balanceOf(to);
++        address[] memory path = new address[](2);
++        path[0] = address(this);
++        path[1] = usdtAddress;
++        IPancakeRouter(uniswapV2Router).swapExactTokensForTokensSupportingFeeOnTransferTokens(
++            tokenAmount,
++            0,
++            path,
++            to,
++            block.timestamp
++        );
++        return IERC20(usdtAddress).balanceOf(to) - beforeU;
++    }
++
+     function removeLiquidity(uint256 liquidity,uint256 amountAMin,uint256 amountBMin) private{
+         IPancakeRouter(uniswapV2Router).removeLiquidity(address(this), usdtAddress, liquidity, amountAMin, amountBMin, address(this), block.timestamp);
+     }

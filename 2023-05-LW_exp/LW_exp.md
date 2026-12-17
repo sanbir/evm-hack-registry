@@ -361,6 +361,70 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Reject a same-block spot price and let only the owner spend the treasury.** `getTokenPrice()` reads the LW/USDT pair's reserves and reverts if those reserves were synced in this block. The sell gate reads that price before the token's own fee swap, so the swap cannot invalidate the read it just made. `receive()` returns immediately unless `msg.sender` is `owner()`. No storage variable is added or reordered, and `getTokenPrice()` keeps its signature.
+
+```diff
+ interface IUniswapV2PairPrice {
+     function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+ }
+
+ function _transfer(address from, address to, uint256 amount) private {
+     ...
++    if(to==_uniswapV2Pair && !_isExcludedFromFee[from] && !_isExcludedFromFee[to] && getSellFee() > 0){
++        uint256 price = (amount*getTokenPrice() )/1e18;
++        if(2500e18<price && _startTimeForSwap +72*60*60 <block.timestamp   ){
++            thanPrice +=1;
++            pr[from] = price;
++        }
++    }
+     uint256 contractTokenBalance = balanceOf(address(this));
+     ...
+     }else if(getSellFee() > 0 && to==_uniswapV2Pair){//sell
+-        uint256 price = (amount*getTokenPrice() )/1e18;
+-        if(2500e18<price && _startTimeForSwap +72*60*60 <block.timestamp   ){
+-            thanPrice +=1;
+-            pr[from] = price;
+-        }
+         amount =takeSell(from,amount);
+     }
+
+     function getTokenPrice() public view returns(uint256){
+-        return  (IERC20(_token).balanceOf(_uniswapV2Pair))*1e18 /(IERC20(address(this)).balanceOf(_uniswapV2Pair))     ;
++        (uint112 reserve0, uint112 reserve1, uint32 timestampLast) = IUniswapV2PairPrice(_uniswapV2Pair).getReserves();
++        require(timestampLast != uint32(block.timestamp), "price updated this block");
++        require(reserve1 != 0, "no reserves");
++        return uint256(reserve0) * 1e18 / uint256(reserve1);
+     }
+
+     receive() external payable {
++        if(msg.sender != owner()) return;
+         if(thanPrice==0)return;
+         ...
+     }
+```
+
+**Why it stops the exploit.** The attack's first move inside the flash-swap callback is swapping 1,000,000 USDT into the LW/USDT pair, which sets `blockTimestampLast` to this block. The loop then calls `getTokenPrice()` to size the dust transfer. That call now reverts with `price updated this block`, so `thanPrice` is never armed and `receive()` is never poked. The flash swap reverts with it. The treasury stays at 175,239.351070869250452833 USDT and the attacker makes no profit. On the unpatched token the same calls finish with 83,476.060256134142898801 USDT and the treasury at 3,939.872609709856139683 USDT (the buyback loop drains it, then the final LW sale pays a fee slice back).
+
+**Provenance.** PeckShield, Hexagate and MetaTrust describe the flash-loan buyback ([PeckShieldAlert](https://twitter.com/PeckShieldAlert/status/1656850634312925184), [Hexagate](https://twitter.com/hexagate_/status/1657051084131639296)). No fix commit, patched redeploy, or post-mortem diff was published; `GGGTOKEN` is not a proxy and the exploited bytecode is still the verified source. The code change is ours. USDT (`0x55d3…`) sorts below LW (`0x7B8C…`), so `reserve0/reserve1` is the old USDT-per-LW ratio; the test checks `getTokenPrice()` equals that ratio (0.026792350481484433). `owner()` is `address(0)` at the fork block, so the `receive()` guard admits no caller: a 1-wei poke returns and leaves the treasury where it is. A same-block revert is what this transaction hits. The loop exits only when the treasury drops under 3,000 USDT, so a buyback that merely returned would spin until out of gas.
+
+**Verified with Foundry.** The patched source ([patch/src/GGGTOKEN.sol](patch/src/GGGTOKEN.sol)) is compiled with the on-chain compiler settings (solc 0.8.6, optimizer 200 runs) and etched over `GGGTOKEN` at the fork block ([patch/runtime/0x7b8c378df8650373d82ceb1085a18fe34031784f.hex](patch/runtime/0x7b8c378df8650373d82ceb1085a18fe34031784f.hex)). [test/LW_patch.sol](test/LW_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-05-LW_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsTreasury` (control, original code) | PASS: attacker ends with 83,476.060256134142898801 USDT; treasury 175,239.351070869250452833 → 3,939.872609709856139683 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `price updated this block`; treasury stays 175,239.351070869250452833 USDT; attacker USDT unchanged |
+| `test_patched_sellWorksAndPokeDoesNotSpend` (sell and poke) | PASS: `getTokenPrice()` is 0.026792350481484433; a 20,000 USDT buy yields 553,334.792767007782573507 LW and the next-block sell returns 16,171.495093624024118525 USDT and arms `thanPrice` from 0 to 1; a 1-wei poke leaves the treasury at 175,251.813022128968740739 USDT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `getTokenPrice()`. "Go to the fix" lands on the `require` that reverts once the dump has synced the pair.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

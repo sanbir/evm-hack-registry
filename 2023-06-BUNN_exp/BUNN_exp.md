@@ -364,6 +364,69 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Make deliver() owner-only.** `deliver()` gets the token's own `onlyOwner()` modifier, which
+`excludeAccount()`, `includeAccount()`, `_setTaxFee()` and `_setBurnFee()` already carry. This is
+remediation item 2 above (remove or gate `deliver()`), and nothing more: no storage layout change,
+no interface change.
+
+```diff
+-    function deliver(uint256 tAmount) public {
++    function deliver(uint256 tAmount) public onlyOwner() {
+         address sender = _msgSender();
+         require(!_isExcluded[sender], "Excluded addresses cannot call this function");
+         (uint256 rAmount,,,,,) = _getValues(tAmount);
+```
+
+**Why it stops the exploit.** The attack needs a stranger, inside `pancakeCall`, to shrink `_rTotal`
+so the pair's BUNN `balanceOf` jumps (7,708,350,182,684 → 52,240,860,222,579 on the first swap) and
+`swap()` counts that jump as input. With the fix the attacker's `deliver(990e9)` reverts with
+`Ownable: caller is not the owner`, and the revert unwinds the optimistic transfer. The pair keeps
+its 53.453031216447006008 WBNB (the walkthrough rounds this to 53.453) and its BUNN reflection
+balance; the second swap never starts. On the original code the same attack leaves the attacker
+with 52 WBNB and the pair with 1.453031216447006008 WBNB. At this block the pair's `_rOwned` is
+already above `_rTotal`, so `balanceOf(pair)` reverts with `Amount must be less than total reflections`
+until a transfer pulls it back under; the blocked test compares the raw reflection slot, `_rTotal`,
+reserves and the WBNB balance, all unchanged. Buying, transferring and a small sell still clear.
+
+**Provenance.** No Bunny Protocol post-mortem, fix commit or patched redeploy was found. The incident
+reference is the [Decurity alert](https://twitter.com/DecurityHQ/status/1671803688996806656) (the
+DeFiHackLabs entry cites nothing else). The code change is ours, the same gate applied to the BEVO,
+TINU, SHOCO, FDP, OLIFE and HODL copies of this reflection-token template. `owner()` on BSC today is
+`0x06be5389d3a41c1b586ed68848d748b5a420bc9c`, which is `_excluded[1]` in the fork snapshot and holds
+no tokens, so that address could not call `deliver()` until it was included. An archive storage read
+of slot 0 at block 29,304,627 was not available (`missing trie node`); the PoC's sparse state does
+not record the slot, so in the fork `owner()` reads `address(0)`. Excluding the pair from reflections
+is an owner transaction on live state, not a code change, and is not part of this patch. With
+`_taxFee` and `_burnFee` both 0, transfers do not move the rate; `deliver()` is the permissionless
+sink this attack uses. An owner who is not excluded can still `deliver()` — the test shows a
+1,000,000 delivery raises another holder's balance by 699 and the pair's by 7,496,989.
+
+**Verified with Foundry.** The patched source ([patch/src/BunnyProtocol.sol](patch/src/BunnyProtocol.sol))
+is compiled with the on-chain contract's exact compiler settings (solc v0.6.12+commit.27d51765,
+optimizer off, EVM default; the original reproduces the deployed bytecode, 15,322 bytes, no
+immutables) and etched over the live `BunnyProtocol` at the fork block
+([patch/runtime/](patch/runtime/0xc54aaecf5fa1b6c007d019a9d14dfb4a77cc3039.hex)).
+[test/BUNN_patch.sol](test/BUNN_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-06-BUNN_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker ends with 52 WBNB; pair WBNB 53.453031216447006008 → 1.453031216447006008 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Ownable: caller is not the owner`; pair WBNB stays 53.453031216447006008, `_rTotal` and the pair's `_rOwned` unchanged, attacker gets 0 WBNB |
+| `test_patched_deliverOnlyForOwner` (gate works) | PASS: a holder's `deliver()` is rejected; with an owner set in storage, the owner can still deliver (bob +699 BUNN, pair +7,496,989) and a non-owner is still rejected |
+| `test_patched_buyTransferSellStillWork` (token still works) | PASS: 0.01 WBNB buys BUNN from the pair, half is transferred, and selling 1,000,000 BUNN returns 0.000006128147594285 WBNB (seller left with 811,332,269 BUNN) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on `deliver()`, whose `onlyOwner()` check
+now reverts; "View the fix" shows the one-line diff in `BunnyProtocol.sol`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

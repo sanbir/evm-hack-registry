@@ -334,6 +334,50 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Refuse a live price below the in-force oracle rate.** `buyTokens()` caches `getLivePriceFromInheritance()` and reverts with `"price below floor"` unless that reading is at least `22,380,000,000,000` wei (0.00002238 BNB per LCT). The payout, the `TokensPurchased` event, and the return value all use that cached reading. Storage layout and the external interface are unchanged. No new state variable.
+
+```diff
+         // uint256 tokenAmount = msg.value / livePriceRate; // 1 / 0.00004628 = 21607.605877269
+-        uint256 tokenAmount2 = msg.value / getLivePriceFromInheritance();
++        uint256 livePrice = getLivePriceFromInheritance();
++        // 22_380_000_000_000 wei = 0.00002238 BNB, the in-force oracle price.
++        require(livePrice >= 22380000000000, "price below floor");
++        uint256 tokenAmount2 = msg.value / livePrice;
+         uint256 tokenAmount = tokenAmount2 * 1000000000000000000;
+```
+
+```diff
+             tokenAmount,
+-            getLivePriceFromInheritance()
++            livePrice
+         );
+
+-        return (getLivePriceFromInheritance(), msg.value);
++        return (livePrice, msg.value);
+```
+
+**Why it stops the exploit.** The attack still calls `storeConstructor` and then `0x925d400c(1)` on the oracle proxy, and slot 3 does become 1. `buyTokens()` with the same `32,650,797` wei then hits the floor and reverts. The exchange keeps its `32,650,798.7462` LCT, the attacker receives no LCT, and the PancakeSwap dump never runs, so the attacker still has `0` WBNB. On the unpatched vendor the same calls buy `32,650,797` LCT and swap them for `383.240638704329950072` WBNB.
+
+**Provenance.** No Local Traders fix commit or verified redeploy of the oracle was found (SolidityScan's [write-up](https://blog.solidityscan.com/local-traders-hack-analysis-missing-access-control-4a863ea22184/), Numen Cyber's [thread](https://twitter.com/numencyber/status/1661213691893944320), DeFiHackLabs). The post-mortems name a missing permission check on `storeConstructor` (`0xb5863c10`) of implementation `0x312DC37075646c7e0DBA21DF5BdFe69E76475fdc`. That source was never published, so this patch does not reconstruct it. The floor is on the verified vendor, `LCTExchange`, which is the contract the Playground locates. `22,380,000,000,000` is slot 3 at the fork block (`0x145abff33800` in the PoC trace, before `storeConstructor`). The `46,280,000,000,000` figure in the `buyTokens` comment, and in the initial-price table above, is the value `storeConstructor` writes (`0x2a1766f5d000`); the log line "before second call" is after that write. A floor at the comment rate would reject an honest purchase at the in-force price. `LCTExchange` is not a proxy, so the constant cannot be lowered later. A call to `0x925d400c` from an account that has not called `storeConstructor` returns false and leaves slot 3 unchanged, so that setter is not itself open to a stranger; `storeConstructor` is what makes the caller the admin. Remediation item 5 describes an owner-controlled floor inside the oracle. This floor sits in `LCTExchange` and does not consult the oracle's owner.
+
+**Verified with Foundry.** The patched source ([patch/src/LCTExchange.sol](patch/src/LCTExchange.sol)) is compiled with the on-chain contract's exact compiler settings (`v0.8.3+commit.8d00100c`, optimizer off) and etched over `LCTExchange` at the fork block ([patch/runtime/0xce3e12bd77dd54e20a18cb1b94667f3e697bea06.hex](patch/runtime/0xce3e12bd77dd54e20a18cb1b94667f3e697bea06.hex)). [test/LocalTrader2_patch.sol](test/LocalTrader2_patch.sol) runs the same setter calls and `buyTokens` against both versions:
+
+```bash
+_shared/run_poc.sh 2023-05-LocalTrader2_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_priceCrashDrainsPool` (control, original code) | PASS: `32,650,797` LCT bought, then `383.240638704329950072` WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `"price below floor"`; exchange LCT stays `32,650,798.7462`; attacker WBNB stays `0`; slot 3 is `1` |
+| `test_patched_buyTokensAtLiveRate` (a purchase at the in-force price) | PASS: 1 BNB buys exactly `44,682` LCT and the vendor keeps the BNB; a stranger's `0x925d400c` call does not change slot 3 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `buyTokens()`. "Go to the fix" lands on the `require` that reverts with `"price below floor"`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

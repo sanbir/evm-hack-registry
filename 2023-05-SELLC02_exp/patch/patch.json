@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject claim valuation tokens other than USDT or SELLC",
+  "summary": "claim() now requires token1 to be USDT or SELLC, the same allow-list stake() and sell() already enforce. A caller-minted token can no longer be the getAmountsOut path, so the rigged QIQI/TOKENA pair is never read and the reward reserve is not paid.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.solidityscan.com/sell-token-hack-analysis-a4956648a25/",
+    "note": "SolidityScan (and BlockSec, https://twitter.com/BlockSecTeam/status/1657715018908180480) name the missing token1 check in claim(): the attacker passed a fake token instead of an allowed quote asset. No protocol fix commit or patched redeploy of 0xeaf83465025b4bf9020fdf9ea5fb6e71dc8a0779 was found. This patch copies the allow-list already present in stake() and sell() (token1 must be USDT or SELLC). Spot pricing of that allowed pair is unchanged. No storage-layout or interface change. The code fix is ours."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xeaf83465025b4bf9020fdf9ea5fb6e71dc8a0779",
+      "chainId": 56,
+      "contractName": "StakingRewards",
+      "files": ["StakingRewards.sol"]
+    }
+  ],
+  "test": "test/SELLC02_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: claim refuses TOKENA, the flash unwinds, StakingRewards keeps its QIQI"
+  },
+  "fix": {
+    "contract": "0xeaf83465025b4bf9020fdf9ea5fb6e71dc8a0779",
+    "file": "StakingRewards.sol",
+    "line": 624,
+    "title": "Fix: claim only prices USDT or SELLC",
+    "text": "token1 must be the stored USDT or SELLC address, the same check stake() and sell() already make. TOKENA fails it, so getTokenPrice is never called on the attacker-seeded pair and no QIQI is transferred. The revert unwinds the flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "Same attack: mint the junk valuation token",
+      "text": "run() deploys TOKENA and mints 100 wei, exactly as in the vulnerable run. The patched StakingRewards is not involved yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Flash-borrow 10,000 QIQI",
+      "text": "The exploit calls the PancakeV3 QIQI pool's flash(). The callback must still repay principal plus the 1% fee, but it never gets that far."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "The rigged QIQI/TOKENA pair is still seeded",
+      "text": "addLiquidity pairs the borrowed 10,000 QIQI with 100 wei TOKENA. That pool is irrelevant once claim refuses TOKENA as a quote asset."
+    },
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "claim is called with TOKENA",
+      "text": "The callback calls StakingRewards.claim(QIQI, TOKENA), the same call that used to price the stake against the rigged pair."
+    },
+    {
+      "contract": "0xeaf83465025b4bf9020fdf9ea5fb6e71dc8a0779",
+      "file": "StakingRewards.sol",
+      "line": 624,
+      "title": "Fix: TOKENA is not an allowed quote token",
+      "text": "require(token1 == USDT || token1 == SELLC) fails. getAmountsOut is never called, no QIQI leaves the reserve, and the revert rolls back the flash loan and the rigged pair."
+    }
+  ]
+}

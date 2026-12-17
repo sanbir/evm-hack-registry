@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price shorts off a 30-second Pancake TWAP",
+  "summary": "setTokenPrice checkpoints the pair's cumulative price. ShortStart and withdraw then settle on a 30-second TWAP, and ShortStart reverts if the spot quote is more than 5% away from that TWAP. A same-block pump can no longer set either side of the payout ratio.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/BlockSecTeam/status/1657324561577435136",
+    "note": "BlockSec/Phalcon (tweet 1657324561577435136, Phalcon tx 0x7d04e953dad4c880ad72b655a9f56bc5638bf4908213ee9e74360e56fa8d7c6a) name the cause as settlement on Pancake getAmountsOut spot. No SellToken fix commit or patched redeploy of 0x57Db19127617B77c8abd9420b5a35502b59870D6 was found (DeFiHackLabs 20230513, s0sta selltoken-2023, Coinlive/Phalcon flash). The contract describes itself as non-modifiable. This TWAP is our code for that cause: Pancake V2 cumulative price, the contract's own 30s window, and the existing 5% band applied to the TWAP instead of to a second spot read. View helpers that do not move funds still read spot."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x57db19127617b77c8abd9420b5a35502b59870d6",
+      "chainId": 56,
+      "contractName": "SellToken",
+      "files": ["SellToken.sol"]
+    }
+  ],
+  "test": "test/SellToken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "oracle window",
+    "label": "Reverts with oracle window: the open shares the snapshot timestamp, so there is no 30s TWAP and the vault pays nothing"
+  },
+  "fix": {
+    "contract": "0x57db19127617b77c8abd9420b5a35502b59870d6",
+    "file": "SellToken.sol",
+    "line": 726,
+    "title": "Fix: the short cannot open without a 30s TWAP",
+    "text": "ShortStart asks for a TWAP of SELLC per WBNB since the setTokenPrice checkpoint. The Playground replays both flash loans at one timestamp (it only clears tokenPriceTime), so the elapsed time is 0 and this require reverts with oracle window. The pumped spot is never written into the position and withdraw never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "Same attack: flash-loan 418.5 WBNB",
+      "text": "run() borrows 418.5 WBNB from the DODO DPPOracle, the same loan B as the vulnerable run. Loan A already checkpointed the pair's cumulative price in setup."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "The pool is pumped again",
+      "text": "The callback swaps about 423 WBNB into SELLC. That moves the spot reserves. The pair's cumulative price does not include a same-timestamp swap, so the TWAP checkpoint from setup is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "Open the short at the pumped spot",
+      "text": "ShortStart is called with the unwrapped BNB, the same call as before. The old tokenPriceTime gate is open only because setup stored 0 into that slot."
+    },
+    {
+      "contract": "0x57db19127617b77c8abd9420b5a35502b59870d6",
+      "file": "SellToken.sol",
+      "line": 482,
+      "title": "The old spot band still passes",
+      "text": "getNewTokenPrice still compares two spot reads, and the re-pump is within 5% of the pumped snapshot. That check is no longer what prices the short."
+    },
+    {
+      "contract": "0x57db19127617b77c8abd9420b5a35502b59870d6",
+      "file": "SellToken.sol",
+      "line": 726,
+      "title": "Fix: no TWAP window has elapsed",
+      "text": "The checkpoint and this open share one timestamp, so elapsed is 0 and the 30-second window require reverts. Nothing is borrowed from the vault; the flash loan unwinds."
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accumulate claimed rewards instead of overwriting them",
+  "summary": "claimMultiple() now does `claimed += reward` (the unclaimed remainder), matching claim(). Overwriting claimed with the remainder made claimable() alternate, so a repeated epoch was paid again.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://bscscan.com/address/0x0e6d6c8d7604a7ef4948bbf421c4a031d9eeddb2#code",
+    "note": "Level's LIP #18 (https://docs.level.finance/miscellaneous/dao-changelog, vote ended 3 May 2023) fixes the Referral Controller claimMultiple bug. Their remediation states the line must change from `users[epoch][msg.sender].claimed = reward` to `claimed += reward`, because assigning the delta makes claimable() return an alternating positive sequence. That assignment is the one-line change here. The later verified implementation 0x0e6d6c… contains this += plus unrelated order-hook / setReferrer edits; those are not part of this patch. The write-up quotes 0x0e6d6c (already +=) as the vulnerable source; at the fork block the proxy's implementation is 0x9f00fb…, which still assigns."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x9f00fbd6c095d2c542687ed5afb68d9c3fb2f464",
+      "chainId": 56,
+      "contractName": "LevelReferralControllerV2",
+      "files": ["src/referral/LevelReferralControllerV2.sol"]
+    }
+  ],
+  "test": "test/Level_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "889524642212997867668",
+    "label": "Legitimate full reward paid once (~889.5 LVL). Repeated epoch entries add 0"
+  },
+  "fix": {
+    "contract": "0x9f00fbd6c095d2c542687ed5afb68d9c3fb2f464",
+    "file": "src/referral/LevelReferralControllerV2.sol",
+    "line": 165,
+    "occurrence": 1,
+    "title": "Fix: claimed accumulates the remainder",
+    "text": "claimMultiple() adds the claimable remainder into users[epoch][msg.sender].claimed instead of replacing it. After this write, claimable(13) is 0, so the later copies of epoch 13 in the same array pay nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/LevelReferralDrain.sol",
+      "line": 114,
+      "occurrence": 3,
+      "title": "Same attack: epoch 13, six hundred times",
+      "text": "attack(600) still calls claimMultiple with an array of 600 copies of epoch 13, then the helper does the same for the other referral account."
+    },
+    {
+      "contract": "0x9f00fbd6c095d2c542687ed5afb68d9c3fb2f464",
+      "file": "src/referral/LevelReferralControllerV2.sol",
+      "line": 163,
+      "occurrence": 1,
+      "title": "First entry: the full unclaimed reward",
+      "text": "claimable(13) runs for the first array entry. Nothing has been claimed yet, and this recording left epoch 13's vestingDuration at 0, so the call returns the whole reward."
+    },
+    {
+      "contract": "0x9f00fbd6c095d2c542687ed5afb68d9c3fb2f464",
+      "file": "src/referral/LevelReferralControllerV2.sol",
+      "line": 165,
+      "occurrence": 1,
+      "title": "Fix: that remainder is added to claimed",
+      "text": "claimed += reward stores the full amount. The old code assigned claimed = reward, which after a partial claim replaced the cumulative total with the delta and made the next claimable() positive again."
+    },
+    {
+      "contract": "0x9f00fbd6c095d2c542687ed5afb68d9c3fb2f464",
+      "file": "src/referral/LevelReferralControllerV2.sol",
+      "line": 163,
+      "occurrence": 3,
+      "title": "The duplicate epoch now returns 0",
+      "text": "The next copy of epoch 13 calls claimable() again. claimed already covers the reward, so the remainder is 0 and the loop adds nothing."
+    },
+    {
+      "contract": "0x9f00fbd6c095d2c542687ed5afb68d9c3fb2f464",
+      "file": "src/referral/LevelReferralControllerV2.sol",
+      "line": 172,
+      "occurrence": 1,
+      "title": "One transfer of the single reward",
+      "text": "safeTransfer sends totalReward once. It is the first entry's reward only, not a multiple of the array length."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/LevelReferralDrain.sol",
+      "line": 115,
+      "occurrence": 2,
+      "title": "The other account is paid once too",
+      "text": "exploiter.claimMultiple repeats the same array for the second referral account. Its first entry is accumulated and the duplicates add 0, so both accounts receive only their own reward."
+    }
+  ]
+}

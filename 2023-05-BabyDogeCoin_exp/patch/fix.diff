@@ -1,0 +1,39 @@
+--- a/contracts/FarmZap.sol
++++ b/contracts/FarmZap.sol
+@@ -32,6 +32,8 @@
+     IWETH public immutable WBNB;
+     IBabyDogeRouter public immutable router;
+     IBabyDogeFactory public immutable factory;
++    address private constant FARM_ADMIN = 0x85d30747868a5081f53BC7B9450301e761620a4f;
++    mapping(address => bool) public isAllowedFarm;
+ 
+     event LpBought (
+         address account,
+@@ -76,6 +78,11 @@
+     // to receive BNB
+     receive() payable external {}
+ 
++    function setAllowedFarm(address farm, bool allowed) external {
++        require(msg.sender == FARM_ADMIN, "!admin");
++        isAllowedFarm[farm] = allowed;
++    }
++
+     /*
+      * @notice Swaps input token to LP token and returns remaining amount of tokens, swapped back to input token. Public function
+      * @param amountIn Amount of input tokens
+@@ -142,6 +149,7 @@
+         address[] calldata path0,
+         address[] calldata path1
+     ) external payable returns(uint256) {
++        require(isAllowedFarm[address(farm)], "Farm not allowed");
+         (
+             uint256 lpAmount,
+             TokensAddresses memory tokens,
+@@ -187,6 +195,7 @@
+         uint256 amountOutMin,
+         address[] calldata path
+     ) external payable returns(uint256) {
++        require(isAllowedFarm[address(farm)], "Farm not allowed");
+         if (msg.value > 0) {
+             require(address(WBNB) == path[0], "Input token != WBNB");
+             require(amountIn == msg.value, "Invalid msg.value");

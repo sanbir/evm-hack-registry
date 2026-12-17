@@ -351,6 +351,35 @@ MCC that is worth a large amount of WETH precisely because it is the scarce side
 
 ---
 
+## Fix
+
+**Burn delivered tokens so the reflection rate does not fall.** `deliver()` subtracts `tAmount` from `_tTotal` in the same step that it subtracts `rAmount` from `_rTotal`, so the rate `_rTotal / _tTotal` stays flat. The caller's tokens are burned. No other balance moves, including the Uniswap pair's. Storage layout and the external interface are unchanged.
+
+```diff
+             _rOwned[sender] = _rOwned[sender].sub(rAmount);
+             _rTotal = _rTotal.sub(rAmount);
++            _tTotal = _tTotal.sub(tAmount);
+             _tFeeTotal = _tFeeTotal.add(tAmount);
+```
+
+**Why it stops the exploit.** After `times` passes 5, the flash-swap callback only calls `deliver()` and sends nothing back. On the original token that call drops the rate and inflates `balanceOf(pair)` enough to pass the pair's K check. With `_tTotal` reduced alongside `_rTotal`, the pair's MCC balance stays at the post-transfer amount, and the pair reverts with `UniswapV2: K`. The flash loan reverts with it. The attacker ends with 0 WETH, and the pool's WETH stays `58.151841933973974148`.
+
+**Provenance.** [Beosin's alert](https://twitter.com/BeosinAlert/status/1655846558762692608) names the missing pair exclusion and `deliver()` minting balance onto the pair. The verified contract is not a proxy and still has the original `deliver()`; no fix commit or patched redeploy was found. At the fork block `_rOwned[pair]` is already greater than `_rTotal`, so `tokenFromReflection` reverts and the contract's own `excludeAccount` snapshot cannot be applied to the pair. The patch removes the inflation `deliver()` causes by burning. Integer division leaves the deliverer with a rounding remainder (about 0.6% of the burned amount in the functionality test); the other holder and the pair balance are unchanged.
+
+**Verified with Foundry.** The patched source ([patch/src/MultiChainCapital.sol](patch/src/MultiChainCapital.sol)) is compiled with the on-chain compiler settings (solc 0.6.12, optimizer 200), immutables carried over, and etched over MCC at block 17,221,445 ([patch/runtime/0x1a7981d87e3b6a95c1516eb820e223fe979896b3.hex](patch/runtime/0x1a7981d87e3b6a95c1516eb820e223fe979896b3.hex)). [test/MultiChainCapital_patch.sol](test/MultiChainCapital_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-05-MultiChainCapital_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_deliverSkimDrainsPool` (control, original code) | PASS: attacker WETH `0` → `10.218561559752308479`; pool WETH `58.151841933973974148` → `30.462121880425619584` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `UniswapV2: K`; attacker WETH stays `0`; pool WETH and both reserves unchanged |
+| `test_patched_buyWorksAndDeliverBurns` (buy, then burn) | PASS: 2 WETH buys pay `29935042248783461376` and `28153399536396866303` MCC; burning half of the first balance leaves the pair at `943652534724930606015` and the second buyer unchanged; supply `1000000000000000000000` → `985032478875608269312` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `deliver()`. "Go to the fix" lands on the `_tTotal` subtraction; the walkthrough ends when the pair's K check reverts.
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

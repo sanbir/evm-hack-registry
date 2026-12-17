@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Require the Curve swap to return at least 99% of the USDC sold",
+  "summary": "doExchange() now passes min_dy = camount * 99 / 100 into exchange_underlying instead of 0. USDC and USDT both have 6 decimals and this contract only sells USDC for USDT, so a fill worse than 1% from par reverts inside Curve and the bank's USDC is never sold.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/BlockSecTeam/status/1663810037788311561",
+    "note": "No protocol fix, patched redeploy, or post-mortem beyond the incident alerts was found. DeFiHackLabs (past/2023/README.md) links only the BlockSec alert; CertiK's 2023-05-31 note and the Verichains June 2023 digest describe the public doExchange with unlimited slippage and name no code change. The verified source of 0x765b8d7cd8ff304f796f4b6fb1bcf78698333f6d is still the exploited contract. A spot get_dy_underlying inside doExchange would quote the pool the attacker has already skewed, so it would not stop the sandwich, and get_virtual_price is the LP-token price, not the USDC/USDT rate. The contract's note is \"Only for USDC to USDT\" and both tokens have 6 decimals, so the patch sets min_dy to 99% of the USDC sold. On the unskewed fork, get_dy_underlying(1, 2, dx) returns 99.92% for 100 USDC, 99.91% for 10,000 USDC and 99.80% for 50,000 USDC, and only 59.7% (71,074.95 USDT) for the full 119,023.52 USDC. The 1% floor still allows a real rebalance and rejects both that full-size dump and the sandwiched fill of ~47 USDT. onlyOwner was not added: it would not stop a sandwich of the owner's own call."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x765b8d7cd8ff304f796f4b6fb1bcf78698333f6d",
+      "chainId": 1,
+      "contractName": "ExchangeBetweenPools",
+      "files": ["ExchangeBetweenPools.sol"]
+    }
+  ],
+  "test": "test/ERC20TokenBank_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Exchange resulted in fewer coins than expected",
+    "label": "Reverts with Exchange resulted in fewer coins than expected: the bank's 119,023.52 USDC is not sold and the attacker keeps nothing"
+  },
+  "fix": {
+    "contract": "0x765b8d7cd8ff304f796f4b6fb1bcf78698333f6d",
+    "file": "ExchangeBetweenPools.sol",
+    "line": 238,
+    "title": "Fix: the swap demands at least 99% of the USDC back in USDT",
+    "text": "exchange_underlying is called with min_dy = camount * 99 / 100. For this call that floor is 117,833.287925 USDT. The Curve yPool, already skewed by the 120,000 USDC dump, would pay about 47.39 USDT, so the pool reverts with Exchange resulted in fewer coins than expected. The revert undoes the bank's issue() and the attacker's skew."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 52,
+      "title": "Same attack: flash-borrow 120,000 USDC",
+      "text": "run() still approves Curve and calls Pair.flash for 120,000 USDC. The callback is where the skew and the victim call happen."
+    },
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "The Curve pool is skewed, as before",
+      "text": "The callback dumps the borrowed 120,000 USDC into the yPool for USDT. That swap is the attacker's own, with min_dy 0, so it still goes through and leaves the pool heavy in USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "doExchange is still called for the whole bank",
+      "text": "doExchange(119_023_523_157) pulls the bank's 119,023.523157 USDC into ExchangeBetweenPools and approves the yPool for all of it. Nothing has reverted yet."
+    },
+    {
+      "contract": "0x765b8d7cd8ff304f796f4b6fb1bcf78698333f6d",
+      "file": "ExchangeBetweenPools.sol",
+      "line": 238,
+      "title": "Fix: Curve rejects the skewed fill",
+      "text": "The USDC is offered to exchange_underlying with a floor of 117,833.287925 USDT (99% of the amount sold). The skewed pool cannot pay that, so it reverts with Exchange resulted in fewer coins than expected. The flash loan, the skew and the bank withdrawal all roll back. The bank keeps its 119,023.523157 USDC and the attacker is left with nothing."
+    }
+  ]
+}

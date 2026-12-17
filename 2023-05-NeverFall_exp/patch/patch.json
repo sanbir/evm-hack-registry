@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Sell NF through the pool instead of redeeming LP at the spot reserve",
+  "summary": "`sell()` swaps the caller's NF into the Pancake pair and pays 85% of the USDT out, instead of burning NeverFall's LP in an amount sized from the pair's live NF reserve. A pump followed by `sell()` is a round trip through the pool and cannot redeem other depositors' USDT.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/BeosinAlert/status/1653619782317662211",
+    "note": "Beosin's alert (the DeFiHackLabs citation), the 登链 write-up of the same transaction, SlowMist's hacked listing and s0sta's incident note name the manipulable sell pricing. No post-mortem, fix commit or patched redeploy of NeverFallToken was found; it is not a proxy (BscScan Proxy=0). The code change is ours: sell() swaps NF through the pair instead of burning the contract's LP against balanceOf(pair). A same-block reserve check was not used — it would stop this flash loan and still let a later block sell at the pumped reserve (test_patched_laterBlockSellDoesNotBurnLp). A per-user LP ledger was not used: new storage starts at 0 on the etched contract, so it cannot know LP already minted for existing holders, and the attacker's own buy() would be credited the whole balance. The pair reverts Pancake: INVALID_TO if the USDT output is sent to NeverFall (it is token1), so 85% of the NF is swapped to the seller and 15% to marketing instead of swapping once and splitting the USDT on the contract. sellSwap passes amountOutMin 0, as removeLiquidity passed amountBMin 0 and sell() has no slippage argument. Storage layout and the external interface are unchanged. removeLiquidity is left in place and is now unused."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x5abde8b434133c98c36f4b21476791d95d888bf5",
+      "chainId": 56,
+      "contractName": "NeverFallToken",
+      "files": ["NeverFallToken.sol"]
+    }
+  ],
+  "test": "test/NeverFall_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts at the flash-loan repayment: swapping the NF back through the pool returns less than the 1,600,000 USDT borrowed; NeverFall keeps its LP"
+  },
+  "fix": {
+    "contract": "0x5abde8b434133c98c36f4b21476791d95d888bf5",
+    "file": "NeverFallToken.sol",
+    "line": 1142,
+    "title": "Fix: sell() swaps the NF through the pool",
+    "text": "sell() no longer burns NeverFall's LP in an amount sized from the crashed NF reserve. It swaps 85% of the 75.5M NF into the pair and pays the USDT straight to the seller (the pair cannot send its own token to NeverFall). Selling NF back into a pool the attacker just bought out of pays the price impact in reverse, so the USDT that comes back is less than the 1,600,000 that was borrowed, and NeverFall's LP is not touched."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "Flash-loan 1,600,000 USDT from the BUSD/USDT pair",
+      "text": "run() calls Pair.swap(1.6M USDT, 0, this, data), the same PancakeSwap V2 flash-swap as the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "buy(200K USDT) still adds liquidity",
+      "text": "NeverFall.buy() is unchanged: it adds NF and about 184,000 USDT of liquidity, minting LP to the token contract, and credits the attacker about 79.9M NF."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Market-buy 1.4M USDT of NF, crashing the NF reserve",
+      "text": "The callback swaps 1.4M USDT for NF and sends it to the whitelisted EOA. The pool's NF reserve collapses. On the original code this is the reserve sell() sized its LP burn from."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "Sell 75.5M NF",
+      "text": "The same sell(75,500,000 NF) as the vulnerable run. The NF was credited by buy(); the market-bought NF was only used to move the reserve."
+    },
+    {
+      "contract": "0x5abde8b434133c98c36f4b21476791d95d888bf5",
+      "file": "NeverFallToken.sol",
+      "line": 1142,
+      "title": "Fix: the NF is sold through the pool",
+      "text": "sellSwap() swaps 85% of the 75.5M NF into the pair and sends the USDT to the attacker. The attacker gets the AMM price for selling into the pool they just pushed, and NeverFall's LP stays where it is. The other 15% is swapped to marketing on the next line."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "The flash loan cannot be repaid",
+      "text": "The swap returns less USDT than the 1,604,800 owed (principal plus the 0.3% fee), so the repayment transfer reverts with BEP20: transfer amount exceeds balance. The whole transaction unwinds: no profit, and the NF/USDT pool is unchanged."
+    }
+  ]
+}

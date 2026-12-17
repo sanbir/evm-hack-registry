@@ -359,6 +359,41 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Make deliver() owner-only.** `deliver()` now carries the token's existing `onlyOwner` modifier, the same gate `excludeAccount()`, `setExcludeFromFee()` and the fee setters already use. Storage layout, the constructor, the two immutables and the external interface are unchanged.
+
+```diff
+-  function deliver(uint256 tAmount) public {
++  function deliver(uint256 tAmount) public onlyOwner {
+     address sender = _msgSender();
+     require(
+       !_isExcluded[sender],
+       "Excluded addresses cannot call this function"
+     );
+```
+
+**Why it stops the exploit.** The attack's first `deliver()` runs inside `uniswapV2Call`, after the seed buy of 100.01e18 raw HODL, and is the call that starts shrinking `_rTotal`. That call now reverts with `Ownable: caller is not the owner`. The revert unwinds the flash-swap, the seed buy and the 140 WETH Aave V3 flash loan. The HODL/WETH pair keeps its 13.387083970661484684 WETH and its HODL balance of 999631170221.975669182 (9 decimals); both reserves are unchanged, and the attacker contract's WETH balance stays 0. On the original code the same attack leaves the attacker with 2.343628122674718035 WETH and the pair with 6.972706202732793761 WETH.
+
+**Provenance.** No HODL Capital post-mortem, fix commit or patched redeploy was found. DeFiHackLabs cites the [Numen Cyber alert](https://x.com/numencyber/status/1655825767392247808) and the [Phalcon trace](https://explorer.phalcon.xyz/tx/eth/0xedc214a62ff6fd764200ddaa8ceae54f842279eadab80900be5f29d0b75212df); both describe the permissionless `deliver()` loop and neither links a protocol patch. The verified contract is not a proxy, and the bytecode at `0xEdA47E13fD1192E32226753dC2261C4A14908fb7` is still the exploited one. The code change is ours: remediation item 1 above, implemented with the modifier the contract already defines. It is the same gate used for the BEVO, TINU, SHOCO, FDP and OLIFE copies of this reflection-token template. At the fork block `owner()` is `0xC9D76A540AC88182119E1AAd80136FC61Cf55fBD` (Ownable slot 0), the address the walkthrough above calls the fee-excluded sink. The attack transfers HODL to that address and calls `deliver()` from the attacker contract, so the owner check rejects it. `isExcluded(owner)` is false, so the owner can still call `deliver()`. Excluding the pair from reflections is an owner transaction on live state, and is not part of this patch.
+
+**Verified with Foundry.** The patched source ([patch/src/HODLCapital.sol](patch/src/HODLCapital.sol)) is compiled with the on-chain contract's exact compiler settings (solc v0.6.12+commit.27d51765, optimizer off, 200 runs; the original reproduces the deployed bytecode, and the two immutables `uniswapV2Router` and `uniswapV2Pair` are carried over) and etched over `HODLCapital` at the fork block ([patch/runtime/0xeda47e13fd1192e32226753dc2261c4a14908fb7.hex](patch/runtime/0xeda47e13fd1192e32226753dc2261c4a14908fb7.hex)). [test/HODLCapital_patch.sol](test/HODLCapital_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-05-HODLCapital_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker ends with 2.343628122674718035 WETH; pair WETH falls from 13.387083970661484684 to 6.972706202732793761 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Ownable: caller is not the owner`; pair WETH stays 13.387083970661484684, pair HODL balance and reserves unchanged, attacker WETH is 0 |
+| `test_patched_buyAndTransferStillWork` (token still works) | PASS: 0.05 WETH buys 3708555385.058004755 HODL (9 decimals) from the pair; the buyer receives 3338938110.243116030. Transferring half, 1669469055.121558015, credits the recipient 1502773032.916934813 |
+| `test_patched_ownerCanStillDeliver` (gate works) | PASS: the owner buys with 0.05 WETH fee-free and `deliver`s 1854277692.529002377, booked in `totalFees()`; the owner's balance falls and the pair's HODL balance rises by 1850147775.926031861. A non-owner `deliver` reverts with `Ownable: caller is not the owner` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed token. "Go to the fix" stops on `deliver()` in `HODLCapital.sol`, which now reverts; "View the fix" shows the one-line diff.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

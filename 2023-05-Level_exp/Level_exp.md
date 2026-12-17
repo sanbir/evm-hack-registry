@@ -334,6 +334,40 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Accumulate claimed rewards instead of overwriting them.** `claimMultiple()` adds the unclaimed remainder into `users[epoch][msg.sender].claimed`, the same update `claim()` already performs. Nothing else changes: the storage layout and the external interface stay as they are.
+
+```diff
+                 uint256 reward = claimable(epoch, msg.sender);
+                 if (reward > 0) {
+-                    users[epoch][msg.sender].claimed = reward;
++                    users[epoch][msg.sender].claimed += reward;
+                     totalReward += reward;
+                     emit Claimed(epoch, _to, reward);
+                 }
+```
+
+**Why it stops the exploit.** `claimable()` returns the gross reward minus `claimed`. The old assignment stored that remainder, so the next copy of the same epoch treated the amount already booked as claimable again and the two figures alternated. After `+=`, the first entry records the whole remainder and every later copy returns 0.
+
+On the fork, an honest `claim()` one hour after epoch 13 starts pays 1.537787891019941819 LVL per account. Five hours later the legitimate remainder for both accounts together is 15.377878910199418194 LVL. Twenty copies of epoch 13 then pay 184.534546922393018320 LVL from the controller on the original code (12× that remainder) and exactly 15.377878910199418194 LVL on the patched code. A second duplicate batch pays 0.
+
+**Provenance.** This is the one-line change Level named for the referral exploit and shipped in the later `LevelReferralControllerV2` at [`0x0e6d6c8d7604a7ef4948bbf421c4a031d9eeddb2`](https://bscscan.com/address/0x0e6d6c8d7604a7ef4948bbf421c4a031d9eeddb2#code) (LIP #18, [DAO changelog](https://docs.level.finance/miscellaneous/dao-changelog)). That redeploy also reworks `setReferrer` and adds an order hook; those edits are not in this patch. The vulnerable-code section above quotes [`0x0e6d6c…`](sources/LevelReferralControllerV2_0e6d6c/src_referral_LevelReferralControllerV2.sol), whose `claimMultiple` already uses `+=`. At fork block 27,830,139 the proxy's implementation is [`0x9f00fbd6c095d2c542687ed5afb68d9c3fb2f464`](https://bscscan.com/address/0x9f00fbd6c095d2c542687ed5afb68d9c3fb2f464#code), which still assigns `claimed = reward`.
+
+**Verified with Foundry.** The patched source ([patch/src/src/referral/LevelReferralControllerV2.sol](patch/src/src/referral/LevelReferralControllerV2.sol)) is compiled with the on-chain contract's compiler settings and etched over the implementation ([patch/runtime/](patch/runtime/0x9f00fbd6c095d2c542687ed5afb68d9c3fb2f464.hex)). [test/Level_patch.sol](test/Level_patch.sol) runs the same wash-trade setup and a 20-copy `claimMultiple` against both versions:
+
+```bash
+_shared/run_poc.sh 2023-05-Level_exp --match-path test/Level_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_duplicateEpochOverpays` (control, original code) | PASS: 20 copies drain 184.534546922393018320 LVL; the legitimate remainder is 15.377878910199418194 LVL |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: controller pays exactly 15.377878910199418194 LVL; a second duplicate batch pays 0 |
+| `test_patched_claimMultiplePaysVestedOnce` (honest claim) | PASS: one epoch pays 1.537787891019941819 LVL per account; duplicates add nothing and a second `claim()` reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same `claimMultiple([13]×600)` against the fixed code. "Go to the fix" highlights `claimed += reward`. In this recording epoch 13 was finalized by writing only the TWAP, so `vestingDuration` is 0 and nothing was claimed beforehand: both versions pay the full reward once (889.524642212997867668 LVL) and the repeated entries add nothing. The 12× overpay above is the fork test, where a partial claim is already on the books.
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

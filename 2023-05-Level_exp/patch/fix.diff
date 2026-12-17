@@ -1,0 +1,11 @@
+--- a/src/referral/LevelReferralControllerV2.sol
++++ b/src/referral/LevelReferralControllerV2.sol
+@@ -162,7 +162,7 @@
+             if (epoch < currentEpoch) {
+                 uint256 reward = claimable(epoch, msg.sender);
+                 if (reward > 0) {
+-                    users[epoch][msg.sender].claimed = reward;
++                    users[epoch][msg.sender].claimed += reward;
+                     totalReward += reward;
+                     emit Claimed(epoch, _to, reward);
+                 }
