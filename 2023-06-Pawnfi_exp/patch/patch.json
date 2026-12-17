@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only stake the ApeCoin the caller supplied in this call",
+  "summary": "`depositAndBorrowApeAndStake()` now requires `borrowAmount + cashAmount` (the APE the caller borrows or pays in this call) to equal the APE it stakes (`nftAmount + nftPairAmount`). A stake can no longer be paid with ApeCoin that is already sitting in the P-BAYC contract, so the stake-then-withdraw loop has nothing to take.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://blog.solidityscan.com/pawnfi-hack-analysis-38ac9160cbb4",
+    "note": "Pawnfi published no post-mortem with code. SolidityScan's analysis names the cause: APE that sat in the P-Token contract was staked by a later depositAndBorrowApeAndStake() call and recorded as the attacker's own stake, which withdrawApeCoin() then paid out. Pawnfi upgraded the ApeStaking proxy 0x0B89...aFa0 at block 17,499,456 (tx 0x3add6981a95fb118ad98235fac0b208f967214208397e75cdda78122ccdb66a9) to implementation 0x23ded16faefcb073ccdffe12bccf380327b96493, which is not verified, so its fix cannot be read; it has the same 34 function selectors, and an eth_call of setCollectRate(1e18) from an arbitrary address still succeeds on it, so Pawnfi did not put setCollectRate behind access control. Etched over the old implementation in a scratch fork test, it rejects the attack's first depositAndBorrowApeAndStake() call with empty revert data before any external call, so whether it adds an amount check like ours or simply disables that entry point cannot be told. The patch is ours: one require on the line that was blank between _storeUserInfo() and the staking calls (no line shift, no storage or interface change)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x85018cf6f53c8bbd03c3137e71f4fca226cda92c",
+      "chainId": 1,
+      "contractName": "ApeStaking",
+      "files": [
+        "contracts/ApeStaking.sol"
+      ]
+    }
+  ],
+  "test": "test/Pawnfi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "amount",
+    "label": "Reverts with \"amount\" on the first unfunded stake: the flash loan cannot be repaid, so nothing leaves P-BAYC and no ETH is borrowed"
+  },
+  "fix": {
+    "contract": "0x85018cf6f53c8bbd03c3137e71f4fca226cda92c",
+    "file": "contracts/ApeStaking.sol",
+    "line": 348,
+    "occurrence": 5,
+    "title": "Fix: the stake must be paid for in the same call",
+    "text": "The loop asks to stake 10,094 APE for BAYC #9829 with cashAmount = 0 and borrowAmount = 0. The new require compares what the caller supplies (0) with what would be staked (10,094 APE) and reverts with \"amount\". Before the fix, ApeCoinStaking pulled those 10,094 APE out of the P-BAYC contract's balance and withdrawApeCoin() later paid them to the caller."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Same attack: flash-loan 200,000 APE",
+      "text": "run() flash-borrows 200,000 APE from the Uniswap V3 APE/WETH pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "Borrow P-BAYC and redeem BAYC #9829",
+      "text": "The APE becomes sAPE and then isAPE collateral; against it the exploit borrows 1,005 P-BAYC and redeems a real BAYC with randomTrade(1). The patch does not touch this part."
+    },
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "setCollectRate(1e18) still works",
+      "text": "The exploit still sets its own collect rate to 100%. That is a per-user preference (take withdrawn APE as tokens instead of re-depositing it) and the patch leaves it alone."
+    },
+    {
+      "contract": "0x85018cf6f53c8bbd03c3137e71f4fca226cda92c",
+      "file": "contracts/ApeStaking.sol",
+      "line": 348,
+      "occurrence": 1,
+      "title": "Depositing the NFT passes the new check",
+      "text": "The first depositAndBorrowApeAndStake() call only deposits BAYC #9829 and stakes nothing: 0 APE supplied, 0 APE staked, so the require holds."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "The drain loop starts",
+      "text": "First iteration: stake capPerPosition = 10,094 APE for BAYC #9829 with cashAmount = 0 and borrowAmount = 0, then withdraw it."
+    },
+    {
+      "contract": "0x85018cf6f53c8bbd03c3137e71f4fca226cda92c",
+      "file": "contracts/ApeStaking.sol",
+      "line": 348,
+      "occurrence": 5,
+      "title": "Fix: an unfunded stake reverts",
+      "text": "0 APE supplied does not equal 10,094 APE staked, so the call reverts with \"amount\" before ApeCoinStaking can pull APE out of P-BAYC. The revert unwinds the whole flash-loan transaction: P-BAYC keeps its 206,227.68 APE and the CEther borrow is undone."
+    }
+  ]
+}

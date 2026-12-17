@@ -378,6 +378,74 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Round the cTokens burned by `redeemUnderlying` up, not down.** `redeemFresh()` now checks
+whether the truncated `redeemTokens` is worth less than the `redeemAmountIn` being paid out, and
+if so burns one more cToken. That one hunk in `CToken.sol` is the whole patch: no storage layout
+change, no constructor change, and `mint` / `redeem` / `redeemUnderlying` keep their signatures.
+The fix is applied to the shared `CErc20Delegate` implementation, so it covers both `bdbSTBL` and
+`bdbaoETH`.
+
+```diff
+                 return failOpaque(Error.MATH_ERROR, FailureInfo.REDEEM_EXCHANGE_AMOUNT_CALCULATION_FAILED, uint(vars.mathErr));
+             }
+ 
++            /* Round redeemTokens up, so redeemAmountIn is never paid out for fewer cTokens than it is worth */
++            if (mul_ScalarTruncate(Exp({mantissa: vars.exchangeRateMantissa}), vars.redeemTokens) < redeemAmountIn) {
++                vars.redeemTokens = add_(vars.redeemTokens, 1);
++            }
++
+             vars.redeemAmount = redeemAmountIn;
+         }
+```
+
+**Why it stops the exploit.** The donation and the 41.3 baoETH borrow still go through: at that
+point the 34,819,000 bSTBL really is in the market behind the attacker's 2 cTokens. The profit
+comes from the next step. `redeemUnderlying(34,819,000e18)` at ~1.74e25 bSTBL per cToken
+truncated to 1 cToken, and the Comptroller's `redeemAllowed` valued the one cToken left at the
+pre-withdrawal rate, so the loan looked covered while the collateral walked out. With the fix the
+withdrawal costs 2 cTokens, all the attacker holds; `redeemAllowed` sees 41.3 baoETH owed against
+no collateral and `redeemFresh` returns error 3 (`COMPTROLLER_REJECTION`) without paying anything.
+The donated bSTBL stays locked as collateral, `exitPool` has nothing to burn and reverts with
+`SafeMath: subtraction overflow`, and the whole flash-loaned transaction unwinds: the attacker
+ends with 0 WETH instead of 23.52, and `bdbaoETH` keeps its 1,000 baoETH. The patch does not
+change `mint()` or how the exchange rate reads cash, so seeding every new market with a real
+first deposit (Bao's own lesson, below) still matters for honest first depositors.
+
+**Provenance.** Bao's
+[post-mortem](https://medium.com/baomunity/analysis-and-response-to-the-july-4th-baoeth-exploit-3d60b886fcce)
+attributes the exploit to non-seeded collateral: `bSTBL` was not initialized correctly in the
+`bdbSTBL` market, so the attacker's 1-wei first deposit set its exchange rate. The response was
+operational (baoETH vault deposits and further borrowing paused), and the public
+`baofinance/bao-markets-contracts` repository has no commit after July 2022, so no code fix was
+published. This code fix is ours and targets the rounding step the attack profits from; it is the
+"round redeem up" item of the Remediation list above.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/CToken/CToken.sol](patch/src/contracts/CToken/CToken.sol)) is compiled with
+the on-chain implementation's exact compiler settings (Solidity 0.5.16, optimizer 200 runs) and
+etched over the live `CErc20Delegate` at the fork block
+([patch/runtime/](patch/runtime/0xdb3401bef8f66e7f6cd95984026c26a4f47eee84.hex)).
+[test/Bao_patch.sol](test/Bao_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-07-Bao_exp --match-path test/Bao_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsBaoEthMarket` (control, original code) | PASS: attacker nets 23.515708838885169893 WETH; `bdbaoETH` loses 41.3 baoETH to a loan that is never repaid |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `SafeMath: subtraction overflow`; attacker holds 0 WETH, `bdbaoETH` keeps its 1,000 baoETH, no debt left behind |
+| `test_patched_redeemUnderlyingOfDonationRejected` (the key step alone) | PASS: after mint / redeem / donate / borrow, `redeemUnderlying(34,819,000e18)` returns error 3; both cTokens kept, the donation stays in the market |
+| `test_patched_mintAndRedeemStillWork` (functionality) | PASS: 1,000 bSTBL mints 5,000 cTokens; at an exchange rate of 0.200000000000000002 `redeemUnderlying(1e18)` pays exactly 1e18 and burns the rounded-up cToken count; `redeem` of the rest returns the deposit |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed implementation. "Go to the fix" jumps to the rounding-up line in
+`redeemFresh()`, where the withdrawal of the donation now costs both cTokens.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

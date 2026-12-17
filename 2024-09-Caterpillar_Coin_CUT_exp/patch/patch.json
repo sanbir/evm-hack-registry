@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Never credit an LP remover more CUT than the pool returned",
+  "summary": "In `actDealLPRemoveBehavior()`, a \"value-preserved\" amount above the CUT actually removed is now capped at that amount instead of the surplus being added to the remover's `_balances`. LP removal can still burn a shortfall and the 2% fee, but it can no longer mint unbacked CUT, so there is nothing extra to sell back into the pool.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.certik.com/resources/blog/caterpillar-coin-cut-token-incident-analysis",
+    "note": "CertiK's analysis names the cause: on LP removal the token converts a price-manipulable 'value preservation' difference into extra CUT for the remover (~275e9 instead of ~60.7e9 per round). No fix commit, patched redeploy or team statement was found (CertiK, Verichains, Halborn reviewed); the CUT project did not ship a fix. The code fix is ours: the mint branch is replaced by a cap, in the verified token. The valuation itself lives in the unverified helper 0x7b2E7CB..., which is not patched."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7057f3b0f4d0649b428f0d8378a8a0e7d21d36a7",
+      "chainId": 56,
+      "contractName": "BEP20USDT",
+      "files": [
+        "Main.sol"
+      ]
+    }
+  ],
+  "test": "test/Caterpillar_Coin_CUT_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts in round 2: round 1 lost ~49,240 BUSD, so the loop cannot fund the next helper; the BUSD/CUT pool keeps its 1,454,184 BUSD"
+  },
+  "fix": {
+    "contract": "0x7057f3b0f4d0649b428f0d8378a8a0e7d21d36a7",
+    "file": "Main.sol",
+    "line": 205,
+    "title": "Fix: the surplus is capped, not minted",
+    "text": "valuePreservationByRemoveLP() still returns 275,165 CUT for the 60,652 CUT the pool sent back. The patched branch sets leftAmount = amount instead of adding the 214,513 CUT difference to the remover's balance, so the round keeps exactly what the pool paid out, minus the 2% removal fee."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "Same attack: flash-borrow 4,500,000 BUSD",
+      "text": "run() borrows 4.5M BUSD from the WBNB/USDT pair exactly as in the vulnerable run; the pair calls back into pancakeCall()."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "occurrence": 1,
+      "title": "Round 1: the same buy, add, sell, remove cycle",
+      "text": "The first Attack helper is funded with 4,362,551 BUSD (3x the pool) and CREATE2-deployed. Its constructor buys CUT, adds liquidity, sells, and burns its LP, as before."
+    },
+    {
+      "contract": "0x7057f3b0f4d0649b428f0d8378a8a0e7d21d36a7",
+      "file": "Main.sol",
+      "line": 201,
+      "occurrence": 1,
+      "title": "The helper still over-values the removal",
+      "text": "actDealLPRemoveBehavior() asks the unverified helper for the 'value-preserved' amount. It still returns 275,165 CUT for the 60,652 CUT the pool paid out (~4.5x); the patch does not touch that helper."
+    },
+    {
+      "contract": "0x7057f3b0f4d0649b428f0d8378a8a0e7d21d36a7",
+      "file": "Main.sol",
+      "line": 205,
+      "title": "Fix: the surplus is capped, not minted",
+      "text": "leftAmount > amount, so the patched branch sets leftAmount = amount. The 214,513 CUT difference is no longer added to the helper's _balances."
+    },
+    {
+      "contract": "0x7057f3b0f4d0649b428f0d8378a8a0e7d21d36a7",
+      "file": "Main.sol",
+      "line": 207,
+      "occurrence": 9,
+      "title": "Only the 2% removal fee applies",
+      "text": "The fee is now 2% of the 60,652 CUT actually removed (1,213 CUT burned), and the helper keeps the rest. It has no free CUT to sell, so the round returns 4,313,311 BUSD: 49,240 BUSD less than it was given."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "occurrence": 5,
+      "title": "Round 2 cannot be funded: the attack reverts",
+      "text": "The loop tries to send 3x the pool's BUSD (4,510,273) to the next helper but holds only ~4.45M after the loss. BUSD reverts with 'BEP20: transfer amount exceeds balance', unwinding the flash loan; the pool keeps all its BUSD."
+    }
+  ]
+}

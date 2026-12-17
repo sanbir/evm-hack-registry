@@ -376,7 +376,7 @@ flowchart LR
          bool isok=IERC20(token).transferFrom(msg.sender, address(this), amount);
 ```
 
-**Why it stops the exploit.** The attack calls `sell(attacker, SellQILP, swapAmountIn)`. The attacker never staked, so `tz` is 0 and the new stake check reverts with empty data before `getTokenPriceSellc` or any transfer. `StakingRewards` keeps its **25,790,674.069452909038303632 SellQILP**. A later check would also reject `SellQILP` as `token1`, because the payout token has to be `USDT` or `SELLC`.
+**Why it stops the exploit.** The attack calls `sell(attacker, SellQILP, swapAmountIn)`. The attacker never staked, so `tz` is 0 and the new stake check reverts with empty data before `getTokenPriceSellc` or any transfer. `StakingRewards` keeps its **25,790,674.069452909038303632 SellQILP**. The stake check is an extra gate the protocol added. The root cause is closed by the other two changes: a token the caller lists through `addLiquidity()` stays unlisted, and `SellQILP` is no longer an accepted payout token because `token1` must be `USDT` or `SELLC`. A second test gives the attacker a recorded stake of 100 ether so the stake check passes; the attack still reverts and no LP moves.
 
 **Provenance.** This is the `sell` / `addLiquidity` change from the project's redeployed `StakingRewards` at [`0xeaf83465…0779`](https://bscscan.com/address/0xeaf83465025b4bf9020fdf9ea5fb6e71dc8a0779#code). No fix commit was published. That redeploy was itself drained three days later through `claim()` (see `2023-05-SELLC02`); this patch ports only the checks that close this `sell()` drain, and leaves the original storage layout in place.
 
@@ -390,7 +390,8 @@ _shared/run_poc.sh 2023-05-SELLC_exp --match-path test/SELLC_patch.sol -vv
 |---|---|
 | `test_vulnerable_exploitDrainsLp` (control, original code) | PASS: attacker ends with 332.581723974010235854 WBNB; StakingRewards SellQILP 25,790,674.069452909038303632 → 318,877.544762308859654852 |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: empty revert; SellQILP stays 25,790,674.069452909038303632; the 3 WBNB seed is unspent |
-| `test_patched_stakerSellsQiqiForSellc` (functionality) | PASS: a caller with `tz` of 100 ether selling 1,000 QIQI for SELLC receives 59.610700830446016388 SELLC and the SellQILP balance is unchanged; the same caller asking to be paid in SellQILP reverts |
+| `test_patched_stakedAttackerStillBlocked` (root cause) | PASS: with the attacker's `tz` set to 100 ether the same attack still reverts and SellQILP stays 25,790,674.069452909038303632; a token listed through the patched `addLiquidity()` stays unlisted and a staked caller cannot sell it |
+| `test_patched_stakerSellsQiqiForSellc` (functionality) | PASS: a caller with `tz` of 100 ether selling 1,000 QIQI for SELLC receives 59.610700830446016388 SELLC, paid through `sell()`'s own `removeLiquidity` branch (0.7% of the LP, 25,790,674.07 → 25,610,139.35); the same caller asking to be paid in SellQILP reverts. The stake is written with `vm.store` because `stake()` needs PancakeSwap's WBNB/USDT pair and a referrer, which the fork dump does not contain |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `sell()`. "Go to the fix" lands on the stake check that reverts.
 

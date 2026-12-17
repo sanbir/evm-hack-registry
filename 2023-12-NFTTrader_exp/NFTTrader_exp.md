@@ -357,6 +357,61 @@ vulnerable contract and to deploy a patched contract with reentrancy protection.
 
 ---
 
+## Fix
+
+**Only let the creator change the counterpart while the swap is still open.** `editCounterPart()`
+gets one extra `require`: the swap must be `Opened`. `closeSwapIntent()` already sets the swap to
+`Closed` before it moves any token, so that status now doubles as the guard against changing the
+swap during settlement. Nothing else changes: no new storage, no new modifier, same interface.
+
+```diff
+     // Edit CounterPart Address
+     function editCounterPart(uint256 _swapId, address payable _counterPart) public {
+         require(msg.sender == swapList[msg.sender][swapMatch[_swapId]].addressOne, "Message sender must be the swap creator");
++        require(swapList[msg.sender][swapMatch[_swapId]].status == swapStatus.Opened, "Swap Status is not opened");
+         swapList[msg.sender][swapMatch[_swapId]].addressTwo = _counterPart;
+     }
+```
+
+**Why it stops the exploit.** In the PoC both items sit in `nftsTwo` (`nftsOne` is empty): the bait
+UniV3 position first, the victim's CloneX second. Moving the bait (attacker → attacker, line 252)
+calls the attacker's `onERC721Received`, which calls `editCounterPart(swapId, victim)` so that the
+next iteration of the same loop re-reads `addressTwo` as the victim. With the fix that call fails:
+the swap was marked `Closed` at line 218, before the loop. The revert ("Swap Status is not opened")
+unwinds the callback, the bait transfer and `closeSwapIntent()`, so the first swap already fails
+and the victim keeps all 5 CloneX (attacker 0, victim 5, against 5 stolen on the original code).
+Editing an open swap still works, and a counterpart can no longer be changed on a closed one.
+
+**Provenance.** NFT Trader published no post-mortem and no code fix for this contract. The cause is
+taken from [cygaar's analysis](https://x.com/0xCygaar/status/1736056050816876626) (the transfer
+callback re-enters `editCounterPart` and points the swap at a victim), which suggests guarding
+`editCounterPart`. The status check is that guard without adding a storage slot; the code is ours.
+The actual incident response was operational, not a patched redeploy (the Remediation section
+above says otherwise): following foobar's advice, the owner pointed `VAULT` at a contract that
+reverts on receiving ETH ([tx](https://etherscan.io/tx/0xdb015dfa907dc245185bcf29c63345182d8ed5aa838e49e91f3f69d5b4b5f77e)),
+which makes every fee-paying `closeSwapIntent()` revert, and asked users to revoke approvals.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/BatchSwap.sol](patch/src/contracts/BatchSwap.sol))
+recompiles with the on-chain compiler settings (v0.7.6, 200 runs) and is etched over the live
+`BatchSwap` at the fork block ([patch/runtime/](patch/runtime/0xc310e760778ecbca4c65b6c559874757a4c4ece0.hex)).
+[test/NFTTrader_patch.sol](test/NFTTrader_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-12-NFTTrader_exp --match-path test/NFTTrader_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_victimCloneXStolen` (control, original code) | PASS: victim 5 → 0 CloneX, attacker 0 → 5 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with "Swap Status is not opened"; victim keeps 5 CloneX, attacker 0 |
+| `test_patched_editCounterPartAndCloseStillWork` (swaps still work) | PASS: creator escrows CloneX 6670, changes the counterpart while open, the new counterpart closes and receives it; the old one cannot close; editing the closed swap reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `BatchSwap`. "Go to the fix" stops on the new `require` in
+`editCounterPart()`, where the call from the attacker's callback reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

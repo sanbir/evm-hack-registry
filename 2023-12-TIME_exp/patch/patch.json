@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Re-append the real sender to every multicall sub-call made through a trusted forwarder",
+  "summary": "When `multicall` is reached through a trusted forwarder (`msg.sender != _msgSender()`), it now appends the forwarder-verified `_msgSender()` to each sub-call's calldata, so inside the delegatecall the last 20 bytes are the signer again, not bytes the caller chose. A forwarded `burn` can then only burn the signer's own TIME, never the pool's.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/thirdweb-dev/contracts/commit/efd2218ff9cbbfe326c33ce661042d7c19c17317",
+    "note": "thirdweb's 'Patch extension/Multicall' commit (#588, 18 Dec 2023), released after thirdweb disclosed the ERC-2771 + Multicall issue in its prebuilt contracts (early Dec 2023; OpenZeppelin shipped the equivalent change in 4.9.4/5.0.1). That commit patches thirdweb's own `extension/Multicall`; this deployed TokenERC20 implementation still inherits OpenZeppelin's `MulticallUpgradeable` (v4.5.0), so the same `multicall` body and the same `_msgSender()` hook are applied to that file (calling its private `_functionDelegateCall` instead of thirdweb's `Address.functionDelegateCall`), and `TokenERC20._msgSender()` lists `MulticallUpgradeable` in its `override(...)`, as the commit's consumers do. No storage variable or external function changes. TIME (0x4b0E…0a29) delegatecalls the TokenERC20 implementation 0x303a…066a, so the patched runtime is etched over that implementation."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x303a41300baeb37a1028af017b17b8a6edc3066a",
+      "chainId": 1,
+      "contractName": "TokenERC20",
+      "files": [
+        "node_modules/@openzeppelin/contracts-upgradeable/utils/MulticallUpgradeable.sol",
+        "contracts/token/TokenERC20.sol"
+      ]
+    }
+  ],
+  "test": "test/TIME_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: burn amount exceeds balance",
+    "label": "Reverts with \"ERC20: burn amount exceeds balance\": the forwarded burn now targets the signer, who holds no TIME, so the pool's 62.2B TIME are never burned and its WETH stays put"
+  },
+  "fix": {
+    "contract": "0x303a41300baeb37a1028af017b17b8a6edc3066a",
+    "file": "node_modules/@openzeppelin/contracts-upgradeable/utils/MulticallUpgradeable.sol",
+    "line": 29,
+    "title": "Fix: the verified sender is appended to the sub-call",
+    "text": "The call came through the trusted Forwarder, so `isForwarder` is true and `multicall` delegatecalls `burn(62,227,259,510 TIME)` with `abi.encodePacked(data[i], sender)`. The pool address the attacker appended is still in the payload, but it is no longer the last 20 bytes: `_msgSender()` inside `burn` now reads `recoverAddr`, the signer the Forwarder verified."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "Same attack: pre-buy TIME with 5 ETH",
+      "text": "`testExploit()` wraps the 5 ETH seed and swaps it for TIME, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "The forged burn goes through the Forwarder",
+      "text": "`Forwarder.execute` carries `multicall([burn(62,227,259,510 TIME) ++ poolAddress])`, with the reused signature for `recoverAddr`."
+    },
+    {
+      "contract": "0xc82bbe41f2cf04e3a8efa18f7032bdd7f6d98a81",
+      "file": "contracts/Forwarder.sol",
+      "line": 52,
+      "title": "The Forwarder appends the signer",
+      "text": "The signature checks out, so the Forwarder calls TIME with `abi.encodePacked(req.data, req.from)`: the outer `multicall` calldata ends with `recoverAddr`."
+    },
+    {
+      "contract": "0x303a41300baeb37a1028af017b17b8a6edc3066a",
+      "file": "node_modules/@openzeppelin/contracts-upgradeable/utils/MulticallUpgradeable.sol",
+      "line": 25,
+      "title": "multicall reads the real sender first",
+      "text": "`_msgSender()` resolves to `recoverAddr` from the outer calldata, and `msg.sender` (the Forwarder) differs from it, so the batch is marked as forwarded."
+    },
+    {
+      "contract": "0x303a41300baeb37a1028af017b17b8a6edc3066a",
+      "file": "node_modules/@openzeppelin/contracts-upgradeable/utils/MulticallUpgradeable.sol",
+      "line": 29,
+      "title": "Fix: the signer is re-appended",
+      "text": "The `burn` sub-call is delegatecalled with `recoverAddr` glued after the attacker's bytes, so the pool address is no longer what `_msgSender()` returns."
+    },
+    {
+      "contract": "0x303a41300baeb37a1028af017b17b8a6edc3066a",
+      "file": "node_modules/@openzeppelin/contracts-upgradeable/token/ERC20/ERC20Upgradeable.sol",
+      "line": 291,
+      "title": "The burn hits the signer, who has nothing",
+      "text": "`_burn(recoverAddr, 62,227,259,510 TIME)` fails its balance check and reverts. The Forwarder re-raises the reason, the whole attack transaction unwinds, and the pool keeps its TIME and WETH."
+    }
+  ]
+}

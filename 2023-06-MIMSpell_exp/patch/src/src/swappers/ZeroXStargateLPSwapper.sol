@@ -55,35 +55,22 @@ contract ZeroXStargateLPSwapper is ISwapperV2 {
         uint256 shareFrom,
         bytes calldata swapData
     ) public override returns (uint256 extraShare, uint256 shareReturned) {
-        // The constructor left a standing max USDT approval. Clear it before any
-        // external call, then approve only the underlying this redemption produces.
-        underlyingToken.safeApprove(zeroXExchangeProxy, 0);
-        uint256 underlyingBefore = underlyingToken.balanceOf(address(this));
-        uint256 mimBefore = mim.balanceOf(address(this));
-
         bentoBox.withdraw(IERC20(address(pool)), address(this), address(this), 0, shareFrom);
 
         // use the full balance so it's easier to check if everything has been redeemed.
         uint256 amount = IERC20(address(pool)).balanceOf(address(this));
-
+        uint256 underlyingBefore = underlyingToken.balanceOf(address(this));
         // Stargate Pool LP -> Underlying Token
         stargateRouter.instantRedeemLocal(poolId, amount, address(this));
         require(IERC20(address(pool)).balanceOf(address(this)) == 0, "Cannot fully redeem");
-
-        uint256 redeemed = underlyingToken.balanceOf(address(this)) - underlyingBefore;
-        underlyingToken.safeApprove(zeroXExchangeProxy, redeemed);
 
         // underlying -> MIM
         (bool success, ) = zeroXExchangeProxy.call(swapData);
         if (!success) {
             revert ErrSwapFailed();
         }
-
-        underlyingToken.safeApprove(zeroXExchangeProxy, 0);
-        uint256 mimReceived = mim.balanceOf(address(this)) - mimBefore;
-        require(mimReceived != 0, "No MIM received");
-
-        (, shareReturned) = bentoBox.deposit(mim, address(this), recipient, mimReceived, 0);
+        require(underlyingToken.balanceOf(address(this)) >= underlyingBefore, "Swap spent swapper balance");
+        (, shareReturned) = bentoBox.deposit(mim, address(this), recipient, mim.balanceOf(address(this)), 0);
         extraShare = shareReturned - shareToMin;
     }
 }

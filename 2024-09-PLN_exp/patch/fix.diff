@@ -1,0 +1,15 @@
+--- a/PLNTOKEN.sol
++++ b/PLNTOKEN.sol
+@@ -711,9 +711,9 @@
+ 
+             if (isExcludedFromFee[sender] || isExcludedFromFee[recipient]) {
+                 finalAmount = amount;
+-                if (sender != address(this) && recipient != address(this)) {
+-                    if (recipient == address(0xdead)) liqBurnAt();
+-                }
++                // FIX: a transfer to 0xdEaD now only moves the sender's own `amount`. It no longer calls
++                // liqBurnAt(), which deleted the pair's PLN reserve and sync()ed the pair while no WETH
++                // left it: an uncompensated reserve change that anyone could fire with a 0-value transferFrom.
+             } else {
+                 finalAmount = takeTxFees(sender, recipient, amount);
+             }

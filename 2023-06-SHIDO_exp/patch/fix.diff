@@ -1,0 +1,25 @@
+--- a/ShidoLock.sol
++++ b/ShidoLock.sol
+@@ -125,12 +125,12 @@
+         if (amount == 0) revert ZeroAmount();
+ 
+         userShidoV1[msg.sender] += amount;
+-
++        userUnlockTimestamp[msg.sender] = block.timestamp + LOCK_DURATION;
+         IERC20(shidoV1).transferFrom(msg.sender, rewardWallet, amount);
+     }
+ 
+     function claimTokens() external {
+-        if (block.timestamp < lockTimestamp) revert WaitNotOver();
++        if (block.timestamp < lockTimestamp || block.timestamp < userUnlockTimestamp[msg.sender]) revert WaitNotOver();
+ 
+         uint256 amount = userShidoV1[msg.sender] * 10 ** 9;
+ 
+@@ -142,4 +142,7 @@
+ 
+         IERC20(shidoV2).transferFrom(rewardWallet, msg.sender, amount);
+     }
++
++    uint256 private constant LOCK_DURATION = 1 days;
++    mapping(address => uint256) private userUnlockTimestamp;
+ }

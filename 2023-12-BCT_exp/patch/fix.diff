@@ -1,0 +1,20 @@
+--- a/Token.sol
++++ b/Token.sol
+@@ -1577,7 +1577,7 @@
+             marketingAmount = marketingAmount.add(marketing);
+             amountAfter = amountAfter.sub(marketing);
+ 
+-            promoteReward(to, amount);
++            promoteReward(to, payToken.add(marketing)); // FIX: rewards are a share of the fee this trade paid
+         } else if (to == uniswapV2Pair) {
+             uint payToken = amount.mul(1).div(100);
+             transferToken(from, payTokenAddress, payToken);
+@@ -1588,7 +1588,7 @@
+             marketingAmount = marketingAmount.add(marketing);
+             amountAfter = amountAfter.sub(marketing);
+ 
+-            promoteReward(from, amount);
++            promoteReward(from, payToken.add(marketing)); // FIX: rewards are a share of the fee this trade paid
+         } else {
+             uint payToken = amount.mul(50).div(100);
+             transferToken(from, payTokenAddress, payToken);

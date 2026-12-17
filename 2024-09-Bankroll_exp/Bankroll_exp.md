@@ -354,6 +354,65 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Fund every `buyFor()` purchase from the caller, not from `_customerAddress`.** `buyFor()` now
+pulls the WBNB with `transferFrom(msg.sender, address(this), buy_amount)` and still credits the
+shares to `_customerAddress`, so anyone can still buy on someone else's behalf, but only with
+their own WBNB. One line changes: no storage layout change, no interface change. `buy()` is
+unaffected (it calls `buyFor(msg.sender, …)`).
+
+```diff
+     function buyFor(address _customerAddress, uint buy_amount) public returns (uint256)  {
+-        require(token.transferFrom(_customerAddress, address(this), buy_amount));
++        require(token.transferFrom(msg.sender, address(this), buy_amount));
+         totalDeposits += buy_amount;
+         uint amount = purchaseTokens(_customerAddress, buy_amount);
+ 
+```
+
+**Why it stops the exploit.** The pump needs buys that the contract pays for itself:
+`buyFor(bankRoll, X)` made `transferFrom(bankRoll, bankRoll, X)`, which moves no WBNB, yet
+`allocateFees()` still raised `profitPerShare_`. With the fix that call debits the caller. The
+attacker's first buy (`buyFor(attacker, 16,000 WBNB)`) still works, because caller and customer
+are the same account, but it spends all of the attacker's WBNB. The first loop iteration,
+`buyFor(bankRoll, 16,413.35 WBNB)`, then asks WBNB to debit the attacker, WBNB's `transferFrom`
+reverts, and the revert unwinds the flash-loan callback and the flash loan. Nothing is withdrawn:
+`BankrollNetworkStack` keeps all 413.35 WBNB. Every fee that becomes a dividend is now backed by
+WBNB that really entered the contract. The same line also stops a caller from spending another
+account's standing allowance, the bug behind the 2025 BankrollNetworkStackPlus exploit.
+
+**Provenance.** We found no post-mortem, fix commit or patched redeploy for this contract
+(`0x564D41…`, Solidity 0.4.26), only
+[Phalcon's analysis](https://x.com/Phalcon_xyz/status/1838042368018137547) and press coverage. The patch is item 1 of the Remediation above, in the form that removes the cause (pull from
+`msg.sender`) rather than the narrower `_customerAddress != address(this)` check, which would
+still let a caller spend other accounts' allowances. It is also how Bankroll's other verified
+`BankrollNetworkStack` deployments on BSC (`0xAdEfb902…`, `0x16d0a151…`, Solidity 0.6.8)
+implement `buyFor()`.
+
+**Verified with Foundry.** The patched source ([patch/src/BankrollNetworkStack.sol](patch/src/BankrollNetworkStack.sol))
+is compiled with the on-chain contract's exact compiler settings (the unpatched source reproduces
+the deployed bytecode) and etched over the live `BankrollNetworkStack` at the fork block
+([patch/runtime/](patch/runtime/0x564d4126af2b195ffaa7fb470ed658b1d9d07a54.hex)).
+[test/Bankroll_patch.sol](test/Bankroll_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-09-Bankroll_exp --match-path test/Bankroll_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_selfBuyDrainsPool` (control, original code) | PASS: attacker keeps 404.458722 WBNB; `BankrollNetworkStack` drops from 413.345861 to 0.887139 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts (empty revert data); attacker 0 WBNB, no shares; `BankrollNetworkStack` keeps 413.345861 WBNB |
+| `test_patched_selfBuyIsPaidByCaller` | PASS: `buyFor(bankRoll, 10 WBNB)` by a funded caller takes 10 WBNB from the caller; the pool grows by 10 WBNB |
+| `test_patched_buyAndBuyForStillWork` (functionality) | PASS: `buy(10)` gives 9 shares; `buyFor(bob, 10)` paid by alice gives bob 9 shares; `buyFor(victim, 5)` from a third party reverts and the victim's allowance is not spent; bob sells and withdraws |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `buyFor()`. "Go to the fix" stops on the first self-buy, where the
+`transferFrom` from the caller reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

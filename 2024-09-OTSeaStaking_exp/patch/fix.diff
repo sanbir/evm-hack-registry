@@ -1,0 +1,10 @@
+--- a/contracts/token/OTSeaStaking.sol
++++ b/contracts/token/OTSeaStaking.sol
+@@ -412,6 +412,7 @@
+         uint32 currentEpoch = _currentEpoch;
+         for (uint256 i; i < length; ) {
+             if (total <= _indexes[i]) revert DepositNotFound(_indexes[i]);
++            if (_deposits[_msgSender()][_indexes[i]].rewardReferenceEpoch == 0) revert OTSeaErrors.NotAvailable();
+             totalRewards += _calculateRewards(_msgSender(), _indexes[i]);
+             _deposits[_msgSender()][_indexes[i]].rewardReferenceEpoch = currentEpoch;
+             unchecked {

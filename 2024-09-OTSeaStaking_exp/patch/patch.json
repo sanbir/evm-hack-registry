@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to claim on a withdrawn deposit",
+  "summary": "`_claimMultiple()` now reverts with `NotAvailable()` when a deposit's `rewardReferenceEpoch` is 0, the same tombstone check `_withdrawMultiple()` already makes. `claim()` (and `compound()`) can no longer flip a withdrawn deposit back to live, so its untouched `amount` cannot be withdrawn a second time.",
+  "provenance": {
+    "type": "derived",
+    "note": "No official OTSea post-mortem, fix commit or patched redeploy of OTSeaStaking was found (searched the web, DeFiHackLabs' entry, which has no analysis link, and security-firm incident feeds). The fix is the write-up's remediation item 1: mirror withdraw's rewardReferenceEpoch == 0 guard inside _claimMultiple. One added line; no storage layout, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf2c8e860ca12cde3f3195423ecf54427a4f30916",
+      "chainId": 1,
+      "contractName": "OTSeaStaking",
+      "files": [
+        "contracts/token/OTSeaStaking.sol"
+      ]
+    }
+  ],
+  "test": "test/OTSeaStaking_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NotAvailable()",
+    "label": "The first claim() reverts with NotAvailable(): every claim/withdraw that touches a withdrawn deposit and the 6M OTSea sale revert. The attacker only withdraws its own live stake once (2,408.81 OTSea), not 43.94M"
+  },
+  "fix": {
+    "contract": "0xf2c8e860ca12cde3f3195423ecf54427a4f30916",
+    "file": "contracts/token/OTSeaStaking.sol",
+    "line": 415,
+    "occurrence": 1,
+    "title": "Fix: claim() refuses a withdrawn deposit",
+    "text": "_claimMultiple() now checks the tombstone withdraw() already uses: rewardReferenceEpoch == 0 means the deposit has been paid out. The attacker's deposits 0-19 were withdrawn before the attack, so the PoC's very first claim() reverts with NotAvailable() on index 0 instead of re-arming it."
+  },
+  "story": [
+    {
+      "contract": "0xf2c8e860ca12cde3f3195423ecf54427a4f30916",
+      "file": "contracts/token/OTSeaStaking.sol",
+      "line": 415,
+      "occurrence": 1,
+      "title": "Same attack: claim() on withdrawn deposits",
+      "text": "The first claim(indexes 0-20) is the same call as in the vulnerable run. Deposits 0-19 (151,349.83 OTSea each) were already withdrawn before the fork block, so the new guard reverts with NotAvailable() on index 0. Nothing is re-armed."
+    },
+    {
+      "contract": "0xf2c8e860ca12cde3f3195423ecf54427a4f30916",
+      "file": "contracts/token/OTSeaStaking.sol",
+      "line": 381,
+      "occurrence": 1,
+      "title": "withdraw()'s own guard now holds",
+      "text": "The follow-up withdraw(indexes 0-20) finds rewardReferenceEpoch still 0 on index 0 and reverts with NotAvailable(). The same happens to all 24 claim/withdraw pairs of batches 1 and 2: each list starts with index 0."
+    },
+    {
+      "contract": "0xf2c8e860ca12cde3f3195423ecf54427a4f30916",
+      "file": "contracts/token/OTSeaStaking.sol",
+      "line": 417,
+      "occurrence": 1,
+      "title": "Live deposits still claim normally",
+      "text": "The first batch-3 claim(indexes 20-43, 70) covers only live deposits, so every guard passes and claim() moves their reward anchor to the current epoch, as for any honest staker."
+    },
+    {
+      "contract": "0xf2c8e860ca12cde3f3195423ecf54427a4f30916",
+      "file": "contracts/token/OTSeaStaking.sol",
+      "line": 396,
+      "occurrence": 1,
+      "title": "The attacker's own stake is paid once",
+      "text": "withdraw() pays those 25 live deposits: 2,408.81 OTSea, almost all of it deposit 70. This is the attacker's real stake, and it is now tombstoned."
+    },
+    {
+      "contract": "0xf2c8e860ca12cde3f3195423ecf54427a4f30916",
+      "file": "contracts/token/OTSeaStaking.sol",
+      "line": 415,
+      "occurrence": 74,
+      "title": "Re-arming fails on every later batch",
+      "text": "The next claim() starts with index 20, withdrawn a moment ago, and reverts with NotAvailable(). This and the remaining 20 batch-3 pairs fail the same way; nothing is paid twice."
+    },
+    {
+      "contract": "0x7a250d5630b4cf539739df2c5dacb4c659f2488d",
+      "file": "UniswapV2Router02.sol",
+      "line": 608,
+      "occurrence": 1,
+      "title": "No 6M OTSea to sell",
+      "text": "The cash-out tries to pull 6,000,000 OTSea from the attacker, which holds only 2,408.81, so the transfer and the swap revert. The staking contract keeps the other stakers' ~43.94M OTSea."
+    }
+  ]
+}

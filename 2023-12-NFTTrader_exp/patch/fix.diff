@@ -1,0 +1,10 @@
+--- a/./contracts/BatchSwap.sol
++++ b/./contracts/BatchSwap.sol
+@@ -345,6 +345,7 @@
+     // Edit CounterPart Address
+     function editCounterPart(uint256 _swapId, address payable _counterPart) public {
+         require(msg.sender == swapList[msg.sender][swapMatch[_swapId]].addressOne, "Message sender must be the swap creator");
++        require(swapList[msg.sender][swapMatch[_swapId]].status == swapStatus.Opened, "Swap Status is not opened");
+         swapList[msg.sender][swapMatch[_swapId]].addressTwo = _counterPart;
+     }
+ 

@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Fund every buyFor() purchase from the caller, not from _customerAddress",
+  "summary": "`buyFor()` now pulls the WBNB with `transferFrom(msg.sender, address(this), buy_amount)` and only credits the shares to `_customerAddress`. A buy can no longer be paid from the contract's own balance (or anyone else's allowance), so every fee that `allocateFees()` turns into dividends is backed by WBNB that really came in.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/Phalcon_xyz/status/1838042368018137547",
+    "note": "No post-mortem, fix commit or patched redeploy of this BankrollNetworkStack (0x564D41…, Solidity 0.4.26) was found; the team did not publish one. The fix is remediation item 1 of the write-up in its stronger form, and it matches how Bankroll's other verified BankrollNetworkStack deployments on BSC (0xAdEfb902…, 0x16d0a151…, Solidity 0.6.8) implement buyFor(): transferFrom(msg.sender, address(this), buy_amount), shares to _customerAddress. One-line change; no storage, interface or constructor change. buy() is unaffected (it calls buyFor(msg.sender, …))."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x564d4126af2b195ffaa7fb470ed658b1d9d07a54",
+      "chainId": 56,
+      "contractName": "BankrollNetworkStack",
+      "files": [
+        "BankrollNetworkStack.sol"
+      ]
+    }
+  ],
+  "test": "test/Bankroll_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the first self-buy: the exploit has no WBNB left to pay for it, so the flash loan unwinds and BankrollNetworkStack keeps its WBNB"
+  },
+  "fix": {
+    "contract": "0x564d4126af2b195ffaa7fb470ed658b1d9d07a54",
+    "file": "BankrollNetworkStack.sol",
+    "line": 201,
+    "occurrence": 12,
+    "title": "Fix: the self-buy must be paid by the caller",
+    "text": "`buyFor(bankRoll, 16,413 WBNB)` now pulls the WBNB from `msg.sender`, the exploit, instead of from the contract itself. The exploit spent all its WBNB on the first buy, so WBNB's `transferFrom` reverts (empty revert data). The revert unwinds the flash-loan callback and the flash loan: no dividends are paid and the contract keeps all its WBNB."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Same attack: flash-loan 16,000 WBNB",
+      "text": "attack() borrows 16,000 WBNB from the PancakeSwap V3 pool exactly as before; the pool calls back into pancakeV3FlashCallback()."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "One real buy, still allowed",
+      "text": "buyFor(address(this), 16,000 WBNB): the caller and the customer are the same account, so the patched buyFor() behaves exactly like the original. The exploit now holds 14,400 shares and no WBNB."
+    },
+    {
+      "contract": "0x564d4126af2b195ffaa7fb470ed658b1d9d07a54",
+      "file": "BankrollNetworkStack.sol",
+      "line": 201,
+      "occurrence": 1,
+      "title": "The honest buy is paid by the caller",
+      "text": "transferFrom(msg.sender, address(this), 16,000 WBNB) moves the exploit's flash-borrowed WBNB into the contract: real capital, so the fee it pays into profitPerShare_ is backed."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "The free self-buy loop starts",
+      "text": "The first iteration calls buyFor(bankRoll, balBankRoll), the call that used to make the contract pay for its own purchase."
+    },
+    {
+      "contract": "0x564d4126af2b195ffaa7fb470ed658b1d9d07a54",
+      "file": "BankrollNetworkStack.sol",
+      "line": 201,
+      "occurrence": 12,
+      "title": "Fix: the caller has to pay, and cannot",
+      "text": "transferFrom(msg.sender, …) now debits the exploit, which holds 0 WBNB, so WBNB reverts. The revert unwinds the callback and the flash loan: no dividends are inflated, nothing is withdrawn, and BankrollNetworkStack keeps all its WBNB."
+    }
+  ]
+}

@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "kind": "etch",
-  "title": "Reject a same-block spot price and let only the owner spend the treasury",
-  "summary": "getTokenPrice() now returns the LW/USDT pair's last-block reserves and reverts if those reserves were synced in this block. The sell gate reads that price before the token's own fee swap, and receive() pulls the 3,000 USDT buyback only when the caller is the owner.",
+  "title": "Price LW from the pair's reserves as they stood before this block",
+  "summary": "getTokenPrice() and the sell gate that arms the treasury buyback now read the LW/USDT pair's reserves instead of its balances, and only when no swap, mint, burn or sync has touched the pair yet in this block. A same-block move cannot arm `thanPrice`: the sell gate skips arming (the sale still goes through), and the public `getTokenPrice()` reverts instead of returning the moved price.",
   "provenance": {
     "type": "derived",
     "url": "https://twitter.com/PeckShieldAlert/status/1656850634312925184",
-    "note": "PeckShield (status 1656850634312925184), Hexagate (status 1657051084131639296) and MetaTrust describe the May 2023 flash-loan buyback: getTokenPrice() is the raw pool ratio and anyone can poke receive() to spend _marketAddr. No fix commit, patched redeploy, or post-mortem diff was published; GGGTOKEN is not a proxy and the exploited bytecode is still the verified source. The code change is ours. USDT (0x55d3…) sorts below LW (0x7B8C…), so reserve0/reserve1 is the old USDT-per-LW ratio. A same-block revert is required for this PoC: its loop exits only when the treasury falls below 3,000 USDT, so a buyback that merely no-ops would spin until out of gas."
+    "note": "PeckShield (status 1656850634312925184), Hexagate (status 1657051084131639296) and MetaTrust describe the May 2023 flash-loan buyback: getTokenPrice() is the raw pool ratio, so dust clears the 2,500 USDT sell threshold and arms the treasury buyback. No fix commit, patched redeploy, or post-mortem diff was published; GGGTOKEN is not a proxy and the exploited bytecode is still the verified source. The code change is ours. USDT (0x55d3…) sorts below LW (0x7B8C…), so reserve0/reserve1 is the same USDT-per-LW ratio the old balance formula returned for a synced pool. The sell gate is moved above the token's own fee swap (transferSwap), which would otherwise sync the pair in the same _transfer and stop every taxed sale from arming. The pair stores no price history, so the public getter can only refuse a same-block price; it reverts. Honest sells never revert: the internal gate only skips arming. receive() is left as deployed (no owner switch; ownership is renounced at the fork). The buyback therefore stays permissionless after a genuine sale above 2,500 USDT, and a price moved in an earlier block (capital held across a block boundary) can still arm it; a multi-block TWAP would close that, at the cost of new storage."
   },
   "targets": [
     {
@@ -14,7 +14,9 @@
       "address": "0x7b8c378df8650373d82ceb1085a18fe34031784f",
       "chainId": 56,
       "contractName": "GGGTOKEN",
-      "files": ["GGGTOKEN.sol"]
+      "files": [
+        "GGGTOKEN.sol"
+      ]
     }
   ],
   "test": "test/LW_patch.sol",
@@ -27,8 +29,8 @@
     "contract": "0x7b8c378df8650373d82ceb1085a18fe34031784f",
     "file": "GGGTOKEN.sol",
     "line": 795,
-    "title": "Fix: the price read reverts after a same-block swap",
-    "text": "getTokenPrice() has loaded the pair's reserves. timestampLast was set by the USDT dump in this same block, so the require reverts with price updated this block. The dust transfer that would have armed thanPrice never runs, receive() is never poked, and the treasury is untouched."
+    "title": "Fix: the public price read refuses a same-block price",
+    "text": "_settledPrice() found the pair's reserves were updated in this block by the 1,000,000 USDT dump, so getTokenPrice() reverts with price updated this block. The dust transfer that would have armed thanPrice never runs, receive() is never poked, and the treasury is untouched."
   },
   "story": [
     {
@@ -41,27 +43,34 @@
       "contract": "exploit",
       "line": 78,
       "title": "The dump syncs the LW/USDT pool",
-      "text": "usdtToLW() swaps the borrowed USDT for LW. That swap updates the pair's reserves and sets blockTimestampLast to this block, so the spot ratio is now the attacker's price."
+      "text": "usdtToLW() swaps the borrowed USDT for LW. That swap updates the pair's reserves and sets blockTimestampLast to this block, so the pool now shows the attacker's price."
     },
     {
       "contract": "exploit",
       "line": 81,
       "title": "The loop asks for the price",
-      "text": "The next step sizes a dust LW transfer as 2510e18 / getTokenPrice(), the read that used to see the manipulated balance ratio and arm thanPrice."
+      "text": "The next step sizes a dust LW transfer as 2510e18 / getTokenPrice(), the read that used to return the manipulated ratio and let dust arm thanPrice."
     },
     {
       "contract": "0x7b8c378df8650373d82ceb1085a18fe34031784f",
       "file": "GGGTOKEN.sol",
-      "line": 794,
+      "line": 801,
       "title": "Reserves come from the pair, not token balances",
-      "text": "getTokenPrice() calls getReserves(). USDT is token0, so reserve0/reserve1 is the ratio the old balanceOf formula returned when the pool was in sync."
+      "text": "_settledPrice() calls getReserves(). USDT is token0, so reserve0/reserve1 is the ratio the old balanceOf formula returned when the pool was in sync."
+    },
+    {
+      "contract": "0x7b8c378df8650373d82ceb1085a18fe34031784f",
+      "file": "GGGTOKEN.sol",
+      "line": 802,
+      "title": "The reserves were moved in this block",
+      "text": "blockTimestampLast equals this block's timestamp because the dump just synced the pair, so the price is not settled. Inside a sale, the sell gate would only skip arming here."
     },
     {
       "contract": "0x7b8c378df8650373d82ceb1085a18fe34031784f",
       "file": "GGGTOKEN.sol",
       "line": 795,
-      "title": "Fix: a same-block reserve update is rejected",
-      "text": "timestampLast equals this block's timestamp because the dump just synced the pair. The require reverts with price updated this block. The flash swap unwinds and the attacker is left with no USDT."
+      "title": "Fix: the public getter reverts",
+      "text": "getTokenPrice() reverts with price updated this block. The flash swap unwinds and the attacker is left with no USDT."
     }
   ]
 }

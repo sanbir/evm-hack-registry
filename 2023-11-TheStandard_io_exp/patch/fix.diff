@@ -1,0 +1,35 @@
+--- a/contracts/SmartVaultV2.sol
++++ b/contracts/SmartVaultV2.sol
+@@ -208,9 +208,23 @@
+         if (wethBalance > 0) weth.withdraw(wethBalance);
+     }
+ 
++    function eurToToken(ITokenManager.Token memory _token, uint256 _eurValue) private view returns (uint256) {
++        uint256 oneToken = 10 ** _token.dec;
++        return _eurValue * oneToken / calculator.tokenToEur(_token, oneToken);
++    }
++
++    function calculateMinimumAmountOut(bytes32 _inTokenSymbol, bytes32 _outTokenSymbol, uint256 _amount) private view returns (uint256) {
++        ISmartVaultManager _manager = ISmartVaultManager(manager);
++        uint256 requiredCollateralValue = minted * _manager.collateralRate() / _manager.HUNDRED_PC();
++        uint256 collateralValueMinusSwapValue = euroCollateral() - calculator.tokenToEur(getTokenManager().getToken(_inTokenSymbol), _amount);
++        return collateralValueMinusSwapValue >= requiredCollateralValue ?
++            0 : eurToToken(getTokenManager().getToken(_outTokenSymbol), requiredCollateralValue - collateralValueMinusSwapValue);
++    }
++
+     function swap(bytes32 _inToken, bytes32 _outToken, uint256 _amount) external onlyOwner {
+         uint256 swapFee = _amount * ISmartVaultManagerV2(manager).swapFeeRate() / ISmartVaultManager(manager).HUNDRED_PC();
+         address inToken = getSwapAddressFor(_inToken);
++        uint256 minimumAmountOut = calculateMinimumAmountOut(_inToken, _outToken, _amount);
+         ISwapRouter.ExactInputSingleParams memory params = ISwapRouter.ExactInputSingleParams({
+                 tokenIn: inToken,
+                 tokenOut: getSwapAddressFor(_outToken),
+@@ -218,7 +232,7 @@
+                 recipient: address(this),
+                 deadline: block.timestamp,
+                 amountIn: _amount - swapFee,
+-                amountOutMinimum: 0,
++                amountOutMinimum: minimumAmountOut,
+                 sqrtPriceLimitX96: 0
+             });
+         inToken == ISmartVaultManagerV2(manager).weth() ?

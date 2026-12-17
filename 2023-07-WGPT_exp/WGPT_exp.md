@@ -371,6 +371,79 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Stop redeeming the token's own LP on every transfer into the pair.** The sell branch of
+`transferFrom()` no longer calls `sellburnToken(callBurn(_value))`: moving WGPT into a registered
+pair is now a plain balance move, like the token's other transfers. This is remediation item 1
+above, applied at the only call site. `sellburnToken`, `removeLp` and `usdtToToken` stay in the
+source as unused private functions and the `burnToken` flag stays in storage; there is no storage
+layout, interface or constructor change.
+
+```diff
+         require(allowance[_from][msg.sender] >= _value, "Not enough allowance");
+         if(_swapPairList[_to]){                     
+             if(isSwap || _WhiteList[_from]){        
+-                if(burnToken){                      
+-                    sellburnToken(callBurn(_value));          
+-                }
+                 balanceOf[_from] -= _value;
+                 balanceOf[_to] += _value;
+                 allowance[_from][msg.sender] -= _value;
+```
+
+**Why it stops the exploit.** Each round of the attack moves about 1% of its WGPT into the pair
+with `transferFrom()` and takes it straight back with `skim()`. On the original token that
+transfer made the token burn its own LP and spend BUSDT buying WGPT out of the pool, so every
+round pulled WGPT out of the pair for free and pushed the price up for the final dump. With the
+fix the first round moves 653.34 WGPT in, `skim()` hands the same 653.34 back (less the token's 5%
+fee on transfers out of the pair, leaving 64,648.24 WGPT), and the pair's reserves and LP supply
+(193,750.30) do not move. The loop `while (pair.totalSupply() > 100_200e18)` therefore never
+exits: it repeats the same no-op until the call runs out of gas (round 3,456 under the 120M gas
+limit of the patched Playground run). The flash loans revert, nothing is dumped, and the pair
+keeps its 152,344.22 WGPT / 246,891.98 BUSDT reserves.
+
+**Provenance.** No WGPT team post-mortem, fix commit or fixed redeploy was found. The incident
+references are the Phalcon and Beosin alerts cited by the PoC
+([1](https://twitter.com/Phalcon_xyz/status/1679042549946933248),
+[2](https://twitter.com/BeosinAlert/status/1679028240982368261)) and the DeFiHackLabs entry,
+which files the incident as a business-logic flaw without code. The code fix is ours. Letting
+only router-made sells trigger the hook was considered and rejected: a real router sell still
+makes the token redeem its LP and buy WGPT back with its own BUSDT, so round-trip trades could
+still pump the price. The Playground's patched run uses a 120M attack gas limit instead of the
+vulnerable run's 300M. The original attack completes inside 120M (the control test below uses
+the same 120M call gas), and the patched loop never ends, so a larger limit would only record
+more empty rounds.
+
+**Verified with Foundry.** The patched source
+([patch/src/AiWGPTToken.sol](patch/src/AiWGPTToken.sol)) is compiled with the on-chain contract's
+exact compiler settings (v0.6.12, optimizer off) and etched over the live WGPT token at the fork
+block ([patch/runtime/](patch/runtime/0x1f415255f7e2a8546559a553e962de7bc60d7942.hex)).
+[test/WGPT_patch.sol](test/WGPT_patch.sol) runs the Playground's standalone attack against both
+versions with 120M gas for the attack call (the flags lift forge's per-test gas cap, which is
+lower on this fork):
+
+```bash
+_shared/run_poc.sh 2023-07-WGPT_exp --disable-block-gas-limit --gas-limit 2000000000 -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_sellBurnLoopDrainsPool` (control, original code) | PASS: attacker keeps 76,944.264584758543571545 BUSDT; pair BUSDT reserve 246,891.98 → 140,909.89; LP supply 193,750.30 → 100,165.09 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the call reverts (out of gas); attacker 0 BUSDT; pair reserves unchanged at 152,344.22 WGPT / 246,891.98 BUSDT; LP supply and the token's 93,671.28 LP untouched |
+| `test_patched_transferIntoPairRedeemsNoLp` (the key step, no gas cap) | PASS: a `transferFrom` of 56.77 WGPT into the pair plus `skim()` burns no LP, moves no BUSDT and leaves both reserves unchanged |
+| `test_patched_buyTransferSellStillWork` (token still works) | PASS: buy 582.38 WGPT for 1,000 BUSDT, send a quarter to another wallet, sell the remaining 436.78 WGPT through the router for 709.78 BUSDT; no LP burned |
+
+The PoC's own `testExploit` (in `test/WGPT_exp.sol` and `test/2023-07-WGPT_exp.sol`) still passes
+on the original code with the same 76,944.26 BUSDT.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `transferFrom()`. "Go to the fix" stops on the first transfer into
+the pair, which now goes straight to the balance update; the walkthrough follows the loop until it
+runs out of gas.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

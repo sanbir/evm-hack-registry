@@ -395,6 +395,81 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Price protocol fees before each swap, and keep the fund's unprotected sale for the strategist.**
+Two one-line changes, one per contract. `FireBirdPair.swap()` calls `_mintFee()` before it moves
+the reserves, so `collectedFee0` / `collectedFee1` are always turned into fee LP at the reserves
+the fee-paying swap left behind (`mint()` and `burn()` already convert them first).
+`FirebirdReserveFund.sellTokensToUsdc()`, which sells with `amountOutMin = 1`, gets the fund's
+existing `onlyStrategist` check instead of `checkPublicAllow`. No storage, constructor or
+interface change in either contract.
+
+```diff
+         require(amount0Out > 0 || amount1Out > 0, 'FLP: INSUFFICIENT_OUTPUT_AMOUNT');
+         uint112 _reserve0 = reserve0; // gas savings
+         uint112 _reserve1 = reserve1; // gas savings
++        _mintFee(_reserve0, _reserve1); // price pending protocol fees before this swap moves the reserves
+         require(amount0Out < _reserve0 && amount1Out < _reserve1, 'FLP: INSUFFICIENT_LIQUIDITY');
+```
+
+```diff
+-    function sellTokensToUsdc() public checkPublicAllow {
++    function sellTokensToUsdc() public onlyStrategist { // sells at any price (amountOutMin = 1): strategist only
+         uint256 _length = toCashoutTokenList.length;
+```
+
+**Why it stops the exploit.** `_mintFee()` prices each token's fee counter against that token's
+current reserve (`mintLiquidityFee` treats it as a one-sided deposit). In the original code the
+counter waits for the next `mint()`/`burn()`, so the attacker first swaps 226,000 WMATIC into FLP,
+leaving the HOPE reserve small, and then triggers the harvest: in the first harvest 13,325.4 HOPE
+of fees become 5,435.30 FLP. With part 1 those fees are converted at the start of the attacker's
+own swap, at the pool's normal reserves; the harvest then only converts that swap's 452 WMATIC fee
+and mints about 377 FLP. Part 2 removes the attacker's way to get paid: `sellTokensToUsdc()`
+dumped the fund's WMATIC (~9,500 WMATIC for ~2 USDC per round) into the WMATIC/USDC pool the
+attacker had just flooded, and the attacker bought it back. Now the first `sellTokensToUsdc()`
+call reverts with `!strategist`, the flash-loan transaction unwinds, and FLP keeps its 19,214.04
+WMATIC and 6,810,471.47 HOPE. Each part is needed: with only the pair patched, the same attack
+still nets 162.12 WMATIC (the fund's own fee income, bought cheaply from its sale).
+
+**Provenance.** No FireBird post-mortem, fix commit or fixed redeploy was found; on Polygon today
+the ReserveFund proxy still points at the same implementation and `publicAllowed` is still `true`.
+The [DeFiHackLabs entry](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2023/README.md#20230930-firebirdpair---lack-slippage-protection)
+classifies the incident as "Lack Slippage Protection" (the fund's sale), while this write-up
+centres on the fee-LP mint; the patch is ours and fixes both. The fund gate reuses the check its
+other selling functions (`forceSell`, `forceSellToUsdc`, `firebirdSwapToken`) already have: a real
+price floor would need an oracle the fund does not have. Side effects: public callers of
+`workForReserveFund()` (which calls `sellTokensToUsdc()`) are refused too, and every swap now
+pays for the `_mintFee()` call. One correction to the sections above: the 13,325 HOPE fee
+consumed by the first harvest was already pending at the fork block, before any attack swap. The
+oversized mint comes from pricing a stale counter against a reserve the attacker has just
+skewed, more than from the volume the wash trades add.
+
+**Verified with Foundry.** The patched sources ([patch/src/FireBirdPair.sol](patch/src/FireBirdPair.sol),
+[patch/src/FirebirdReserveFund.sol](patch/src/FirebirdReserveFund.sol)) are compiled with the
+on-chain contracts' exact compiler settings and etched over FLP and over the ReserveFund's
+implementation at the fork block ([patch/runtime/](patch/runtime/)).
+[test/FireBirdPair_patch.sol](test/FireBirdPair_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2023-09-FireBirdPair_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: attacker +3,197.670133537860835704 WMATIC; FLP loses 3,172.08 WMATIC and 59,613.87 HOPE |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `!strategist`; attacker 0 WMATIC, FLP reserves and the fund's WMATIC unchanged |
+| `test_patched_pairAlone_feeMintNoLongerDrainsPool` (pair patched, fund original) | PASS: profit 162.12 WMATIC; FLP loses 126.49 WMATIC and 15,573.10 HOPE |
+| `test_patched_swapAndProtocolFeeStillWork` (functionality) | PASS: a 1,000 WMATIC swap returns the same HOPE as on the original pair; fee LP still reaches `feeTo` |
+| `test_patched_strategistCanStillSell` (functionality) | PASS: public caller refused; the strategist's sale yields 31.788622 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to `sellTokensToUsdc()`, where the attack
+now stops; the walkthrough also shows the fee conversion at the start of `swap()`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

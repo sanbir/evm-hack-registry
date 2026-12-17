@@ -394,6 +394,93 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Only call collectUBIInterest() on registered, non-blacklisted staking contracts.** Inside the
+`collectInterest()` loop, every non-zero caller-supplied address must now pass `isActiveContract()`,
+a new public view that reads the existing `rewardsForStakingContract` registry (written only by the
+DAO through `setStakingReward`): the entry must have a `blockStart` or `blockEnd` and must not be
+blacklisted. Nothing else changes: no storage layout change, no new state, no constructor change,
+and the existing functions keep their signatures. This is the check GoodDollar shipped after the hack
+([commit `5fd7504`, "fix: dont allow untrusted staking contracts"](https://github.com/GoodDollar/GoodProtocol/commit/5fd750413db7c03b71dacf2d7a5040234da290e8)).
+
+```diff
+ 				if (_stakingContracts[i - 1] != address(0x0)) {
++					require(
++						isActiveContract(_stakingContracts[i - 1]),
++						"collectInterest: not a dao contract"
++					);
+ 					IGoodStaking(_stakingContracts[i - 1]).collectUBIInterest(
+ 						reserveAddress
+ 					);
+ ...
+ 		lastCollectedInterest = block.timestamp;
+ 		lastCollectedInterestBlock = block.number;
++	}
++
++	/**
++	 * @dev verifies that contract was added to the approved staking contracts in the past, and is not blacklisted
++	 * @param _contract address of the contract
++	 * @return isActive true if contract is active
++	 **/
++	function isActiveContract(
++		address _contract
++	) public view returns (bool isActive) {
++		return
++			!rewardsForStakingContract[_contract].isBlackListed &&
++			(rewardsForStakingContract[_contract].blockStart > 0 ||
++				rewardsForStakingContract[_contract].blockEnd > 0);
+ 	}
+```
+
+**Why it stops the exploit.** The attack needs `collectInterest()` to call back into the attacker's
+`MaliciousStakingContract`, so it can buy G$ inside the window before `mintUBI()` re-prices the curve.
+That contract is deployed mid-attack and has no `rewardsForStakingContract` entry, so the first
+`deposit()` now reverts with `collectInterest: not a dao contract` before `collectUBIInterest()` runs.
+No reentrant buy and no `mintUBI()` happen, and the revert unwinds the whole flash-loan transaction:
+the attacker keeps 0 DAI and 0 G$ instead of 625,140.23 DAI and 10,213,394,832.90 G$, and the reserve
+keeps all 27,772,858.91 cDAI (the vulnerable run leaves it with 115,501.60 cDAI).
+
+**Provenance.** GoodDollar's post-hack commit
+[`5fd7504`](https://github.com/GoodDollar/GoodProtocol/commit/5fd750413db7c03b71dacf2d7a5040234da290e8)
+(Jan 2024, merged to `master` through [PR #272 "Reserve Updates"](https://github.com/GoodDollar/GoodProtocol/pull/272))
+added this registration check verbatim. The same commit also put a custom `nonReentrant` modifier on
+`collectInterest()`, backed by a new `_reentrantStatus` storage variable. We leave that part out: this
+attack never re-enters `collectInterest()` itself (its two calls are sequential, and the reentrant
+trade goes to the reserve's `buy()`), so it is not needed to stop it and would add state. Remediation
+item 2 above suggests a shared guard on the reserve's `buy`/`sell`; GoodDollar's fix guarded
+`collectInterest()` instead, and the registration check alone removes the attacker's callback.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/staking/GoodFundManager.sol](patch/src/contracts/staking/GoodFundManager.sol))
+compiles with the implementation's exact on-chain settings (solc 0.8.16; the original source reproduces
+the deployed bytecode) and is etched over the implementation `0x4A37…4929` behind the proxy
+`0x0c6C…0a5A` ([patch/runtime/](patch/runtime/0x4a37a8d7cdb43d89b4dbd7ecfaeaf9bd39e24929.hex)).
+[test/GoodDollar_patch.sol](test/GoodDollar_patch.sol) runs the Playground's exploit contract
+([test/2023-12-GoodDollar.sol](test/2023-12-GoodDollar.sol), the PoC's inline attack as a standalone
+contract) against both versions at the PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2023-12-GoodDollar_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reserveDrained` (control, original code) | PASS: the exploit keeps 625,140.228892298970966692 DAI and 10,213,394,832.90 G$; the reserve's cDAI falls from 27,772,858.91 to 115,501.60 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `collectInterest: not a dao contract`; exploit holds 0 DAI and 0 G$; reserve cDAI, G$ total supply and `lastCollectedInterest` unchanged |
+| `test_patched_registeredStakingContractStillCollects` (functionality) | PASS: a staking contract registered as `setStakingReward(0, staking, 0, 0, false)` stores it passes `isActiveContract`; a keeper's `collectInterest` moves its 44,241.85 cDAI interest into the reserve and mints 22,513,425.99 G$ of UBI |
+| `test_patched_unregisteredOrBlacklistedRejected` (functionality) | PASS: the same contract is rejected while unregistered and again once registered as blacklisted |
+
+The PoC's own `testExploit()` in the same run also passes (original code, 625,140.23 DAI). The
+functionality tests write the DAO registration with `vm.store`, because the offline fork snapshot only
+holds the GoodFundManager slots the attack read (not the DAO controller or the live `activeContracts`).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed implementation. "Go to the fix" jumps to the new `require` in the
+`collectInterest()` loop, where the attacker's contract fails `isActiveContract()` and the transaction reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not whole-compile

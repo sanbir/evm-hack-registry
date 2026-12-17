@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Count only spendable treasury credits in balanceOf",
+  "summary": "balanceOf() now adds the vested, still-unclaimed part of each treasury bucket (Treasury.count(), the amount transfer() can actually settle) instead of the raw fund - reward. An unvested giveaway credit therefore no longer shows up as a balance the PancakePair can count as swap input.",
+  "provenance": {
+    "type": "derived",
+    "note": "No public post-mortem or fixed redeploy of MAMO was found (DeFiHackLabs lists no analysis; web search found none). The helper 0xa915Bb… that calls giveawayOne() is unverified, so it cannot be patched. The fix removes the token-side cause: balanceOf() reported unvested treasury credits that _safeTransfer() can never spend (Treasury.count() is 0 while start/end are unset), so a giveawayOne() credit to the pair looked like 9.5M MAMO paid in. It is the write-up's remediation item 4 applied to balanceOf() only; getTreasury() (used by swapTeasury and info) is unchanged. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4341bdced3908a45835c67a2dbbde2d2daa6645d",
+      "chainId": 56,
+      "contractName": "MAMO",
+      "files": ["MAMO.sol"]
+    }
+  ],
+  "test": "test/MAMO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pancake: INSUFFICIENT_INPUT_AMOUNT",
+    "label": "Reverts with Pancake: INSUFFICIENT_INPUT_AMOUNT: the pair keeps its 23,976.63 USDT, the flash loan unwinds"
+  },
+  "fix": {
+    "contract": "0x4341bdced3908a45835c67a2dbbde2d2daa6645d",
+    "file": "MAMO.sol",
+    "line": 439,
+    "occurrence": 8,
+    "title": "Fix: the pair's unvested credit is not counted as balance",
+    "text": "PancakePair.swap() asks MAMO for the pair's balance to work out how much MAMO was paid in. The patched balanceOf() adds only Treasury.count(), the vested part transfer() can really spend. The 9.5M MAMO that giveawayOne() just credited to the pair has no vesting window, so it counts as 0 and the pair's balance stays at its 30,503,694 MAMO reserve."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-MAMO.sol",
+      "line": 43,
+      "title": "Same attack: borrow 19 WBNB",
+      "text": "The exploit flash-loans 19 WBNB from the DODO DVM exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-MAMO.sol",
+      "line": 52,
+      "title": "BuyToken still credits the pair",
+      "text": "BuyToken{value: 19 BNB}(pair) still calls giveawayOne() twice: 95M MAMO to the exploit and 9.5M MAMO to the MAMO/USDT pair, both as treasury credits with no vesting window. The fix does not touch giveawayOne()."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-MAMO.sol",
+      "line": 59,
+      "title": "Ask the pair for 5,683 USDT",
+      "text": "The exploit calls pair.swap(0, 5,683.06 USDT) without sending any MAMO, counting on the pair to treat the 9.5M credit as payment."
+    },
+    {
+      "contract": "0x4341bdced3908a45835c67a2dbbde2d2daa6645d",
+      "file": "MAMO.sol",
+      "line": 439,
+      "occurrence": 8,
+      "title": "Fix: balanceOf ignores the unvested credit",
+      "text": "Inside swap() the pair reads its MAMO balance. Treasury.count() is 0 for a bucket whose start/end were never set, so balanceOf(pair) returns 30,503,694 MAMO, the same as the stored reserve, not 40,003,694."
+    },
+    {
+      "contract": "0x5813d7818c9d8f29a9a96b00031ef576e892def4",
+      "file": "PancakePair.sol",
+      "line": 471,
+      "title": "No MAMO paid in: the swap reverts",
+      "text": "amount0In is 0, so swap() reverts with Pancake: INSUFFICIENT_INPUT_AMOUNT. The whole flash-loan transaction unwinds and the pair keeps its 23,976.63 USDT."
+    }
+  ]
+}

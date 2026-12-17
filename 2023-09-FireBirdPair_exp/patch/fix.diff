@@ -1,0 +1,21 @@
+--- a/FireBirdPair.sol
++++ b/FireBirdPair.sol
+@@ -512,6 +512,7 @@
+         require(amount0Out > 0 || amount1Out > 0, 'FLP: INSUFFICIENT_OUTPUT_AMOUNT');
+         uint112 _reserve0 = reserve0; // gas savings
+         uint112 _reserve1 = reserve1; // gas savings
++        _mintFee(_reserve0, _reserve1); // price pending protocol fees before this swap moves the reserves
+         require(amount0Out < _reserve0 && amount1Out < _reserve1, 'FLP: INSUFFICIENT_LIQUIDITY');
+ 
+         uint balance0;
+--- a/FirebirdReserveFund.sol
++++ b/FirebirdReserveFund.sol
+@@ -2054,7 +2054,7 @@
+         }
+     }
+ 
+-    function sellTokensToUsdc() public checkPublicAllow {
++    function sellTokensToUsdc() public onlyStrategist { // sells at any price (amountOutMin = 1): strategist only
+         uint256 _length = toCashoutTokenList.length;
+         for (uint256 i = 0; i < _length; i++) {
+             address _token = toCashoutTokenList[i];

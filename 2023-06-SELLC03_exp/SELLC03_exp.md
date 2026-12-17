@@ -374,6 +374,114 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Price the mining reward at a Pancake TWAP since the last claim, not the spot quote.**
+`setBNB()` now checkpoints the Pancake V2 cumulative prices for each new position. `sendMiner()`
+(and `Resupply()`, which priced its reward the same way) values the daily reward at the
+time-weighted average price (TWAP) since that checkpoint, which must be at least `DAYSTIME` old,
+instead of `getbnb()`'s live `getAmountsOut` quote; a paid claim moves the checkpoint. The reward
+formula, the daily gate and the external interface are unchanged; the new state is three mappings
+appended after the last variable. This is remediation item 2 above.
+
+```diff
+         selladdress[token][startID[token]].pair=token1;
+-        selladdress[token][startID[token]].daybnb=_bnb/100; 
++        selladdress[token][startID[token]].daybnb=_bnb/100; _checkpoint(token,token1,startID[token]);
+ ...
+-            if(block.timestamp > selladdress[token][vid[i]].time+DAYSTIME && selladdress[token][vid[i]].ds < 366){
++            if(block.timestamp > selladdress[token][vid[i]].time+DAYSTIME && selladdress[token][vid[i]].ds < 366 && _oracleReady(token,token1,vid[i])){
+                uint _day=(block.timestamp-selladdress[token][vid[i]].time)/DAYSTIME;
+                require(_day >=1 && _day < 366);
+-               uint agk=getbnb(token,token1,selladdress[token][vid[i]].daybnb)*_day;
++               uint agk=_twapAmount(token,token1,vid[i],selladdress[token][vid[i]].daybnb)*_day;
+                if(IERC20(token).balanceOf(_msgSender()) >=agk){
+                   IERC20(token).transfer(_msgSender(),agk); 
+                   selladdress[token][vid[i]].ds+=_day;
+                   selladdress[token][vid[i]].sumAGK+=agk;
+-                  selladdress[token][vid[i]].time=selladdress[token][vid[i]].time + DAYSTIME *_day;
++                  selladdress[token][vid[i]].time=selladdress[token][vid[i]].time + DAYSTIME *_day; _checkpoint(token,token1,vid[i]);
+ ...
++    mapping(address=>mapping(uint=>uint)) internal obsCum;
++    mapping(address=>mapping(uint=>uint)) internal obsCumUsdt;
++    mapping(address=>mapping(uint=>uint)) internal obsTs;
++    function _checkpoint(address token,address token1,uint id) internal {
++        address quote=token1==_WBNB?_WBNB:_USDT;
++        obsCum[token][id]=_cum(token,quote);
++        if(quote==_USDT) obsCumUsdt[token][id]=_cum(_USDT,_WBNB);
++        obsTs[token][id]=block.timestamp;
++    }
++    function _oracleReady(address token,address token1,uint id) internal returns(bool){
++        if(obsTs[token][id]==0){ _checkpoint(token,token1,id); return false; }
++        return block.timestamp-obsTs[token][id]>=DAYSTIME;
++    }
++    function _twapAmount(address token,address token1,uint id,uint bnb) internal view returns(uint){
++        uint elapsed=block.timestamp-obsTs[token][id];
++        if(token1==_WBNB) return _avg(obsCum[token][id],token,_WBNB,elapsed)*bnb/1 ether;
++        return _avg(obsCum[token][id],token,_USDT,elapsed)*_avg(obsCumUsdt[token][id],_USDT,_WBNB,elapsed)/1 ether*bnb/1 ether;
++    }
+```
+
+`Resupply()` gets the same three changes (the `_oracleReady` condition, `_twapAmount` for `coin`
+and `agk`, and the checkpoint after booking the days). The lines elided at the end add `_pairFor`
+(the Pancake V2 pair address from the factory's CREATE2 hash), `_cum` (a pair's cumulative price of
+token per quote, brought up to the current timestamp from the reserves), `_avg` (the average over
+the window, scaled to 1e18) and an `IPairOracle` interface; the full patch is
+[patch/fix.diff](patch/fix.diff).
+
+**Why it stops the exploit.** The reward used to be whatever the SELLC/USDT pool quoted at the
+moment of the claim, and the attacker set that quote inside the same transaction by stuffing the
+pool with about 1.44M SELLC against about 2 USDT. A Pancake V2 cumulative price adds each price
+weighted by how long it was the pool's price at the end of a block, so liquidity added inside the
+claim transaction gets no weight. In the Foundry run the claim comes one day after `setBNB`: the
+stuffed pool's spot quote is 1,453,067.92 SELLC, but the reward is priced at the day's average,
+0.00000014 SELLC (the undisturbed quote was 0.000000138). Without the 1.45M SELLC reward, the
+unwind returns 596.73 WBNB, the 600 WBNB repayment to DODO reverts, and the miner keeps all
+13,999,968.06 SELLC. For USDT-priced positions the TWAP is SELLC/USDT times USDT/WBNB, the same
+SELLC-per-WBNB units `getbnb()` returned. A claim now needs a checkpoint at least a day old, so a
+position is paid at most once per day; accrued days are never lost, because `time` only advances
+by the days actually paid.
+
+**Provenance.** Verichains' weekly digest
+([June 2023 week 4](https://blog.verichains.io/p/verichains-weekly-security-digest-57a)) names the
+cause: the contract prices user rewards from the on-chain Pancake pair price, which the attacker
+moved with a flash loan. No fix commit, patched redeploy or post-mortem with a code fix was found,
+so the code fix is ours: the TWAP pattern used for the same team's `SellToken` contract
+(2023-05-SellToken), here checkpointed per position over the whole accrual period. Positions opened
+before the patch have no checkpoint: their first claim records one and pays nothing, and the next
+claim a day later pays all accrued days. `Resupply()`'s remaining `getToken2Price` quote is taken
+right before the contract sells that amount itself, and the view helpers `getMiner1s`/`getF` still
+quote spot but move no funds. A Chainlink SELLC feed (the other half of item 2) does not exist, and
+items 3 and 4 would change the product, not just remove the manipulable price.
+
+**Verified with Foundry.** The patched source ([patch/src/miner.sol](patch/src/miner.sol)) is
+compiled with the on-chain contract's exact compiler settings (it reproduces the on-chain bytecode
+before patching) and etched over the live `miner` at the fork block
+([patch/runtime/](patch/runtime/0x84be9475051a08ee5364fba44de7fe83a5ecc4f1.hex)).
+[test/SELLC03_patch.sol](test/SELLC03_patch.sol) runs the same register, one-day wait and flash
+loan against both versions:
+
+```bash
+_shared/run_poc.sh 2023-06-SELLC03_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_minerDrained` (control, original code) | PASS: attacker profit 123.2963 WBNB, miner loses 1,453,067.92 SELLC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack reverts on the 600 WBNB repayment; attacker keeps 0 WBNB, miner keeps 13,999,968.06 SELLC, no day booked |
+| `test_patched_rewardUsesDayAverageNotStuffedPool` (same attack, stopped right after `sendMiner`) | PASS: stuffed spot quote 1,453,067.92 SELLC, reward paid 0.00000014 SELLC (undisturbed quote 0.000000138) |
+| `test_patched_honestClaimPaysDailyReward` (functionality) | PASS: a 1 BNB position is paid its daily reward one day later at the TWAP, within 2% of the spot quote, and the next day a day after that |
+| `test_patched_legacyPositionPaidAfterCheckpoint` (functionality) | PASS: a position opened before the patch is checkpointed by its first claim (nothing paid, `time` unchanged) and paid both accrued days a day later |
+
+The original `testExploit()` also still passes (123.2963 WBNB profit on the original code).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. The Playground registers the miner and attacks at one
+timestamp, so "Go to the fix" stops on the claim's TWAP check with a checkpoint 0 s old: the
+reward is not priced from the stuffed pool, nothing is paid, and the flash loan cannot be repaid.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

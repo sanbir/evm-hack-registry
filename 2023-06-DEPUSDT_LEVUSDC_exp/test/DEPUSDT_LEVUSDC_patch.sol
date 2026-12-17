@@ -24,14 +24,12 @@ interface IProxyApprove {
     function approveToken(address token, address spender, uint256 amount) external returns (bool);
 }
 
-interface IDepMarket {
-    function getCash() external view returns (uint256);
-    function exchangeRateStored() external view returns (uint256);
-    function accrueInterest() external returns (uint256);
-}
-
-interface ILevMarket {
-    function getCash() external view returns (uint256);
+/// The markets' own ERC-20 share-token functions (DepToken / LevToken).
+interface IMarketShares {
+    event Approval(address indexed owner, address indexed spender, uint256 amount);
+    function approve(address spender, uint256 amount) external returns (bool);
+    function allowance(address owner, address spender) external view returns (uint256);
+    function balanceOf(address owner) external view returns (uint256);
 }
 
 contract DEPUSDT_LEVUSDC_PatchTest is Test {
@@ -111,26 +109,38 @@ contract DEPUSDT_LEVUSDC_PatchTest is Test {
         assertEq(USDC.allowance(address(PROXY_LEV), address(this)), 0, "no USDC allowance");
     }
 
-    /// Honest reads and interest accrual still work after the visibility change.
-    function test_patched_cashAndExchangeRateStillMatch() public {
-        uint256 depRate = IDepMarket(address(PROXY_DEP)).exchangeRateStored();
-        uint256 depCash = IDepMarket(address(PROXY_DEP)).getCash();
-        uint256 levCash = ILevMarket(address(PROXY_LEV)).getCash();
-        assertEq(depCash, DEP_RESERVE, "unpatched getCash is the USDT reserve");
-        assertEq(levCash, LEV_RESERVE, "unpatched getCash is the USDC reserve");
-        assertGt(depRate, 0, "exchange rate is live");
-
+    /// Honest use of the patched implementations: a holder approves a spender on the
+    /// markets' share tokens through the proxies. The calls still dispatch to the
+    /// etched DepErc20 / LevErc20, while the removed approveToken entry reverts.
+    /// (approveToken's legitimate callers are the internal Curve swaps inside
+    /// borrow/redeem/rebalance; the fork snapshot only holds the state the attack
+    /// touched, so those full flows cannot run here.)
+    function test_patched_shareApprovalsStillWork() public {
         _applyPatch();
+        address holder = makeAddr("holder");
+        address spender = makeAddr("spender");
+        IMarketShares[2] memory markets = [IMarketShares(address(PROXY_DEP)), IMarketShares(address(PROXY_LEV))];
 
-        assertEq(IDepMarket(address(PROXY_DEP)).exchangeRateStored(), depRate, "patched exchange rate matches");
-        assertEq(IDepMarket(address(PROXY_DEP)).getCash(), depCash, "patched DEP getCash matches");
-        assertEq(ILevMarket(address(PROXY_LEV)).getCash(), levCash, "patched LEV getCash matches");
+        for (uint256 i; i < 2; ++i) {
+            IMarketShares m = markets[i];
+            vm.expectEmit(true, true, false, true, address(m));
+            emit IMarketShares.Approval(holder, spender, 1_000e6);
+            vm.prank(holder);
+            assertTrue(m.approve(spender, 1_000e6), "approve returns true");
+            assertEq(m.allowance(holder, spender), 1_000e6, "share allowance stored");
 
-        uint256 accrued = IDepMarket(address(PROXY_DEP)).accrueInterest();
-        emit log_named_uint("patched: accrueInterest", accrued);
-        emit log_named_uint("patched: exchangeRateStored", depRate);
-        assertEq(accrued, 0, "accrueInterest still returns NO_ERROR");
-        assertEq(IDepMarket(address(PROXY_DEP)).getCash(), depCash, "accrual does not move cash");
+            vm.prank(holder);
+            m.approve(spender, 0);
+            assertEq(m.allowance(holder, spender), 0, "share allowance reset");
+            assertEq(m.balanceOf(holder), 0, "no shares minted");
+        }
+
+        // The removed external entry stays unreachable, even for a plain user.
+        vm.prank(holder);
+        vm.expectRevert(bytes(""));
+        PROXY_DEP.approveToken(address(USDT), holder, 1);
+
+        assertEq(USDT.allowance(address(PROXY_DEP), holder), 0, "no USDT allowance");
         assertEq(USDT.balanceOf(address(PROXY_DEP)), DEP_RESERVE, "USDT still in the market");
         assertEq(USDC.balanceOf(address(PROXY_LEV)), LEV_RESERVE, "USDC still in the market");
     }

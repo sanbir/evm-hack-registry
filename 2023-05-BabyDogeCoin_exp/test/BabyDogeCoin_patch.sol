@@ -15,11 +15,30 @@ import "./../interface.sol";
 // crypto-training's scripts/build-poc-patch.mjs and is the code the EVM
 // Playground runs in "Patched" mode.
 //
+// The functionality tests deposit through the patched zap into two BabyDoge
+// farms that existed at the fork block and that FarmZAP had already deposited
+// into (FarmZAP holds an allowance to each, set by its own _approveIfRequired).
+// The offline fork dump never touched them, so patch/fixtures/real-farms-28593354.json
+// carries their code, the BabyDoge factory's code and the 38 storage slots the
+// tests read, all read from BSC at block 28,593,354 with eth_getCode /
+// eth_getStorageAt. Run online against that block, the same deposits give the
+// same numbers.
+//
 // Run offline: _shared/run_poc.sh 2023-05-BabyDogeCoin_exp -vv
 
 interface IFarm {
     function depositOnBehalf(uint256 amount, address account) external;
     function stakeToken() external returns (address);
+}
+
+/// ERC20FarmFixEnd (BabyDoge FAAS) views used by the functionality tests.
+interface IBabyDogeFarm {
+    function stakeToken() external view returns (address);
+    function stakePPS() external view returns (uint256);
+    function stakeTotalShares() external view returns (uint256);
+    function earlyWithdrawalFee() external view returns (uint256);
+    function minimumLockTime() external view returns (uint256);
+    function userInfo(address) external view returns (uint256 shares, uint256 rewardDebt, uint256 depositBlock);
 }
 
 interface IFarmZAP {
@@ -128,28 +147,6 @@ contract BabyDogeAttacker {
     }
 }
 
-/// Pulls the approved stake token and records who was credited. This is the
-/// behaviour a real farm's depositOnBehalf has; it is not a mainnet farm.
-contract HonestFarm {
-    IERC20 public immutable stake;
-    address public lastAccount;
-    uint256 public lastAmount;
-
-    constructor(IERC20 token) {
-        stake = token;
-    }
-
-    function stakeToken() external view returns (address) {
-        return address(stake);
-    }
-
-    function depositOnBehalf(uint256 amount, address account) external {
-        stake.transferFrom(msg.sender, address(this), amount);
-        lastAccount = account;
-        lastAmount = amount;
-    }
-}
-
 contract BabyDogeCoinPatchTest is Test {
     IERC20 constant BABYDOGE = IERC20(0xc748673057861a797275CD8A068AbB95A902e8de);
     IERC20 constant WBNB = IERC20(0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c);
@@ -201,45 +198,141 @@ contract BabyDogeCoinPatchTest is Test {
         assertFalse(ZAP.isAllowedFarm(address(attacker)), "attacker farm stays unlisted");
     }
 
-    /// A registered farm still receives the swap output and credits the user.
-    /// A caller who is not the deployer cannot register a farm, and the LP
-    /// entry point rejects an unlisted farm before it swaps.
-    function test_patched_allowlistedDepositCreditsUser() public {
+    // ---- functionality: farms users were already zapping into ----------------
+
+    // ERC20FarmFixEnd farms deployed by BabyDoge's FarmDeployer20FixEnd
+    // 0xf0e1fE38542B0daE38921eB479458DF91DA48B59 (CREATE nonces 22 and 37).
+    address constant TOKEN_FARM = 0x4AD831255656614B405751A51764c323696601a2; // stakes BABYDOGE
+    address constant LP_FARM = 0xa03dE6e7e7264EfA048E42F980e4D2B7E9d9f7b3; // stakes the WBNB/BABYDOGE LP
+    IERC20 constant BABYDOGE_WBNB_LP = IERC20(0x0536c8b0c3685b6e3C62A7b5c4E8b83f938f12D1);
+    string constant REAL_FARMS = "patch/fixtures/real-farms-28593354.json";
+
+    /// Loads the real code and storage (block 28,593,354) the offline dump lacks.
+    function _loadRealFarms() internal {
+        string memory j = vm.readFile(REAL_FARMS);
+        address[] memory codeAccounts = vm.parseJsonAddressArray(j, ".codeAccounts");
+        bytes[] memory codes = vm.parseJsonBytesArray(j, ".codes");
+        for (uint256 k; k < codeAccounts.length; k++) {
+            vm.etch(codeAccounts[k], codes[k]);
+        }
+        address[] memory slotAccounts = vm.parseJsonAddressArray(j, ".slotAccounts");
+        bytes32[] memory slots = vm.parseJsonBytes32Array(j, ".slots");
+        bytes32[] memory values = vm.parseJsonBytes32Array(j, ".values");
+        for (uint256 k; k < slots.length; k++) {
+            vm.store(slotAccounts[k], slots[k], values[k]);
+        }
+    }
+
+    function _shares(address farm, address account) internal view returns (uint256 s) {
+        (s,,) = IBabyDogeFarm(farm).userInfo(account);
+    }
+
+    /// buyTokensAndDepositOnBehalf into a pre-existing BABYDOGE farm. Until the
+    /// deployer registers it the zap refuses it; once registered, a user
+    /// (tx.origin == account, which this farm demands because its early-withdrawal
+    /// fee and lock are non-zero) gets shares for every token bought, and FarmZAP
+    /// keeps nothing. A caller other than the deployer cannot register a farm.
+    function test_patched_existingTokenFarmDepositWorks() public {
         _applyPatch();
-        HonestFarm honest = new HonestFarm(BABYDOGE);
-        address alice = makeAddr("alice");
-
-        vm.prank(alice);
-        vm.expectRevert(bytes("!admin"));
-        ZAP.setAllowedFarm(address(honest), true);
-        assertFalse(ZAP.isAllowedFarm(address(honest)));
-
-        vm.prank(FARM_ADMIN);
-        ZAP.setAllowedFarm(address(honest), true);
-        assertTrue(ZAP.isAllowedFarm(address(honest)));
-
-        address[] memory path0 = new address[](0);
-        address[] memory path1 = new address[](0);
-        vm.expectRevert(bytes("Farm not allowed"));
-        ZAP.buyLpTokensAndDepositOnBehalf(IFarm(address(alice)), 0, 0, path0, path1);
-
-        uint256 zapBabyBefore = BABYDOGE.balanceOf(address(ZAP));
+        _loadRealFarms();
+        IBabyDogeFarm farm = IBabyDogeFarm(TOKEN_FARM);
+        address user = makeAddr("zapUser");
+        vm.deal(user, 1 ether);
         address[] memory path = new address[](2);
         path[0] = address(WBNB);
         path[1] = address(BABYDOGE);
-        vm.deal(alice, 1 ether);
-        vm.prank(alice);
-        uint256 got = ZAP.buyTokensAndDepositOnBehalf{value: 1 ether}(IFarm(address(honest)), 1 ether, 0, path);
 
-        emit log_named_decimal_uint("honest deposit: BABYDOGE credited", got, 9);
-        emit log_named_decimal_uint("honest deposit: farm BABYDOGE", BABYDOGE.balanceOf(address(honest)), 9);
-        emit log_named_decimal_uint("honest deposit: FarmZAP BABYDOGE", BABYDOGE.balanceOf(address(ZAP)), 9);
+        assertEq(farm.stakeToken(), address(BABYDOGE), "farm stakes BABYDOGE");
+        assertGt(farm.earlyWithdrawalFee(), 0, "fee set: depositOnBehalf needs tx.origin == account");
+        assertGt(farm.minimumLockTime(), 0, "lock set: depositOnBehalf needs tx.origin == account");
+        assertGt(farm.stakeTotalShares(), 0, "farm already has stakers");
+        assertGt(BABYDOGE.allowance(address(ZAP), TOKEN_FARM), 0, "FarmZAP had already deposited into this farm");
 
-        assertGt(got, 0, "swap produced stake tokens");
-        assertEq(honest.lastAccount(), alice, "deposit credited the user");
-        assertEq(honest.lastAmount(), got, "farm was told to pull the bought amount");
-        assertEq(BABYDOGE.balanceOf(address(honest)), got, "farm holds the bought tokens");
-        assertEq(BABYDOGE.balanceOf(address(ZAP)), zapBabyBefore, "zap did not keep the output");
-        assertEq(alice.balance, 0, "alice's 1 BNB was spent");
+        vm.prank(user, user);
+        vm.expectRevert(bytes("Farm not allowed"));
+        ZAP.buyTokensAndDepositOnBehalf{value: 1 ether}(IFarm(TOKEN_FARM), 1 ether, 0, path);
+
+        vm.prank(user);
+        vm.expectRevert(bytes("!admin"));
+        ZAP.setAllowedFarm(TOKEN_FARM, true);
+
+        vm.prank(FARM_ADMIN);
+        ZAP.setAllowedFarm(TOKEN_FARM, true);
+        assertTrue(ZAP.isAllowedFarm(TOKEN_FARM));
+
+        uint256 farmBalBefore = BABYDOGE.balanceOf(TOKEN_FARM);
+        uint256 zapBalBefore = BABYDOGE.balanceOf(address(ZAP));
+        uint256 sharesBefore = _shares(TOKEN_FARM, user);
+        uint256 totalSharesBefore = farm.stakeTotalShares();
+        uint256 pps = farm.stakePPS();
+
+        vm.prank(user, user);
+        uint256 got = ZAP.buyTokensAndDepositOnBehalf{value: 1 ether}(IFarm(TOKEN_FARM), 1 ether, 0, path);
+
+        uint256 newShares = _shares(TOKEN_FARM, user) - sharesBefore;
+        emit log_named_decimal_uint("token farm: BABYDOGE bought and deposited", got, 9);
+        emit log_named_decimal_uint("token farm: farm BABYDOGE before", farmBalBefore, 9);
+        emit log_named_decimal_uint("token farm: farm BABYDOGE after", BABYDOGE.balanceOf(TOKEN_FARM), 9);
+        emit log_named_uint("token farm: user shares minted", newShares);
+
+        assertGt(got, 0, "swap bought BABYDOGE");
+        assertEq(BABYDOGE.balanceOf(TOKEN_FARM) - farmBalBefore, got, "farm received every token bought");
+        assertEq(newShares, got / pps, "user credited at the farm's price per share");
+        assertEq(farm.stakeTotalShares() - totalSharesBefore, newShares, "total shares grew by the user's shares");
+        assertEq(BABYDOGE.balanceOf(address(ZAP)), zapBalBefore, "FarmZAP kept no BABYDOGE");
+        assertEq(user.balance, 0, "the user's 1 BNB was spent");
+    }
+
+    /// buyLpTokensAndDepositOnBehalf into a pre-existing farm that stakes the
+    /// WBNB/BABYDOGE LP (also fee + lock, so tx.origin == account).
+    function test_patched_existingLpFarmDepositWorks() public {
+        _applyPatch();
+        _loadRealFarms();
+        IBabyDogeFarm farm = IBabyDogeFarm(LP_FARM);
+        address user = makeAddr("zapUser");
+        vm.deal(user, 1 ether);
+        address[] memory path0 = new address[](0); // WBNB is token0
+        address[] memory path1 = new address[](2);
+        path1[0] = address(WBNB);
+        path1[1] = address(BABYDOGE);
+
+        assertEq(farm.stakeToken(), address(BABYDOGE_WBNB_LP), "farm stakes the WBNB/BABYDOGE LP");
+        assertGt(farm.earlyWithdrawalFee(), 0, "fee set: depositOnBehalf needs tx.origin == account");
+        assertGt(farm.minimumLockTime(), 0, "lock set: depositOnBehalf needs tx.origin == account");
+        assertGt(BABYDOGE_WBNB_LP.allowance(address(ZAP), LP_FARM), 0, "FarmZAP had already deposited into this farm");
+
+        vm.prank(user, user);
+        vm.expectRevert(bytes("Farm not allowed"));
+        ZAP.buyLpTokensAndDepositOnBehalf{value: 1 ether}(IFarm(LP_FARM), 1 ether, 0, path0, path1);
+
+        vm.prank(FARM_ADMIN);
+        ZAP.setAllowedFarm(LP_FARM, true);
+
+        uint256 farmLpBefore = BABYDOGE_WBNB_LP.balanceOf(LP_FARM);
+        uint256 zapLpBefore = BABYDOGE_WBNB_LP.balanceOf(address(ZAP));
+        uint256 zapBabyBefore = BABYDOGE.balanceOf(address(ZAP));
+        uint256 zapWbnbBefore = WBNB.balanceOf(address(ZAP));
+        uint256 zapBnbBefore = address(ZAP).balance;
+        uint256 sharesBefore = _shares(LP_FARM, user);
+        uint256 pps = farm.stakePPS();
+
+        vm.prank(user, user);
+        uint256 lp = ZAP.buyLpTokensAndDepositOnBehalf{value: 1 ether}(IFarm(LP_FARM), 1 ether, 0, path0, path1);
+
+        uint256 newShares = _shares(LP_FARM, user) - sharesBefore;
+        emit log_named_decimal_uint("LP farm: LP minted and deposited", lp, 18);
+        emit log_named_decimal_uint("LP farm: farm LP before", farmLpBefore, 18);
+        emit log_named_decimal_uint("LP farm: farm LP after", BABYDOGE_WBNB_LP.balanceOf(LP_FARM), 18);
+        emit log_named_uint("LP farm: user shares minted", newShares);
+
+        assertGt(lp, 0, "zap minted LP");
+        assertEq(BABYDOGE_WBNB_LP.balanceOf(LP_FARM) - farmLpBefore, lp, "farm received every LP token minted");
+        assertEq(newShares, lp / pps, "user credited at the farm's price per share");
+        emit log_named_uint("LP farm: unused BNB refunded to the user (wei)", user.balance);
+        assertEq(BABYDOGE_WBNB_LP.balanceOf(address(ZAP)), zapLpBefore, "FarmZAP kept no LP");
+        assertEq(BABYDOGE.balanceOf(address(ZAP)), zapBabyBefore, "FarmZAP kept no BABYDOGE");
+        assertEq(WBNB.balanceOf(address(ZAP)), zapWbnbBefore, "FarmZAP kept no WBNB");
+        assertEq(address(ZAP).balance, zapBnbBefore, "FarmZAP kept no BNB");
+        assertLt(user.balance, 0.0001 ether, "the user's BNB went into the LP; only a dust remainder came back");
     }
 }

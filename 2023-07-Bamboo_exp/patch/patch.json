@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove the transfer hook that deletes BAMBOO from the pair and calls sync()",
+  "summary": "`_transfer()` no longer calls `updatePool(amount)`, and the private `updatePool()` is deleted. A transfer can then no longer take BAMBOO out of the WBNB/BAMBOO pair's balance and force it into the reserve with `pair.sync()`, so the pool's BAMBOO reserve only moves through the pair's own swaps and mints/burns.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.solidityscan.com/bambooai-hack-analysis-d68f0e524897/",
+    "note": "SolidityScan's analysis (and Phalcon's alert cited by the PoC) names the cause: the private updatePool(), called from _transfer(), burns BAMBOO out of the pair on every transfer and the attacker repeats transfer + skim to inflate the price. No fix commit, patched redeploy or team post-mortem was published. The code fix is ours: delete the call and the function, remediation item 1 of the write-up. No storage, constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xed56784bc8f2c036f6b0d8e04cb83c253e4a6a94",
+      "chainId": 56,
+      "contractName": "BambooAI",
+      "files": [
+        "BambooAI.sol"
+      ]
+    }
+  ],
+  "test": "test/Bamboo_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No profit: the buy-and-sell round trip ends 0.4268 WBNB short of the 4,000 WBNB seed; the pool gains that WBNB as swap fees"
+  },
+  "fix": {
+    "contract": "0xed56784bc8f2c036f6b0d8e04cb83c253e4a6a94",
+    "file": "BambooAI.sol",
+    "line": 1209,
+    "occurrence": 2,
+    "title": "Fix: the transfer no longer touches the pair's balance",
+    "text": "The attacker's first loop transfer reaches this check right after the spot where `_transfer()` used to call `updatePool(amount)` (the FIX comment two lines up). That call is gone, so the transfer goes on to the normal fee and balance update. No BAMBOO is taken from the pair, nothing is credited to the hidden `Factory` address and `pair.sync()` is never called: the pair's BAMBOO balance and reserve stay where the attacker's buy left them."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "Same attack: buy BAMBOO up front",
+      "text": "With the 4,000 WBNB seed (the PoC's mocked flash loan) the attacker spends about 133.89 WBNB on about 53.89B BAMBOO (about 36% of the pair's balance), exactly as in the vulnerable run. Swaps are not changed by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "Transfer BAMBOO to the pair",
+      "text": "The loop starts: the attacker sends 1,343,870,967.1 BAMBOO to the pair. On the original token this transfer deleted 1% of the amount from the pair's balance and called pair.sync()."
+    },
+    {
+      "contract": "0xed56784bc8f2c036f6b0d8e04cb83c253e4a6a94",
+      "file": "BambooAI.sol",
+      "line": 1209,
+      "occurrence": 2,
+      "title": "Fix: no updatePool(), no sync()",
+      "text": "The transfer runs `_transfer()` without the removed `updatePool(amount)` call: the pair's BAMBOO balance is not touched and its reserve is not forced down."
+    },
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "skim() just returns the transfer",
+      "text": "pair.skim(self) sends back exactly the BAMBOO the attacker just transferred. The reserve was never re-synced, so the 10,000 rounds move the attacker's own tokens in and out and the pool's BAMBOO reserve stays at its post-buy 94,875,984,671 BAMBOO."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Sell into an intact pool",
+      "text": "The attacker sells its BAMBOO back into a pool whose reserves only moved through its own buy. It gets back less WBNB than it paid: the run ends 0.4268 WBNB below the seed, and the pair keeps that as swap fees."
+    }
+  ]
+}

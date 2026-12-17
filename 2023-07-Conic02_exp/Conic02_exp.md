@@ -376,6 +376,106 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Tighten the Curve-pool imbalance check to 30 bps plus 3x the pool fee.** The patch is in
+`CurveLPOracleV2` ([`0x7b528b4f…`](https://etherscan.io/address/0x7b528b4fd3e9f6b1701817c83f2ccb16496ba03e#code)),
+the oracle that prices every Curve LP token the Omnipool holds. Before pricing a token it runs
+`CurvePoolUtils.ensurePoolBalanced()`, which compares the pool's spot rate (`get_dy` of one unit)
+with the rate implied by the oracle prices. That check allowed a 2% gap; the patched library allows
+a 30 bps buffer plus 3x the pool's swap fee. `ICurvePoolV1` gains the `fee()` getter the new code
+calls. Nothing else changes: no storage, no interface, no constructor change of the oracle, and
+`ConicPoolV2` is untouched. This is the change Conic shipped in its relaunched code
+([ConicFinance/protocol@7a66d26](https://github.com/ConicFinance/protocol/commit/7a66d26ef8),
+`libraries/CurvePoolUtils.sol`).
+
+```diff
+-    uint256 internal constant _DEFAULT_IMBALANCE_THRESHOLD = 0.02e18;
++    /// @dev by default, allow for 30 bps deviation regardless of pool fees
++    uint256 internal constant _DEFAULT_IMBALANCE_BUFFER = 30e14;
+ 
++    /// @dev Curve scales the `fee` by 1e10
++    uint8 internal constant _CURVE_POOL_FEE_DECIMALS = 10;
++
++    /// @dev allow imbalance to be buffer + 3x the fee, e.g. if fee is 3.6 bps and buffer is 30 bps, allow 40.8 bps
++    uint256 internal constant _FEE_IMBALANCE_MULTIPLIER = 3;
++
+ ...
+         uint256 fromPrice = poolMeta.prices[0];
++
++        uint256 poolFee = ICurvePoolV1(poolMeta.pool).fee().convertScale(
++            _CURVE_POOL_FEE_DECIMALS,
++            18
++        );
+         for (uint256 i = 1; i < poolMeta.numberOfCoins; i++) {
+ ...
+             require(
+-                _isWithinThreshold(toExpected, toActual, poolMeta.thresholds[i]),
++                _isWithinThreshold(toExpected, toActual, poolFee, poolMeta.thresholds[i]),
+                 "pool is not balanced"
+             );
+ ...
+     function _isWithinThreshold(
+         uint256 a,
+         uint256 b,
+-        uint256 imbalanceTreshold
++        uint256 poolFee,
++        uint256 imbalanceBuffer
+     ) internal pure returns (bool) {
+-        if (imbalanceTreshold == 0) imbalanceTreshold = _DEFAULT_IMBALANCE_THRESHOLD;
++        if (imbalanceBuffer == 0) imbalanceBuffer = _DEFAULT_IMBALANCE_BUFFER;
++        uint256 imbalanceTreshold = imbalanceBuffer + poolFee * _FEE_IMBALANCE_MULTIPLIER;
+         if (a > b) return (a - b).divDown(a) <= imbalanceTreshold;
+         return (b - a).divDown(b) <= imbalanceTreshold;
+     }
+```
+
+**Why it stops the exploit.** `ConicPool.deposit()` values its Curve LP holdings through this oracle,
+so the check runs on every deposit and withdrawal. After the attacker's first dump (19M crvUSD into
+crvUSD/USDT, 27M into crvUSD/USDC), one USDT buys 1.0110 crvUSD in the crvUSD/USDT pool, against
+1.0001 implied by the oracle prices: a 1.08% gap. Under the original 2% bound the deposit went
+through at a distorted valuation, four times in a row. The crvUSD pools charge a 1 bp fee, so the
+patched bound is 0.33%; the first deposit reverts with `pool is not balanced` and the whole
+flash-loan transaction unwinds. The attacker ends with 0 crvUSD instead of 23,990.74, and the
+Omnipool's `totalUnderlying` (49,473,674.92 crvUSD) and LP exchange rate are unchanged.
+
+**Provenance.** Conic's [post-mortem](https://medium.com/@ConicFinance/post-mortem-eth-and-crvusd-omnipool-exploits-c9c7fa213a3d)
+attributes the crvUSD Omnipool loss to a mechanism meant to keep the Omnipool away from imbalanced
+Curve pools whose bounds were not tight enough. That mechanism is this `ensurePoolBalanced()` call in
+`CurveLPOracleV2`: the oracle's per-token `imbalanceThresholds` are all 0 at the fork block, so the
+2% default applied. This corrects two statements above: the guard is not dead code on the
+deposit/withdraw paths (the `get_dy(0, 1, 1e6)` probes in the trace are this check, compiled into the
+oracle as an internal library call, which is why the name never appears in the trace), and Conic's
+fix was not a new call in `deposit`/`withdraw` but the tighter bound of Remediation item 2. The patch
+takes only the `CurvePoolUtils.sol` hunk of Conic's commit plus the `fee()` getter it needs; it keeps
+the oracle's `imbalanceThresholds[token]` mapping (now read as the buffer) instead of Conic's rename to
+per-coin buffers, and leaves out the later all-pairs check (`005818b`, irrelevant for two-coin pools)
+and the cached-price deposit valuation (`f9e89b3`).
+
+**Verified with Foundry.** The patched sources ([patch/src/CurvePoolUtils.sol](patch/src/CurvePoolUtils.sol),
+[patch/src/ICurvePoolV1.sol](patch/src/ICurvePoolV1.sol)) are compiled with the oracle's exact on-chain
+compiler settings (the original source reproduces the deployed bytecode), immutables carried over, and
+etched over the live `CurveLPOracleV2` at the fork block
+([patch/runtime/](patch/runtime/0x7b528b4fd3e9f6b1701817c83f2ccb16496ba03e.hex)).
+[test/Conic02_patch.sol](test/Conic02_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-07-Conic02_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_sandwichProfits` (control, original code) | PASS: attacker keeps 23,990.742410095126661566 crvUSD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `pool is not balanced`; attacker 0 crvUSD; Omnipool `totalUnderlying`, exchange rate and LP supply unchanged |
+| `test_patched_oracleRejectsSkewedPoolOnly` | PASS: the crvUSD/USDT LP token is still priced at the fork-block state (1.001067 USD); after a 19M crvUSD dump the same read reverts |
+| `test_patched_depositAndWithdrawStillWork` | PASS: an honest 100,000 crvUSD deposit mints 100,106.66 LP and withdraws 99,992.85 crvUSD |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed oracle. "Go to the fix" jumps to the `require` in `CurvePoolUtils.sol`
+that now rejects the skewed crvUSD/USDT pool during the first deposit.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

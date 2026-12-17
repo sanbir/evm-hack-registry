@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pull the swap and liquidity input from the caller, not from the recipient",
+  "summary": "Every `safeTransferFrom(to, address(this), …)` in GymRouter now reads `safeTransferFrom(msg.sender, address(this), …)`. The router can then only spend the caller's own allowance, so passing `to = victim` no longer moves the victim's tokens.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://bscscan.com/address/0xc3a75557ef22fccd9e8f1aba2ca22995ce73f5b0#code",
+    "note": "GYM Network replaced the buggy GymRouter implementation (0x177DD7…) behind the proxy 0x6b8697… with a new verified implementation (0xc3a755…) that changes the token source of all seven pulls (addLiquidity, addLiquidityETH, swapExactTokensForTokens, swapExactTokensForETH and the three fee-on-transfer swaps) from `to` to `msg.sender`. The patch applies exactly those seven one-word changes to the verified 0x177DD7 source; the later implementation's unrelated swap-commission distribution code is left out. Incident analysis: https://twitter.com/AnciliaInc/status/1686605510655811584."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x177dd7202eb9ae5154fdf3006f8ae93dcb3b45e9",
+      "chainId": 56,
+      "contractName": "GymRouter",
+      "files": ["contracts/GymRouter.sol"]
+    }
+  ],
+  "test": "test/GYMNET_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "GymNet::transferFrom: transfer amount exceeds spender allowance",
+    "label": "Reverts on the first forced sell: the router now pulls from the attacker contract, which never approved it. The 18 victims keep their GYMNET"
+  },
+  "fix": {
+    "contract": "0x177dd7202eb9ae5154fdf3006f8ae93dcb3b45e9",
+    "file": "contracts/GymRouter.sol",
+    "line": 341,
+    "title": "Fix: the router pulls from the caller",
+    "text": "`safeTransferFrom(msg.sender, address(this), amountIn)` spends the allowance the caller gave the router, not the one the recipient `to` gave. The caller here is the attack contract, which never approved GymRouter, so GYMNET's `transferFrom` reverts with \"transfer amount exceeds spender allowance\". The victim's standing allowance is never touched, and the revert unwinds the flash swap and the whole attack."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "Same attack: flash-borrow 1,010,000 GYMNET",
+      "text": "run() calls PancakePair.swap() for 1,010,000 GYMNET with non-empty data, exactly as in the vulnerable run. The pancakeCall callback does the rest."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Seed the attacker-owned GYMNET/fakeUSDT pool",
+      "text": "addLiquidity deposits the borrowed GYMNET and the fakeUSDT working capital. Nothing here touches GymRouter, so this step is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "Start the loop over the 18 victims",
+      "text": "GYMNETTofakeUSDT(victims[0]) prepares the first forced sell of a victim's whole GYMNET balance, with to = victim."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Call the router with to = victim",
+      "text": "swapExactTokensForTokensSupportingFeeOnTransferTokens(victim balance, amountOutMin, [GYMNET, fakeUSDT], victim): the same call that force-sold the victim on the vulnerable router."
+    },
+    {
+      "contract": "0x177dd7202eb9ae5154fdf3006f8ae93dcb3b45e9",
+      "file": "contracts/GymRouter.sol",
+      "line": 341,
+      "title": "Fix: the input comes from msg.sender",
+      "text": "The patched router asks GYMNET to move amountIn from msg.sender (the attack contract), not from to (the victim). The attack contract holds no GYMNET allowance for the router, so transferFrom reverts with \"GymNet::transferFrom: transfer amount exceeds spender allowance\". The revert unwinds the flash swap: no victim GYMNET reaches the pool, and the attacker ends with nothing."
+    }
+  ]
+}

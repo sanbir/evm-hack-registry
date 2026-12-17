@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The Playground bundle has no source for Convert (contractSources holds only the Balancer Vault and fee collector): the PoC config's chainId is 1, so the bundle builder looked the Arbitrum address up on Ethereum mainnet, where it has no verified contract. Convert itself is verified on Arbiscan; that source set (Etherscan V2, chain 42161) is in patch/verified/, recompiles byte for byte to the code in anvil_state.json (which carries 15 extra zero bytes after the metadata), and patch/build-runtime.py compiles the patched copy for the Foundry test.",
+  "title": "Pay migrations at a governance-set rate instead of the pairs' live reserves",
+  "summary": "`getAmountOut()` no longer reads `getReserves()` of the old and new Camelot pairs; it returns `_amount * rate / 1e18`, where `rate` (new-LP per old-LP, 1e18-scaled) is a new variable in the next free storage slot that only governance sets with `setRate()`. A swap in the caller's own transaction can no longer change the payout, so the attacker's 7.39 old-LP buys 10.56 new-LP instead of 951.74 and the flash loan cannot be repaid.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/phalcon_xyz/status/1686654241111429120",
+    "note": "No Neutra Finance post-mortem, fix commit or patched redeploy was found: the sources for the incident (the Phalcon/BlockSec alert, the DeFiHackLabs entry, and DefiLlama's hack record at https://api.llama.fi/hacks: 'Oracle Manipulation' / 'Spot Price Manipulation', 'convert() function used spot price to value LP tokens') describe the cause but no code change or redeploy. The code fix is ours. A migration contract should not price a deposit from reserves a swap can move inside the same transaction, and these Camelot pairs keep no TWAP accumulator to read instead (the old pair's code has no price0CumulativeLast/price1CumulativeLast selector), so the fix removes the reserve read and pays a fixed rate set by governance, the usual shape of a migration contract. This is a simpler variant of the write-up's Remediation items 1-3 (oracle pricing, or terms fixed before the migration window). The rate is a governance parameter: in the test governance sets the value the original formula gives for 1e18 old-LP at the fork block before the attack (1.428306774802600588), read from the original contract with honest reserves. Storage keeps slots 0-3 (gov/_paused, inputToken, outputToken, pairToken) and appends `rate` at slot 4; `convert()`, `setConfigs()` and the other functions are unchanged; `setRate()` is added. A zero rate makes getAmountOut revert (\"rate not set\") rather than take a user's LP for nothing."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xdbd3d6040f87a9f822839cb31195ad25c2d0d54d",
+      "chainId": 42161,
+      "contractName": "Convert",
+      "files": ["contracts/Convert.sol"]
+    }
+  ],
+  "test": "test/NeutraFinance_patch.sol"
+}

@@ -1,0 +1,37 @@
+--- a/HANA.sol
++++ b/HANA.sol
+@@ -270,7 +270,7 @@
+             }
+ 
+             uint256 contractTokenBalance = balanceOf(address(this));
+-            if (!inSwap && marketPair[to] && swapEnabled && contractTokenBalance>_taxSwapThreshold && _buyCount>_preventSwapBefore) {
++            if (!inSwap && marketPair[to] && swapEnabled && contractTokenBalance>_taxSwapThreshold && _buyCount>_preventSwapBefore && !_pairTradedThisBlock()) {
+                 if (block.number > lastSellBlock) {
+                     sellCount = 0;
+                 }
+@@ -284,7 +284,7 @@
+                 lastSellBlock = block.number;
+             }
+ 
+-            else if(!inSwap && marketPair[to] && swapEnabled && contractTokenBalance>_taxSwapThreshold && _buyCount>_preventSwapBefore) {
++            else if(!inSwap && marketPair[to] && swapEnabled && contractTokenBalance>_taxSwapThreshold && _buyCount>_preventSwapBefore && !_pairTradedThisBlock()) {
+                 swapTokensForEth(min(amount,min(contractTokenBalance,_maxTaxSwap)));
+                 uint256 contractETHBalance = address(this).balance;
+                 if(contractETHBalance > 0) {
+@@ -351,4 +351,16 @@
+     }
+ 
+     receive() external payable {}
++
++    // The tax swap sells into uniswapV2Pair with no minimum output. If the pair's reserves already
++    // moved in this block, the price may have been set by the caller in the same transaction:
++    // skip the swap and leave the tax for a sell in a later block.
++    function _pairTradedThisBlock() private view returns (bool) {
++        (, , uint32 lastUpdate) = IUniswapV2Pair(uniswapV2Pair).getReserves();
++        return lastUpdate == uint32(block.timestamp);
++    }
++}
++
++interface IUniswapV2Pair {
++    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+ }

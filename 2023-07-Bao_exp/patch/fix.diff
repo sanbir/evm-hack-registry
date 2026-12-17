@@ -1,0 +1,14 @@
+--- a/contracts/CToken/CToken.sol
++++ b/contracts/CToken/CToken.sol
+@@ -1614,6 +1614,11 @@
+                 return failOpaque(Error.MATH_ERROR, FailureInfo.REDEEM_EXCHANGE_AMOUNT_CALCULATION_FAILED, uint(vars.mathErr));
+             }
+ 
++            /* Round redeemTokens up, so redeemAmountIn is never paid out for fewer cTokens than it is worth */
++            if (mul_ScalarTruncate(Exp({mantissa: vars.exchangeRateMantissa}), vars.redeemTokens) < redeemAmountIn) {
++                vars.redeemTokens = add_(vars.redeemTokens, 1);
++            }
++
+             vars.redeemAmount = redeemAmountIn;
+         }
+ 

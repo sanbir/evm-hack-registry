@@ -1,0 +1,11 @@
+--- a/MAMO.sol
++++ b/MAMO.sol
+@@ -436,7 +436,7 @@
+     }
+ 
+     function balanceOf(address account) public view returns (uint256) {
+-        return _balances[account] + getTreasury(account);
++        return _balances[account] + _treasury[ANCHOR][account].count() + _treasury[BANK][account].count();
+     }
+ 
+     function getTreasury(address account) private view returns (uint) {

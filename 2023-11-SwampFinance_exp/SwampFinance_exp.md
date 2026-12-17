@@ -359,6 +359,71 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Restrict `earn()` to the strategy's governance address.** `earn()` gets the contract's own
+`onlyAllowGov` modifier (already used by `pause()`, `setGov()` and the fee setters), so only
+`govAddress` can harvest and compound. Nothing else changes: no storage layout change, no
+constructor change, same external interface.
+
+```diff
+     // 2. Converts farm tokens into want tokens
+     // 3. Deposits want tokens
+ 
+-    function earn() public nonReentrant whenNotPaused {
++    function earn() public onlyAllowGov nonReentrant whenNotPaused {
+ 
+         // Harvest farm tokens
+         IMasterBelt(farmContractAddress).withdraw(pid, 0);
+```
+
+**Why it stops the exploit.** The sandwich only pays if the attacker itself can credit the
+pending BELT harvest to `wantLockedTotal` while it holds about 75% of the shares, between its own
+deposit and withdrawal. With the fix, the attacker's `StrategyBeltToken.earn()` call reverts with
+`Not authorised`. The revert unwinds the `NativeFarm` deposit, the Venus borrow and the DODO flash
+loan: the attacker ends with its 0.001 WBNB seed, and the strategy's `wantLockedTotal`
+(1,044.5249 beltBNB) and `sharesTotal` (729.5068) are untouched, so the pending harvest stays with
+the existing LPs.
+
+**Provenance.** No Swamp Finance post-mortem or fixed redeploy was found; the only public
+analysis is the MetaSec alert. The patch is derived from upstream code. `StrategyBelt_Token` is an
+AutoFarm strategy fork: same `govAddress` "timelock contract" field and the same `onlyAllowGov`
+modifier. In AutoFarm's
+[`StratX2`](https://github.com/autofarmnetwork/autofarm-v2-contracts/blob/master/StratX2.sol),
+`earn()` is governance-only by default (`onlyGov = true`, then `require(msg.sender == govAddress)`),
+and AutoFarm's governance timelock gives its keepers an `EXECUTOR_ROLE`-only `earn(strat)`
+passthrough. Swamp's copy dropped that check; the patch restores it. Swamp's own `govAddress` at the
+fork block is an OpenZeppelin `TimelockController` (per BscScan), which has no such passthrough.
+Compounding would then run as a timelock operation, or through a keeper-forwarding governance
+contract set with `setGov()`, as AutoFarm does. This is remediation item 1 above. A trusted
+harvester could still be front-run across blocks; streaming the harvest (item 3) would also close
+that, but is a much larger change.
+
+**Verified with Foundry.** The patched source
+([patch/src/StrategyBelt_Token.sol](patch/src/StrategyBelt_Token.sol)) is compiled with the
+on-chain contract's exact compiler settings (solc 0.6.12, optimizer off; the original bytecode is
+reproduced) and etched over the live `StrategyBelt_Token` at the fork block
+([patch/runtime/](patch/runtime/0xda937ddd1f2bd57f507f5764a4f9550c750f7b31.hex)).
+[test/SwampFinance_patch.sol](test/SwampFinance_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2023-11-SwampFinance_exp --match-path test/SwampFinance_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_harvestSandwichProfits` (control, original code) | PASS: attacker WBNB 0.001 → 0.549178564337632838 (+0.548178564337632838 WBNB) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Not authorised`; attacker keeps its 0.001 WBNB seed; `wantLockedTotal` and `sharesTotal` unchanged |
+| `test_patched_govEarnStillCompounds` (compounding still works) | PASS: a random caller is rejected; `govAddress` calls `earn()`, +1.688809454022378825 beltBNB credited to `wantLockedTotal`, no shares minted |
+| `test_patched_depositWithdrawStillWork` (users still deposit/withdraw) | PASS: 100 beltBNB in through `NativeFarm` pid 135, 99.908729275417116843 back out after the strategy's fees |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed strategy. "Go to the fix" stops on the `onlyAllowGov` check that
+rejects the attacker's `earn()` call.
+
+---
+
 ## How to reproduce
 
 ```bash

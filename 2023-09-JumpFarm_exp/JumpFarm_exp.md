@@ -386,6 +386,70 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Drop overdue epochs in rebase() so one call pays at most one epoch's reward.** When
+`rebase()` finds the schedule behind, it now moves `epoch.end` to one epoch length after the
+current block time instead of advancing it by one epoch. Nothing else changes: one added line
+in `Staking.rebase()`, no new storage, no new immutable, same interface.
+
+```diff
+             sTOKEN.rebase(epoch.distribute, epoch.number);
+ 
+             epoch.end = epoch.end + epoch.length;
++            if (epoch.end <= block.timestamp) epoch.end = block.timestamp + epoch.length; // FIX: drop overdue epochs, one reward per rebase
+             epoch.number++;
+ 
+             if (address(distributor) != address(0)) {
+```
+
+**Why it stops the exploit.** The attack needs a queue of due epochs: each `stake()` /
+`unstake(..., true)` call used to release one of them, and every rebase after the first stake
+paid the attacker, by then almost the whole circulating sJUMP supply. With the fix, the first
+`stake()` in the loop fires one catch-up rebase *before* the attacker gets any sJUMP, and
+`epoch.end` is then in the future, so the other 79 calls in the loop do nothing. Run by hand
+on the patched contract, 40 round trips fire 1 rebase (62 on the original) and the attacker ends
+with exactly the 277,039.687340311 JUMP it started with. Selling that back returns less than the
+15 WETH it borrowed, so the repayment `weth.transfer` reverts and the whole transaction unwinds:
+no JUMP minted, the pool keeps its WETH.
+
+**Provenance.** No JUMP Farm post-mortem, fix commit or patched redeploy was found. A
+third-party analysis of the incident
+([DeFiHackAnalysis, 230905](https://autosaida.github.io/DeFiHackAnalysis/2023/230905_HeavensGate_JumpFarm_QuantumWN))
+names the lagging epoch as the cause and reports that the affected projects shipped no patch;
+according to the same analysis FloorDAO, drained through a rebase backlog the same day, only
+switched rebase rewards off by setting its distributor to zero. The code fix is ours. It is Remediation item 2 above (make the
+rebase idempotent once caught up); a once-per-block guard (item 1) would also stop this
+single-transaction loop, but it adds a storage variable and still lets the backlog be paid out
+one epoch per block. Item 1's remark that the historical Olympus fix collapses overdue epochs
+does not match Olympus' current
+[`Staking.sol`](https://github.com/OlympusDAO/olympus-contracts/blob/main/contracts/Staking.sol):
+its `rebase()` also advances one epoch per call, and new stakes can be held in a warmup period.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Staking.sol](patch/src/contracts/Staking.sol))
+is compiled with the on-chain contract's exact compiler settings (it reproduces the deployed
+bytecode before patching), immutables carried over, and etched over the live `Staking` at the
+fork block ([patch/runtime/](patch/runtime/0x05999eb831ae28ca920ce645a5164fbdb1d74fe9.hex)).
+[test/JumpFarm_patch.sol](test/JumpFarm_patch.sol) runs the Playground's attack contract
+against both versions:
+
+```bash
+_shared/run_poc.sh 2023-09-JumpFarm_exp --match-path test/JumpFarm_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: 62 rebases in one tx, 1,030,773.42 JUMP minted, attacker keeps 2.406051928901484042 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts on the flash-loan repayment; pool WETH/JUMP and JUMP supply unchanged |
+| `test_patched_loopGainsNothing` (the loop alone, patched code) | PASS: 1 rebase in 80 calls; attacker ends with its starting 277,039.687340311 JUMP |
+| `test_patched_stakingStillPaysRewards` (staking still works) | PASS: 1,000 JUMP staked, one real epoch later 1,046.080736066 sJUMP, redeemed 1:1 as JUMP |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `rebase()`. "Go to the fix" stops on the line that moves
+`epoch.end` past the current time during the first `stake()`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

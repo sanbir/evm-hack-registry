@@ -1,0 +1,13 @@
+--- a/GSS.sol
++++ b/GSS.sol
+@@ -799,8 +799,8 @@
+         if (from == uniswapV2Pair0 || to == uniswapV2Pair0) {
+             processPair0(from, to, amount);
+         }
+-
+-        if (from == uniswapV2Pair1 || to == uniswapV2Pair1) {
++        // A pair0 <-> pair1 transfer is processed once: each processPairX moves `amount` itself.
++        else if (from == uniswapV2Pair1 || to == uniswapV2Pair1) {
+             processPair1(from, to, amount);
+         }
+ 

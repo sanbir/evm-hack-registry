@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Allow the 1:1 bootstrap trade only once",
+  "summary": "LinearPool gets an `_initialized` flag, set by the first swap. Once it is set, a swap that finds zero circulating BPT reverts with BAL#342 instead of letting LinearMath reprice BPT 1:1, so the inflated bb-a-USDC rate can no longer be reset to 1 to repay the borrowed BPT cheaply.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://medium.com/balancer-protocol/rate-manipulation-in-balancer-boosted-pools-technical-postmortem-53db4b642492",
+    "note": "Balancer's technical post-mortem names two Linear Pool bugs: the upscaling rounding error and the zero-supply rate reset ('using an explicit initialized flag instead of checking for zero supply would absolutely prevent the rate reset step used in the exploit', intervention 4). Balancer never shipped a code fix: the response was operational (pausing and Recovery Mode for V5 Composable Stable Pools, upgrading the wrapped-token contracts to block swaps), and Linear Pools were not relaunched. The code here is ours and implements intervention 4. For the already-bootstrapped live pool the flag is set by its first swap after the patch, so no storage is invented. onSwap loses `view` because it now writes the flag; the Vault already calls it with CALL. The new bool is appended to storage (AaveLinearPool and LinearPool had no state variables), and the interface is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x9210f1204b5a24742eba12f710636d76240df3d0",
+      "chainId": 1,
+      "contractName": "AaveLinearPool",
+      "files": [
+        "contracts/LinearPool.sol"
+      ]
+    }
+  ],
+  "test": "test/Balancer_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BAL#342",
+    "label": "Reverts with BAL#342 at the repay step: the rate reset is refused, the whole flash-loan transaction unwinds and the attacker keeps 0 USDT and 0 DAI"
+  },
+  "fix": {
+    "contract": "0x9210f1204b5a24742eba12f710636d76240df3d0",
+    "file": "contracts/LinearPool.sol",
+    "line": 235,
+    "occurrence": 6,
+    "title": "Fix: no second bootstrap at zero circulating supply",
+    "text": "The last batch step swaps 150,000 USDC for bb-a-USDC while the circulating supply is 0. The original LinearMath took that as a brand-new pool and minted BPT 1:1, resetting the 40.24 rate to 1 so the borrowed BPT could be repaid cheaply. `_initialized` is already set, so this `_require` reverts with BAL#342 (INVALID_INITIALIZATION) and the whole batch swap, flash loan included, unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "Same attack: borrow 300,000 USDC from Aave",
+      "text": "`testExploit()` takes the same 300,000 USDC Aave flash loan. Everything else runs inside `executeOperation()`, unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "Drain the wrapped side of bb-a-USDC",
+      "text": "The first Balancer swap pays 1.067753 USDC for all 0.970495 aUSDC in the bb-a-USDC Linear Pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x9210f1204b5a24742eba12f710636d76240df3d0",
+      "file": "contracts/LinearPool.sol",
+      "line": 237,
+      "title": "The first swap sets `_initialized`",
+      "text": "The live pool was bootstrapped long ago but has no flag in storage yet. Its circulating supply is about 106,521 bb-a-USDC, so the check above passes and this swap records `_initialized = true`."
+    },
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "The zero-output swap is still queued",
+      "text": "The batch still burns circulating BPT: 775,114,420,171 wei of bb-a-USDC (about 0.00000078 BPT) for 0 USDC. The fix does not touch this rounding; the rate can still be pushed up."
+    },
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "Queue the step that empties the circulating supply",
+      "text": "Step 5 pushes the last 20,000,000,000 wei of circulating bb-a-USDC into the pool, so step 6 would find zero circulating supply and buy BPT back at 1:1."
+    },
+    {
+      "contract": "0x9210f1204b5a24742eba12f710636d76240df3d0",
+      "file": "contracts/LinearPool.sol",
+      "line": 576,
+      "title": "The meta-pool still reads an inflated rate",
+      "text": "Inside the batch, bb-a-USD refreshes its cache and this `getRate()` still returns 40.24 (40240000000000000000). The attacker's two profit swaps against bb-a-DAI and bb-a-USDT run next."
+    },
+    {
+      "contract": "0x9210f1204b5a24742eba12f710636d76240df3d0",
+      "file": "contracts/LinearPool.sol",
+      "line": 235,
+      "occurrence": 6,
+      "title": "Fix: the 1:1 reset is refused",
+      "text": "Step 6 (150,000 USDC in) reaches the pool with zero circulating supply. `_initialized` is set, so the swap reverts with BAL#342. The borrowed BPT cannot be repaid at 1:1, the batch swap and the flash loan revert, and bb-a-USD keeps its bb-a-DAI and bb-a-USDT."
+    }
+  ]
+}

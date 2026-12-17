@@ -1,0 +1,11 @@
+--- a/BvaultsStrategy.sol
++++ b/BvaultsStrategy.sol
+@@ -1257,7 +1257,7 @@
+         }
+     }
+ 
+-    function convertDustToEarned() public whenNotPaused {
++    function convertDustToEarned() public onlyStrategist whenNotPaused {
+         require(isAutoComp, "!isAutoComp");
+         // Converts dust tokens into earned tokens, which will be reinvested on the next earn().
+ 

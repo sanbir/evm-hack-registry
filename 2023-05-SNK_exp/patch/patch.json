@@ -14,22 +14,24 @@
       "address": "0xa3f5ea945c4970f48e322f1e70f4cc08e70039ee",
       "chainId": 56,
       "contractName": "SNKMiner",
-      "files": ["SNKMiner.sol"]
+      "files": [
+        "SNKMiner.sol"
+      ]
     }
   ],
   "test": "test/SNK_patch.sol",
   "outcome": {
     "type": "revert",
     "revertReason": "SafeMath: subtraction overflow",
-    "label": "Reverts repaying 85,000 SNK: only real private rewards are minted, so the flash swap cannot be covered and the reserve stays put"
+    "label": "Reverts repaying 85,000 SNK: the parents are paid only their real private rewards (about 16.5 SNK in all), so the flash swap cannot be covered and the miner's reserve is unchanged"
   },
   "fix": {
     "contract": "0xa3f5ea945c4970f48e322f1e70f4cc08e70039ee",
     "file": "SNKMiner.sol",
-    "line": 411,
+    "line": 809,
     "occurrence": 1,
-    "title": "Fix: the parent's reward index is refreshed before the new child counts",
-    "text": "bindParent checkpoints the parent before inv.invite links the child. userRewardPerTokenPaid[parent] is set to the current rewardPerToken while the child is still absent, so the 20-day rate delta is multiplied by a child balance of zero. The later 76,000 SNK stake then earns only rate that accrues after the checkpoint."
+    "title": "Fix: bindParent settles the parent before the child is linked",
+    "text": "The new _updateReward(parent) call runs before inv.invite links the child. It writes userRewardPerTokenPaid[parent] to the current rewardPerToken while the parent has no child stake, so the 20-day rate delta is multiplied by a child balance of zero. The 76,000 SNK staked next earns only rate that accrues after this checkpoint."
   },
   "story": [
     {
@@ -59,16 +61,18 @@
       "text": "The borrowed SNK is staked under the child. stake() checkpoints the parent again before the balance increases, so the new 76,000 SNK is not multiplied by the rate that accrued over the previous 20 days."
     },
     {
-      "contract": "exploit",
-      "line": 121,
+      "contract": "0xa3f5ea945c4970f48e322f1e70f4cc08e70039ee",
+      "file": "SNKMiner.sol",
+      "line": 516,
+      "occurrence": 1,
       "title": "The parent is paid only its real private reward",
-      "text": "exit2() calls getReward(). dynamicEarned is the fresh delta on the new child balance, which is about zero in this block, plus drewards settled while that balance was zero. The parent is paid its real private accrual on 100 SNK (about 1.65 SNK), not the ~1,612 SNK inflated referral payout."
+      "text": "t.exit2() calls getReward() on parent #1 and this transfer pays it. dynamicEarned is now the stored drewards (settled while the child sum was zero) plus a same-block delta of zero on the 76,000 SNK, so the payout is the parent's own private accrual on 100 SNK (about 1.65 SNK here), not the ~1,612 SNK referral payout of the vulnerable run."
     },
     {
       "contract": "exploit",
       "line": 129,
       "title": "The flash swap cannot be repaid",
-      "text": "After all 10 parents, the contract still has to transfer 85,000 SNK back to the pair. Only about 16.5 SNK of private rewards was minted, not the 17,845.81 SNK the vulnerable run paid, so the balance is short and the SNK transfer reverts with SafeMath: subtraction overflow. The whole swap reverts and the miner reserve is unchanged."
+      "text": "After all 10 parents, the contract still has to transfer 85,000 SNK back to the pair. It holds the 76,000 SNK, the parents' 1,000 SNK stake and about 16.5 SNK of private rewards, not the 17,845.81 SNK of rewards the vulnerable run paid, so the SNK transfer reverts with SafeMath: subtraction overflow. The whole swap reverts and the miner's reserve is unchanged."
     }
   ]
 }

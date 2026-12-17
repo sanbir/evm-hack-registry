@@ -357,6 +357,87 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Add pending burns up instead of overwriting them, and make setSwapPairs owner-only again.**
+Three lines of `AISPACE` change: `_transferAIS()` adds each pair transfer's burn to `PendingBrun`
+(`+=` instead of `=`), and `setSwapPairs()` gets back the `onlyOwner` that was commented out.
+No storage layout change, no interface change.
+
+```diff
+     uint public MintPosition;
+-    function setSwapPairs(address _address) public { //onlyOwner {
++    function setSwapPairs(address _address) public onlyOwner {
+         Pairs[_address] = true;
+     }
+@@
+     function _transferAIS(address from, address to, uint256 value) private  returns (bool)  {
+         if (Pairs[from]){
+             _transfer(from, to, value);
+-            PendingBrun[to] = value*5/100;
++            PendingBrun[to] += value*5/100;
+             PendingMint += value*4/100;
+             IMarketVault(MarketAddress).addMarketValue(value*4/100);
+             return true;
+@@
+         if (Pairs[to]){
+             require(balanceOf(from)>value*111/100,"insufficient funds for burn!"); 
+             _transfer(from, to, value);
+-            PendingBrun[from] = value*10/100;
++            PendingBrun[from] += value*10/100;
+             PendingMint += value*8/100;
+             IMarketVault(MarketAddress).addMarketValue(value*8/100);
+             return true;
+```
+
+**Why it stops the exploit.** Every pair transfer is meant to cost a burn (10% on a sell, 5% on a
+buy) that is larger than the `PendingMint` it accrues (8% / 4%). On the original code that burn is
+assigned with `=`, so any later pair transfer overwrites it. The PoC's `transfer(pair, 0)` and the
+pair's second, zero-value `skim()` reset it to 0 every round, so the 100-round skim loop accrues
+`PendingMint` for free and `harvestMarket()` mints 1,543,728 AIS into the vault the attacker then
+seizes. With `+=`, the burns add up: the attacker's usable balance (`balanceOf` minus
+`PendingBrun`) shrinks every round, the loop leaves 142,406 AIS of its own tokens pending burn and
+`harvestMarket()` mints only 113,970 AIS. Even after taking 90% of the vault (102,575 AIS), the
+attacker holds less AIS than the 135,285 it bought. `onlyOwner` closes the other path: an address
+flagged as a pair transfers through the `Pairs[from]` branch, which checks no balance and can spend
+tokens under a pending burn. In the replayed attack, `setSwapPairs(self)` reverts with
+`OwnableUnauthorizedAccount`, the flash loan unwinds, and the AIS/USDT pair keeps its 68,743 USDT
+(the original run takes 62,187 USDT from it).
+
+**Provenance.** Derived: no post-mortem, fix commit or patched redeploy of AISPACE was found. The
+[Phalcon alert](https://twitter.com/Phalcon_xyz/status/1729861048004391306) only links the attack
+transaction. Restoring `onlyOwner` (Remediation item 1) is not enough on its own: on the original
+code the attack works without `setSwapPairs` by selling only what the 111% check allows, and still
+takes 59,902 USDT (`test_vulnerable_variantWithoutSetSwapPairsStillProfits`). The write-up credits
+the free round trip to the `balanceOf` override and `skim()`; what makes it free is that the
+zero-value transfers reset `PendingBrun`. The MarketVault's open `setAdmin()` is part of the attack
+too, but that contract is unverified and is not patched.
+
+**Verified with Foundry.** The patched source ([patch/src/AISPACE.sol](patch/src/AISPACE.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live AIS token at
+the fork block ([patch/runtime/](patch/runtime/0x6844ef18012a383c14e9a76a93602616ee9d6132.hex)).
+[test/AIS_patch.sol](test/AIS_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-11-AIS_exp --match-path test/AIS_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker profit 60,686.88 USDT; pair USDT 68,743.06 → 6,556.17 |
+| `test_vulnerable_variantWithoutSetSwapPairsStillProfits` (control, original code) | PASS: without `setSwapPairs`, profit 59,902.03 USDT |
+| `test_vulnerable_pumpMintsUnbackedAIS` (control, original code) | PASS: 142,406 AIS bought, 1,543,728 AIS minted, attacker ends with 1,531,764 AIS |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `OwnableUnauthorizedAccount`; pair keeps 68,743.06 USDT, no AIS minted |
+| `test_patched_variantWithoutSetSwapPairsBlocked` (attack without `setSwapPairs`) | PASS: the flash-loan repayment reverts ("BEP20: transfer amount exceeds balance"); pair keeps its USDT |
+| `test_patched_pumpMintIsBackedByBurn` (pump on patched code) | PASS: 113,970 AIS minted against 142,406 AIS pending burn; attacker ends with 102,575 AIS of the 135,285 it bought |
+| `test_patched_buySellTransferAndOwnerSetSwapPairs` (functionality) | PASS: router buy and sell work, pending burns add up, a normal transfer burns them; only the owner can register a pair |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" lands on the `onlyOwner` that rejects
+`setSwapPairs(self)`; the walkthrough shows the burns adding up in the skim loop first.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

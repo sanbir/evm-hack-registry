@@ -357,6 +357,78 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Move the reward debt with the shares on every SPythia transfer.** `PythiaTokenStaking` gets one
+new function: an override of OpenZeppelin's ERC20 `_update()` that, for a transfer (neither side
+the zero address), calls the base contract's existing `adjustPointsForTransfer(from, to, value)`.
+`mint()` / `burn()` still call `super._update()` and `adjustPoints()` directly, so their accounting
+is unchanged. No storage, constructor or interface change; the function is appended at the end of
+the contract, so every original line number stays.
+
+```diff
+         distributor = _add;
+     }
++
++    // Move the reward debt with the shares on every transfer, so a recipient
++    // cannot claim rewards that the sender's shares already earned.
++    function _update(address from, address to, uint256 value) internal override {
++        super._update(from, to, value);
++        if (from != address(0) && to != address(0)) {
++            adjustPointsForTransfer(from, to, value);
++        }
++    }
+ }
+```
+
+**Why it stops the exploit.** The wash works because the fresh Helper receives the 348.75 SPythia
+with `pointsCorrection = 0`, so `getCumulativePayouts()` hands it the full accumulated reward on
+that balance again. With the fix the transfer moves `shareBasedPoints * 348.75` of debt to the
+Helper (and releases it from the sender), so the Helper's cumulative payout is exactly 0:
+`claimRewards()` pays nothing and escrows nothing. The Helper returns 0 PYTHIA, the attacker's
+re-stake becomes `stake(0)`, and the attack reverts in its first cycle with
+`Amount must be greater than 0`. The attacker keeps only its own 348.75 SPythia; the staking
+contract's 50,780.50 PYTHIA balance and the escrow are untouched (on the original code the same
+run ends with 880.10 SPythia and 531.35 PYTHIA moved into escrow locks).
+
+**Provenance.** No Pythia post-mortem, fix commit or fixed redeploy was found; the incident's
+reference is the QuillAudits alert (https://x.com/QuillAudits_AI/status/1830976830607892649).
+Press coverage of that alert describes the bug as a "reentrancy" in `claimRewards()`, but the PoC
+needs no re-entry: it moves the receipt token to fresh addresses, as this write-up explains. The
+fix is ours: remediation item 1 above, implemented by wiring up the contract's own dead helper.
+The `from != 0 && to != 0` condition keeps the mint/burn paths, which already adjust points, from
+being adjusted twice.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/PythiaTokenStaking.sol](patch/src/contracts/PythiaTokenStaking.sol)) is
+compiled with the on-chain contract's exact compiler settings (solc 0.8.20, optimizer 200 runs,
+`paris`), immutables carried over, and etched over the live `PythiaTokenStaking` at the fork block
+([patch/runtime/](patch/runtime/0xe2910b29252f97bb6f3cc5e66bfa0551821c7461.hex)). The two
+immutables are internal function pointers (`getAccountBalance`, `getTotalBalance`); a fresh
+deployment of the patched source produces the same runtime, pointers included.
+[test/Pythia_patch.sol](test/Pythia_patch.sol) runs the PoC's attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-09-Pythia_exp --match-path test/Pythia_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_washDrainsRewardReserve` (control, original code) | PASS: 348.75 SPythia staked → 880.0957 SPythia after the wash; staking contract PYTHIA 50,780.50 → 50,249.15 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `Amount must be greater than 0`; attacker keeps 348.75 SPythia, PYTHIA balance, escrow and total supply unchanged; a fresh recipient of the shares has 0 redeemable |
+| `test_patched_transferKeepsRewardsWithTheirEarner` (staking still works) | PASS: a staker earns her pro-rata share of a distribution, keeps it after transferring half her stake, the recipient earns only on later distributions; claim and unstake pay out |
+
+The attack contract is deployed with CREATE2 in the patch test: the fork snapshot already has code
+at the test's first CREATE address, which is why the original `testExploit()` fails offline with
+`CreateCollision`. The functionality test simulates reward distributions by mocking the
+distributor, whose code is not in the fork snapshot.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `PythiaTokenStaking`. "Go to the fix" stops on the new
+`adjustPointsForTransfer()` call as the stake moves to the first Helper.
+
+---
+
 ## How to reproduce
 
 ```bash

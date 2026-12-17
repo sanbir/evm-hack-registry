@@ -351,6 +351,73 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Close lockTokens() once claims open at lockTimestamp.** `lockTokens()` now reverts with a new
+`LockPeriodOver()` error from `lockTimestamp` on, the moment `claimTokens()` starts paying V2.
+Only V1 locked before the migration went live can be claimed. Nothing else changes: the
+`10 ** 9` conversion, `claimTokens()`, the storage layout and the external interface are as
+deployed.
+
+```diff
+     error ZeroAmount();
+     error AddressZero();
+     error WaitNotOver();
++    error LockPeriodOver();
+ 
+     mapping(address => uint256) public userShidoV1;
+     mapping(address => uint256) public userShidoV2;
+@@
+     function lockTokens() external {
++        if (block.timestamp >= lockTimestamp) revert LockPeriodOver();
++
+         uint256 amount = IERC20(shidoV1).balanceOf(msg.sender);
+ 
+         if (amount == 0) revert ZeroAmount();
+```
+
+**Why it stops the exploit.** `lockTimestamp` in the fork state is 1687528800 (14:00 UTC on 23 June
+2023); the attack block is at 1687561237, about 9 hours later. The deployed `lockTokens()` stayed
+open after claims had started, so the attacker could buy V1 on the market in the same transaction
+and lock it and claim the same token count of V2 at once. With the fix, `lockTokens()` reverts
+with `LockPeriodOver()` before any V1 is recorded, `claimTokens()` never runs, and the revert
+unwinds the whole DODO flash loan. The reward wallet keeps its 11,355,556,538.1 SHIDO V2 and the
+V2/WBNB pool keeps its 1,193.80 WBNB.
+
+The `10 ** 9` factor itself is not the bug: it is the correct 9-to-18-decimal conversion of a 1:1
+token migration. The fix makes eligibility a snapshot by deadline (remediation item 2 above): V1
+locked before claims open. Holders who did not lock before `lockTimestamp` can no longer migrate
+through this contract. The fix does not price V1 against V2 before the deadline (remediation item 1).
+
+**Provenance.** No official Shido post-mortem, fix commit or redeployed `ShidoLock` was found.
+[SolidityScan's analysis](https://blog.solidityscan.com/shido-hack-analysis-eb2361ac08d8/) names the
+cause: the unlock time is fixed at 14:00 on 23 June 2023 regardless of when the tokens were
+locked, so tokens locked after that time could be claimed at once. The code change that removes
+that cause is ours.
+
+**Verified with Foundry.** The patched source ([patch/src/ShidoLock.sol](patch/src/ShidoLock.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`ShidoLock` at the fork block
+([patch/runtime/](patch/runtime/0xaf0ca21363219c8f3d8050e7b61bb5f04e02f8d4.hex)).
+[test/SHIDO_exp2_patch.sol](test/SHIDO_exp2_patch.sol) runs the Playground's attack contract
+([test/SHIDO_exp2.sol](test/SHIDO_exp2.sol)) against both versions:
+
+```bash
+_shared/run_poc.sh 2023-06-SHIDO_exp2 --match-path test/SHIDO_exp2_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsRewardWallet` (control, original code) | PASS: attacker nets 976.975297305562276696 WBNB; 10,436,986,704.13 SHIDO V2 leave the reward wallet; the V2 pool loses 1,016.085 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `LockPeriodOver()`; attacker holds 0 WBNB and 0 V2; reward wallet and V2 pool balances unchanged |
+| `test_patched_lockBeforeDeadlineThenClaim` (functionality) | PASS: a holder locks 1,000,000 V1 a day before `lockTimestamp`, cannot claim early (`WaitNotOver()`), then claims 1,000,000 V2 at `lockTimestamp`; a lock attempt at `lockTimestamp` reverts with `LockPeriodOver()` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the new check in `lockTokens()`,
+where the attack reverts.
+
+---
+
 ## How to reproduce
 
 The PoC runs in this standalone Foundry project (the umbrella DeFiHackLabs repo contains several

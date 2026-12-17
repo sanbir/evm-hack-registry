@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to price collateral from pool reserves moved in the current block",
+  "summary": "`supply()` now gets its USDT quote through `_settledQuote()`, which reads the supply token's PancakeSwap pair and reverts when its `blockTimestampLast` equals the current block's timestamp. A swap or flash-swap made earlier in the same transaction can then no longer set the price `Loan` mints LUSD against.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://blog.verichains.io/p/verichains-weekly-security-digest-cd9",
+    "note": "Verichains' weekly digest (and the PoC's own analysis note) attributes the $9,464 loss to Loan pricing collateral from PancakeSwap's on-chain price, manipulated with a flash loan. No LAYER3 post-mortem, fix commit or patched redeploy of Loan was found (web search; the digest links none), so the code fix is ours. The write-up's Remediation names a Chainlink feed or a multi-block TWAP; both need new per-token configuration or stored price observations that an etched contract starts without. This patch removes the flash-loan path instead: Uniswap-V2-style pairs write blockTimestampLast on every swap/mint/burn/sync, so requiring it to differ from block.timestamp means the quote comes from reserves as they stood at the end of an earlier block, which no same-transaction trade can move. It does not stop an attacker who skews the pool with their own capital in one block and supplies in the next (holding the position across a block, exposed to arbitrage); an oracle or TWAP is the stronger long-term fix. The pair address is computed exactly as PancakeLibrary.pairFor (the router's own lookup inside getAmountsOut), from the PancakeSwap V2 factory and init code hash declared as constants. Only line 133 changes in supply(); the helper, two constants and a minimal pair interface are appended at the end of the file. No storage, constructor, immutable or external-interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xdec12a1dcbc1f741ccd02dfd862ab226f6383003",
+      "chainId": 56,
+      "contractName": "Loan",
+      "files": ["contracts/pool/Loan.sol"]
+    }
+  ],
+  "test": "test/LUSD_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Loan: price moved this block",
+    "label": "Reverts with \"Loan: price moved this block\": no LUSD is minted, LUSDPool keeps its USDT and the whole flash-loan transaction unwinds"
+  },
+  "fix": {
+    "contract": "0xdec12a1dcbc1f741ccd02dfd862ab226f6383003",
+    "file": "contracts/pool/Loan.sol",
+    "line": 290,
+    "title": "Fix: no mint at a price set in this block",
+    "text": "_settledQuote() reads the USDT/BTCB pair's blockTimestampLast before asking the router for a quote. The attacker's flash-swap a moment earlier, in the same transaction, wrote that timestamp, so the check fails and supply() reverts before it prices the BTCB or mints any LUSD. The revert unwinds the flash-swap and all five DODO flash loans."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Same attack: chain 5 DODO flash loans",
+      "text": "run() borrows the DPPOracle's USDT and re-borrows through 4 more DODO pools, exactly as in the vulnerable run, to fund the pool skew."
+    },
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "The flash-swap still skews the USDT/BTCB pair",
+      "text": "CakeLP.swap pulls 1.247 BTCB out and pancakeCall pays 800,000 USDT in. The pair writes its new reserves (839,642 USDT / 0.0619 BTCB) and, with them, blockTimestampLast, which now equals this block's timestamp."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Supply 0.001515 BTCB to Loan",
+      "text": "LOAN_ADDRESS.supply(BTCB, 0.001515), the call that minted 10,000.41 LUSD against ~$46 of BTCB on the original Loan."
+    },
+    {
+      "contract": "0xdec12a1dcbc1f741ccd02dfd862ab226f6383003",
+      "file": "contracts/pool/Loan.sol",
+      "line": 133,
+      "title": "The quote now goes through _settledQuote()",
+      "text": "supply() no longer calls router.getAmountsOut() directly; it asks _settledQuote() for the USDT value of the BTCB."
+    },
+    {
+      "contract": "0xdec12a1dcbc1f741ccd02dfd862ab226f6383003",
+      "file": "contracts/pool/Loan.sol",
+      "line": 290,
+      "title": "The skewed reserves are refused",
+      "text": "The pair's reserves were written in this block by the attacker's own flash-swap, so supply() reverts with \"Loan: price moved this block\". No LUSD is minted and nothing can be withdrawn from LUSDPool."
+    }
+  ]
+}

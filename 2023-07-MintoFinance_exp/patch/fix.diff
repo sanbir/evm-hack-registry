@@ -1,0 +1,24 @@
+--- a/ReferralCrowdsale.sol
++++ b/ReferralCrowdsale.sol
+@@ -2153,10 +2153,6 @@
+                 linkParams.linkHash
+             );
+         } else {
+-            require(
+-                paymentsTokens.contains(purchaseParams.paymentToken),
+-                "Wrong paymentToken"
+-            );
+             if (dexInfo.enabled) {
+                 _buyFromDex(
+                     purchaseParams.paymentToken,
+@@ -2489,6 +2485,10 @@
+         uint256 bonusPercent,
+         bytes32 link
+     ) internal {
++        require(
++            paymentsTokens.contains(payToken),
++            "Wrong paymentToken"
++        );
+         if (lockedDuration == 0 && dexInfo.manualPrice == 0)
+             require(
+                 (10**IERC20Metadata(BTCMT).decimals() * payAmount) /

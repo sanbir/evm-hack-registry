@@ -345,6 +345,71 @@ router spending arbitrary users' allowances.
 
 ---
 
+## Fix
+
+**Pull the swap and liquidity input from the caller, not from the recipient.** Every
+`safeTransferFrom(to, address(this), …)` in `GymRouter` becomes
+`safeTransferFrom(msg.sender, address(this), …)`: seven one-word changes in `addLiquidity`,
+`addLiquidityETH`, `swapExactTokensForTokens`, `swapExactTokensForETH` and the three
+fee-on-transfer swaps. No storage, interface or other logic changes. This is the change GYM
+Network shipped in its replacement router implementation
+([`0xc3a755…`](https://bscscan.com/address/0xc3a75557ef22fccd9e8f1aba2ca22995ce73f5b0#code)).
+
+```diff
+     ) external {
+         uint256 tokenACommission = (amountIn * commission) / 1e18;
+         uint256 outAmount = IPancakeRouter02(routerAddress).getAmountsOut(1e18, path)[1];
+         require(amountOutMin >= (amountIn * outAmount * 90) / 1e20, "GymRouter: Must be greater than 90% of out amount");
+-        IERC20Upgradeable(path[0]).safeTransferFrom(to, address(this), amountIn);
++        IERC20Upgradeable(path[0]).safeTransferFrom(msg.sender, address(this), amountIn);
+         IERC20Upgradeable(path[0]).safeIncreaseAllowance(routerAddress, amountIn - tokenACommission);
+         IPancakeRouter02(routerAddress).swapExactTokensForTokensSupportingFeeOnTransferTokens(
+             amountIn - tokenACommission,
+```
+
+The same `to` → `msg.sender` change is made at the other six pull sites (lines 63, 64, 92,
+228, 304 and 379); the full diff is in [patch/fix.diff](patch/fix.diff).
+
+**Why it stops the exploit.** The attack calls the router with `to = victim` so that the router
+spends the victim's standing allowance. The patched router asks GYMNET to move `amountIn` from
+`msg.sender`, the attack contract, which never approved `GymRouter`. On the first forced sell
+GYMNET's `transferFrom` reverts with `GymNet::transferFrom: transfer amount exceeds spender
+allowance`, which unwinds the flash swap and the whole transaction. The 18 victims keep all
+151,953.85 GYMNET and their allowances; the attacker ends with 0 GYMNET instead of 117,193.51.
+
+**Provenance.** GYM Network pointed the `GymRouter` proxy at a new verified implementation,
+`0xc3a755…`, whose seven token pulls read `msg.sender` where the exploited implementation read
+`to`. The patch applies exactly those seven changes to the exploited implementation's source;
+the new implementation's unrelated swap-commission distribution code is left out. Correction to
+the caveat above: the exploited implementation `0x177DD7…` is itself verified on BscScan, and
+its source recompiles to the exact on-chain runtime, so the vulnerable line
+(`GymRouter.sol:341`, `safeTransferFrom(to, address(this), amountIn)`) is in published source,
+not only reconstructed from the trace. Remediation item 1 calls it a single-line fix; the
+shipped change touches seven lines with the same root cause.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/GymRouter.sol](patch/src/contracts/GymRouter.sol)) is compiled with the
+on-chain implementation's exact compiler settings and etched over `0x177DD7…` at the fork block
+([patch/runtime/](patch/runtime/0x177dd7202eb9ae5154fdf3006f8ae93dcb3b45e9.hex)); the proxy
+delegatecalls into it. [test/GYMNET_patch.sol](test/GYMNET_patch.sol) runs the same attack
+against both versions:
+
+```bash
+_shared/run_poc.sh 2023-07-GYMNET_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_forcedSellsDrainVictims` (control, original code) | PASS: victims' GYMNET 151,953.85 → 0; attacker nets 117,193.51 GYMNET |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `GymNet::transferFrom: transfer amount exceeds spender allowance`; victims keep 151,953.85 GYMNET and their allowance; attacker 0 GYMNET |
+| `test_patched_callerSwapsOwnTokensToRecipient` (router still works) | PASS: a user swaps 0.01 of their own GYMNET with `to = bob`; bob receives 0.00198 fakeUSDT, the user's allowance is spent, and a third party can no longer spend a holder's allowance |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" jumps to the `safeTransferFrom(msg.sender, …)`
+line where the first forced sell reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into this standalone Foundry project (the umbrella DeFiHackLabs repo has many

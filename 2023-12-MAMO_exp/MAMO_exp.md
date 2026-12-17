@@ -348,6 +348,64 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Count only spendable treasury credits in balanceOf.** `balanceOf()` now adds the vested,
+not-yet-claimed part of each treasury bucket (`Treasury.count()`, the same amount `transfer()`
+can settle) instead of the raw `fund - reward`. That is the only change: `getTreasury()` (still
+used by `swapTeasury()` and `info()`), `giveaway()` / `giveawayOne()`, the storage layout and the
+interface stay as they were.
+
+```diff
+     function balanceOf(address account) public view returns (uint256) {
+-        return _balances[account] + getTreasury(account);
++        return _balances[account] + _treasury[ANCHOR][account].count() + _treasury[BANK][account].count();
+     }
+```
+
+**Why it stops the exploit.** The attacker never sends MAMO to the pair. `BuyToken` makes
+`giveawayOne(pair, 9.5M, 1)` credit the pair's `ANCHOR` treasury bucket, and the original
+`balanceOf(pair)` counted that credit, so `PancakePair.swap()` saw 40,003,694 MAMO against a
+30,503,694 reserve and treated 9.5M MAMO as paid in. That credit has no vesting window
+(`start == end == 0`), so `Treasury.count()` is 0 and `_safeTransfer()` could never move it: the
+pair was paid in tokens it cannot spend. With the fix, `balanceOf(pair)` stays at the reserve,
+`amount0In` is 0 and `swap()` reverts with `Pancake: INSUFFICIENT_INPUT_AMOUNT`. The flash loan
+unwinds and the pair keeps its 23,976.63 USDT. `BuyToken` itself still runs; the 95M MAMO it
+credits to the caller is vesting-locked either way.
+
+**Provenance.** Derived: no post-mortem, fix commit or fixed redeploy of MAMO was found, and the
+`BuyToken` helper (`0xa915Bb…`) is unverified, so its logic cannot be patched. The fix removes the
+token-side cause and is remediation item 4 above applied to `balanceOf()` only (changing
+`getTreasury()` would also change `swapTeasury()`). One correction to the sections above: the
+95,000,000 MAMO credited to the attacker is **not** spendable. `balanceOf` reports it, but
+`transfer` reverts with `Failed: Invalid balance` because `Treasury.count()` is 0 until `setTime()`
+opens a vesting window (`test_vulnerable_unvestedCreditNotSpendable` shows this on the original
+code). The profit comes only from the 9.5M credit to the pair.
+
+**Verified with Foundry.** The patched source ([patch/src/MAMO.sol](patch/src/MAMO.sol)) is
+compiled with the on-chain contract's exact compiler settings (the builder reproduces the
+deployed bytecode first) and etched over the live token at the fork block
+([patch/runtime/](patch/runtime/0x4341bdced3908a45835c67a2dbbde2d2daa6645d.hex)).
+[test/MAMO_patch.sol](test/MAMO_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-12-MAMO_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: the pair loses 5,683.06 USDT; a fresh attacker contract nets 5.6807 WBNB (the original also held ~26.5 USDT of dust, hence 5.7958) |
+| `test_vulnerable_unvestedCreditNotSpendable` (control, original code) | PASS: an unvested `giveawayOne` credit shows in `balanceOf` but `transfer` reverts with `Failed: Invalid balance` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Pancake: INSUFFICIENT_INPUT_AMOUNT`; the pair keeps 23,976.63 USDT, reserves unchanged, attacker gains nothing |
+| `test_patched_honestSwapsStillWork` (functionality) | PASS: 100 USDT buys 126,378.80 MAMO, selling it back returns 99.50 USDT |
+| `test_patched_vestedCreditIsSpendable` (functionality) | PASS: after `setTime(alice, 100)`, `balanceOf` shows 500 of 1,000 MAMO at mid-vesting, alice can transfer exactly that, and the rest at the end |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops at the `balanceOf(pair)` call inside
+`swap()`, which now returns the 30.5M reserve instead of 40M.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

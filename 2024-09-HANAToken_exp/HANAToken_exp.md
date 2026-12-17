@@ -385,6 +385,97 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Skip the tax swap when the pair has already traded in this block.** The tax-swap condition in
+`_transfer()` gets one more clause, `!_pairTradedThisBlock()`, in both the `if` and the identical
+`else if` that follows it: a new private view function that reads the HANA/WETH V2 pair's
+`getReserves()` and returns true when its `blockTimestampLast` equals `block.timestamp`. A
+one-function `IUniswapV2Pair` interface is added at the end of the file. Nothing else changes: no
+storage layout change, no constructor change, no change to the external interface, and the
+tax-swap lines keep their numbers.
+
+```diff
+             uint256 contractTokenBalance = balanceOf(address(this));
+-            if (!inSwap && marketPair[to] && swapEnabled && contractTokenBalance>_taxSwapThreshold && _buyCount>_preventSwapBefore) {
++            if (!inSwap && marketPair[to] && swapEnabled && contractTokenBalance>_taxSwapThreshold && _buyCount>_preventSwapBefore && !_pairTradedThisBlock()) {
+                 if (block.number > lastSellBlock) {
+```
+
+```diff
+-            else if(!inSwap && marketPair[to] && swapEnabled && contractTokenBalance>_taxSwapThreshold && _buyCount>_preventSwapBefore) {
++            else if(!inSwap && marketPair[to] && swapEnabled && contractTokenBalance>_taxSwapThreshold && _buyCount>_preventSwapBefore && !_pairTradedThisBlock()) {
+                 swapTokensForEth(min(amount,min(contractTokenBalance,_maxTaxSwap)));
+```
+
+```diff
+     receive() external payable {}
++
++    // The tax swap sells into uniswapV2Pair with no minimum output. If the pair's reserves already
++    // moved in this block, the price may have been set by the caller in the same transaction:
++    // skip the swap and leave the tax for a sell in a later block.
++    function _pairTradedThisBlock() private view returns (bool) {
++        (, , uint32 lastUpdate) = IUniswapV2Pair(uniswapV2Pair).getReserves();
++        return lastUpdate == uint32(block.timestamp);
++    }
++}
++
++interface IUniswapV2Pair {
++    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+ }
+```
+
+**Why it stops the exploit.** The attack is a sandwich of HANA's own forced tax sale. The attacker
+dumps 71.13M HANA first (the pair's WETH drops from 45.30 to 37.77), tops the contract up from
+70.97M to just over the 100M `_taxSwapThreshold`, then sells 100M HANA, which on the original code
+makes HANA dump 100M of its own HANA into the depressed pair with `amountOutMin = 0` before the
+attacker buys back cheaply. On the patched token the attacker's first dump has already updated the
+pair in this block, so the trigger sell finds `blockTimestampLast == block.timestamp` and the tax
+swap does not run. The attacker's 100M HANA is then just a sell (7.16 WETH), leaving the attacker
+14.69 WETH, while buying back the 202.16M HANA owed to the flash pool now costs 19.14 WETH instead
+of 12.30 WETH. The router reverts with `UniswapV2Router: EXCESSIVE_INPUT_AMOUNT`, the whole
+transaction unwinds, and the pair keeps its 45.30 WETH and the contract its 70.97M HANA of tax,
+where the original code pays the attacker 0.1083 ETH.
+
+**Provenance.** [DeFiHackLabs](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md#20240905-hanatoken---price-manipulation)
+lists the incident as price manipulation, citing TenArmor's alert (linked at the end of this
+page). No fix commit, fixed redeploy or post-mortem from the HANA team was found, so the code fix
+is ours; it is the same fix as for the GROK token, which runs the same tax-token template and was
+hit by the same attack. It implements Remediation item 5 above (no auto-swap once the transaction
+has already moved the reserve). A non-zero `amountOutMin` (item 2) computed from the pair's current
+reserves would not help, because the attacker moves those reserves earlier in the same transaction,
+and HANA has no other price source. The clause goes into both branches: their conditions are
+identical, so patching only the `if` would make the `else if` run the swap exactly when the new
+clause turns it off. The swap is deferred, not lost: the next first-of-block sell runs it. The
+Playground's sparse fork state lacks HANA's storage slot 23 (`uniswapV2Pair` packed with
+`tradingOpen`), which the original code never reads in this run; the patched run and the test set
+it to its real value at block 20,827,436 (the V2 pair address, `tradingOpen = true`, read with
+`cast storage`).
+
+**Verified with Foundry.** The patched source ([patch/src/HANA.sol](patch/src/HANA.sol)) is compiled
+with the on-chain contract's exact compiler settings (Solidity 0.8.25, optimizer 200 runs; the
+unpatched source reproduces the deployed bytecode) and etched over the live `HANA` at the fork
+block ([patch/runtime/](patch/runtime/0xb3912b20b3abc78c15e85e13ec0bf334fbb924f7.hex)).
+[test/HANAToken_patch.sol](test/HANAToken_patch.sol) runs the same attack contract against both
+versions (deployed with CREATE2, because the fork state already has code at the attacker's next
+CREATE address):
+
+```bash
+_shared/run_poc.sh 2024-09-HANAToken_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_taxSwapSandwichPaysAttacker` (control, original code) | PASS: attacker gains 0.108334790875911434 ETH; HANA's tax balance falls 70.97M → 0 (100M dumped); the pair's WETH falls 45.30 → 38.03 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `UniswapV2Router: EXCESSIVE_INPUT_AMOUNT`; attacker keeps its 390 wei; the pair's WETH and HANA, HANA's 70.97M tax balance and the tax wallet's ETH are unchanged |
+| `test_patched_taxSwapRunsOnFirstSellOfBlock` (functionality) | PASS: in a fresh block, with 110M HANA of tax, an honest 1M HANA sell still triggers the tax swap (1M HANA sold, the tax wallet receives 0.1768 ETH, the seller gets 0.1261 WETH); a second sell in the same block goes through (0.1254 WETH) and leaves the tax untouched; the next block's first sell swaps tax again |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the tax-swap condition in
+`_transfer()` at the trigger sell, where the new clause turns the swap off.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

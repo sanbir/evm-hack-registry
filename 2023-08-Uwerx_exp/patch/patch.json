@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove the recipient-keyed tax/burn branch from _transfer",
+  "summary": "`_transfer` no longer burns 1% from the sender when the recipient equals `uniswapPoolAddress`; it moves exactly `amount` and emits one `Transfer`. `skim(0x01)` then only sends the pair's real excess away, so the pair keeps its reserve and the sell-back loses money.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://bitcoinist.com/uwerx-responds-to-hack-with-resolve-by-activating-relaunch-plans/",
+    "note": "No Uwerx post-mortem, fix commit or patched redeploy of the Ethereum token was found. Uwerx's public response (the linked announcement) was a relaunch on Polygon. It does not print the new contract address (it points to Telegram/X) and does not say what was changed in the code; it describes the relaunch as having a 'no-burn tax' and a sliding sell tax (30% falling to 0%). The patch is ours and removes the named root cause: any transfer to `uniswapPoolAddress` (unset, 0x01, reachable by anyone through the pair's permissionless skim) burned 1% from the sender, so skim could burn the pair's own reserve. The recipient-keyed branch is replaced by the plain `emit Transfer(from, to, amount)`. Supporting context only: a WERX token deployed on Polygon on 22 Aug 2023 (https://polygonscan.com/address/0x24BCc05a01CB9AEA91195F6624D08333a17a7377#code, matched by name and deploy date, not named by Uwerx, different deployer from the Ethereum token) is a plain OpenZeppelin ERC20 + Ownable whose _transfer has no tax or burn branch. The now-unused uniswapPoolAddress / marketingWalletAddress variables and their setters stay, so the storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4306b12f8e824ce1fa9604bbd88f2ad4f0fe3c54",
+      "chainId": 1,
+      "contractName": "Uwerx",
+      "files": [
+        "Uwerx.sol"
+      ]
+    }
+  ],
+  "test": "test/Uwerx_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No profit: the attacker ends with 18,833.38 of its 20,000 WETH (-1,166.62 WETH); the pool keeps its WETH"
+  },
+  "fix": {
+    "contract": "0x4306b12f8e824ce1fa9604bbd88f2ad4f0fe3c54",
+    "file": "Uwerx.sol",
+    "line": 489,
+    "occurrence": 5,
+    "title": "Fix: skim's transfer to 0x01 is a plain transfer",
+    "text": "This is the WERX transfer that skim(0x01) makes with the pair as `from`. The patched `_transfer` has no `to == uniswapPoolAddress` branch: it has already moved exactly the 4,429,817.74 WERX excess to 0x01 and now just emits one Transfer. No `_burn(from, ...)` runs, so the pair keeps 44,298.18 WERX, exactly its `reserve0`."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 63,
+      "title": "Same attack: buy WERX with the 20,000 WETH loan",
+      "text": "The exploit swaps its 20,000 WETH for 5,053,637.87 WERX, exactly as in the vulnerable run. The pool now holds 44,298.18 WERX and 20,174.79 WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Donate 4,429,817.74 WERX into the pair",
+      "text": "The donation raises the pair's WERX balance to 4,474,115.92 while `reserve0` stays at 44,298.18, so `skim` will see a 4,429,817.74 WERX excess."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "skim(0x01) sends the excess away",
+      "text": "The pair transfers its excess WERX to 0x01, the token's unset `uniswapPoolAddress`. On the original token this transfer burned another 1% out of the pair."
+    },
+    {
+      "contract": "0x4306b12f8e824ce1fa9604bbd88f2ad4f0fe3c54",
+      "file": "Uwerx.sol",
+      "line": 489,
+      "occurrence": 5,
+      "title": "Fix: a plain transfer, nothing burned from the pair",
+      "text": "The patched `_transfer` moves exactly the excess and emits one Transfer. There is no tax branch and no `_burn(from, ...)`, so the pair's WERX balance stays at 44,298.18, equal to `reserve0`."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "sync() changes nothing",
+      "text": "The pair's balances already match its reserves, so `sync()` leaves `reserve0` at 44,298.18 WERX instead of collapsing it to 100 wei. The WERX price is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "The sell-back loses money",
+      "text": "Selling the remaining 623,820.13 WERX into the intact pool returns only 18,833.38 WETH. The attacker ends 1,166.62 WETH short of its 20,000 WETH loan (the 4.43M WERX sent to 0x01 are gone), and the pool ends with 1,341.40 WETH."
+    }
+  ]
+}

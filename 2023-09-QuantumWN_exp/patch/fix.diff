@@ -1,0 +1,11 @@
+--- a/contracts/Staking.sol
++++ b/contracts/Staking.sol
+@@ -84,7 +84,7 @@
+         if (epoch.end <= block.timestamp) {
+             sQWA.rebase(epoch.distribute, epoch.number);
+ 
+-            epoch.end = epoch.end + epoch.length;
++            epoch.end = epoch.end + epoch.length * ((block.timestamp - epoch.end) / epoch.length + 1); // skip every missed epoch
+             epoch.number++;
+ 
+             if (address(distributor) != address(0)) {

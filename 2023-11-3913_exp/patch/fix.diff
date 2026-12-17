@@ -1,0 +1,27 @@
+--- a/T3913.sol
++++ b/T3913.sol
+@@ -924,7 +924,7 @@
+       burnPairs();
+     }
+ 
+-    if (_v2Pairs[from] && !isDel) {
++    if (_v2Pairs[from] && !isDel && _isPaidBuy(from, amount)) {
+       _inviteBonus(to, amount);
+     }
+ 
+@@ -1006,6 +1006,15 @@
+     }
+   }
+ 
++  // A transfer out of a pair is a paid buy only if the pair has already received at
++  // least the spot value of `amount` in its other token. skim() and swaps of tokens
++  // the caller donated to the pair pay nothing, so they earn no invite bonus.
++  function _isPaidBuy(address pair, uint256 amount) private view returns (bool) {
++    (uint256 r0, uint256 r1, ) = IUniswapV2Pair(pair).getReserves();
++    uint256 bal0 = IBEP20(IUniswapV2Pair(pair).token0()).balanceOf(pair);
++    return bal0 > r0 && bal0.sub(r0).mul(r1) >= amount.mul(r0);
++  }
++
+   function updateTime() public {
+     uint256 time = _time;
+     if (time.add(_dividendCycly) > block.timestamp) return;

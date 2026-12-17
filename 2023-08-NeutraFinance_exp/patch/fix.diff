@@ -1,0 +1,50 @@
+--- a/contracts/Convert.sol
++++ b/contracts/Convert.sol
+@@ -12,6 +12,8 @@
+     ICamelotPair public inputToken;
+     ICamelotPair public outputToken;
+     address public pairToken;
++    // Output-LP wei paid per 1e18 input-LP wei, set by governance (appended: storage slot 4).
++    uint256 public rate;
+ 
+     event Converted(address indexed receiver, uint256 amountInt, uint256 amountOut);
+ 
+@@ -24,6 +26,10 @@
+         outputToken = ICamelotPair(_outputToken);
+     }
+ 
++    function setRate(uint256 _rate) external onlyGov {
++        rate = _rate;
++    }
++
+     function convert(uint256 _amount) external whenNotPaused {
+         inputToken.transferFrom(msg.sender, address(this), _amount);
+         uint256 amountOut = getAmountOut(_amount);
+@@ -34,24 +40,9 @@
+     }
+ 
+     function getAmountOut(uint256 _amount) view public returns(uint256) {
+-        (uint256 reserves0, uint256 reserves1,,) = inputToken.getReserves();
+-        uint256 inputTotalSupply = inputToken.totalSupply();
+-
+-        uint256 pairTokenAmount;
+-        if (pairToken == inputToken.token0()) {
+-            pairTokenAmount = reserves0 * _amount / inputTotalSupply;
+-        } else {
+-            pairTokenAmount = reserves1 * _amount / inputTotalSupply;
+-        }
+-
+-        (uint256 reserves2, uint256 reserves3,,) = outputToken.getReserves();
+-        uint256 outputTotalSupply = outputToken.totalSupply();
+-
+-        if (pairToken == outputToken.token0()) {
+-            return outputTotalSupply * pairTokenAmount / reserves2;
+-        } else {
+-            return outputTotalSupply * pairTokenAmount / reserves3;
+-        }
++        // A fixed rate: live pair reserves can be moved by a swap in the caller's own transaction.
++        require(rate > 0, "rate not set");
++        return _amount * rate / 1e18;
+     }
+     
+     // to help users who accidentally send their tokens to this contract

@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let only an operator call goDead()",
+  "summary": "`goDead()` gets the contract's existing `onlyOperator` modifier. An outsider can no longer burn the pumped `amountToDead` out of the pair and `sync()` it at the moment of their choosing, so the flash-loaned buy, pump, burn and sell cannot happen in one transaction.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/BeosinAlert/status/1681316257034035201",
+    "note": "Beosin's incident analysis names the cause: transfers into the pair are counted as sells and add up amountToDead, the attacker recycles them with skim(), and then calls goDead() to burn the APEDAO held by the pair, raising the price. No fix commit, patched redeploy or project post-mortem was found (DeFiHackLabs links only the Beosin thread). The code fix is ours: goDead() reuses the contract's own onlyOperator modifier (operators[msg.sender]), so only the team can trigger the pool burn. No storage, constructor or interface change; receive() still calls goDead(), so a plain ETH transfer from a non-operator now reverts instead of triggering the burn."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb47955b5b7eaf49c815ebc389850eb576c460092",
+      "chainId": 56,
+      "contractName": "APE2",
+      "files": [
+        "contracts/kape/APE2.sol"
+      ]
+    }
+  ],
+  "test": "test/ApeDAO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Operator: caller is not the operator",
+    "label": "Reverts with \"Operator: caller is not the operator\": no pool burn, the APEDAO/BUSDT pair keeps its BUSDT"
+  },
+  "fix": {
+    "contract": "0xb47955b5b7eaf49c815ebc389850eb576c460092",
+    "file": "contracts/kape/APE2.sol",
+    "line": 230,
+    "title": "Fix: goDead() refuses a caller that is not an operator",
+    "text": "goDead() now runs the onlyOperator check before it touches the pair. The attacker's contract is not in operators, so the require fails with \"Operator: caller is not the operator\" before any APEDAO is burned from the pair or sync() is called. The revert unwinds the whole transaction, including the pump loop and the five flash loans."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Same attack: the flash-loan cascade",
+      "text": "run() borrows BUSDT from five nested DODO pools exactly as in the vulnerable run. Nothing in the patch touches this step."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Corner buy still goes through",
+      "text": "swapBUSDTToAPEDAO() swaps 19,000 BUSDT for APEDAO through PancakeRouter. Buys and sells are not restricted by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "The transfer/skim pump still runs",
+      "text": "Each of the 16 rounds sends the attacker's APEDAO to the pair and skims it back. The patch does not change how transfers are classified."
+    },
+    {
+      "contract": "0xb47955b5b7eaf49c815ebc389850eb576c460092",
+      "file": "contracts/kape/APE2.sol",
+      "line": 608,
+      "title": "amountToDead still grows on every fake sell",
+      "text": "The sell branch still adds 20% of the gross amount to amountToDead. The counter alone moves no tokens; only goDead() turns it into a burn from the pair."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "The attacker calls goDead()",
+      "text": "In the vulnerable run this public call burned the pumped amountToDead out of the pair and synced the reserve down to about 24 APEDAO."
+    },
+    {
+      "contract": "0xb47955b5b7eaf49c815ebc389850eb576c460092",
+      "file": "contracts/kape/APE2.sol",
+      "line": 230,
+      "title": "Fix: onlyOperator reverts",
+      "text": "operators[msg.sender] is false for the attacker's contract, so goDead() reverts with \"Operator: caller is not the operator\". No APEDAO leaves the pair, sync() never runs, and the whole transaction unwinds: no BUSDT is drained."
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make the facet initializer one-shot: set the flag and refuse once an owner exists",
+  "summary": "`initialize()` now writes `s.initialized = true` and refuses to run once the facet already has an `owner`. The live token was initialized by its deployer, but the flag was never recorded, so anyone could call `initialize()` again and make themselves owner and minter; now that second call reverts with `WXETA: already initialized`.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/TenArmorAlert/status/1835494807495659645",
+    "note": "TenArmor's alert names the root cause: the developer forgot to set s.initialized in initialize(). No fix commit or patched facet was found. The code fix is ours: it adds the missing `s.initialized = true`. The flag alone protects only a fresh deployment: in the live diamond the deployer's earlier initialize() left owner 0xb071...9efd, the name, symbol, decimals and a 5,000,000,000 WXETA cap in the facet's storage but the flag at false, so the guard also treats an existing owner as initialized. Storage layout and external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7c83dc9221cfd48ac760710b7f1cd7b76ff6fcc2",
+      "chainId": 56,
+      "contractName": "WXETA",
+      "files": [
+        "WXETA.sol"
+      ]
+    }
+  ],
+  "test": "test/WXETA_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "WXETA: already initialized",
+    "label": "Reverts with \"WXETA: already initialized\": nothing minted, the WXETA/BUSD pair keeps its 49,848.5 BUSD"
+  },
+  "fix": {
+    "contract": "0x7c83dc9221cfd48ac760710b7f1cd7b76ff6fcc2",
+    "file": "WXETA.sol",
+    "line": 58,
+    "title": "Fix: a second initialize() is refused",
+    "text": "The facet's storage already holds the deployer as `owner` (set by the first initialize()), so the guard sees an initialized facet and reverts with `WXETA: already initialized`. The attacker never becomes owner or minter, the cap stays at 5,000,000,000 WXETA, and the revert unwinds run() before any mint or swap."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 65,
+      "title": "Same attack: call initialize(type(uint256).max)",
+      "text": "run() starts exactly as in the vulnerable run: it calls initialize() on the diamond, which delegatecalls the WXETA facet, hoping to become owner and minter with an unlimited cap."
+    },
+    {
+      "contract": "0x7c83dc9221cfd48ac760710b7f1cd7b76ff6fcc2",
+      "file": "WXETA.sol",
+      "line": 56,
+      "title": "The diamond delegatecalls the patched facet",
+      "text": "initialize() is still public, and it still runs on the diamond's storage. What changed is the guard it checks first."
+    },
+    {
+      "contract": "0x7c83dc9221cfd48ac760710b7f1cd7b76ff6fcc2",
+      "file": "WXETA.sol",
+      "line": 58,
+      "title": "Fix: the facet is already initialized",
+      "text": "`initialized` is still false in storage (the original code never set it), but `owner` holds the deployer from the first initialize(). The patched guard treats that as initialized and reverts with `WXETA: already initialized`."
+    }
+  ]
+}

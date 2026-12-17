@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Write rewardDebt before minting the reward points",
+  "summary": "deposit() and withdraw() now update `user.rewardDebt` first and mint the pending points last (Checks-Effects-Interactions). When the ERC1155 mint callback re-enters `deposit(0, 0)`, the pool already counts the reward as paid, so `pending` is 0 and nothing is minted twice.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/DecurityHQ/status/1703096116047421863",
+    "note": "Decurity's incident thread names the cause: a classic reentrancy in PointFarm. No Unicly post-mortem, fix commit or patched redeploy of PointFarm was found, so the code fix is ours: the Checks-Effects-Interactions reorder of deposit() and withdraw() (remediation item 2 of the write-up). It adds no state, changes no storage layout and keeps the external interface."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd3c41c85be295607e8ea5c58487ec5894300ee67",
+      "chainId": 1,
+      "contractName": "PointFarm",
+      "files": [
+        "PointFarm.sol"
+      ]
+    }
+  ],
+  "test": "test/uniclyNFT_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC1155: burn amount exceeds balance",
+    "label": "Reverts with \"ERC1155: burn amount exceeds balance\": only the 3,528 points really earned are minted, PointShop keeps Realm #4689"
+  },
+  "fix": {
+    "contract": "0xd3c41c85be295607e8ea5c58487ec5894300ee67",
+    "file": "PointFarm.sol",
+    "line": 1588,
+    "title": "Fix: rewardDebt is written before the points are minted",
+    "text": "deposit() computes pending, then sets user.rewardDebt to the up-to-date value, and only then calls _mint (which hands control to the receiver's onERC1155Received). Any re-entrant deposit() now sees rewardDebt already covering the 3,528 points and computes pending = 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "Same attack: claim the pending points",
+      "text": "deposit(0, 0) claims the ~2 days of points accrued by the staked uJENNY, exactly as in the vulnerable run: pending is 3,528 points."
+    },
+    {
+      "contract": "0xd3c41c85be295607e8ea5c58487ec5894300ee67",
+      "file": "PointFarm.sol",
+      "line": 1588,
+      "title": "Fix: the reward is booked first",
+      "text": "user.rewardDebt is updated before any external call. From here on the pool counts the 3,528 points as paid."
+    },
+    {
+      "contract": "0xd3c41c85be295607e8ea5c58487ec5894300ee67",
+      "file": "PointFarm.sol",
+      "line": 1591,
+      "title": "The mint is the last step",
+      "text": "_mint(msg.sender, 0, 3528) still calls the attacker's onERC1155Received, but the accounting is already final."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "Re-entry still happens",
+      "text": "The point balance is 3,528 (at most 10,000), so the callback re-enters deposit(0, 0) as before."
+    },
+    {
+      "contract": "0xd3c41c85be295607e8ea5c58487ec5894300ee67",
+      "file": "PointFarm.sol",
+      "line": 1589,
+      "occurrence": 2,
+      "title": "The nested deposit owes nothing",
+      "text": "In the nested call pending = amount * accPointsPerShare - rewardDebt = 0, so no points are minted and no further callback fires. The balance stays at 3,528."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Redeem with too few points",
+      "text": "PointShop.redeem asks PointFarm to burn the 10,000-point price of Realm #4689 from an account holding 3,528."
+    },
+    {
+      "contract": "0xd3c41c85be295607e8ea5c58487ec5894300ee67",
+      "file": "PointFarm.sol",
+      "line": 1165,
+      "title": "The burn reverts",
+      "text": "_burn fails with \"ERC1155: burn amount exceeds balance\". The whole attack reverts and Realm #4689 stays in PointShop."
+    }
+  ]
+}

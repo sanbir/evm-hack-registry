@@ -1,0 +1,11 @@
+--- a/contracts/ApeStaking.sol
++++ b/contracts/ApeStaking.sol
+@@ -345,7 +345,7 @@
+         _depositNftToLending(userAddr, BAKC_ADDR, depositInfo.bakcTokenIds);
+ 
+         (uint256 nftAmount, uint256 nftPairAmount) = _storeUserInfo(userAddr, stakingInfo.nftAsset, _nfts, _nftPairs);
+-
++        require(stakingInfo.borrowAmount + stakingInfo.cashAmount == nftAmount + nftPairAmount, "amount");
+         // 3, deposit bayc or mayc pool
+         if(_nfts.length > 0) {
+             IPTokenApeStaking(ptokenStaking).depositApeCoin(nftAmount, _nfts);

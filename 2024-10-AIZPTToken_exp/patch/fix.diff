@@ -1,0 +1,30 @@
+--- a/AIZPT314.sol
++++ b/AIZPT314.sol
+@@ -160,7 +160,7 @@
+     if (_buy) {
+       return ((value * reserveToken) / (reserveETH + value)) / 2;
+     } else {
+-      return (value * reserveETH) / (reserveToken + value);
++      return ((value * 50 / 100) * reserveETH) / (reserveToken + value * 50 / 100);
+     }
+   }
+ 
+@@ -185,14 +185,14 @@
+   function sell(uint256 sell_amount) internal {
+     require(tradingEnable, 'Trading not enable');
+ 
+-    uint256 ethAmount = (sell_amount * address(this).balance) / (_balances[address(this)] + sell_amount);
++    uint256 swap_amount = sell_amount * 50 / 100;
++    uint256 burn_amount = sell_amount - swap_amount;
++    // Price only the half that enters the reserve; the burned half is the seller's fee.
++    uint256 ethAmount = (swap_amount * address(this).balance) / (_balances[address(this)] + swap_amount);
+ 
+     require(ethAmount > 0, 'Sell amount too low');
+     require(address(this).balance >= ethAmount, 'Insufficient ETH in reserves');
+ 
+-    uint256 swap_amount = sell_amount * 50 / 100;
+-    uint256 burn_amount = sell_amount - swap_amount;
+-
+     _transfer(msg.sender, address(this), swap_amount);
+     _transfer(msg.sender, address(0), burn_amount);
+ 

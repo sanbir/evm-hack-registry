@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price the COMP reward swap's minimum output from an oracle instead of accepting 0",
+  "summary": "redeemUnderlyingToDAI() passed `_minTokenReturn = 0` when selling the staking contract's COMP for DAI. It now passes `_minDAIForComp(amount)`: the COMP's value at Compound's COMP/USD oracle price less 5%, so a swap into a crashed pool reverts instead of selling the rewards for nothing.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/GoodDollar/GoodProtocol/blob/master/contracts/staking/compound/GoodCompoundStakingV2.sol",
+    "note": "No GoodDollar post-mortem for this Dec 2023 COMP-swap incident was found, and GoodCompoundStakingV2.sol has not changed since Feb 2022 (GoodProtocol history). GoodDollar's later GoodFundManager change (PR #272, https://github.com/GoodDollar/GoodProtocol/pull/272, Dec 2024: collectInterest requires isActiveContract) targets untrusted staking contracts and does not stop this attack: the target is a registered staking contract (isActiveContract(0x7b7246...) is true) and repeated addresses are not rejected. The fix is ours: a real minimum output on the COMP->WETH->DAI swap (remediation item 1 of the write-up). The contract stores a Chainlink COMP/USD feed (compUsdOracle), but the recorded fork state has no code or storage for that feed (the vulnerable run never reads it), so the patch reads Compound's own COMP price (UniswapAnchoredView via Comptroller.oracle().getUnderlyingPrice(cCOMP)), which the attack's Compound borrow already reads. Only the COMP leg changes; storage layout and external interface are unchanged (three constants and an internal function are added). With the original settings (0.8.8, runs 0) the patched runtime is 24,674 bytes, ~100 bytes over EIP-170; etching is unaffected."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x15759ab2fa2195135bd9d9bfd85e39a8f8f8423c",
+      "chainId": 1,
+      "contractName": "GoodCompoundStakingV2",
+      "files": [
+        "contracts/staking/compound/GoodCompoundStakingV2.sol"
+      ]
+    }
+  ],
+  "test": "test/GoodCompound_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UniswapV2Router: INSUFFICIENT_OUTPUT_AMOUNT",
+    "label": "Reverts with INSUFFICIENT_OUTPUT_AMOUNT: the staking contract keeps its COMP and the attacker gains nothing"
+  },
+  "fix": {
+    "contract": "0x15759ab2fa2195135bd9d9bfd85e39a8f8f8423c",
+    "file": "contracts/staking/compound/GoodCompoundStakingV2.sol",
+    "line": 145,
+    "title": "Fix: the COMP swap demands the oracle value",
+    "text": "The minimum-output argument of the COMP -> WETH -> DAI swap is no longer the literal 0. _minDAIForComp() values the COMP being sold at Compound's oracle price and allows 5% slippage below that. The pool's spot price no longer decides what the staking contract accepts: if a crashed pool would pay less, the swap reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-GoodCompound.sol",
+      "line": 104,
+      "title": "Same attack: borrow COMP + WETH from Balancer",
+      "text": "testExploit() flash-borrows 894.41 COMP and 55,693.78 WETH from the Balancer Vault, exactly as in the vulnerable run, and continues in receiveFlashLoan()."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-GoodCompound.sol",
+      "line": 124,
+      "title": "Nested SushiSwap flash swap for more COMP",
+      "text": "After minting cETH and borrowing 14,995 COMP from Compound, the attacker flash-swaps another 4,200 COMP from SushiSwap and continues in uniswapV2Call()."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-GoodCompound.sol",
+      "line": 157,
+      "title": "Crash the pool and pre-load the rewards, as before",
+      "text": "The attacker has dumped 20,096.81 COMP into the Uniswap V2 COMP/WETH pair (COMP reserve 1,764.50 -> 21,861.31, WETH 41.62 -> 3.37) and pushed 268.53 COMP of rewards into the staking contract with claimComp(). It now passes the same staking address 5 times to collectInterest()."
+    },
+    {
+      "contract": "0x4a37a8d7cdb43d89b4dbd7ecfaeaf9bd39e24929",
+      "line": 245,
+      "title": "collectInterest() triggers the first harvest",
+      "text": "GoodFundManager calls collectUBIInterest() on the staking contract, which sells its COMP rewards. maxSafeTokenAmount() again caps the sale at 0.3% of the inflated reserve: 65.58 COMP."
+    },
+    {
+      "contract": "0x15759ab2fa2195135bd9d9bfd85e39a8f8f8423c",
+      "file": "contracts/staking/compound/GoodCompoundStakingV2.sol",
+      "line": 145,
+      "title": "Fix: the swap now has a minimum output",
+      "text": "Instead of 0, the swap's minimum DAI is _minDAIForComp(65.58 COMP). Before calling the router the staking contract asks what those 65.58 COMP are worth."
+    },
+    {
+      "contract": "0x15759ab2fa2195135bd9d9bfd85e39a8f8f8423c",
+      "file": "contracts/staking/compound/GoodCompoundStakingV2.sol",
+      "line": 330,
+      "title": "The price comes from Compound's oracle, not the pool",
+      "text": "Compound's oracle prices COMP at $55.19, so 65.58 COMP are worth about 3,619 DAI and the swap must return at least 3,438.33 DAI (5% below). The crashed pool would pay about 23.6 DAI."
+    },
+    {
+      "contract": "0x15759ab2fa2195135bd9d9bfd85e39a8f8f8423c",
+      "file": "contracts/staking/UniswapV2SwapHelper.sol",
+      "line": 80,
+      "title": "The router refuses the swap and everything unwinds",
+      "text": "swapExactTokensForTokens() reverts with UniswapV2Router: INSUFFICIENT_OUTPUT_AMOUNT. collectInterest(), both flash loans and the Compound positions revert with it: the staking contract keeps its COMP and the attacker gains nothing."
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Check every pool's CREATE2 address before swapping through it",
+  "summary": "`_verifyPool()` now ends with `_verifyCallback(pool, poolSalt, address(uint160(pool)))`: the pool address must equal the CREATE2 address of an allowed V3 factory for the `token0`/`token1`/`fee` it reports. A caller-supplied contract posing as a pool is rejected before the router calls its `swap()`, so it can no longer forge a hop's output.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Transit-Finance/transit-core-v5/commit/97742b971fb7c0ec0582ae22310c21f8faf21510",
+    "note": "Transit Finance's own 'Fixed v3 verify pool' commit of 25 Dec 2023 (transit-core-v5, contracts/UniswapV3Router.sol, merged as PR #1 'fix/2312'), five days after the incident. It adds one line at the end of `_verifyPool()` that runs the existing CREATE2 pool check on the pool address itself; applied verbatim to the verified TransitSwapRouterV5 source."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x00000047bb99ea4d791bb749d970de71ee0b1a34",
+      "chainId": 56,
+      "contractName": "TransitSwapRouterV5",
+      "files": [
+        "UniswapV3Router.sol"
+      ]
+    }
+  ],
+  "test": "test/TransitFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Callback bad pool indexed",
+    "label": "Reverts with \"Callback bad pool indexed\": the fake pool is rejected on the first hop, the router keeps its 43,841.87 USDT"
+  },
+  "fix": {
+    "contract": "0x00000047bb99ea4d791bb749d970de71ee0b1a34",
+    "file": "UniswapV3Router.sol",
+    "line": 179,
+    "occurrence": 1,
+    "title": "Fix: the pool address must be the real CREATE2 pool",
+    "text": "After reading token0/token1/fee, _verifyPool() now runs _verifyCallback() on the pool address itself: the pool's top byte must select an allowed V3 factory, and the address must equal keccak256(0xff, factory, keccak256(token0, token1, fee), initCodeHash). The exploit's pools[0] is its bare address, so its factory index is 0, which has no allowed factory, and the check reverts on the first hop, before the router ever calls the fake swap()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 53,
+      "title": "Same attack: a two-hop route with a forged first pool",
+      "text": "pools[0] is the exploit contract's own address, presented as a V3 pool; pools[1] is the real PancakeSwap V3 USDT/WBNB pool. Unchanged from the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "Call exactInputV3Swap with 1 wei of BNB",
+      "text": "The exploit calls exactInputV3Swap{value: 1}(params) with srcToken = dstToken = native BNB, exactly as before. The router wraps the 1 wei and starts walking the pool list."
+    },
+    {
+      "contract": "0x00000047bb99ea4d791bb749d970de71ee0b1a34",
+      "file": "UniswapV3Router.sol",
+      "line": 158,
+      "title": "The router still reads token0/token1/fee off the fake pool",
+      "text": "The exploit answers WBNB / USDT / 0, so the path check (tokenIn == token0) passes as before. On its own this read is harmless: the numbers are only used to compute the pool salt that is checked next."
+    },
+    {
+      "contract": "0x00000047bb99ea4d791bb749d970de71ee0b1a34",
+      "file": "UniswapV3Router.sol",
+      "line": 179,
+      "title": "Fix: verify the pool address before calling it",
+      "text": "_verifyPool() now ends with _verifyCallback(pool, poolSalt, address(uint160(pool))): the CREATE2 check that used to run only inside a swap callback now runs on every hop, before _swap()."
+    },
+    {
+      "contract": "0x00000047bb99ea4d791bb749d970de71ee0b1a34",
+      "file": "UniswapV3Router.sol",
+      "line": 185,
+      "title": "The fake pool fails the check: revert",
+      "text": "pools[0] = uint160(address(this)) has top byte 0, and factory slot 0 is empty, so the require reverts with \"Callback bad pool indexed\". (Pointing at a real factory index would not help: the next require compares the CREATE2 address for (WBNB, USDT, 0) with the exploit's address and reverts with \"Callback bad pool\".) The forged swap() is never called, the real pool is never reached, and the router keeps its 43,841.87 USDT."
+    }
+  ]
+}

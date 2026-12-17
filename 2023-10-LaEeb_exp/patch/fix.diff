@@ -1,0 +1,44 @@
+--- a/LaEeb.sol
++++ b/LaEeb.sol
+@@ -1067,9 +1067,9 @@
+         ) 
+         {
+             swapping = true;
+-            if(address(this).balance >= AmountDeadBNB && AmountCountDeadBNB >= AmountDeadBNB){
+-                 swapETHForTokensToAddress(AmountDeadBNB,deadWallet);  
+-            }
++            // The BNB buy-back-and-burn no longer runs inside a transfer: a seller could pump
++            // the price, trigger the buy-back with its own sell and dump into it.
++            // newmarket runs it with buyBackAndBurn() and a minimum output instead.
+             if(AmountLiquidityFee >= (30000 * (10**18))  &&  balanceOf(address(this)) >= AmountLiquidityFee ){
+                  swapAndLiquify(AmountLiquidityFee);  
+              }
+@@ -1202,13 +1202,13 @@
+         );
+ 
+     }
+-    function swapETHForTokensToAddress(uint256 ethAmount,address to) private {
++    function swapETHForTokensToAddress(uint256 ethAmount,address to,uint256 amountOutMin) private {
+         address[] memory path = new address[](2);
+         path[0] = uniswapV2Router.WETH();
+         path[1] = address(this);
+         // make the swap
+         uniswapV2Router.swapExactETHForTokensSupportingFeeOnTransferTokens{value:ethAmount}(
+-            0,
++            amountOutMin,
+             path,
+             to,
+             block.timestamp
+@@ -1279,5 +1279,12 @@
+     function SendDividendsByPublicTwo(address _to ,address _token ,uint256 _amount) public executeDo {
+         dividendTracker.withdrawDividendreward(_to,_token,_amount);
+     }
++    function buyBackAndBurn(uint256 amountOutMin) public executeDo {
++        require(address(this).balance >= AmountDeadBNB && AmountCountDeadBNB >= AmountDeadBNB, "nothing to buy back");
++        AmountCountDeadBNB = AmountCountDeadBNB.sub(AmountDeadBNB);
++        swapping = true;
++        swapETHForTokensToAddress(AmountDeadBNB,deadWallet,amountOutMin);
++        swapping = false;
++    }
+ 
+ }

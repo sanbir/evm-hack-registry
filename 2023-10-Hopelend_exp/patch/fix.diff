@@ -1,0 +1,56 @@
+--- a/lend-core/contracts/protocol/tokenization/HToken.sol
++++ b/lend-core/contracts/protocol/tokenization/HToken.sol
+@@ -285,5 +285,18 @@
+     uint256 claimAmount = IERC20(lt).balanceOf(address(this)) - balanceBefore;
+     IERC20(lt).safeTransfer(to, claimAmount);
+     return claimAmount;
++  }
++
++  /// @dev Supply rounds the minted shares down, so a deposit never gets more shares than it pays for
++  function _toScaledMint(uint256 amount, uint256 index) internal pure override returns (uint256) {
++    return (amount * WadRayMath.RAY) / index;
+   }
++
++  /// @dev Withdrawal rounds the burned shares up, so it never takes more than the shares it burns;
++  /// withdrawing the whole balance (as the pool computes it) burns exactly the whole balance
++  function _toScaledBurn(address user, uint256 amount, uint256 index) internal view override returns (uint256) {
++    uint256 scaledBalance = super.balanceOf(user);
++    if (amount == scaledBalance.rayMul(index)) return scaledBalance;
++    return (amount * WadRayMath.RAY + index - 1) / index;
++  }
+ }
+--- a/lend-core/contracts/protocol/tokenization/base/ScaledBalanceTokenBase.sol
++++ b/lend-core/contracts/protocol/tokenization/base/ScaledBalanceTokenBase.sol
+@@ -72,7 +72,7 @@
+     uint256 amount,
+     uint256 index
+   ) internal returns (bool) {
+-    uint256 amountScaled = amount.rayDiv(index);
++    uint256 amountScaled = _toScaledMint(amount, index);
+     require(amountScaled != 0, Errors.INVALID_MINT_AMOUNT);
+ 
+     uint256 scaledBalance = super.balanceOf(onBehalfOf);
+@@ -105,7 +105,7 @@
+     uint256 amount,
+     uint256 index
+   ) internal {
+-    uint256 amountScaled = amount.rayDiv(index);
++    uint256 amountScaled = _toScaledBurn(user, amount, index);
+     require(amountScaled != 0, Errors.INVALID_BURN_AMOUNT);
+ 
+     uint256 scaledBalance = super.balanceOf(user);
+@@ -166,4 +166,14 @@
+ 
+     emit Transfer(sender, recipient, amount);
+   }
++
++  /// @dev Scaled amount minted for `amount` (half-up by default; HToken rounds it down)
++  function _toScaledMint(uint256 amount, uint256 index) internal view virtual returns (uint256) {
++    return amount.rayDiv(index);
++  }
++
++  /// @dev Scaled amount burned for `amount` (half-up by default; HToken rounds it up)
++  function _toScaledBurn(address, uint256 amount, uint256 index) internal view virtual returns (uint256) {
++    return amount.rayDiv(index);
++  }
+ }

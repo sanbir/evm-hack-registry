@@ -362,6 +362,121 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Price shorts off a Pancake TWAP instead of the spot quote.** `setTokenPrice` and `ShortStart`
+now also checkpoint the `SELLC/WBNB` pair's cumulative price for the user. `ShortStart` takes the
+entry price, and `withdraw` takes the exit price and the number of tokens the vault sells, from a
+time-weighted average price (TWAP) over at least 30 seconds since that checkpoint. `ShortStart`
+also reverts if the spot quote is more than 5% away from the TWAP. The storage layout is unchanged
+apart from three mappings appended at the end, and the external interface is unchanged. This is
+remediation item 1 above, built on the contract's own 30-second window and 5% band.
+
+```diff
+     function setTokenPrice(address _token)public {
+         address bnbOrUsdt=mkt.getPair(_token);
+         require(bnbOrUsdt == _WBNB || bnbOrUsdt==_USDT);
+         tokenPrice[_msgSender()][_token]=getToken2Price(_token,bnbOrUsdt,1 ether);
+-        tokenPriceTime[_msgSender()][_token]=block.timestamp+30;
++        tokenPriceTime[_msgSender()][_token]=block.timestamp+30; _checkpoint(_msgSender(),_token,bnbOrUsdt);
+     }
+ ...
+         tokenPrice[addr][coin]=0;
+-        uint newTokenValue=getTokenPrice(coin,bnbOrUsdt,bnb*98/100);
+-        Short[addr][coin].tokenPrice+=newTokenValue;
++        uint newTokenValue=_priced(addr,coin,bnbOrUsdt,bnb*98/100);
++        Short[addr][coin].tokenPrice+=newTokenValue; _checkpoint(addr,coin,bnbOrUsdt);
+ ...
+         uint getBNB=getMyShort(token,Short[_msgSender()][token].token,Short[_msgSender()][token].bnb,Short[_msgSender()][token].tokenPrice);
+-        uint getTokens=getTokenPrice(token,address(Short[_msgSender()][token].token),getBNB);
++        uint getTokens=_twapPerEther(_msgSender(),token,Short[_msgSender()][token].token)*getBNB/1 ether;
+ ...
+     function getMyShort(address _tokens,address bnbOrUsdt,uint bnb,uint oldPrice) view private  returns(uint){
+-        uint nowPrice=getTokenPrice(_tokens,bnbOrUsdt,bnb);
++        uint nowPrice=_twapPerEther(_msgSender(),_tokens,bnbOrUsdt)*bnb/1 ether;
+         uint zt=nowPrice * 1 ether / oldPrice;
+         return bnb*zt/1 ether;
+     }
+ ...
++    mapping(address=>mapping(address=>uint)) internal obsCum;
++    mapping(address=>mapping(address=>uint)) internal obsTs;
++    mapping(address=>mapping(address=>uint)) internal obsCumUsdt;
++    function _checkpoint(address user,address token,address quote) internal {
++        obsCum[user][token]=_cum(token,quote);
++        if(quote==_USDT) obsCumUsdt[user][token]=_cum(_USDT,_WBNB);
++        obsTs[user][token]=block.timestamp;
++    }
+ ...
++    function _avg(uint fromCum,address token,address quote,uint elapsed) internal view returns(uint){
++        uint avg=(_cum(token,quote)-fromCum)/elapsed;
++        return (avg>>112)*1 ether+((avg&((1<<112)-1))*1 ether>>112);
++    }
++    function _twapPerEther(address user,address token,address quote) internal view returns(uint p){
++        uint elapsed=block.timestamp-obsTs[user][token];
++        require(elapsed>=30,"oracle window");
++        p=_avg(obsCum[user][token],token,quote,elapsed);
++        if(quote==_USDT) p=p*_avg(obsCumUsdt[user][token],_USDT,_WBNB,elapsed)/1 ether;
++    }
++    function _priced(address user,address token,address quote,uint bnbIn) internal view returns(uint){
++        uint twap=_twapPerEther(user,token,quote);
++        uint spot=getTokenPrice(token,quote,1 ether);
++        require(spot*100<=twap*105 && twap*100<=spot*105,"price deviates from twap");
++        return twap*bnbIn/1 ether;
++    }
+```
+
+The lines elided after `_checkpoint` add `_pairFor` (the Pancake V2 pair address from the
+factory's CREATE2 hash), `_cum` (the pair's cumulative price of token per quote, brought up to the
+current timestamp from the reserves) and an `IPairOracle` interface; the full patch is
+[patch/fix.diff](patch/fix.diff).
+
+**Why it stops the exploit.** The attack only pays because the attacker sets both ends of the
+`nowPrice / oldPrice` ratio: the entry price is read while the pool is pumped, the exit price while
+it is dumped, inside one transaction. A Pancake V2 cumulative price adds each price weighted by how
+long it was the pool's price at the end of a block, so a pump that is undone inside the same
+transaction gets no weight in the TWAP. In the Foundry run, loan B comes 100 s after the `setTokenPrice` checkpoint:
+the TWAP is the price the pool held during those 100 s (loan A had restored it), the re-pumped
+spot quotes roughly a quarter as much SELLC per WBNB (the pool goes from about 10.1M SELLC / 420
+WBNB to 5.06M / 844), and `ShortStart` reverts with `price deviates from twap`. The flash loan
+unwinds, the attacker keeps only what loan A's round trip left (8.9559 of the 10 WBNB seed, so no
+profit) and the `Minerals` vault keeps all 1,020,918.28 SELLC. Converting the payout into vault
+tokens at the TWAP, not the spot quote, also stops a dumped pool from making the vault sell more
+tokens than the payout is worth. A short must now be held for at least 30 seconds; to close at a
+recent price, call `setTokenPrice` 30 seconds before `withdraw` (it moves the checkpoint).
+
+**Provenance.** BlockSec's analysis names the cause: the contract uses `getAmountsOut` as the
+token price. No fix commit, patched redeploy or post-mortem with a code fix was found for
+`SellToken`, so this patch is ours. For USDT-paired tokens the TWAP is the token/USDT TWAP times
+the USDT/WBNB TWAP, which keeps the original token-per-WBNB units. Spot still prices the vault's own
+buy in `ShortStart` (now inside the 5% band) and the view helpers, which move no funds.
+
+**Verified with Foundry.** The patched source ([patch/src/SellToken.sol](patch/src/SellToken.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`SellToken` at the fork block
+([patch/runtime/](patch/runtime/0x57db19127617b77c8abd9420b5a35502b59870d6.hex)).
+[test/SellToken_patch.sol](test/SellToken_patch.sol) runs the same two flash loans, with the same
+100 s wait, against both versions:
+
+```bash
+_shared/run_poc.sh 2023-05-SellToken_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_vaultPaysManipulatedSpot` (control, original code) | PASS: attacker profit 3.1129 WBNB, vault loses 356,353 SELLC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: loan B reverts with `price deviates from twap`; WBNB stays at 8.9559 (below the 10 WBNB seed), vault SELLC unchanged, no short opened |
+| `test_patched_honestShortSettlesOnTwap` (functionality) | PASS: a 0.1 BNB short opens after the 30 s window, `withdraw` reverts with `oracle window` before 30 s, then closes for 0.0977 BNB on a flat price |
+| `test_patched_heldPriceDropPaysShort` (functionality) | PASS: a 2M SELLC sale right after the open, held for 600 s, closes the 0.098 BNB stake for 0.1400 BNB |
+
+The original `testExp()` also still passes (3.1129 WBNB profit on the original code).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. The Playground replays setup (loan A) and the attack at one
+timestamp, so "Go to the fix" stops on the TWAP's 30-second window check (`oracle window`): the
+short cannot be priced from the pumped spot, and the vault pays nothing.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

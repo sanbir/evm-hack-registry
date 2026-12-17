@@ -409,6 +409,84 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Remove the recipient-keyed tax/burn branch from `_transfer`.** The `if (to == uniswapPoolAddress)`
+branch, which burned 1% of the amount from the sender on top of the full amount already credited to
+the recipient, is replaced by the plain `emit Transfer(from, to, amount)`. A transfer now moves exactly
+`amount` and nothing else. The now-unused `uniswapPoolAddress` /
+`marketingWalletAddress` variables and their setters stay, so the storage layout and the interface
+are unchanged.
+
+```diff
+             // decrementing then incrementing.
+             _balances[to] += amount;
+         }
+-        if (to == uniswapPoolAddress) {
+-            uint256 userTransferAmount = (amount * 97) / 100;
+-            uint256 marketingAmount = (amount * 2) / 100;
+-            uint256 burnAmount = amount - userTransferAmount - marketingAmount;
+-
+-            emit Transfer(from, to, userTransferAmount);
+-            emit Transfer(from, marketingWalletAddress, marketingAmount);
+-            _burn(from, burnAmount);
+-
+-        } else {
+-            emit Transfer(from, to, amount);
+-        }
++        emit Transfer(from, to, amount);
+         
+         _afterTokenTransfer(from, to, amount);
+     }
+```
+
+**Why it stops the exploit.** The attack needs `skim(0x01)` to destroy WERX out of the pair: the
+pair sends its 4,429,817.74 WERX excess to `0x01` and the old branch burned another 44,298.18 WERX
+(1%) from the pair, leaving it 100 wei. With the fix the same `skim` sends exactly the excess, the
+pair keeps 44,298.18 WERX (its `reserve0`), and `sync()` changes nothing. Selling the remaining
+623,820.13 WERX into the intact pool returns only 18,833.38 WETH, so the attacker ends 1,166.62 WETH
+short of its 20,000 WETH loan, and the pool ends with 1,341.40 WETH instead of 4 wei.
+
+**Provenance.** The fix is ours: no Uwerx post-mortem, fix commit or patched redeploy of the
+Ethereum token was found. Uwerx's response was a relaunch on Polygon
+([Bitcoinist, Aug 2023](https://bitcoinist.com/uwerx-responds-to-hack-with-resolve-by-activating-relaunch-plans/)).
+The announcement does not print the new contract address and does not say what changed in the code;
+it describes the relaunch as having a "no-burn tax" and a sliding sell tax (30% falling to 0%). The
+patch removes the named root cause: a transfer to `uniswapPoolAddress` (unset, `0x01`, which anyone
+can make the pair send to through `skim`) burned 1% from the sender, so `skim` could burn the pair's
+own reserve. As supporting context only, a
+[WERX token deployed on Polygon on 22 Aug 2023](https://polygonscan.com/address/0x24BCc05a01CB9AEA91195F6624D08333a17a7377#code),
+the relaunch date the announcement gives, is a plain OpenZeppelin ERC20 with no tax or burn branch in
+`_transfer`; we matched it by name and deploy date, Uwerx does not name it, and it has a different
+deployer from the Ethereum token. Note that on the original token the 2% "marketing" slice was only
+an emitted `Transfer` event: the recipient was credited the full amount and the marketing wallet
+received no balance.
+
+**Verified with Foundry.** The patched source ([patch/src/Uwerx.sol](patch/src/Uwerx.sol)) is
+compiled with the on-chain contract's exact compiler settings (solc 0.8.17, optimizer off) and
+etched over the live token at the fork block
+([patch/runtime/](patch/runtime/0x4306b12f8e824ce1fa9604bbd88f2ad4f0fe3c54.hex)).
+[test/Uwerx_patch.sol](test/Uwerx_patch.sol) runs the same attack (the standalone copy in
+[test/2023-08-Uwerx.sol](test/2023-08-Uwerx.sol), seeded with the same 20,000 WETH) against both
+versions:
+
+```bash
+_shared/run_poc.sh 2023-08-Uwerx_exp -vv   # all 5 tests: the original testExploit + the 4 patch tests
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poolDrained` (control, original code) | PASS: attacker +174.786 WETH; pair WETH 174.786 → 4 wei; 44,298.18 WERX burned |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker ends with 18,833.38 WETH (-1,166.62); pair WETH 174.786 → 1,341.40; WERX supply unchanged |
+| `test_patched_skimLeavesReserve` (skim to `0x01`) | PASS: `0x01` receives the full excess, the pair keeps exactly `reserve0`, nothing burned |
+| `test_patched_transfersAndSwapsWork` (functionality) | PASS: buy, transfer and sell through the router work; transfers move the exact amount |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the plain transfer inside `skim(0x01)`,
+where the pair no longer loses its reserve.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs

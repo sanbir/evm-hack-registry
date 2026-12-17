@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject a signature that has already been claimed",
+  "summary": "claim() now requires `!signatureClaimed[_signature]` before it marks the signature used and pays out. The map Bean already kept becomes a real single-use guard: a signature pays its `_claimAmount` once and every replay reverts.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.quillaudits.com/2023/07/04/decoding-azuki-dao-hack/",
+    "note": "QuillAudits' analysis names the cause (claim() never checks whether the signature was already claimed) and recommends `require(!signatureClaimed[_signature])`. AzukiDAO's response was operational: the claim contract was paused; no fixed redeploy or fix commit was published, so the code fix is ours. It adds that one require just before the existing `signatureClaimed[_signature] = true` write. No storage, constructor or interface change. Bean's OpenZeppelin 4.9.0 ECDSA accepts only 65-byte low-s signatures, so a signature has one valid byte encoding and keying the guard on the bytes is sound. At the fork block the attacker's signature is already marked used on-chain (`signatureClaimed[sig]` = true, and the attacker already holds 5,906,250 BEAN from earlier replays), so with the fix even claim() #1 of the replayed transaction reverts."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8189afbe7b0e81dae735ef027cd31371b3974feb",
+      "chainId": 1,
+      "contractName": "Bean",
+      "files": [
+        "contracts/Bean.sol"
+      ]
+    }
+  ],
+  "test": "test/AzukiDAO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "signature already used",
+    "label": "Reverts with \"signature already used\": the signature was redeemed before, so all 200 replays fail and the 6,250,000 BEAN stay in Bean's claim reserve"
+  },
+  "fix": {
+    "contract": "0x8189afbe7b0e81dae735ef027cd31371b3974feb",
+    "file": "contracts/Bean.sol",
+    "line": 91,
+    "title": "Fix: the replayed signature is rejected",
+    "text": "`signatureClaimed[_signature]` is already true for this signature (it was redeemed before the fork block), so the new require reverts with \"signature already used\" before any BEAN moves. Calls #2 to #200 revert the same way."
+  },
+  "story": [
+    {
+      "contract": "0x8189afbe7b0e81dae735ef027cd31371b3974feb",
+      "file": "contracts/Bean.sol",
+      "line": 72,
+      "title": "Same attack: claim() with the attacker's signature",
+      "text": "The attacker calls claim() with the arguments its one backend-issued signature commits to: Azuki #3748, 31,250 BEAN, endTime 1688142867. claim() hashes them with msg.sender, exactly as before."
+    },
+    {
+      "contract": "0x8189afbe7b0e81dae735ef027cd31371b3974feb",
+      "file": "contracts/Bean.sol",
+      "line": 73,
+      "title": "The signature is still valid",
+      "text": "ECDSA.recover returns the real signatureManager. The fix does not touch signature checking: the signature is genuine, it has just been used."
+    },
+    {
+      "contract": "0x8189afbe7b0e81dae735ef027cd31371b3974feb",
+      "file": "contracts/Bean.sol",
+      "line": 74,
+      "title": "The signed deadline has not passed",
+      "text": "block.timestamp is still at or before the signed endTime 1688142867, so the expiry check passes, as in the vulnerable run."
+    },
+    {
+      "contract": "0x8189afbe7b0e81dae735ef027cd31371b3974feb",
+      "file": "contracts/Bean.sol",
+      "line": 86,
+      "title": "The attacker still owns Azuki #3748",
+      "text": "ownerOf(3748) returns the attacker, so the NFT check passes too. Every check the vulnerable code had is satisfied."
+    },
+    {
+      "contract": "0x8189afbe7b0e81dae735ef027cd31371b3974feb",
+      "file": "contracts/Bean.sol",
+      "line": 91,
+      "title": "Fix: \"signature already used\"",
+      "text": "`signatureClaimed[_signature]` is true, so claim() reverts before marking or paying anything. The same happens on all 200 calls: the attacker's BEAN balance does not move and the reserve keeps the 6,250,000 BEAN the vulnerable run handed out."
+    }
+  ]
+}

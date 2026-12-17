@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Skip the tax swap when the pair has already traded in this block",
+  "summary": "`_transfer()` now runs the automatic tax swap (both the `if` and the identical `else if` branch) only if the HANA/WETH V2 pair's `blockTimestampLast` is not the current block's timestamp. The swap sells the contract's HANA with `amountOutMin = 0`, so it must not run against reserves the caller has just moved; the attacker's first dump sets that timestamp, the tax swap is skipped, and there is no forced sale left to sandwich.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md#20240905-hanatoken---price-manipulation",
+    "note": "DeFiHackLabs lists the incident as price manipulation, citing TenArmor's alert (https://x.com/TenArmorAlert/status/1838963740731203737). The mechanism in the trace: anyone can top the contract's balance over _taxSwapThreshold and sell, making swapTokensForEth() dump the contract's HANA with amountOutMin = 0 into a pair the caller has just pushed down. No fix commit, fixed redeploy or post-mortem from the HANA team was found; the code fix is ours, the same one used for the GROK token (same tax-token template, same attack). A minimum output computed from the pair's current reserves would not help, because the attacker moves those reserves earlier in the same transaction. The patch never sells the tax into a pair whose reserves already changed in the current block (Uniswap V2 stamps every reserve update with the block timestamp). The clause is added to both the `if` and the `else if` of the tax-swap block: the two conditions are identical, so patching only the `if` would let the `else if` run the swap exactly when the new clause turns it off. A new private view function and a one-function IUniswapV2Pair interface are added at the end of the file; no storage, constructor or interface change, and the vulnerable lines keep their numbers. Storage override: HANA slot 23 packs uniswapV2Pair with tradingOpen; the vulnerable run never reads it, so the sparse fork dump lacks it, but the fix reads uniswapV2Pair. Its real value at the fork block, 0x...01 e7b4e528308c84fd6698906b6224615e9e30d236 (pair address, tradingOpen = true), is from `cast storage 0xb3912b20b3abc78c15e85e13ec0bf334fbb924f7 23 --block 20827436` (two public Ethereum RPCs agree; `uniswapV2Pair()` at that block returns the same pair)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb3912b20b3abc78c15e85e13ec0bf334fbb924f7",
+      "chainId": 1,
+      "contractName": "HANA",
+      "files": [
+        "HANA.sol"
+      ]
+    }
+  ],
+  "test": "test/HANAToken_patch.sol",
+  "storageOverrides": {
+    "0xb3912b20b3abc78c15e85e13ec0bf334fbb924f7": {
+      "0x17": "0x000000000000000000000001e7b4e528308c84fd6698906b6224615e9e30d236"
+    }
+  },
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UniswapV2Router: EXCESSIVE_INPUT_AMOUNT",
+    "label": "Reverts with UniswapV2Router: EXCESSIVE_INPUT_AMOUNT: without the tax dump, buying back the 202.16M HANA owed to the flash pool costs 19.14 WETH but the attacker holds 14.69 WETH, so the attack unwinds and the pair keeps its 45.30 WETH"
+  },
+  "fix": {
+    "contract": "0xb3912b20b3abc78c15e85e13ec0bf334fbb924f7",
+    "file": "HANA.sol",
+    "line": 273,
+    "occurrence": 11,
+    "title": "Fix: no tax swap into a pair that already traded in this block",
+    "text": "The trigger sell meets every old condition: the contract now holds 100,000,000.000000002 HANA, above _taxSwapThreshold, and the transfer goes to the pair. The new last clause, !_pairTradedThisBlock(), is false because the attacker's own 71.13M HANA dump updated the pair at this block's timestamp. swapTokensForEth() does not run (the identical else-if fails the same way), so HANA does not dump 100M of its own tokens into the price the attacker just crashed, and the attacker's 100M HANA is simply a sell."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 59,
+      "title": "Same attack: flash-borrow 200.15M HANA",
+      "text": "attack() flash-borrows 200,153,617.92 HANA from the HANA/WETH UniswapV3 pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "Dump 71.13M HANA to crash the price",
+      "text": "The attacker sells 71.13M HANA into the V2 pair for 7.54 WETH (the pair's WETH drops from 45.30 to 37.77). The pair's sync records this block's timestamp as blockTimestampLast; the patched token will see that."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "Arm the tax swap",
+      "text": "A plain transfer() tops the HANA contract up from 70.97M to 100,000,000.000000002 HANA, just over _taxSwapThreshold."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Sell 100M HANA to trigger the tax swap",
+      "text": "On the original code this sell made HANA dump 100M of its own HANA into the depressed pair first, with amountOutMin = 0."
+    },
+    {
+      "contract": "0xb3912b20b3abc78c15e85e13ec0bf334fbb924f7",
+      "file": "HANA.sol",
+      "line": 359,
+      "title": "The pair already traded in this block",
+      "text": "_pairTradedThisBlock() reads the pair's getReserves(): blockTimestampLast equals block.timestamp, set by the attacker's dump a moment ago. The current price is not one the market left; it is one the caller just made."
+    },
+    {
+      "contract": "0xb3912b20b3abc78c15e85e13ec0bf334fbb924f7",
+      "file": "HANA.sol",
+      "line": 273,
+      "occurrence": 11,
+      "title": "Fix: the tax swap is skipped",
+      "text": "The tax-swap condition fails on its new last clause, so swapTokensForEth() is not called. The contract keeps its 100M HANA and the attacker's 100M HANA goes into the pair as a plain sell, paying 7.16 WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "The buy-back cannot be paid: revert",
+      "text": "To repay the flash loan the attacker must buy back 202.16M HANA. With no 100M tax dump in the pair that costs 19.14 WETH (12.30 WETH in the vulnerable run), but the attacker holds 14.69 WETH, so the router reverts with EXCESSIVE_INPUT_AMOUNT and the whole transaction unwinds."
+    }
+  ]
+}

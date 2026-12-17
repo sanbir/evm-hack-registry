@@ -416,6 +416,88 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Accept only comptroller-listed markets as the repay and collateral oTokens.**
+`liquidateWithSingleRepayFresh()` now asks the comptroller whether `oTokenRepay` and
+`oTokenCollateral` are listed markets (`markets(oToken).isListed`) before it calls anything on
+them. The `IComptroller` interface gains the `markets()` getter and the contract gains a small
+internal helper; nothing else changes (no storage layout, constructor or external interface change).
+
+```diff
+     function liquidateCalculateSeizeTokensEx(address oTokenBorrowed, address oTokenExCollateral, uint repayAmount) external view returns (uint, uint, uint);
+-    
++    function markets(address oToken) external view returns (bool isListed, uint collateralFactorMantissa, bool isXcned);
+     function liquidationIncentiveMantissa() external view returns(uint256);
+ ...
+     function liquidateWithSingleRepayFresh(address payable borrower, address oTokenCollateral, address oTokenRepay, uint256 repayAmount) internal {
+         require(extraRepayAmount == 0, "invalid initial extra repay amount");
+-
++        require(isListedMarket(oTokenRepay) && isListedMarket(oTokenCollateral), "market not listed");
+         uint256 borrowedAmount = IOErc20(oTokenRepay).borrowBalanceCurrent(borrower);
+ ...
+         extraRepayAmount = 0;
+     }
++
++    /// @notice Only markets listed in the comptroller may be used as the repay or collateral token
++    function isListedMarket(address oToken) internal view returns (bool) {
++        (bool isListed, , ) = IComptroller(comptroller).markets(oToken);
++        return isListed;
++    }
+```
+
+**Why it stops the exploit.** While a router liquidation runs, the comptroller treats
+`NFTLiquidation.extraRepayAmount` as already paid: `liquidateCalculateSeizeTokens()` adds it to the
+repay amount, and `liquidateBorrowAllowed()` skips the close-factor cap. The router sets
+`extraRepayAmount = repayAmount - oTokenRepay.borrowBalanceCurrent(borrower)`, so with
+`Fake_oTokenRepay` reporting a zero balance it held the full 4,764,735,291,322 (4.76M VUSD) that the
+attacker never paid. The fake's `transfer()` hook then called the real
+`oVUSD.liquidateBorrow(attacker, 1, oETH)`, and the comptroller priced that 1 wei repay as
+1 + 4,764,735,291,322, seizing 9,281,191,343,246 oETH-wei (about 1,941.6 ETH). With the fix the fake
+is not a listed market, so the router reverts with `market not listed` before `extraRepayAmount` is
+set or the fake is called. The revert unwinds the whole flash-loan transaction: the attacker gets
+0 VUSD, XCN, DAI, WBTC and USDT, and every market keeps its cash.
+
+**Provenance.** Onyx's [post-mortem](https://community.onyx.org/t/onyx-protocol-money-markets-post-mortem/1792)
+names the NFTLiquidation contract, not the empty oETH market, as the primary issue, and
+[Halborn](https://www.halborn.com/blog/post/explained-the-onyx-protocol-hack-september-2024)
+describes it as missing validation of untrusted user input that let the attacker inflate the
+self-liquidation reward. Onyx shipped no code fix: OIP-46 shut down the Ethereum money markets and
+reimbursed lenders. The patch is our code form of that named cause, using the comptroller's own
+market registry; it is remediation item 1 above. A note on the sections above: the oETH exchange
+rate of about 2.152 × 10²⁶ is Compound's normal scale for an 8-decimal oToken (about 0.0215 ETH per
+oETH), not an inflated one. The 1-wei seize works because of the unpaid `extraRepayAmount`
+described here, which the comptroller trusts.
+
+**Verified with Foundry.** The patched source ([patch/src/NFTLiquidation.sol](patch/src/NFTLiquidation.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.5.17, 200 runs) and etched
+over the `NFTLiquidation` implementation that `NFTLiquidationProxy` delegates to
+([patch/runtime/](patch/runtime/0xf10bc5be84640236c71173d1809038af4ee19002.hex)).
+[test/OnyxDAO_patch.sol](test/OnyxDAO_patch.sol) runs the same `AttackerC` against both versions
+(deployed with CREATE2, because the fork state already has code at the plain CREATE address):
+
+```bash
+_shared/run_poc.sh 2024-09-OnyxDAO_exp --match-path test/OnyxDAO_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsMarkets` (control, original code) | PASS: attacker ends with 3,807,530.42 VUSD, 7,350,326.14 XCN and 50,780.12 USDT; oXCN and oUSDT cash 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `market not listed`; attacker holds 0 of every token; oXCN, oDAI, oBTC, oUSDT and oVUSD cash unchanged (oVUSD 13,484,662.30 VUSD) |
+| `test_patched_honestNftLiquidationStillWorks` (router still works) | PASS: a borrower supplies MAYC #1 to oMAYC and borrows 1.1763 ETH; after a 30% price drop a liquidator repays the debt plus 0.0923 ETH extra through the router with the listed oETH and oMAYC markets, receives the NFT, and the borrower's debt is 0 and the extra is minted to them as oETH |
+| `test_patched_unlistedCollateralRejected` | PASS: a listed repay market with a fake collateral oToken also reverts with `market not listed` |
+
+The honest-liquidation test loads a few storage slots and the oMAYC interest-rate model's code that
+the attack never touched, so the fork snapshot does not hold them; the values were read on-chain at
+block 20,834,657. The original `testPoC` in `test/OnyxDAO_exp.sol` fails offline with
+`CreateCollision` before the attack starts, with or without this patch.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" lands on the new listing check in
+`liquidateWithSingleRepayFresh()`, where the call with `Fake_oTokenRepay` reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

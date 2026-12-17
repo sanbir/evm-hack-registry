@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only call collectUBIInterest() on registered, non-blacklisted staking contracts",
+  "summary": "collectInterest() now requires `isActiveContract(addr)` for every caller-supplied staking contract before calling `collectUBIInterest()` on it; `isActiveContract` reads the existing `rewardsForStakingContract` registry (set only by the DAO through `setStakingReward`). The attacker's own contract is not registered, so the reentrant callback that traded the curve inside the UBI-minting window can no longer be reached.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/GoodDollar/GoodProtocol/commit/5fd750413db7c03b71dacf2d7a5040234da290e8",
+    "note": "GoodDollar's post-hack commit 'fix: dont allow untrusted staking contracts' (Jan 2024, merged to master via PR #272 'Reserve Updates', https://github.com/GoodDollar/GoodProtocol/pull/272). We adopt its registration check verbatim: the `require(isActiveContract(...), \"collectInterest: not a dao contract\")` in the collectInterest() loop and the new `isActiveContract()` view. The same commit also added a `nonReentrant` modifier on collectInterest() backed by a new `_reentrantStatus` storage variable; it is left out here because this attack never re-enters collectInterest() itself (the two calls are sequential, and the reentrant trade goes to the reserve's buy()), and it would need new storage. No storage, constructor, immutable or existing-interface change; one public view function is added."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4a37a8d7cdb43d89b4dbd7ecfaeaf9bd39e24929",
+      "chainId": 1,
+      "contractName": "GoodFundManager",
+      "files": [
+        "/contracts/staking/GoodFundManager.sol"
+      ]
+    }
+  ],
+  "test": "test/GoodDollar_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "collectInterest: not a dao contract",
+    "label": "Reverts with \"collectInterest: not a dao contract\": the flash loan unwinds, the reserve keeps its cDAI and no G$ is minted"
+  },
+  "fix": {
+    "contract": "0x4a37a8d7cdb43d89b4dbd7ecfaeaf9bd39e24929",
+    "file": "/contracts/staking/GoodFundManager.sol",
+    "line": 245,
+    "title": "Fix: collectInterest() only calls registered staking contracts",
+    "text": "Before calling collectUBIInterest() on a caller-supplied address, collectInterest() now checks isActiveContract(): the address must have a rewardsForStakingContract entry set by the DAO and must not be blacklisted. The attacker's freshly deployed MaliciousStakingContract has no entry, so the call reverts with \"collectInterest: not a dao contract\" before any callback runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "Same attack: flash-borrow Balancer's WETH",
+      "text": "attack() flash-borrows the Balancer vault's whole WETH balance, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "Borrow the Compound cDAI market's entire cash",
+      "text": "receiveFlashLoan() mints cETH collateral and borrows all of cDAI's cash, as before. Nothing here touches GoodDollar yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "Buy G$ off the reserve at the normal curve price",
+      "text": "The baseline GDX.buy() still works: the patch does not change the reserve, and an ordinary buy at the current price is not the bug."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "Pass the fake staking contract to collectInterest()",
+      "text": "deposit() hands MaliciousStakingContract's own address to GoodFundManager.collectInterest() as a \"staking contract\", hoping to be called back inside the UBI-minting window."
+    },
+    {
+      "contract": "0x4a37a8d7cdb43d89b4dbd7ecfaeaf9bd39e24929",
+      "file": "/contracts/staking/GoodFundManager.sol",
+      "line": 245,
+      "title": "Fix: the address is not a registered staking contract",
+      "text": "isActiveContract() finds no rewardsForStakingContract entry for the attacker's contract (blockStart and blockEnd are 0), so collectInterest() reverts with \"collectInterest: not a dao contract\". collectUBIInterest() is never called, so there is no reentrant buy and no mintUBI() to trade around; the whole transaction, flash loan included, unwinds."
+    }
+  ]
+}

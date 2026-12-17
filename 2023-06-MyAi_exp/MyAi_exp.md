@@ -356,6 +356,60 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Require the batch-send source to be the caller.** `tokenTransfer()` gets one new line,
+`require(_from == msg.sender, "unauthorized")`, before it reads the allowance or pulls tokens. This
+is remediation item 1 above and nothing more: no storage layout change, no interface change, and
+the fee-on-transfer scaling of the distribution loop (item 3) is left as it was. With the check
+in place, the existing `allowance(msg.sender, …)` check also refers to the address being spent.
+
+```diff
+         address token,
+         uint256 totalAmount
+     ) internal {
++        require(_from == msg.sender, "unauthorized");
+         require(
+             IERC20(token).allowance(msg.sender, address(this)) >= totalAmount,
+             "allowance is not sufficient"
+```
+
+**Why it stops the exploit.** The attack calls `batchTokenTransfer` with `_from` set to the victim
+and the attacker as the caller, so the attacker's own MyAi approval satisfies the allowance check
+while `transferFrom` spends the victim's standing approval. With the fix, the call reverts with
+`unauthorized` before `transferFrom` runs (the fee transfers earlier in the call are unwound with
+it). The victim keeps its 0.16998426022 MyAi and its allowance, the attacker never receives MyAi to
+sell, and the pair keeps its 11.119734748534322792 WBNB. The attacker ends with 0 WBNB instead of
+10.773405253685021008.
+
+**Provenance.** Verichains' weekly digest (14 Jul 2023,
+<https://blog.verichains.io/p/verichains-weekly-security-digest-dc1>) attributes the loss to
+`MultiSender`: the check of the sender's eligibility in `tokenTransfer` was wrong. It describes no
+fix, and no patched redeploy of `MultiSender` was found. The code change is ours: the check that
+digest describes, bound to the caller.
+
+**Verified with Foundry.** The patched source ([patch/src/MultiSender.sol](patch/src/MultiSender.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.9, optimizer off) and etched
+over the live `MultiSender` at the fork block
+([patch/runtime/](patch/runtime/0xdb103fd28ca4b18115f5ce908baaeed7e0f1f101.hex)).
+[test/MyAi_patch.sol](test/MyAi_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-06-MyAi_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_allowanceDrain` (control, original code) | PASS: attacker 0 → 10.773405253685021008 WBNB; victim MyAi 0.16998426022 → 0.06998426022006; pool WBNB 11.1197 → 0.3463 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `unauthorized`; attacker 0 WBNB and 0 MyAi; victim MyAi, allowance and pool WBNB unchanged |
+| `test_patched_callerSendsOwnTokens` (batch send still works) | PASS: a stranger naming the victim as source reverts; the victim batch-sends its own 0.001 MyAi to a recipient, who receives 0.001 MyAi |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `MultiSender`. "Go to the fix" stops on the new `require` in
+`tokenTransfer()`, where the call with the victim as `_from` reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several unrelated

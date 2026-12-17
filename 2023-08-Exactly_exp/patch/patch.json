@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accept only Auditor-listed markets in every DebtManager operation",
+  "summary": "A new `checkMarket()` reverts with `MarketNotListed` unless the Auditor lists the market, and every leverage, deleverage, cross-asset and roll path (plus the Balancer and Uniswap callbacks) calls it before touching a position. A fake market can still answer `permit()`, but the operation that runs under the spoofed `_msgSender` now reverts before any market call.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/exactly/protocol/commit/e73bfb21284074adc3d82b322fe8eccdbde6922d",
+    "note": "Exactly's hotfix '🚑 debt-manager: validate markets' of 18 Aug 2023 (the day of the attack), applied verbatim to the verified DebtManager source; the result is byte-identical to the verified DebtManager implementation 0x910e91d24a948c3e36b71b505fb45fe80e95adb3 that the proxy 0x675d…2106 points to afterwards. The `v.marketIn` / `v.marketOut` / `v.poolKey` moves into the in-memory LeverageVars struct are part of that commit (they make room on the stack for the extra checks); no storage, immutable or interface changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x16748cb753a68329ca2117a7647aa590317ebf41",
+      "chainId": 10,
+      "contractName": "DebtManager",
+      "files": ["contracts/periphery/DebtManager.sol"]
+    }
+  ],
+  "test": "test/Exactly_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "MarketNotListed()",
+    "label": "Reverts with MarketNotListed(): the fake market is rejected, no victim position is touched"
+  },
+  "fix": {
+    "contract": "0x16748cb753a68329ca2117a7647aa590317ebf41",
+    "file": "contracts/periphery/DebtManager.sol",
+    "line": 130,
+    "title": "Fix: the market must be listed by the Auditor",
+    "text": "`noTransferLeverage()` now starts with `checkMarket(market)`, which asks the Auditor whether `market` is listed and reverts with `MarketNotListed` if not. The attacker's clone was never listed, so `leverage()` stops here, before `market.deposit()` would hand control to the fake market while `_msgSender` is pinned to the victim. The same check guards `crossDeleverage()`, so the re-entry the attack relied on is closed as well."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/2023-08-Exactly.sol",
+      "line": 154,
+      "title": "Same attack: set up 16 fake markets",
+      "text": "The PoC clones its `FakeMarket` 16 times and initializes each clone with a fake-token/USDC Uniswap V3 pool, exactly as in the vulnerable run. Nothing here touches DebtManager."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-08-Exactly.sol",
+      "line": 171,
+      "title": "leverage() with a zeroed permit for the first victim",
+      "text": "`DebtManager.leverage(fakeMarket, 0, 0, 0, Permit{account: victim, deadline: 0, v: 0, r: 0, s: 0})`, the call that made the victim the acting account before."
+    },
+    {
+      "contract": "0x16748cb753a68329ca2117a7647aa590317ebf41",
+      "file": "contracts/periphery/DebtManager.sol",
+      "line": 784,
+      "title": "The fake permit still passes",
+      "text": "`safePermit` calls the fake market's `permit()`, which only bumps the victim's nonce there. The patch leaves this modifier as it was: the nonce check alone still cannot tell a real market from a fake one."
+    },
+    {
+      "contract": "0x16748cb753a68329ca2117a7647aa590317ebf41",
+      "file": "contracts/periphery/DebtManager.sol",
+      "line": 787,
+      "title": "_msgSender is set to the victim",
+      "text": "`_msgSender = p.account`: for the moment DebtManager acts for the victim, as in the vulnerable run."
+    },
+    {
+      "contract": "0x16748cb753a68329ca2117a7647aa590317ebf41",
+      "file": "contracts/periphery/DebtManager.sol",
+      "line": 130,
+      "title": "Fix: the market must be listed",
+      "text": "`checkMarket(market)` runs before anything is done with `market`. The Auditor does not list the attacker's clone."
+    },
+    {
+      "contract": "0x16748cb753a68329ca2117a7647aa590317ebf41",
+      "file": "contracts/periphery/DebtManager.sol",
+      "line": 772,
+      "title": "Outcome: MarketNotListed, the attack reverts",
+      "text": "`revert MarketNotListed()`. The fake market's `deposit()` never runs, so there is no re-entry into `crossDeleverage()` on the victim's exaUSDC position, no collateral pulled through the fake pool and nothing to liquidate. The whole attack transaction reverts."
+    }
+  ]
+}

@@ -357,6 +357,78 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Remove the transfer hook that deletes BAMBOO from the pair and calls `sync()`.** `_transfer()`
+no longer calls `updatePool(amount)`, and the private `updatePool()` is deleted. This is
+remediation item 1 above and nothing more: every other part of `_transfer()` (trading gate, bot
+and tx-limit checks, `swapAndLiquify`, fees, wallet limit) is unchanged, and there is no storage
+layout, constructor, immutable or interface change.
+
+```diff
+             bool overMinimumTokenBalance = currentTokenBalance >=
+                 minimumTokensBeforeSwap;
+ 
+-            if (!isMarketPair[sender] && sale > 0) updatePool(amount);
++            // FIX: removed updatePool(amount): a transfer must never debit the pair's balance or call pair.sync()
+ 
+             if (
+                 overMinimumTokenBalance &&
+ ...
+-    function updatePool(uint256 amount) private {
+-        if (amount > 10000 && balanceOf(uniswapPair) > amount) {
+-            uint256 fA = amount / 100;
+-            _balances[uniswapPair] = _balances[uniswapPair].sub(fA);
+-            _balances[Factory] = _balances[Factory].add(fA);
+-            try IUniswapV2Pair(uniswapPair).sync() {} catch {}
+-        }
+-    }
+-
+     function _basicTransfer(
+```
+
+**Why it stops the exploit.** The attack's engine is step 2: each of the 10,000 transfers to the
+pair made `updatePool()` delete 1% of the amount from the pair's BAMBOO balance and `sync()` that
+smaller balance into the reserve, while the WBNB reserve stayed put. Without the hook a transfer
+only moves the sender's own tokens, so `skim()` returns exactly what the attacker sent and the
+pair's BAMBOO reserve stays at the post-buy 94,875,984,671 BAMBOO through all 10,000 rounds (the
+test checks it before and after the loop). The final sell then hits a pool whose price moved only
+through the attacker's own buy, and brings the reserve back to its starting 148,767,611,111
+BAMBOO: the same attack ends with 3,999.5732 WBNB of its 4,000 WBNB seed (−0.4268 WBNB in swap
+fees, which stay in the pool) instead of +226.13 WBNB.
+
+**Provenance.** [SolidityScan's analysis](https://blog.solidityscan.com/bambooai-hack-analysis-d68f0e524897/)
+names the cause (the private `updatePool()` called from `_transfer()` burns BAMBOO out of the pair,
+and repeated transfer + `skim()` pumps the price). No fix commit, patched redeploy or team
+post-mortem of BambooAI was published, so the code fix is ours: delete the hook and its call.
+The token's other call to the hidden `Factory` address (`process()` inside `swapAndLiquify`, wrapped
+in `try`/`catch`) is not part of this exploit and is left as is.
+
+**Verified with Foundry.** The patched source ([patch/src/BambooAI.sol](patch/src/BambooAI.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live BambooAI at the fork block
+([patch/runtime/](patch/runtime/0xed56784bc8f2c036f6b0d8e04cb83c253e4a6a94.hex)).
+[test/Bamboo_patch.sol](test/Bamboo_patch.sol) runs the PoC's attack against both versions. The
+10,000-round loop needs more gas than forge's default limit (the original PoC included), hence
+`--gas-limit`:
+
+```bash
+_shared/run_poc.sh 2023-07-Bamboo_exp --gas-limit 3000000000 -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: +226.133480422706752470 WBNB profit; the pair's WBNB falls 235.125 → 8.9915 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: ends with 3,999.573205226364525350 WBNB (−0.4268); pair WBNB 235.125 → 235.5518; BAMBOO reserve 94,875,984,671.31 after the buy and still 94,875,984,671.31 after the loop; it ends where it started (148,767,611,111.03) |
+| `test_patched_transferAndTradeStillWork` (functionality) | PASS: buy 1 WBNB of BAMBOO, send half to another wallet (exact amount arrives, pair balance and reserves unchanged), sell the rest for 0.4986 WBNB |
+| `testExploit` (the original PoC) | PASS: profit 226.133480422706752470 WBNB |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the first loop transfer, where
+`_transfer()` now runs without the removed hook.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

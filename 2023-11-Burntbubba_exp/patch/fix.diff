@@ -1,0 +1,32 @@
+--- a/contracts/FarmingLPToken.sol
++++ b/contracts/FarmingLPToken.sol
+@@ -214,6 +214,7 @@
+         (uint256 reserve0, uint256 reserve1, ) = IUniswapV2Pair(lpToken).getReserves();
+         uint256 amount = UniswapV2Utils.quote(router, (reserve0 * amountLP) / total, path0) +
+             UniswapV2Utils.quote(router, (reserve1 * amountLP) / total, path1);
++        amount = _sharesForLPs(amountLP, amount);
+ 
+         if (amount < amountMin) revert InsufficientAmount();
+ 
+@@ -244,6 +245,7 @@
+         IERC20(sushi).safeTransferFrom(msg.sender, address(this), amount);
+         uint256 amountLP = UniswapV2Utils.addLiquidityWithSingleToken(router, amount, path0, path1, deadline);
+         if (amountLP < amountLPMin) revert InsufficientAmount();
++        amount = _sharesForLPs(amountLP, amount);
+ 
+         IMasterChef(masterChef).deposit(pid, amountLP);
+         _depositSushi();
+@@ -405,4 +407,13 @@
+     function _correctPoints(address account, int256 amount) internal {
+         _pointsCorrection[account] += amount * int256(_pointsPerShare);
+     }
++
++    /**
++     * @dev shares for `amountLP` at the LP-per-share rate withdraw() pays out; `quoted` only prices the first deposit
++     */
++    function _sharesForLPs(uint256 amountLP, uint256 quoted) internal view returns (uint256) {
++        uint256 _totalShares = totalShares();
++        if (_totalShares == 0 || withdrawableTotalLPs == 0) return quoted;
++        return (amountLP * _totalShares) / withdrawableTotalLPs;
++    }
+ }

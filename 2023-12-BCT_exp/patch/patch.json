@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay referral rewards as a share of the fee the trade paid, not of the traded amount",
+  "summary": "takeAllFee() now passes the fee it just took (`payToken + marketing`, 15% of the trade) to promoteReward() instead of the full trade amount. The five referral tiers then pay at most 40% of that fee (6% of the trade), so a self-owned referral chain gets back less than every pool transfer costs and the round-trip farm loses money.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or redeployed BCT contract was found (web search; the DeFiHackLabs entry has no post-mortem link). The write-up's root cause is that a pool trade pays 40% of its amount in referral rewards from the shared payTokenAddress wallet while costing only a 15% fee. The patch implements the write-up's remediation item 1 (cap the reward at a fraction of the fee that trade paid) by changing the reward base on the two promoteReward() calls. Storage layout, tier percentages, the 30-BCT qualification and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x70ca72bb4a1386439a2a51476f2335a31005ebe8",
+      "chainId": 56,
+      "contractName": "Token",
+      "files": [
+        "Token.sol"
+      ]
+    }
+  ],
+  "test": "test/BCT_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts at the flash-loan repayment: the farm ends with about 8.8 WBNB of the 20.05 WBNB owed, so nothing leaves the promotion wallet"
+  },
+  "fix": {
+    "contract": "0x70ca72bb4a1386439a2a51476f2335a31005ebe8",
+    "file": "Token.sol",
+    "line": 1580,
+    "title": "Fix: the referral reward is a share of the fee, not of the trade",
+    "text": "The attacker's skim from the BCT/USDT pair still counts as a buy and still pays the 15% fee. But promoteReward() now gets that fee (`payToken + marketing`) as its base instead of the traded amount, so the five Tools receive 15/10/5/5/5% of the fee: 6% of the trade in total, not 40%. Every transfer into and out of the pair now costs the attacker's side more BCT than the referral chain gets back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Same attack: deploy 5 self-owned Tool contracts",
+      "text": "init() deploys the same five `Tool` contracts as in the vulnerable run. They will form the attacker's referral upline."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "The self-referral chain is still wired",
+      "text": "The magic-amount transfers (1e15, then 5e14) still bind attacker -> Tool0 -> ... -> Tool4 through bindInviter(). The fix leaves the referral program in place; only the size of the reward changes."
+    },
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "Flash-borrow 20 WBNB",
+      "text": "testExploit() flash-swaps 20 WBNB out of the KIMO/WBNB pool and hands control to pancakeCall(), exactly as before."
+    },
+    {
+      "contract": "0x70ca72bb4a1386439a2a51476f2335a31005ebe8",
+      "file": "Token.sol",
+      "line": 1580,
+      "title": "Fix: the reward is now a share of the fee",
+      "text": "The first skim from the BCT/USDT pair is taxed as a buy. promoteReward() receives the 15% fee instead of the full amount, so the Tools get 6% of the trade instead of 40%. The farm now loses BCT on every leg instead of creating it."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "Each round returns less WBNB, not more",
+      "text": "process() sells the Tools' BCT back for WBNB after each round. In the vulnerable run the exploit's WBNB balance at the start of each round climbed from 13.8 to 30.2; with the fix it falls to about 5.3, 1.6 and 0.4 WBNB and on toward zero."
+    },
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "The flash loan cannot be repaid",
+      "text": "After the last process() the exploit holds about 8.8 WBNB but owes 20.05 WBNB. The WBNB transfer reverts and the whole transaction unwinds: the promotion wallet keeps its 2,758,627 BCT and the attacker gains nothing."
+    }
+  ]
+}

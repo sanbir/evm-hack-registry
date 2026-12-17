@@ -1,0 +1,29 @@
+--- a/BOBO_BOY.sol
++++ b/BOBO_BOY.sol
+@@ -484,18 +484,16 @@
+             _balances[from] = fromBalance - amount;
+             _balances[to] += amount;
+         } else {
++            uint fee = 0;
+             if (isMarket(from)){
+-                uint fee = takeAFee(amount, buyFee);
+-                _balances[from] = fromBalance - amount;
+-                _balances[to] += amount - fee;
+-                _balances[marketWallet] += fee;
++                fee = takeAFee(amount, buyFee);
++            } else if (isMarket(to)){ // FIX: a transfer is a buy OR a sell, never both
++                fee = takeAFee(amount, sellFee);
+             }
+-            if (isMarket(to)){
+-                uint fee = takeAFee(amount, sellFee);
+-                _balances[from] = fromBalance - amount;
+-                _balances[to] += amount - fee;
+-                _balances[marketWallet] += fee;
+-            }
++            // FIX: exactly one debit and one credit on every path (also wallet-to-wallet)
++            _balances[from] = fromBalance - amount;
++            _balances[to] += amount - fee;
++            _balances[marketWallet] += fee;
+         }
+ 
+         emit Transfer(from, to, amount);

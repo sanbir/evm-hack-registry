@@ -1,0 +1,35 @@
+--- a/contracts/LinearPool.sol
++++ b/contracts/LinearPool.sol
+@@ -96,6 +96,9 @@
+ 
+     uint256 private constant _MAX_UPPER_TARGET = 2**(96) - 1;
+ 
++    // Set by the first swap. The 1:1 bootstrap trade for a zero circulating supply may only ever happen once.
++    bool private _initialized;
++
+     event TargetsSet(IERC20 indexed token, uint256 lowerTarget, uint256 upperTarget);
+ 
+     constructor(
+@@ -208,7 +211,7 @@
+         uint256[] memory balances,
+         uint256 indexIn,
+         uint256 indexOut
+-    ) public view override onlyVault(request.poolId) whenNotPaused returns (uint256) {
++    ) public override onlyVault(request.poolId) whenNotPaused returns (uint256) {
+         // In most Pools, swaps involve exchanging one token held by the Pool for another. In this case however, since
+         // one of the three tokens is the BPT itself, a swap might also be a join (main/wrapped for BPT) or an exit
+         // (BPT for main/wrapped).
+@@ -225,6 +228,13 @@
+         // Upscale balances by the scaling factors (taking into account the wrapped token rate)
+         uint256[] memory scalingFactors = _scalingFactors();
+         _upscaleArray(balances, scalingFactors);
++
++        // Once the Pool has been bootstrapped, a zero circulating supply does not mean the Pool is new: the rate is
++        // undefined, and LinearMath would reset it to 1. Revert instead of re-running the bootstrap trade.
++        if (_getApproximateVirtualSupply(balances[_bptIndex]) == 0) {
++            _require(!_initialized, Errors.INVALID_INITIALIZATION);
++        }
++        if (!_initialized) _initialized = true;
+ 
+         (uint256 lowerTarget, uint256 upperTarget) = getTargets();
+         LinearMath.Params memory params = LinearMath.Params({

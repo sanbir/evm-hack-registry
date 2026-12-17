@@ -380,6 +380,62 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Never credit an LP remover more CUT than the pool returned.** In `actDealLPRemoveBehavior()`,
+when the "value-preserved" amount exceeds the CUT the pool actually sent back, the patched branch
+caps it (`leftAmount = amount`) instead of adding the difference to the remover's `_balances`. The
+shortfall burn and the 2% removal fee are unchanged. One line changes; no storage layout or
+interface change.
+
+```diff
+           if( leftAmount <=  amount){
+             _transferOrigin(recipient,_deadHoleAddress,amount - leftAmount);
+           }else{
+-            _balances[recipient] = _balances[recipient].add( leftAmount -  amount );
++            leftAmount = amount; // FIX: never credit more CUT than the pool returned (no mint)
+           }
+           uint256 feeDealAmount = SafeMath.div(leftAmount * _removeLPToBlackWholeRate,_baseRateAmount,"SafeMath: division by zero");
+           if(  _balances[recipient] >= feeDealAmount ){
+```
+
+**Why it stops the exploit.** Each round's profit is the CUT minted on LP removal: in round 1 the
+helper still values the 60,652 CUT the pool paid out at 275,165 CUT, but the patched token no
+longer credits the 214,513 CUT difference. The round keeps only what the pool returned minus the
+1,213 CUT fee, has nothing extra to sell, and gets back 4,313,311 BUSD of the 4,362,551 it was
+given (−49,240 BUSD). Round 2 then needs 3× the pool's BUSD (4,510,273) but the loop holds only
+~4.45M, so the BUSD transfer reverts with `BEP20: transfer amount exceeds balance` and the whole
+flash loan unwinds. The pool keeps its 1,454,184 BUSD.
+
+**Provenance.** [CertiK's analysis](https://www.certik.com/resources/blog/caterpillar-coin-cut-token-incident-analysis)
+names the cause: on LP removal the token converts a manipulable "value preservation" difference
+into extra CUT for the remover. No fix commit, patched redeploy or statement from the team was
+found, so the code fix is ours. It is remediation item 1 above, in the verified token; the
+valuation itself lives in the unverified helper `0x7b2E7CB…` and is not patched.
+
+**Verified with Foundry.** The patched source ([patch/src/Main.sol](patch/src/Main.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live CUT token
+at the fork block ([patch/runtime/](patch/runtime/0x7057f3b0f4d0649b428f0d8378a8a0e7d21d36a7.hex)).
+[test/Caterpillar_Coin_CUT_patch.sol](test/Caterpillar_Coin_CUT_patch.sol) runs the same attack
+against both versions:
+
+```bash
+_shared/run_poc.sh 2024-09-Caterpillar_Coin_CUT_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker +1,260,378 BUSD; pool BUSD 1,454,184 → 182,528 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; attacker and pool BUSD unchanged (pool 1,454,184) |
+| `test_patched_singleRoundLosesMoney` (one round, no flash loan) | PASS: seeded 4,362,551 BUSD, gets back 4,313,311 |
+| `test_patched_removeLiquidityStillWorks` (honest add + remove) | PASS: pool pays out 5,191.88 CUT, remover keeps 5,088.05 (2% fee) plus 9,842.72 BUSD |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the capped line inside round 1's LP
+removal; the walkthrough follows the attack until round 2 cannot be funded.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

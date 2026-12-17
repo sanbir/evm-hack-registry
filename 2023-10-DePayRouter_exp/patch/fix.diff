@@ -1,0 +1,18 @@
+--- a/DePayRouterV1.sol
++++ b/DePayRouterV1.sol
+@@ -756,10 +756,13 @@
+     // e.g. ["signatureOfSmartContractFunction(address,uint)"] receiving the payment
+     string[] calldata data
+   ) external payable returns(bool) {
+-    uint balanceBefore = _balanceBefore(path[path.length-1]);
++    uint[2] memory balanceBefore; // [tokenOut, tokenIn]
++    balanceBefore[0] = _balanceBefore(path[path.length-1]);
++    balanceBefore[1] = _balanceBefore(path[0]);
+     _ensureTransferIn(path[0], amounts[0]);
+     _execute(path, amounts, addresses, plugins, data);
+-    _ensureBalance(path[path.length-1], balanceBefore);
++    _ensureBalance(path[path.length-1], balanceBefore[0]);
++    _ensureBalance(path[0], balanceBefore[1]);
+     return true;
+   }
+ 

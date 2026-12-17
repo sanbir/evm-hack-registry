@@ -1,0 +1,11 @@
+--- a/contracts/protocol/lendingpool/LendingPool.sol
++++ b/contracts/protocol/lendingpool/LendingPool.sol
+@@ -526,6 +526,8 @@
+     address asset,
+     bool useAsCollateral
+   ) external override whenNotPaused {
++    _validateOracle(msg.sender);
++
+     DataTypes.ReserveData storage reserve = _reserves[asset];
+ 
+     ValidationLogic.validateSetUseReserveAsCollateral(

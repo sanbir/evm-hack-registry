@@ -405,6 +405,72 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Burn in reflection units and shrink `_rTotal` with `_tTotal`.** `_burn()` converts the burned
+amount to reflection units at the current rate (`rValue = _value * _getRate()`), checks it against
+the burner's `_rOwned`, takes it off `_rOwned` and off `_rTotal`, and takes `_value` off `_tTotal` as
+before (and off `_tOwned` when the burner is an excluded account). This is remediation item 1 above.
+`burn()` stays public; there is no storage layout, interface or constructor change.
+
+```diff
+ 	function _burn(address _who, uint256 _value) internal {
+-		require(_value <= _rOwned[_who]);
+-		_rOwned[_who] = _rOwned[_who].sub(_value);
++		uint256 rValue = _value.mul(_getRate());
++		require(rValue <= _rOwned[_who]);
++		_rOwned[_who] = _rOwned[_who].sub(rValue);
++		if (_isExcluded[_who]) _tOwned[_who] = _tOwned[_who].sub(_value);
++		_rTotal = _rTotal.sub(rValue);
+ 		_tTotal = _tTotal.sub(_value);
+ 		emit Transfer(_who, address(0), _value);
+ 	}
+```
+
+**Why it stops the exploit.** The attack needs `burn()` to shrink `_tTotal` while `_rTotal` stays
+put, so that `rate = _rTotal / _tTotal` explodes and the pair's `balanceOf` falls to 1 wei. With the
+fix a burn removes the same share of `_rTotal` as of `_tTotal`, so the rate and every other holder's
+balance stay where they were. It also makes the bound check honest: the exploit asks to burn
+`totalSupply - 4596` = 99,999,999,999,999,999,999,999,995,404 XAI while holding
+99,956,497,005,906,248,102,711,680,291, so `rValue` exceeds its `_rOwned` and `_burn()` reverts.
+`sync()` and the dust sell never run, the flash loan unwinds, and the pair keeps its 1.09 WBNB and
+all of its XAI.
+
+**Provenance.** No XAI team post-mortem, fix commit or fixed redeploy was found: XAI is a
+token-generator `CoinToken`, and the incident references are the
+[MetaSec alert](https://x.com/MetaSec_xyz/status/1724683082064855455) cited by the PoC and the
+DeFiHackLabs entry, neither of which publishes code. The code fix is ours. It follows the token's
+own reflection arithmetic (`deliver()` and `_reflectFee()` take `tAmount * currentRate` off
+`_rOwned` and `_rTotal`), adds the `_tOwned` debit that the sample in remediation item 1 leaves
+out (so an excluded burner's `balanceOf` also drops), and is the same fix as the identical
+`_burn()` of the SHEEP `CoinToken`. `_burn()` has no caller other than `burn()`, so transfers are
+unchanged. One correction to the sections above: the pair held **1.09 WBNB** before the attack
+(the ~2563 WBNB in the walkthrough includes the 2562 WBNB the attacker had just swapped in), so the
+pair's loss in this transaction is the attacker's 0.5308 WBNB profit, not 2562.53 WBNB.
+
+**Verified with Foundry.** The patched source ([patch/src/CoinToken.sol](patch/src/CoinToken.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.7, optimizer off) and etched
+over the live XAI token at the fork block
+([patch/runtime/](patch/runtime/0x570ce7b89c67200721406525e1848bca6ff5a6f3.hex)).
+[test/XAI_patch.sol](test/XAI_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-11-XAI_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker keeps 0.530802178153884369 WBNB; pair WBNB 1.09 → 0.559197821846115631 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the call reverts in `burn()`; attacker 0 WBNB; pair keeps 1.09 WBNB and 1e29 XAI; DODO pool and `totalSupply` unchanged |
+| `test_patched_burnDoesNotMoveOtherBalances` (the key step) | PASS: burning more than the holding reverts; burning half, then all, of a buyer's XAI cuts `totalSupply` by exactly that and leaves another buyer's and the pair's `balanceOf` unchanged (pair 88,143,328,830,030,172,887,306,485,696 before and after) |
+| `test_patched_buyAndSellStillWork` (token still trades) | PASS: buy XAI for 0.1 WBNB and sell it all back for 0.097715024736252620 WBNB |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_burn()`. "Go to the fix" stops on the new bound check in `_burn()`,
+where the oversized burn reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

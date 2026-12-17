@@ -1,0 +1,49 @@
+--- a/contracts/DecentralizedIndex.sol
++++ b/contracts/DecentralizedIndex.sol
+@@ -237,7 +237,7 @@
+     address _token,
+     uint256 _amount,
+     bytes calldata _data
+-  ) external override {
++  ) external override lock {
+     address _rewards = StakingPoolToken(lpStakingPool).poolRewards();
+     IERC20(DAI).safeTransferFrom(
+       _msgSender(),
+@@ -277,5 +277,17 @@
+ 
+   receive() external payable {
+     _rescueETH(msg.value);
++  }
++
++  // Reentrancy lock shared by flash(), bond() and debond(), as in Peapods' later
++  // DecentralizedIndex. It packs into the free byte after _swapOn and starts as
++  // false, so no initializer is needed.
++  bool _locked;
++
++  modifier lock() {
++    require(!_locked, 'LOCKED');
++    _locked = true;
++    _;
++    _locked = false;
+   }
+ }
+--- a/contracts/WeightedIndex.sol
++++ b/contracts/WeightedIndex.sol
+@@ -115,7 +115,7 @@
+           10 ** _decimals1;
+   }
+ 
+-  function bond(address _token, uint256 _amount) external override noSwap {
++  function bond(address _token, uint256 _amount) external override lock noSwap {
+     require(_isTokenInIndex[_token], 'INVALIDTOKEN');
+     uint256 _tokenIdx = _fundTokenIdx[_token];
+     uint256 _tokensMinted = (_amount * FixedPoint96.Q96 * 10 ** decimals()) /
+@@ -146,7 +146,7 @@
+     uint256 _amount,
+     address[] memory,
+     uint8[] memory
+-  ) external override noSwap {
++  ) external override lock noSwap {
+     uint256 _amountAfterFee = _isLastOut(_amount)
+       ? _amount
+       : (_amount * (10000 - DEBOND_FEE)) / 10000;

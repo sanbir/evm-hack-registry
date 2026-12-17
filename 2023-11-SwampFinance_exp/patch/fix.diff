@@ -1,0 +1,11 @@
+--- a/StrategyBelt_Token.sol
++++ b/StrategyBelt_Token.sol
+@@ -1290,7 +1290,7 @@
+     // 2. Converts farm tokens into want tokens
+     // 3. Deposits want tokens
+ 
+-    function earn() public nonReentrant whenNotPaused {
++    function earn() public onlyAllowGov nonReentrant whenNotPaused {
+ 
+         // Harvest farm tokens
+         IMasterBelt(farmContractAddress).withdraw(pid, 0);

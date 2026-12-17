@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make emergencyWithdraw() remove the caller's whole reward weight, not just the principal",
+  "summary": "emergencyWithdraw() now subtracts the refunded stake from `poolInfo.stakeSupply` and the caller's NFT boost from `poolInfo.nftAddition`, and zeroes `userInfo.nftAddition` together with `allstake` and `rewardDebt`. With `rewardDebt` reset to 0 there is then no weight left to earn against, so the next `unstakeNft()` pays nothing and the loop never grows the attacker's BNO.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://quillaudits.com/blog/hack-analysis/ocean-bno-exploit",
+    "note": "QuillAudits' analysis names the cause: emergencyWithdraw() set rewardDebt to 0 but left the NFT stake and its reward record in place, so rewards could still be collected when unstaking (CryptoStaker's analysis, https://cryptostaker.substack.com/p/bno-withdraw-exploit-technical-analysis, traces the same path). The project did not acknowledge the attack and published no fix or redeploy. The code fix is ours: emergencyWithdraw() performs the reward-weight teardown that rePledge()/updatePool() already do (stakeSupply decrement, nftAddition removal), forfeiting pending reward as an emergency exit should. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xdca503449899d5649d32175a255a8835a03e4006",
+      "chainId": 56,
+      "contractName": "Pool",
+      "files": [
+        "Pool.sol"
+      ]
+    }
+  ],
+  "test": "test/BNO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SafeMath: subtraction overflow",
+    "label": "Reverts repaying the flash swap: the 100 loops earned nothing, so the attacker cannot pay back the 296,077 BNO and the pool keeps its treasury"
+  },
+  "fix": {
+    "contract": "0xdca503449899d5649d32175a255a8835a03e4006",
+    "file": "Pool.sol",
+    "line": 623,
+    "title": "Fix: the emergency exit also removes the NFT reward boost",
+    "text": "emergencyWithdraw() now takes the refunded stake out of stakeSupply and the caller's nftAddition out of the pool total, then zeroes the user's nftAddition along with allstake and rewardDebt. Before the fix, rewardDebt went to 0 while nftAddition stayed, so the next pendingFit() paid nftAddition x accPerShare as if it had never been claimed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "Same attack: flash-swap almost the entire BNO reserve",
+      "text": "run() borrows nearly all the pair's BNO exactly as in the vulnerable run; pancakeCall must repay 296,077 BNO before the transaction ends."
+    },
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "Stake the NFTs and pledge the whole balance",
+      "text": "stakeNft() and pledge() work as before: the pledge sets allstake and, through updatePool(), a 6% NFT boost (nftAddition) for two NFTs at weight 3."
+    },
+    {
+      "contract": "0xdca503449899d5649d32175a255a8835a03e4006",
+      "file": "Pool.sol",
+      "line": 623,
+      "title": "Fix: emergencyWithdraw() tears down the reward weight",
+      "text": "The principal still comes back, but stakeSupply and the pool's nftAddition drop by the caller's share and the user's nftAddition is zeroed with allstake and rewardDebt. Nothing is left that can accrue a reward."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "unstakeNft() now pays no reward",
+      "text": "pendingFit() is (allstake + nftAddition) x accPerShare - rewardDebt = 0, so the NFTs come back with no BNO attached. Every one of the 100 loops ends with the same balance it started with."
+    },
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "The flash swap cannot be repaid",
+      "text": "pancakeCall tries to send 296,077 BNO back to the pair, but the attacker still holds only the ~277,856 BNO it borrowed (net of tax). The BNO transfer reverts and the whole transaction, flash swap included, is rolled back; the pool keeps its treasury."
+    }
+  ]
+}

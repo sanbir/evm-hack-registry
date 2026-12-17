@@ -1,0 +1,20 @@
+--- a/BMIZapper.sol
++++ b/BMIZapper.sol
+@@ -412,7 +412,7 @@
+         if (_token != DAI && _token != USDC && _token != USDT) {
+             IERC20(_token).safeApprove(_aggregator, 0);
+             IERC20(_token).safeApprove(_aggregator, _amount);
+-
++            require(_aggregator == ZERO_X || _aggregator == ONE_INCH, "!aggregator"); // FIX: vetted aggregators only
+             (bool success, ) = _aggregator.call(_aggregatorData);
+             require(success, "!swap");
+ 
+@@ -641,4 +641,8 @@
+     function _isAave(address _token) internal pure returns (bool) {
+         return (_token == aDAI || _token == aUSDC || _token == aUSDT || _token == aTUSD || _token == aSUSD);
+     }
++
++    // FIX: the only aggregators the swap step may call (the list BasketDAO's RebalancingV6 uses)
++    address constant ZERO_X = 0xDef1C0ded9bec7F1a1670819833240f027b25EfF; // 0x Exchange Proxy
++    address constant ONE_INCH = 0x11111112542D85B3EF69AE05771c2dCCff4fAa26; // 1inch v3 router
+ }

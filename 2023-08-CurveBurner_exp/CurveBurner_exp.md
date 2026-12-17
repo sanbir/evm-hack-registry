@@ -366,6 +366,90 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Give execute()'s 3pool deposit a minimum mint: its value at the virtual price, less 0.5%.**
+`execute()` now passes a real `min_mint_amount` to `add_liquidity`: the fees' dollar value (DAI has
+18 decimals, USDC and USDT 6) converted to 3CRV at the 3pool's `get_virtual_price()`, less 0.5%.
+Nothing else changes. The patch adds `get_virtual_price` to the `StableSwap` interface and two
+constants. No state variable is added or moved, and the burner's external ABI is unchanged. This is
+the rule of the Stable Deposit Burner that Curve deployed to replace this contract, and it is
+remediation item 4 above.
+
+```diff
+ interface StableSwap:
+     def add_liquidity(amounts: uint256[3], min_mint_amount: uint256): nonpayable
++    def get_virtual_price() -> uint256: view
+ ...
+ TRACKING_CODE: constant(bytes32) = 0x4355525645000000000000000000000000000000000000000000000000000000
+ 
++BPS: constant(uint256) = 10000
++SLIPPAGE: constant(uint256) = 50  # 0.5% below the deposit's value at the pool's virtual price
++
+ ...
+     if amounts[0] != 0 and amounts[1] != 0 and amounts[2] != 0:
+-        StableSwap(TRIPOOL).add_liquidity(amounts, 0)
++        # value of the deposit in 3CRV at the virtual price (DAI has 18 decimals, USDC and USDT 6)
++        min_mint_amount: uint256 = (amounts[0] + (amounts[1] + amounts[2]) * 10 ** 12) * 10 ** 18 / StableSwap(TRIPOOL).get_virtual_price()
++        min_mint_amount -= min_mint_amount * SLIPPAGE / BPS
++        StableSwap(TRIPOOL).add_liquidity(amounts, min_mint_amount)
+```
+
+**Why it stops the exploit.** The attacker makes the 3pool USDT-heavy and starves it of DAI and
+USDC, then calls `execute()`. In that pool the burner's 227,079.039776 USDT (plus dust DAI/USDC)
+mints only 139,324.60 3CRV. At the virtual price the same fees are worth 221,204.43 3CRV, so the
+patched burner demands at least 220,069.48. The 3pool's `assert mint_amount >= min_mint_amount`
+fails with "Slippage screwed you". Vyper 0.2.8 does not forward the callee's revert data, so
+`execute()` reverts without data, and the whole flash-loan transaction reverts with it. The virtual
+price is `D / totalSupply`, which only grows with fees, so imbalancing the pool cannot lower the
+minimum. On the original code the same attack ends with 36,700.268952 USDT profit and the fee
+receiver gets 139,324.60 3CRV. On the patched code the attacker ends with 0 USDT, and the burner
+keeps its 227,079.039776 USDT for a later `execute()`. The 3pool's balances are unchanged.
+
+**Provenance.** Curve did not patch `UnderlyingBurner` (Vyper contracts are not upgradeable); it
+replaced it. The **Stable Deposit Burner**
+([0x1D56495c76d99435d10ecd5b0C3bd6a8EE7cC3bb](https://etherscan.io/address/0x1D56495c76d99435d10ecd5b0C3bd6a8EE7cC3bb#code),
+Vyper 0.3.7) was deployed at block 17,824,234 on 2 August 2023, 692 blocks after this fork block.
+Its `_burn()` deposits DAI/USDC/USDT into the 3pool with
+`min_amount = sum(amount_i * DEC_i) * 10**18 / get_virtual_price()`, less `slippage / 10000`. The
+constructor sets `slippage = 50` (0.5%), and `slippage()` still returns 50. A generalised version
+(any pool, 1% default) is kept as `contracts/deprecated/DepositBurner.vy` in
+[curvefi/curve-burners](https://github.com/curvefi/curve-burners). This patch ports only that minimum-mint rule
+into the old burner's `execute()`, with two deviations. The 0.5% is a constant, because a new
+owner-settable `slippage` variable would read 0 over the live storage. The decimals multipliers are
+also constants, because `TRIPOOL_COINS` already is one. Remediation item 1 above does not stop this
+attack. Its floor of `calc_token_amount(amounts, True) * 995 / 1000` reads the same manipulated
+balances as `add_liquidity`: in the attacker's pool it gives 138,630.46 3CRV, below the 139,324.60
+that the sandwiched deposit mints.
+
+**Verified with Foundry.** The patched source is
+[patch/src/Vyper_contract.vy](patch/src/Vyper_contract.vy). The crypto.training patch builder
+compiles Solidity only, so [patch/build-runtime.sh](patch/build-runtime.sh) compiles it with the
+official Vyper 0.2.8 binary into
+[patch/runtime/](patch/runtime/0x786b374b5eef874279f4b7b4de16940e57301a58.hex). The script first
+checks that the unpatched verified source reproduces the burner's on-chain runtime byte for byte
+(plus one trailing `0x00` byte), and that the ABI is unchanged.
+[test/CurveBurner_patch.sol](test/CurveBurner_patch.sol) etches that runtime over the burner at
+block 17,823,542 and runs the registry's attack contract
+([test/2023-08-CurveBurner.sol](test/2023-08-CurveBurner.sol), a copy of the DeFiHackLabs inline
+attack) against both versions:
+
+```bash
+_shared/run_poc.sh 2023-08-CurveBurner_exp --match-path test/CurveBurner_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_burnerSandwiched` (control, original code) | PASS: attacker profit 36,700.268952 USDT; the burner's 227,079.039776 USDT mints 139,324.60 3CRV for the fee receiver against 221,204.43 at the virtual price |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts (inside `execute()`: "Slippage screwed you"); attacker 0 USDT; the burner keeps 227,079.039776 USDT and its DAI/USDC; no 3CRV to the receiver; 3pool balances unchanged |
+| `test_patched_executeRevertsInManipulatedPool` (the guard) | PASS: after the attack's two imbalancing steps (pool DAI 1,088,992, USDC 1,160,152, USDT 281,103,223), the deposit would mint 139,324.60 3CRV against a minimum of 220,069.48; the burner's `add_liquidity` reverts with "Slippage screwed you" and `execute()` reverts. A `calc_token_amount` floor (138,630.46) would have let the deposit through |
+| `test_patched_honestExecuteForwardsFees` (honest keeper) | PASS: in the untouched pool, `execute()` deposits all the fees and forwards 221,126.47 3CRV (0.035% under the virtual-price value), the same amount as the original burner |
+
+The EVM Playground above has no **Patched** mode for this page: the burner is a Vyper contract, the
+Playground has no source view for it, and the patch builder cannot compile Vyper.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

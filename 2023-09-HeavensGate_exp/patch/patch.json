@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Rebase before taking the deposit, and catch a lagging epoch up in one step",
+  "summary": "stake() now calls `rebase()` before pulling the user's HATE in, so the next epoch's `distribute` (HATE balance minus circulating sHATE) no longer counts the fresh deposit as reward. `rebase()` moves `epoch.end` past `block.timestamp` in one step, so 253 missed epochs give one rebase, not one per `stake`/`unstake` call. A flash-loaned stake/unstake loop then returns exactly the HATE that went in and cannot repay the loan.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://autosaida.github.io/DeFiHackAnalysis/2023/230905_HeavensGate_JumpFarm_QuantumWN",
+    "note": "No Heavens Gate post-mortem or fixed redeploy was found. The DeFiHackAnalysis write-up of this incident (and of the same-day FloorDAO exploit, https://autosaida.github.io/DeFiHackAnalysis/2023/230905_FloorDAO) names two causes: stake() transfers HATE in before rebase(), so the deposit is counted in the next epoch's distribute (the OlympusDAO V2 bug reported in https://github.com/OlympusDAO/olympus-contracts/issues/172), and a lagging epoch lets one transaction force many rebases. It recommends rebasing before the transfer and keeping epochs current; FloorDAO's response was operational (distributor set to 0). The code fix of both causes is ours: line 58 is the recommended reorder, line 82 is the code form of 'keep epochs current'. The reorder alone still left the attacker 0.1766 WETH from the repeated rebases, so both lines are needed. No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8ebd6c7d2b79ca4dc5fbdec239a8bb0f214212b8",
+      "chainId": 1,
+      "contractName": "HATEStaking",
+      "files": [
+        "contracts/Staking.sol"
+      ]
+    }
+  ],
+  "test": "test/HeavensGate_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts repaying the flash loan: the loop returns only the 907,615 HATE borrowed, 2,731 short of the 910,346 owed; the pair keeps its 17.91 WETH"
+  },
+  "fix": {
+    "contract": "0x8ebd6c7d2b79ca4dc5fbdec239a8bb0f214212b8",
+    "file": "contracts/Staking.sol",
+    "line": 58,
+    "title": "Fix: rebase runs before the deposit arrives",
+    "text": "stake() now calls rebase() first. The rebase pays the pending reward to the holders who already held sHATE, then sets the next epoch.distribute to the HATE balance minus circulating sHATE while the attacker's 907,615 HATE is not yet in the contract, so the deposit is not booked as reward. Line 82 moves epoch.end past the current time in one step, so this is the only rebase of the transaction: the attacker never holds sHATE while a reward is paid."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/2023-09-HeavensGate.sol",
+      "line": 50,
+      "title": "Same attack: flash-borrow 90% of the pool's HATE",
+      "text": "attack() borrows 907,615 HATE from the HATE/WETH pair exactly as in the vulnerable run. The pair calls back into uniswapV2Call, which will loop stake -> unstake 3 times."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-09-HeavensGate.sol",
+      "line": 63,
+      "title": "Stake the whole borrowed balance",
+      "text": "The callback stakes all 907,615 HATE into HATEStaking, as before."
+    },
+    {
+      "contract": "0x8ebd6c7d2b79ca4dc5fbdec239a8bb0f214212b8",
+      "file": "contracts/Staking.sol",
+      "line": 58,
+      "title": "Fix: rebase runs before the deposit",
+      "text": "rebase() now runs before HATE.transferFrom. The epoch is 253 epochs (8 h each) behind, so a rebase fires, but the attacker holds no sHATE yet and gets none of it."
+    },
+    {
+      "contract": "0x8ebd6c7d2b79ca4dc5fbdec239a8bb0f214212b8",
+      "file": "contracts/Staking.sol",
+      "line": 82,
+      "title": "Fix: the lagging epoch is caught up in one step",
+      "text": "epoch.end jumps over all missed epochs to the next 8-hour boundary after now. Every later rebase() call in this transaction finds the epoch still running and does nothing."
+    },
+    {
+      "contract": "0x8ebd6c7d2b79ca4dc5fbdec239a8bb0f214212b8",
+      "file": "contracts/Staking.sol",
+      "line": 95,
+      "title": "The next reward excludes the deposit",
+      "text": "epoch.distribute = balance - staked is computed before the 907,615 HATE arrive. In the vulnerable order the deposit was already in balance but not in staked, so it was booked as reward and paid out to circulating sHATE, the attacker first."
+    },
+    {
+      "contract": "0x8ebd6c7d2b79ca4dc5fbdec239a8bb0f214212b8",
+      "file": "contracts/Staking.sol",
+      "line": 79,
+      "occurrence": 3,
+      "title": "unstake's forced rebase is now a no-op",
+      "text": "unstake(..., true) calls rebase() again, but epoch.end is in the future, so nothing is distributed. The attacker's sHATE is still 907,615 and it redeems exactly 907,615 HATE. The next two loops do the same."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-09-HeavensGate.sol",
+      "line": 68,
+      "title": "The flash loan cannot be repaid",
+      "text": "The callback owes the pair 910,346 HATE (the loan plus the 0.3% fee) but holds only the 907,615 it borrowed. HATE.transfer reverts with 'ERC20: transfer amount exceeds balance' and the whole attack unwinds: the pair keeps its 17.91 WETH and the staking contract its 577,577 HATE."
+    }
+  ]
+}

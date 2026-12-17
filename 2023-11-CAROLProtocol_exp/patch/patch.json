@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay the seller only after sell() has priced and rebalanced the pool",
+  "summary": "sell() now swaps the seller's CAROL for ETH to the contract itself, computes and removes the balancing liquidity, and only then forwards `ethAmount` to `msg.sender`. No caller code runs between the swap and the `getTokenLiquidity()` read, so the reserve that sizes the LP redemption can no longer be crashed mid-function.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/MetaSec_xyz/status/1730496513359647167",
+    "note": "MetaSec's incident alert names the cause: the seller re-enters during sell() to dump CAROL, manipulating the pair's reserve0 that sell() reads next. No fix commit, patched redeploy or official post-mortem from CAROL was found (the project docs still list the same main contract). The code fix is ours: Checks-Effects-Interactions on sell() (remediation item 3 of the write-up), the payout made last with a full-gas call like the router's own ETH transfer. A nonReentrant guard on CAROLProtocol would not help: the callback re-enters the router/pair, not CAROLProtocol."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x26fe408bbd7a490feb056da8e2d1e007938e5685",
+      "chainId": 8453,
+      "contractName": "CAROLProtocol",
+      "files": [
+        "CAROLProtocol.sol"
+      ]
+    }
+  ],
+  "test": "test/CAROLProtocol_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: sell() redeems only a fair slice of LP, so the attacker cannot repay its Synapse flash loan; the protocol keeps its LP"
+  },
+  "fix": {
+    "contract": "0x26fe408bbd7a490feb056da8e2d1e007938e5685",
+    "file": "CAROLProtocol.sol",
+    "line": 976,
+    "title": "Fix: the swap pays CAROLProtocol, not the seller",
+    "text": "swapExactTokensForETH now sends the ETH for the seller's CAROL to CAROLProtocol itself. No seller code runs here any more, so when sell() reads getTokenLiquidity() a few lines later the pair's WETH reserve is the real one, not one the seller has just crashed. The seller is paid ethAmount at the very end of sell(), after the balancing liquidity has been removed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-CAROLProtocol.sol",
+      "line": 183,
+      "title": "Same attack: borrow ~3,400 WETH and pump CAROL",
+      "text": "The exploit opens the same bond, stacks the same five flash loans and swaps all 3,400 WETH into CAROL, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-CAROLProtocol.sol",
+      "line": 192,
+      "title": "Call sell() with the bond balance",
+      "text": "hook() calls sell(userBalance) as before. On the patched contract the first call succeeds, so the retry loop runs once."
+    },
+    {
+      "contract": "0x26fe408bbd7a490feb056da8e2d1e007938e5685",
+      "file": "CAROLProtocol.sol",
+      "line": 976,
+      "title": "Fix: the CAROL-to-ETH swap pays the contract",
+      "text": "The swap's recipient is address(this). The router sends the ETH to CAROLProtocol, whose empty receive() just accepts it. The attacker's receive() does not run, so it cannot dump CAROL into the pair at this point."
+    },
+    {
+      "contract": "0x26fe408bbd7a490feb056da8e2d1e007938e5685",
+      "file": "CAROLProtocol.sol",
+      "line": 982,
+      "title": "The reserve read is honest",
+      "text": "getTokenLiquidity() now returns the pair's real WETH reserve (thousands of WETH after the pump), so the liquidity sell() removes is a small slice of the protocol's LP instead of most of it."
+    },
+    {
+      "contract": "0x26fe408bbd7a490feb056da8e2d1e007938e5685",
+      "file": "CAROLProtocol.sol",
+      "line": 1012,
+      "title": "The seller is paid last",
+      "text": "Only after the liquidity has been removed and the CAROL re-bought does sell() send ethAmount to msg.sender. The attacker's receive() fires here and dumps its CAROL, but nothing in sell() depends on the reserve any more."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-CAROLProtocol.sol",
+      "line": 139,
+      "title": "The flash loans cannot be repaid",
+      "text": "Without the oversized LP redemption the attacker has only its own WETH back, minus swap fees. The last repayment, to Synapse, fails for lack of WETH and the whole transaction reverts: the protocol's LP is untouched."
+    }
+  ]
+}

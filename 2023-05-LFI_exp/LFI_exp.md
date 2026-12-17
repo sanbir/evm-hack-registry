@@ -347,6 +347,103 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Migrate an address before crediting it, and give minted VLFI its rewardDebt.** The one-time
+migration `cleanUserMapping()` keeps its behaviour (`amount = balance`, `rewardDebt = 0` for an
+account the farm has never seen) but now takes the account, and `_transfer()` runs it on the
+sender and the receiver, and `stake()` on `onBehalfOf` right after the mint, before their
+`rewardDebt` is adjusted. A reset can therefore only hit an account before its new balance is
+recorded, never wipe the debt that balance carries. `stake()` also adds the minted VLFI's
+`minted * accRewardsPerShare / 1e18` to the receiver's `rewardDebt`, the credit `_transfer()`
+already gives a receiver. No storage, interface or event changes.
+
+```diff
+     function claimRewards(address to) external {
+         require(to != address(0), "HOUSEPOOL:to address can't be zero");
+-        cleanUserMapping();
++        cleanUserMapping(msg.sender);
+@@ stake()
+         farmUtil(lpTokensToMint);
+         _mint(onBehalfOf, lpTokensToMint);
++        cleanUserMapping(onBehalfOf);
++        userInfo[onBehalfOf].rewardDebt += int256(
++            (lpTokensToMint * farmInfo.accRewardsPerShare) / ACC_REWARD_PRECISION
++        );
+         liquidity += amount;
+@@
+-    function cleanUserMapping() internal {
+-        if (userCleanMapping[msg.sender] != true) {
+-            userInfo[msg.sender].amount = balanceOf(msg.sender);
+-            userInfo[msg.sender].rewardDebt = 0;
+-            userCleanMapping[msg.sender] = true;
++    function cleanUserMapping(address _user) internal {
++        if (userCleanMapping[_user] != true) {
++            userInfo[_user].amount = balanceOf(_user);
++            userInfo[_user].rewardDebt = 0;
++            userCleanMapping[_user] = true;
+         }
+     }
+@@ _transfer()
+         FarmInfo memory farm = updateFarm();
++        cleanUserMapping(from);
+         // Sender
+@@
+             uint256 balanceOfReceiver = balanceOf(to);
++            cleanUserMapping(to);
+             UserInfo storage receiver = userInfo[to];
+             receiver.rewardDebt += int256(
+@@ farmUtil()
+-        cleanUserMapping();
++        cleanUserMapping(msg.sender);
+```
+
+**Why it stops the exploit.** Every hop of the attack claims with an account whose balance has
+no matching `rewardDebt`. The first Claimer gets its VLFI from `stake(onBehalfOf)`, which on the
+original code never sets the receiver's debt at all (`farmUtil()` only updates `msg.sender`, before
+the mint), so the first claim already pays the historical reward. Every later Claimer gets the
+debt `_transfer()` sets, which `cleanUserMapping()` then wipes inside `claimRewards()`. With the
+fix the first Claimer carries `minted * accRewardsPerShare / 1e18` of debt from the mint, and each
+later Claimer is migrated before `_transfer()` credits it, so its own claim leaves the debt in
+place. Each of the 200 claims pays 0 LFI instead of about 442 LFI: the attacker ends with 0 LFI
+instead of 88,431.6 LFI, and the pool keeps the 86,000 LFI stake.
+
+**Provenance.** EtherAuthority's revised VLFI audit
+([PDF](https://etherauthority.io/wp-content/uploads/2023/06/LunaFi-VLFI-Token.pdf)) lists as its
+critical issue that a user can claim rewards for a balance they have not staked, names it the
+cause of the 2023-05-22 exploit, recommends paying rewards only for the user's staked amount and
+marks it fixed in revised code that was not published (the proxy was later upgraded to an
+unverified implementation). The code above is our implementation of that recommendation at the
+two places a balance arrives. It differs from Remediation item 1 above (baseline the debt to the
+current accumulator inside `cleanUserMapping()`): that would also stop the attack, but it would
+pay an honest receiver nothing for the time it held a transferred balance before its first claim,
+and it would drop the migration's reset for holders from before the farm accounting. The
+walkthrough's step 1 above says the mint baselines the first Claimer's debt; it does not, and that
+first claim pays the historical reward too.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/VLFI_V8.sol](patch/src/contracts/VLFI_V8.sol)) is compiled with the on-chain
+implementation's exact compiler settings and etched over the `VLFI_8` implementation behind the
+proxy at the fork block ([patch/runtime/](patch/runtime/0xe6e5f921c8cd480030efb16166c3f83abc85298d.hex)).
+[test/LFI_patch.sol](test/LFI_patch.sol) runs the same 200-hop attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-05-LFI_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_repeatedClaimsDrainPool` (control, original code) | PASS: attacker gets 88,431.6 LFI, all of it out of the pool |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker gets 0 LFI; the pool gains the 86,000 LFI stake and pays nothing |
+| `test_patched_honestStakeAccruesOnlyNewRewards` (stake on behalf of Bob) | PASS: Bob's first claim pays 0 (not the 5.14 LFI history); one day later he is paid exactly his 0.2349 LFI of new emissions |
+| `test_patched_transferToFreshHolderEarnsOnlyWhileHolding` (transfer to a fresh address) | PASS: the sender is paid its 0.2349 LFI for the day it held; the fresh receiver claims 0 at once, then exactly 0.2349 LFI after a day |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `VLFI_8`. "Go to the fix" jumps to the debt credit in `stake()`; the
+walkthrough follows the claims until each one pays 0.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Move the reward debt with the shares on every SPythia transfer",
+  "summary": "`PythiaTokenStaking` now overrides ERC20 `_update()` and, for a transfer (neither side the zero address), calls the existing `adjustPointsForTransfer(from, to, value)`. The recipient takes on the sender's reward debt for those shares, so a fresh address holding transferred SPythia has nothing to claim.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/QuillAudits_AI/status/1830976830607892649",
+    "note": "No Pythia post-mortem, fix commit or fixed redeploy was found (searched the Pythia/QuillAudits coverage, DeFiHackLabs, rekt-style roundups; press reports call it a 'reentrancy' in claimRewards, but the PoC needs no re-entry: it moves SPythia to fresh addresses). The fix is ours: it wires up the base contract's own, never-called `adjustPointsForTransfer()` on the ERC20 transfer path, as the write-up's Remediation item 1 proposes. mint()/burn() keep calling `super._update` + `adjustPoints`, so their accounting is unchanged. No storage, interface or constructor change; the function is appended at the end of the contract so all original line numbers stay."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe2910b29252f97bb6f3cc5e66bfa0551821c7461",
+      "chainId": 1,
+      "contractName": "PythiaTokenStaking",
+      "files": [
+        "contracts/PythiaTokenStaking.sol"
+      ]
+    }
+  ],
+  "test": "test/Pythia_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Amount must be greater than 0",
+    "label": "Reverts in the first cycle: the fresh Helper claims 0 PYTHIA, so the attacker's re-stake of 0 fails; the attacker keeps only its own 348.75 SPythia"
+  },
+  "fix": {
+    "contract": "0xe2910b29252f97bb6f3cc5e66bfa0551821c7461",
+    "file": "contracts/PythiaTokenStaking.sol",
+    "line": 173,
+    "occurrence": 1,
+    "title": "Fix: the reward debt moves with the shares",
+    "text": "The transfer to the fresh Helper now runs through the overridden `_update()`, which calls `adjustPointsForTransfer()`: the sender's `pointsCorrection` goes up by `shareBasedPoints * value` and the Helper's goes down by the same amount. The Helper receives the shares together with the debt that cancels the rewards they already earned."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Same attack: deploy a brand-new Helper",
+      "text": "The attacker has staked its 348.75 PYTHIA exactly as in the vulnerable run and deploys a fresh Helper with no SPythia history."
+    },
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Transfer the whole stake to the Helper",
+      "text": "A plain SPythia.transfer() of the 348.75 SPythia, as before."
+    },
+    {
+      "contract": "0xe2910b29252f97bb6f3cc5e66bfa0551821c7461",
+      "file": "contracts/PythiaTokenStaking.sol",
+      "line": 173,
+      "occurrence": 1,
+      "title": "Fix: the debt travels with the shares",
+      "text": "The patched `_update()` calls `adjustPointsForTransfer()`. The Helper's `pointsCorrection` becomes `-shareBasedPoints * 348.75`, exactly cancelling the reward term of its new balance."
+    },
+    {
+      "contract": "0xe2910b29252f97bb6f3cc5e66bfa0551821c7461",
+      "file": "contracts/base/AbstractRewards.sol",
+      "line": 38,
+      "occurrence": 2,
+      "title": "The Helper's cumulative payout is now 0",
+      "text": "getCumulativePayouts() still computes `shareBasedPoints * balance + pointsCorrection`, but the correction now cancels the balance term, so claimRewards() pays the Helper nothing and escrows nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "Nothing to re-stake",
+      "text": "The Helper returns 0 PYTHIA and the 348.75 SPythia. The attacker holds no PYTHIA, so the re-stake is `stake(0)`."
+    },
+    {
+      "contract": "0xe2910b29252f97bb6f3cc5e66bfa0551821c7461",
+      "file": "contracts/PythiaTokenStaking.sol",
+      "line": 74,
+      "occurrence": 1,
+      "title": "The wash loop reverts",
+      "text": "`stake(0)` fails `Amount must be greater than 0` and the whole attack reverts in its first cycle. The pool's PYTHIA reward reserve is untouched; the attacker is left with only its own 348.75 SPythia stake."
+    }
+  ]
+}

@@ -437,6 +437,57 @@ free.
 
 ---
 
+## Fix
+
+**Settle the reward on the old principal before adding the new stake.** In `stake()`, the two
+statements are swapped: an existing staker's `earned` is topped up with `_userEarned()` first,
+then `staked` grows, then `start` is reset. This is remediation item 1 above, and nothing more:
+no storage layout change, no interface change, no new check.
+
+```diff
+         // Check user is registered as staker
+         if (isStaking(msg.sender, validator)) {
+-            _stakers[msg.sender][validator].staked += stakeAmount;
+             _stakers[msg.sender][validator].earned += _userEarned(msg.sender, validator);
++            _stakers[msg.sender][validator].staked += stakeAmount;
+             _stakers[msg.sender][validator].start = block.timestamp;
+         } else {
+```
+
+**Why it stops the exploit.** Each helper restakes its whole EHIVE balance into a slot that has
+held 0 principal for 38 days. With the fix, `_userEarned()` runs while `staked` is still 0, so the
+settled reward is 0, and `start` is reset before the same-block `unstake()`. Every hop now mints
+back exactly the principal, so the bag does not grow through the 28 helpers (on the original code
+the cascade mints about 565.24B EHIVE). Selling the unchanged bag returns less WETH than the 18.009
+WETH Aave is owed, the repayment `transferFrom` fails, and the whole transaction reverts: the
+EHIVE/WETH pair keeps its WETH and no EHIVE is minted.
+
+**Provenance.** The analysis cited by the PoC ([@bulu4477](https://twitter.com/bulu4477/status/1693636187485872583))
+names the cause: `stake()` updates `staked` before calculating `earned`. No fixed redeploy or fix
+commit of EHIVE was found, so the code change is ours: the reorder that removes that cause.
+
+**Verified with Foundry.** The patched source ([patch/src/EHIVE.sol](patch/src/EHIVE.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `EHIVE`
+at the fork block ([patch/runtime/](patch/runtime/0x4ae2cd1f5b8806a973953b76f9ce6d5fab9cdcfd.hex)).
+[test/EHIVE_patch.sol](test/EHIVE_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-08-EHIVE_exp --match-path test/EHIVE_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_cascadeDrainsPool` (control, original code) | PASS: attacker ends with 9.3258 WETH, the pair loses 9.3451 WETH, 565.24B EHIVE minted |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the flash loan reverts on repayment; attacker 0 WETH, pair WETH and EHIVE supply unchanged |
+| `test_patched_restakeIntoOldSlotEarnsNothing` (one helper hop) | PASS: 1B EHIVE restaked into a 38-day-old zero slot comes back as exactly 1B |
+| `test_patched_honestStakerKeepsAccruedReward` (staking still works) | PASS: a top-up keeps the reward accrued on the first deposit; unstake pays principal plus 95,890.41 EHIVE |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `stake()`. "Go to the fix" stops on the line that now settles the
+reward before the new principal is added.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

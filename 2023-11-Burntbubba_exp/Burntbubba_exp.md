@@ -377,6 +377,93 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Mint shares at the same LP-per-share rate that withdrawals pay out.** `deposit()` (via
+`_deposit()`) and `depositWithSushi()` now mint `amountLP * totalShares() / withdrawableTotalLPs`
+shares, the rate `withdraw()` / `emergencyWithdraw()` redeem at, instead of the caller-routed
+spot-price SUSHI quote. The quote is kept only to price the first deposit into an empty instance.
+This is remediation item 2 above. No storage, interface, event or immutable change; the `amountMin`
+/ `amountLPMin` checks stay as they were.
+
+```diff
+         uint256 amount = UniswapV2Utils.quote(router, (reserve0 * amountLP) / total, path0) +
+             UniswapV2Utils.quote(router, (reserve1 * amountLP) / total, path1);
++        amount = _sharesForLPs(amountLP, amount);
+ 
+         if (amount < amountMin) revert InsufficientAmount();
+ 
+@@ depositWithSushi()
+         uint256 amountLP = UniswapV2Utils.addLiquidityWithSingleToken(router, amount, path0, path1, deadline);
+         if (amountLP < amountLPMin) revert InsufficientAmount();
++        amount = _sharesForLPs(amountLP, amount);
+ 
+         IMasterChef(masterChef).deposit(pid, amountLP);
+         _depositSushi();
+@@ new helper at the end of the contract
++
++    /**
++     * @dev shares for `amountLP` at the LP-per-share rate withdraw() pays out; `quoted` only prices the first deposit
++     */
++    function _sharesForLPs(uint256 amountLP, uint256 quoted) internal view returns (uint256) {
++        uint256 _totalShares = totalShares();
++        if (_totalShares == 0 || withdrawableTotalLPs == 0) return quoted;
++        return (amountLP * _totalShares) / withdrawableTotalLPs;
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack only works because the 132,925.9 fLP minted from the
+rigged quote are redeemed pro-rata against the real pooled LP. With the fix the rigged quote is
+still computed but no longer decides the mint: the attacker's 25,156,809,832 SLP buy
+25,156,809,832 × 2,387.98 / 21,344,470,251,714 = **2.81 fLP**, about 0.12% of the shares for
+about 0.12% of the pooled LP. The PoC then wants to keep just enough shares to redeem
+20,144,470,251,714 SLP (~2,253.7 fLP at the new rate); it holds 2.81, so its split subtraction
+underflows (`Panic(0x11)`), both flash loans unwind and the fLP contract keeps all
+21,344,470,251,714 SLP. Without the PoC's split, the same rigged deposit followed by
+`emergencyWithdraw()` returns 25,156,809,831 SLP for 25,156,809,832 deposited on the patched code,
+against 20,992,502,297,682 SLP (~834x) on the original. `depositWithSushi()` gets the same change
+because it mints the SUSHI input, swapped through caller-chosen paths, and has the same flaw.
+
+**Provenance.** Derived. No post-mortem with a fix and no fixed redeploy was found: the alert
+([MetaSec](https://x.com/MetaSec_xyz/status/1730044259087315046)) describes the incident only, and
+the protocol's source repository ([ohgeez-dao/fsushi](https://github.com/ohgeez-dao/fsushi)) has
+had no commits since January 2023. Minting shares in LP units makes the mint and redeem
+bases identical, so no external price is needed after the first deposit. Path restrictions or a TWAP
+(remediation items 1 and 3) would still leave share minting on a price that can drift from the LP
+actually brought.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/FarmingLPToken.sol](patch/src/contracts/FarmingLPToken.sol)) is compiled
+with the on-chain contract's exact compiler settings (the runtime matches the deployed bytecode
+before patching) and etched over the `FarmingLPToken` implementation that the fLP proxy delegates to
+([patch/runtime/](patch/runtime/0x44d1c6b94b282c678c95b7f4b18de5a53ea4fa9f.hex)).
+[test/Burntbubba_patch.sol](test/Burntbubba_patch.sol) runs the Playground's exploit contract
+([test/2023-11-Burntbubba.sol](test/2023-11-Burntbubba.sol)) against both versions:
+
+```bash
+_shared/run_poc.sh 2023-11-Burntbubba_exp --match-path test/Burntbubba_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPooledLP` (control, original code) | PASS: attacker ends with 1,597.512305 USDC + 0.654886 WETH; pooled SLP falls from 21,344,470,251,714 to 1,225,156,809,833 |
+| `test_vulnerable_riggedDepositRedeemsOthersLP` (control, original code) | PASS: 132,925.9 fLP minted; 25,156,809,832 SLP in, 20,992,502,297,682 SLP out |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Panic(0x11)`; pooled SLP, total shares and MasterChef's SLP unchanged, attacker holds 0 USDC / 0 WETH |
+| `test_patched_riggedDepositRedeemsOnlyOwnLP` (same rigged deposit, patched code) | PASS: 2.81 fLP minted; 25,156,809,832 SLP in, 25,156,809,831 SLP out |
+| `test_patched_honestDepositAndExit` (functionality) | PASS: an honest deposit of 25,156,809,832,307 SLP mints 2,814.50 fLP, dilutes no one, and `emergencyWithdraw()` returns it (1 wei rounding) |
+| `test_patched_depositWithSushiMintsProRata` (functionality) | PASS: 1,000 SUSHI adds 7,542,084,308,776 SLP and mints 843.79 fLP, a claim equal to the LP added |
+
+The test's `setUp()` clears two one-byte placeholder accounts that `anvil_state.json` holds at the
+addresses of the pairs the attack creates; on chain they were empty at the fork block. The
+original `test/Burntbubba_exp.sol` fails offline on exactly that `CreateCollision`.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the line where the deposit is
+re-sized from 132,925.9 to 2.81 fLP.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

@@ -1,0 +1,131 @@
+--- a/LoanTokenLogicStandard.sol
++++ b/LoanTokenLogicStandard.sol
+@@ -131,7 +131,7 @@
+ 
+         // save before balances
+         uint256 beforeEtherBalance = address(this).balance.sub(msg.value);
+-        uint256 beforeAssetsBalance = _underlyingBalance()
++        uint256 beforeAssetsBalance = internalBalanceOf
+             .add(_totalAssetBorrowStored());
+ 
+         // lock totalAssetSupply for duration of flash loan
+@@ -169,10 +169,12 @@
+             flashBorrowFeePercent
+         );
+ 	
++        _consume(borrowAmount);
++
+         // verifies return of flash loan
+         require(
+             address(this).balance >= beforeEtherBalance &&
+-            _underlyingBalance()
++            internalBalanceOf
+                 .add(_totalAssetBorrowStored()) >= beforeAssetsBalance,
+             "40"
+         );
+@@ -396,6 +398,7 @@
+         } else {
+             require(msg.value == depositAmount, "18");
+             IWeth(wethToken).deposit.value(depositAmount)();
++            _modifyBalances(wethToken, msg.sender, address(this), depositAmount);
+         }
+ 
+         _mint(receiver, mintAmount);
+@@ -422,7 +425,7 @@
+         uint256 loanAmountOwed = burnAmount
+             .mul(currentPrice)
+             .div(WEI_PRECISION);
+-        uint256 loanAmountAvailableInContract = _underlyingBalance();
++        uint256 loanAmountAvailableInContract = internalBalanceOf;
+ 
+         loanAmountPaid = loanAmountOwed;
+         require(loanAmountPaid <= loanAmountAvailableInContract, "37");
+@@ -620,7 +623,7 @@
+         internal
+         returns (IBZx.LoanOpenData memory)
+     {
+-        require (sentAmounts[1] <= _underlyingBalance() && // newPrincipal
++        require (sentAmounts[1] <= internalBalanceOf && // newPrincipal
+             sentAddresses[1] != address(0), // borrower
+             "24"
+         );
+@@ -732,6 +735,8 @@
+         string memory errorMsg)
+         internal
+     {
++        _modifyBalances(token, address(this), to, amount);
++
+         _callOptionalReturn(
+             token,
+             abi.encodeWithSelector(IERC20(token).transfer.selector, to, amount),
+@@ -747,6 +752,8 @@
+         string memory errorMsg)
+         internal
+     {
++        _modifyBalances(token, from, to, amount);
++
+         _callOptionalReturn(
+             token,
+             abi.encodeWithSelector(IERC20(token).transferFrom.selector, from, to, amount),
+@@ -754,6 +761,16 @@
+         );
+     }
+ 
++    function _modifyBalances(address token, address from, address to, uint256 amount) internal {
++        if (token == loanTokenAddress) {
++            if (from == address(this) && to != address(this)) {
++                internalBalanceOf = internalBalanceOf.sub(amount);
++            } else if (from != address(this) && to == address(this)) {
++                internalBalanceOf = internalBalanceOf.add(amount);
++            }
++        }
++    }
++
+     function _checkPermit(address token, bytes memory loanDataBytes) internal returns (bytes memory) {
+         if (loanDataBytes.length != 0) {
+             if(abi.decode(loanDataBytes, (uint128)) & WITH_PERMIT != 0) {
+@@ -890,11 +907,31 @@
+     {
+         totalSupply = _flTotalAssetSupply; // temporary locked totalAssetSupply during a flash loan transaction
+         if (totalSupply == 0) {
+-            totalSupply = _underlyingBalance()
+-                .add(totalBorrow);
++            totalSupply = internalBalanceOf.add(totalBorrow);
+         }
+     }
+ 
++    modifier onlyAuthorized {
++        require(msg.sender == bZxContract || msg.sender == getGuardian() || msg.sender == owner(), "unauthorized");
++        _;
++    }
++
++    function consume(uint256 consumeAmount) public onlyAuthorized {
++        _consume(consumeAmount);
++    }
++
++    function _consume(uint256 consumeAmount) internal {
++        uint256 currentBalanceOf = IERC20(loanTokenAddress).balanceOf(address(this));
++        uint256 newBalanceOf = consumeAmount.add(internalBalanceOf);
++        if (newBalanceOf >= currentBalanceOf) {
++            // consume everything
++            internalBalanceOf = currentBalanceOf;
++        } else {
++            // consume only specific amount 
++            internalBalanceOf = newBalanceOf;
++        }
++    }
++
+     function _utilizationRate(
+         uint256 assetBorrow,
+         uint256 assetSupply)
+--- a/LoanTokenBase.sol
++++ b/LoanTokenBase.sol
+@@ -30,7 +30,7 @@
+ 
+     address public loanTokenAddress;
+ 
+-    uint256 internal baseRate_UNUSED;
++    uint256 public internalBalanceOf;
+     uint256 internal rateMultiplier_UNUSED;
+     uint256 internal lowUtilBaseRate_UNUSED;
+     uint256 internal lowUtilRateMultiplier_UNUSED;

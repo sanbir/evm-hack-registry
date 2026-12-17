@@ -1,0 +1,33 @@
+--- a/NFTLiquidation.sol
++++ b/NFTLiquidation.sol
+@@ -490,7 +490,7 @@
+ 
+     function oracle() external view returns (address);
+     function liquidateCalculateSeizeTokensEx(address oTokenBorrowed, address oTokenExCollateral, uint repayAmount) external view returns (uint, uint, uint);
+-    
++    function markets(address oToken) external view returns (bool isListed, uint collateralFactorMantissa, bool isXcned);
+     function liquidationIncentiveMantissa() external view returns(uint256);
+     function closeFactorMantissa() external view returns(uint256);
+ }
+@@ -695,7 +695,7 @@
+ 
+     function liquidateWithSingleRepayFresh(address payable borrower, address oTokenCollateral, address oTokenRepay, uint256 repayAmount) internal {
+         require(extraRepayAmount == 0, "invalid initial extra repay amount");
+-
++        require(isListedMarket(oTokenRepay) && isListedMarket(oTokenCollateral), "market not listed");
+         uint256 borrowedAmount = IOErc20(oTokenRepay).borrowBalanceCurrent(borrower);
+ 
+         require(repayAmount >= borrowedAmount, "invalid token repay amount");
+@@ -735,6 +735,12 @@
+         require(IOErc20(oTokenRepay).borrowBalanceCurrent(borrower) == 0, "invalid token borrow balance");
+ 
+         extraRepayAmount = 0;
++    }
++
++    /// @notice Only markets listed in the comptroller may be used as the repay or collateral token
++    function isListedMarket(address oToken) internal view returns (bool) {
++        (bool isListed, , ) = IComptroller(comptroller).markets(oToken);
++        return isListed;
+     }
+ 
+     function transferSeizedTokenFresh(address oTokenCollateral, bool claimOToken) internal {

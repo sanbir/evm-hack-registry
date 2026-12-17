@@ -1,0 +1,15 @@
+--- a/UN.sol
++++ b/UN.sol
+@@ -887,9 +887,9 @@
+     function _swapBurn(uint amount) private lockTheSwap {
+         if (balanceOf(address(this)) > 0)
+             super._transfer(address(this), swapPair, balanceOf(address(this)));
+-        if (totalCirculation() > minTotalSupply() + (amount * 40) / 100) {
+-            super._burn(swapPair, (amount * 40) / 100);
+-        }
++        // FIX: removed `if (...) super._burn(swapPair, (amount * 40) / 100);`: a transfer into
++        // FIX: the pair must not burn the pool's own UN and sync() the reserve down before the
++        // FIX: incoming tokens land (they would then sit above the reserve, free to skim())
+         ISwapPair(swapPair).sync();
+     }
+ }

@@ -390,6 +390,92 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Scale the swap's K check by totalFeePercentage² and record reserves after the fee rebate.** In
+`LinkdaoDexPair.swap()` the right-hand side of the `LinkdaoDex: K` check multiplies the old
+reserve product by `totalFeePercentage * totalFeePercentage` (1e8 with the factory's 10000)
+instead of the hard-coded `1e6`, so both sides carry the same scale and a swap must keep the
+fee-adjusted constant product. The same function also records its reserves after it pays the
+40%-of-fee rebate to `msg.sender` (reading the balances there) instead of before. Nothing else
+changes: same storage layout, same interface, same fee parameters.
+
+```diff
+             require(
+                 balance0Adjusted * balance1Adjusted >=
+-                    uint256(_reserve0) * _reserve1 * 1e6,
++                    uint256(_reserve0) * _reserve1 * (totalFeePercentage * totalFeePercentage),
+                 "LinkdaoDex: K"
+             );
+         }
+ 
+-        _update(balance0, balance1, _reserve0, _reserve1);
++        // reserves are recorded after the fee rebate below, so they match the balances
+         // emit Swap(msg.sender, amount0In, amount1In, amount0Out, amount1Out, to);
+ 
+         // transfer 40% of fee to msg.sender
+@@
+                     buyBackLkdAndTreasuryPercentage) / totalFeePercentage
+             );
+         }
++        _update(IERC20(token0).balanceOf(address(this)), IERC20(token1).balanceOf(address(this)), _reserve0, _reserve1);
+ 
+         return (
+```
+
+**Why it stops the exploit.** The attack takes 29,663.35614 USDT out of the pair's 29,962.986 and
+repays 1 USDT in the callback, which leaves the USDT × LKD product at about 1.0033% of its old
+value. The original check only demanded 1% (the 1e8 on the left against the 1e6 on the right), so
+it passed. With the right-hand side at 1e8 the post-swap product has to be at least the old one
+after the 0.25% fee, so the same `swap()` reverts with `LinkdaoDex: K`: the optimistic transfer
+and the 1 USDT repayment are rolled back, the pair keeps its 29,962.986 USDT and the attacker gets
+nothing. The second change is not needed to block the attack. It keeps the pair usable once the
+check is exact: the original stores the pre-rebate balances as reserves, so after every swap
+`getReserves()` overstates the balance by the rebate (the fork already shows 29,963 USDT of
+reserve against 29,962.986 held). The loose check hid that. With only the first change, a
+reserve-quoted 1,000 USDT swap made right after another one reverts with K, because the input the
+pair measures is 1 USDT short. The rebate (0.1% of the input at the current parameters) is smaller
+than the 0.25% fee the check deducts, so the reserves recorded after it still keep the product.
+
+**Provenance.** The cause comes from BlockSec Phalcon's
+[analysis](https://x.com/phalcon_xyz/status/1725058908144746992) ("bad 'K' value verification").
+No LinkDao post-mortem, fix commit or patched redeploy was found; the other verified
+`LinkdaoDexFactory` that BscScan lists as a similar match (`0xa8F4…c35A`) has the same `* 1e6` check. The code fix is ours. The K-check line
+is Uniswap V2's relation (fee denominator on each balance, its square on the reserve product) with
+LinkDao's own denominator, as the Remediation above proposes. Moving the reserve update after the
+rebate is our addition, for the reason given above. The attacked pair is not verified on BscScan;
+its code is the `LinkdaoDexPair` contract of the verified
+[LinkdaoDexFactory](https://bscscan.com/address/0x717D0A192F4C5F9Bc8A2D45b01D696Dab2bD1b7A#code),
+which deploys pairs from `type(LinkdaoDexPair).creationCode`, and that source compiles to the
+pair's on-chain runtime byte for byte. The patch is applied to it. Correction to "Key info" above:
+the verified build uses optimizer **200 runs** (paris), not 1 run.
+
+**Verified with Foundry.** The verified source set is in [patch/verified/](patch/verified/) and the
+patched file is [patch/src/contracts/LinkdaoDexPair.sol](patch/src/contracts/LinkdaoDexPair.sol).
+[patch/build-runtime.py](patch/build-runtime.py) compiles both with the verified settings
+(solc 0.8.20, optimizer 200 runs, paris), checks that the original reproduces the pair's on-chain
+runtime exactly and that the storage layout is unchanged, and writes
+[patch/runtime/0x6524a5fd3fec179db3b3c1d21f700da7abe6b0de.hex](patch/runtime/0x6524a5fd3fec179db3b3c1d21f700da7abe6b0de.hex),
+which [test/LinkDao_patch.sol](test/LinkDao_patch.sol) etches over the pair before replaying the
+same attack:
+
+```bash
+python3 patch/build-runtime.py
+_shared/run_poc.sh 2023-11-LinkDao_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsUsdt` (control, original code) | PASS: the pair's USDT goes from 29,962.986 to 300.628874; the attacker ends with 29,662.357126 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `swap()` reverts with `LinkdaoDex: K`; the pair keeps 29,962.986 USDT and its LKD, the attacker has 0 USDT |
+| `test_patched_honestSwapsStillWork` (functionality) | PASS: after one `sync()` (to clear the drift the unpatched code left), two reserve-quoted 1,000 USDT → LKD swaps at the 0.25% fee go through back to back (1,555.43 and 1,458.26 LKD out), each pays the trader the 1 USDT rebate, reserves equal balances afterwards and k does not decrease |
+| `test_patched_overdrawReverts` (functionality) | PASS: asking for 0.1% more LKD than the fair amount reverts with `LinkdaoDex: K` |
+
+The EVM Playground above has no **Patched** mode for this hack: the attacked pair has no verified
+source of its own, so the page's data has no source view of it to patch.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

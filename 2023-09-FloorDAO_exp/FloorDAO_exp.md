@@ -377,6 +377,70 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Rebase before pulling the stake deposit, so the deposit is never booked as reward.**
+`stake()` now calls `rebase()` first and only then transfers the staker's FLOOR in; the bounty
+`rebase()` returns is added to the staked amount exactly as before. This is remediation item 4
+above, done the simplest way. Nothing else changes: same storage layout, same external
+interface, no new state, and `unstake()`, `rebase()` and the gFLOOR conversions are untouched.
+
+```diff
+     ) external returns (uint256) {
++        uint256 bounty = rebase(); // FIX: rebase before the deposit arrives, so it is never booked as reward
+         FLOOR.safeTransferFrom(msg.sender, address(this), _amount);
+-        _amount = _amount.add(rebase()); // add bounty if rebase occurred
++        _amount = _amount.add(bounty); // add bounty if rebase occurred
+         if (_claim && warmupPeriod == 0) {
+             return _send(_to, _amount, _rebasing);
+         } else {
+```
+
+**Why it stops the exploit.** The attack needs `rebase()` to see the attacker's principal in
+`FLOOR.balanceOf(staking)` while that principal is not yet in `circulatingSupply`. On the
+original code that is exactly the state inside `stake()`: in round 1 the 152,089.8 FLOOR
+deposit turned into a 133,319 FLOOR `epoch.distribute`, which the `unstake(_trigger = true)`
+rebase then paid out by raising the index 3.509 → 3.815. With the fix, `rebase()` measures the
+balance before the deposit arrives (about 1.357M FLOOR against about 1.376M staked), so
+`epoch.distribute` stays 0 in all 34 rebases of the attack and the index never moves. Each
+round trip returns the deposit less at most 0.000000001 FLOOR of rounding, the attacker cannot
+pay the 1,520.9 FLOOR flash fee, and the flash loan reverts with
+`ERC20: transfer amount exceeds balance`. The pool keeps its 535.25 WETH.
+
+**Provenance.** FloorDAO's incident notice put the exploit down to a backlog of FLOOR rebases
+(the staking epoch was months behind, so each `stake`/`unstake` could fire a rebase; full
+[post-mortem](https://medium.com/floordao/floor-post-mortem-incident-summary-september-5-2023-e054a2d5afa4)).
+The response described in public analyses was operational (the distributor set to zero, pool
+liquidity pulled); no fixed `FloorStaking` redeploy was found, so the code fix is ours. It is
+the ordering fix named in the [DeFiHackAnalysis breakdown](https://autosaida.github.io/DeFiHackAnalysis/2023/230905_FloorDAO)
+("first call `rebase`"): it removes the cause named in this write-up's root-cause section (the
+deposit booked as reward). The epoch backlog itself is an operational condition (rebases were
+not being triggered) and the patch leaves it alone; with the deposit no longer counted, back-to-back
+rebases only distribute FLOOR the contract really holds beyond the staked supply.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Staking.sol](patch/src/contracts/Staking.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.7.5, optimizer 200 runs),
+immutables carried over, and etched over the live `FloorStaking` at the fork block
+([patch/runtime/](patch/runtime/0x759c6de5bca9ade8a1a2719a31553c4b7de02539.hex)).
+[test/FloorDAO_patch.sol](test/FloorDAO_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-09-FloorDAO_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: index 3.509 → 3.881, attacker ends with 40.146 WETH, the pool loses 40.146 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; pool keeps 535.25 WETH, staking keeps 1,356,712.87 FLOOR, index unchanged |
+| `test_patched_roundTripNoLongerInflatesIndex` (one stake/unstake round, no flash loan) | PASS: `epoch.distribute` stays 0, 152,089 FLOOR in → 152,088.999999999 out, index unchanged |
+| `test_patched_stakingAndYieldStillWork` (functionality) | PASS: sFLOOR and gFLOOR stake/unstake return the deposit; 50,000 FLOOR of real surplus still raises the index 3.509 → 3.638 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `stake()`. "Go to the fix" stops on the `rebase()` call that now
+runs before the deposit is pulled in.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

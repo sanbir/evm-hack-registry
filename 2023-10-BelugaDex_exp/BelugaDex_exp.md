@@ -355,6 +355,80 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Revert a withdrawal the asset's cash cannot cover.** `Pool._withdraw()` now keeps the
+`enoughCash` flag that `_withdrawFrom()` already returns and reverts with `NOT_ENOUGH_CASH` when
+it is false, the same check the Pool already applies in `withdrawFromOtherAsset()`. Nothing else
+changes: same storage layout, same interface, and `deposit`, `swap` and the fee math are untouched.
+
+```diff
+         // calculate liabilityToBurn and Fee
+         uint256 liabilityToBurn;
+-        (amount, liabilityToBurn, , ) = _withdrawFrom(asset, liquidity);
++        bool enoughCash;
++        (amount, liabilityToBurn, , enoughCash) = _withdrawFrom(asset, liquidity);
++
++        // If not enough cash in asset, revert (never burn more liability than the cash paid out)
++        require(enoughCash, 'NOT_ENOUGH_CASH');
+ 
+         require(minimumAmount <= amount, 'AMOUNT_TOO_LOW');
+```
+
+**Why it stops the exploit.** When an asset's cash could not pay a withdrawal, the old
+`_withdrawFrom()` cut `amount` down to the remaining cash, and `_withdraw()` still burned the full
+`liabilityToBurn`. In the first loop iteration the attacker deposits 299,067.75 USDT (USDT asset:
+381,448.93 cash, 384,867.83 liability), swaps 164,762.36 USDC.e for 164,277.14 USDT (cash
+217,171.79), then withdraws 262,774.94 USDT-LP: the old code paid out all 217,171.79 USDT and
+burned 262,774.94 of liability, leaving the USDT asset at 0 cash against 122,092.89 liability.
+The next swap of 286,086.70 USDT into that empty asset returned 331,689.40 USDC.e, a 45,602.71
+slippage bonus, and the loop repeats this ten times. With the fix that withdrawal reverts with
+`NOT_ENOUGH_CASH`, the Balancer flash loan unwinds, the attacker ends with 0 ETH instead of
+59.13 ETH, and the two assets keep their 82,381.18 USDT and 149,533.87 USDC.e. Honest LPs can
+still withdraw any part of their position that the cash covers.
+
+**Provenance.** Derived; no BelugaDex post-mortem with code details was found. After the
+incident BelugaDex pointed the Pool proxy at a new implementation,
+[`0xa403ed95…27261`](https://arbiscan.io/address/0xa403ed95cf10efeffa8128b47b6da8d5e6a27261),
+which is not verified on Arbiscan, so its change cannot be adopted. The fix applies to
+`_withdraw()` the check the same verified Pool already enforces in `withdrawFromOtherAsset()`.
+Platypus, which this Pool forks, was drained the same day through the same
+deposit / swap / withdraw sequence on manipulated cash and liability
+([Halborn](https://www.halborn.com/blog/post/explained-the-platypus-finance-hack-october-2023),
+[BlockSec](https://blocksec.com/blog/5-platypus-finance-surviving-three-attacks-with-a-stroke-of-luck)).
+Two corrections to the sections above: the implementation the proxy used at the fork block,
+[`0x22d909ab…93eb0`](https://arbiscan.io/address/0x22d909abe10cc2f9fffa4770d8adca0a89493eb0#code),
+is verified (`0xa403ed…` is the post-incident one); and `LiabilityRemoved(384867829779, 262774935488)`
+is (liability before, liability removed), so the first withdraw burned 262,774.94 LP for
+262,774.94 of liability and was paid only 217,171.79 USDT. The withdraw itself pays no premium;
+it empties the asset's cash, and the profit is taken by the swap that follows.
+
+**Verified with Foundry.** The patched source
+(`contracts/pool/Pool.sol` under [patch/src/](patch/src/); the change alone is [patch/fix.diff](patch/fix.diff))
+compiles with the on-chain contract's settings (solc 0.8.9; the original source reproduces the
+deployed bytecode) and is etched over the Pool logic `0x22d9…93eb0` that the Pool proxy
+delegatecalls into ([patch/runtime/](patch/runtime/0x22d909abe10cc2f9fffa4770d8adca0a89493eb0.hex)).
+[test/BelugaDex_patch.sol](test/BelugaDex_patch.sol) runs the Playground's exploit contract
+([test/2023-10-BelugaDex.sol](test/2023-10-BelugaDex.sol)) against both versions at the PoC's
+fork block:
+
+```bash
+_shared/run_poc.sh 2023-10-BelugaDex_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poolsDrained` (control, original code) | PASS: attacker ends with 59.134753734350571030 ETH; the USDT asset loses 38,694.60 USDT and the USDC.e asset 57,485.30 USDC.e |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `NOT_ENOUGH_CASH`; attacker 0 ETH; the assets keep 82,381.18 USDT and 149,533.87 USDC.e, cash and liability unchanged |
+| `test_patched_depositSwapWithdrawStillWork` (functionality) | PASS: a 10,000 USDT deposit, a 1,000 USDC.e → 999.43 USDT swap, then a full withdraw of 9,999.98 USDT; cash drops by exactly the amount paid |
+| `test_patched_withdrawBeyondCashReverts` (functionality) | PASS: after a 150,000 USDC.e swap drains USDT cash, withdrawing a 100,000 USDT position reverts with `NOT_ENOUGH_CASH` and burns no liability; a quarter of it withdraws 12,886.81 USDT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" opens `Pool.sol` at the new
+`require(enoughCash, 'NOT_ENOUGH_CASH')` in `_withdraw()`, where the first withdraw reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

@@ -1,0 +1,11 @@
+--- a/StrategyDAICurve.sol
++++ b/StrategyDAICurve.sol
+@@ -201,7 +201,7 @@
+         if (_y > 0) {
+             IERC20(y).safeApprove(curve, 0);
+             IERC20(y).safeApprove(curve, _y);
+-            ICurveFi(curve).add_liquidity([_y,0,0,0],0);
++            ICurveFi(curve).add_liquidity([_y,0,0,0],_y.mul(yERC20(y).getPricePerFullShare()).div(ICurveFi(curve).get_virtual_price()).mul(99).div(100));
+         }
+         uint _ycrv = IERC20(ycrv).balanceOf(address(this));
+         if (_ycrv > 0) {

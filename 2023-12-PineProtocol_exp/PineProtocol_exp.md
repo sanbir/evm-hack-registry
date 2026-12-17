@@ -377,6 +377,92 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Pull the flash-loan repayment from the receiver instead of checking the shared vault's balance.**
+For token loans, `flashLoan()` now ends by pulling `_amount + amountFee` from the receiver into
+`_fundSource` with `transferFrom`, instead of checking that `balanceOf(_fundSource)` is back to its
+starting value. The ETH branch keeps its balance check. Only the end of `flashLoan()` changes: no
+storage, interface or other function changes. Receivers now return the loan by approving the pool
+(the Aave V2 pattern) instead of transferring it back.
+
+```diff
+         receiver.executeOperation(_reserve, _amount, amountFee, _params);
+ 
+         //check that the actual balance of the core contract includes the returned amount
+-        uint256 availableLiquidityAfter = _reserve == address(0)
+-            ? address(this).balance
+-            : IERC20(_reserve).balanceOf(_fundSource);
+-
+-        require(
+-            availableLiquidityAfter == availableLiquidityBefore + (amountFee),
+-            "The actual balance of the protocol is inconsistent"
+-        );
++        if (_reserve == address(0)) {
++            require(
++                address(this).balance == availableLiquidityBefore + (amountFee),
++                "The actual balance of the protocol is inconsistent"
++            );
++        } else {
++            //pull the repayment from the receiver itself: an unrelated inflow to the
++            //shared _fundSource (e.g. a repay() on a sibling pool) no longer counts
++            require(
++                IERC20(_reserve).transferFrom(_receiver, _fundSource, _amount + amountFee),
++                "Flash loan: receiver did not repay"
++            );
++        }
+     }
+```
+
+**Why it stops the exploit.** The attack only works because the 4.258406 WETH that the new pool's
+`repay()` forwards into the shared vault counts as repaying the old pool's flash loan. With the fix
+the old pool ignores the vault's balance and takes the full 7.349504 WETH back from the receiver.
+The exploit holds 0.3 WETH at that point (it sent its 3.091094 WETH refund to the vault, which no
+longer counts), so WETH's `transferFrom` reverts with no reason string and the whole transaction
+unwinds: NFT 3324 stays with the new pool, the 4.2584 WETH loan stays open and the vault keeps its
+7.349504 WETH. Approving the pool and skipping the top-up does not help either: the attacker would
+have to pay the new pool's loan out of its own WETH, which is an ordinary repayment.
+
+**Provenance.** Derived; no code-level post-mortem from Pine was found. Pine's newer pool
+implementation (`0xd3de1104…` behind the BeaconProxy `0xC3f465…`, unverified; the beacon points to it
+both at the fork block and today) begins `flashLoan()` by asking the control plane whether `msg.sender` is a
+whitelisted intermediary and reverts with "Router not whitelisted" otherwise (seen in an `eth_call`
+trace); [SolidityScan](https://blog.solidityscan.com/?p=130) describes that whitelist as the fix. The
+whitelist cannot be checked in this PoC: the control plane and the old pool's `_controlPlane` slot
+are not in the fork snapshot, so the attack would fail on a call to an empty address rather than on
+the whitelist. The patch instead removes the root cause described above (Remediation item 1).
+Note: the old pool `0x2405913d…` does not serve the implementation itself; it is an EIP-1167 minimal
+proxy that delegates to the verified `ERC721LendingPool02` at
+[`0x4cB4E3d9…`](sources/ERC721LendingPool02_4cB4E3/ERC721LendingPool02.sol), which is the contract
+patched here.
+
+**Verified with Foundry.** The patched source
+([patch/src/ERC721LendingPool02.sol](patch/src/ERC721LendingPool02.sol)) is compiled with the
+on-chain contract's exact compiler settings (v0.8.3, 200 runs; the original reproduces the deployed
+bytecode) and etched over the old pool's logic contract at the fork block
+([patch/runtime/](patch/runtime/0x4cb4e3d9e2032e4561ae93ec4815126371bbd0ce.hex)).
+[test/PineProtocol_patch.sol](test/PineProtocol_patch.sol) runs the Playground's exploit
+(`test/2023-12-PineProtocol.sol`) against both versions, with `tx.origin` set to the attacker EOA as
+in the PoC (the new pool's `repay()` rejects repayments by third parties):
+
+```bash
+_shared/run_poc.sh 2023-12-PineProtocol_exp --match-path test/PineProtocol_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_nftReclaimedForFree` (control, original code) | PASS: NFT 3324 goes to the attacker EOA, loan cleared, vault stays at 7.349504 WETH, exploit keeps 0.299996 of its 0.3 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts; NFT 3324 stays with the new pool, loan still 4.2584 WETH, vault 7.349504 WETH |
+| `test_patched_approvingAttackerStillReverts` (exploit that approves the pool, 0.3 WETH) | PASS: reverts; NFT stays with the new pool |
+| `test_patched_flashLoanStillWorks` (honest receiver) | PASS: flash loan of the whole 7.349504 WETH, vault repaid exactly |
+| `test_patched_selfFundedRepayWorks` (flash loan used to repay with own funds) | PASS: repayer pays 4.258410 WETH of its own, vault gains 4.258406 WETH, NFT returned to the borrower |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `flashLoan()`. "Go to the fix" jumps to the `transferFrom` that pulls
+the repayment from the exploit and reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

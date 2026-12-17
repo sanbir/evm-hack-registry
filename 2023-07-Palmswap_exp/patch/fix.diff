@@ -1,0 +1,18 @@
+--- a/contracts/core/Vault.sol
++++ b/contracts/core/Vault.sol
+@@ -1747,11 +1747,12 @@
+         require(addr != address(0), "Vault: zero addr");
+     }
+ 
++    // buyUSDP/sellUSDP move poolAmount, which prices PLP: only the PlpManager (or a registered manager) may call them
++    address private constant PLP_MANAGER = 0x6876B9804719d8D9F5AEb6ad1322270458fA99E0;
++
+     // we have this validation as a function instead of a modifier to reduce contract size
+     function _validateManager() private view {
+-        if (inManagerMode) {
+-            _validate(isManager[msg.sender], 45);
+-        }
++        require(msg.sender == PLP_MANAGER || isManager[msg.sender], "Vault: forbidden");
+     }
+ 
+     // we have this validation as a function instead of a modifier to reduce contract size

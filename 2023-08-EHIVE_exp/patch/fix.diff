@@ -1,0 +1,12 @@
+--- a/EHIVE.sol
++++ b/EHIVE.sol
+@@ -948,8 +948,8 @@
+ 
+         // Check user is registered as staker
+         if (isStaking(msg.sender, validator)) {
+-            _stakers[msg.sender][validator].staked += stakeAmount;
+             _stakers[msg.sender][validator].earned += _userEarned(msg.sender, validator);
++            _stakers[msg.sender][validator].staked += stakeAmount;
+             _stakers[msg.sender][validator].start = block.timestamp;
+         } else {
+             _stakers[msg.sender][validator] = Staker(msg.sender, block.timestamp, stakeAmount, 0);

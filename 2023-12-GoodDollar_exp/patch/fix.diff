@@ -1,0 +1,34 @@
+--- a//contracts/staking/GoodFundManager.sol
++++ b//contracts/staking/GoodFundManager.sol
+@@ -242,6 +242,10 @@
+ 				// elements are sorted by balances from lowest to highest
+ 
+ 				if (_stakingContracts[i - 1] != address(0x0)) {
++					require(
++						isActiveContract(_stakingContracts[i - 1]),
++						"collectInterest: not a dao contract"
++					);
+ 					IGoodStaking(_stakingContracts[i - 1]).collectUBIInterest(
+ 						reserveAddress
+ 					);
+@@ -297,6 +301,20 @@
+ 
+ 		lastCollectedInterest = block.timestamp;
+ 		lastCollectedInterestBlock = block.number;
++	}
++
++	/**
++	 * @dev verifies that contract was added to the approved staking contracts in the past, and is not blacklisted
++	 * @param _contract address of the contract
++	 * @return isActive true if contract is active
++	 **/
++	function isActiveContract(
++		address _contract
++	) public view returns (bool isActive) {
++		return
++			!rewardsForStakingContract[_contract].isBlackListed &&
++			(rewardsForStakingContract[_contract].blockStart > 0 ||
++				rewardsForStakingContract[_contract].blockEnd > 0);
+ 	}
+ 
+ 	/**

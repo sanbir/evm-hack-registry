@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Re-append the real sender to every multicall sub-call made through a trusted forwarder",
+  "summary": "When `multicall` is reached through a trusted forwarder (`msg.sender != _msgSender()`), it now appends the forwarder-verified `_msgSender()` to each sub-call's calldata, so inside the delegatecall the last 20 bytes are the signer again, not bytes the caller chose. A forwarded `burn` can then only burn the signer's own tokens.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/thirdweb-dev/contracts/commit/efd2218ff9cbbfe326c33ce661042d7c19c17317",
+    "note": "thirdweb's 'Patch extension/Multicall' commit (#588, 18 Dec 2023), released after thirdweb disclosed the ERC-2771 + Multicall issue in its prebuilt contracts (early Dec 2023; OpenZeppelin shipped the equivalent change in 4.9.4/5.0.1). thirdweb's prebuilt TokenERC20 had by then moved to its own `extension/Multicall`; this deployed implementation still inherits OpenZeppelin's `MulticallUpgradeable`, so the same `multicall` body and the same `_msgSender()` hook are applied to that file (calling its private `_functionDelegateCall` instead of thirdweb's `Address.functionDelegateCall`), and `TokenERC20._msgSender()` lists `MulticallUpgradeable` in its `override(...)`, as in the commit. No storage variable or external function changes. The patched runtime is etched over the TokenERC20 implementation 0xae5b…438d that the DominoTT EIP-1167 clone delegatecalls."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xae5be6d490c47c7417e91b7911d3a0ce3553438d",
+      "chainId": 56,
+      "contractName": "TokenERC20",
+      "files": [
+        "lib/openzeppelin-contracts-upgradeable/contracts/utils/MulticallUpgradeable.sol",
+        "contracts/token/TokenERC20.sol"
+      ]
+    }
+  ],
+  "test": "test/DominoTT_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: burn amount exceeds balance",
+    "label": "Reverts with \"ERC20: burn amount exceeds balance\": the forwarded burn now targets the signer, who holds no DominoTT, so the pair's 1.97M DTT are never burned"
+  },
+  "fix": {
+    "contract": "0xae5be6d490c47c7417e91b7911d3a0ce3553438d",
+    "file": "lib/openzeppelin-contracts-upgradeable/contracts/utils/MulticallUpgradeable.sol",
+    "line": 29,
+    "title": "Fix: the verified sender is appended to the sub-call",
+    "text": "The call came through the trusted Forwarder, so `isForwarder` is true and `multicall` delegatecalls `burn(1,970,000 DTT)` with `abi.encodePacked(data[i], sender)`. The attacker's spoofed pair address is still in the payload, but it is no longer the last 20 bytes: `_msgSender()` inside `burn` now reads the signer the Forwarder verified."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Same attack: buy DominoTT with the flash loan",
+      "text": "Inside the DODO callback the exploit swaps the 0.5 WBNB loan for DominoTT, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "The forged burn goes through the Forwarder",
+      "text": "`Forwarder.execute` carries `multicall([burn(1,970,000 DTT) ++ pairAddress])`, signed by the attacker for its own address."
+    },
+    {
+      "contract": "0x7c4717039b89d5859c4fbb85edb19a6e2ce61171",
+      "file": "contracts/forwarder/Forwarder.sol",
+      "line": 61,
+      "title": "The Forwarder appends the signer",
+      "text": "The signature checks out, so the Forwarder calls the token with `abi.encodePacked(req.data, req.from)`: the outer `multicall` calldata ends with the signer's address."
+    },
+    {
+      "contract": "0xae5be6d490c47c7417e91b7911d3a0ce3553438d",
+      "file": "lib/openzeppelin-contracts-upgradeable/contracts/utils/MulticallUpgradeable.sol",
+      "line": 25,
+      "title": "multicall reads the real sender first",
+      "text": "`_msgSender()` resolves to the signer from the outer calldata, and `msg.sender` (the Forwarder) differs from it, so the batch is marked as forwarded."
+    },
+    {
+      "contract": "0xae5be6d490c47c7417e91b7911d3a0ce3553438d",
+      "file": "lib/openzeppelin-contracts-upgradeable/contracts/utils/MulticallUpgradeable.sol",
+      "line": 29,
+      "title": "Fix: the signer is re-appended",
+      "text": "The `burn` sub-call is delegatecalled with the signer glued after the attacker's bytes, so the pair address is no longer what `_msgSender()` returns."
+    },
+    {
+      "contract": "0xae5be6d490c47c7417e91b7911d3a0ce3553438d",
+      "file": "lib/openzeppelin-contracts-upgradeable/contracts/token/ERC20/ERC20Upgradeable.sol",
+      "line": 291,
+      "title": "The burn hits the signer, who has nothing",
+      "text": "`_burn(signer, 1,970,000 DTT)` fails its balance check and reverts. The Forwarder re-raises the reason, the flash loan unwinds, and the pair keeps its DominoTT and WBNB."
+    }
+  ]
+}

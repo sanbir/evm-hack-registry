@@ -1,0 +1,63 @@
+--- a/contracts/strategies/stakedao/CurveStakeDaoStratBase.sol
++++ b/contracts/strategies/stakedao/CurveStakeDaoStratBase.sol
+@@ -273,20 +273,14 @@
+ 
+     /**
+      * @dev Returns total USD holdings in strategy.
+-     * return amount is lpBalance x lpPrice + sdt x sdtPrice + _config.crv * crvPrice.
++     * return amount is lpBalance x lpPrice + stablecoin balances.
++     * SDT and CRV rewards are not valued here (no spot AMM quote, no donatable balance):
++     * they count only after autoCompound() has sold them and deposited the proceeds.
+      * @return Returns total USD holdings in strategy
+      */
+     function totalHoldings() public view virtual returns (uint256) {
+         uint256 crvLpHoldings = (vault.liquidityGauge().balanceOf(address(this)) * getCurvePoolPrice()) /
+             CURVE_PRICE_DENOMINATOR;
+-
+-        uint256 sdtEarned = vault.liquidityGauge().claimable_reward(address(this), address(_config.sdt));
+-        uint256 amountIn = sdtEarned + _config.sdt.balanceOf(address(this));
+-        uint256 sdtEarningsInFeeToken = priceTokenByExchange(amountIn, _config.sdtToFeeTokenPath);
+-
+-        uint256 crvEarned = vault.liquidityGauge().claimable_reward(address(this), address(_config.crv));
+-        amountIn = crvEarned + _config.crv.balanceOf(address(this));
+-        uint256 crvEarningsInFeeToken = priceTokenByExchange(amountIn, _config.crvToFeeTokenPath);
+ 
+         uint256 tokensHoldings = 0;
+         for (uint256 i = 0; i < 3; i++) {
+@@ -295,9 +289,7 @@
+ 
+         return
+             tokensHoldings +
+-            crvLpHoldings +
+-            (sdtEarningsInFeeToken + crvEarningsInFeeToken) *
+-            decimalsMultipliers[feeTokenId];
++            crvLpHoldings;
+     }
+ 
+     function priceTokenByExchange(uint256 amountIn, address[] memory exchangePath)
+--- a/contracts/strategies/stakedao/CurveStakeDaoExtraStratBase.sol
++++ b/contracts/strategies/stakedao/CurveStakeDaoExtraStratBase.sol
+@@ -38,21 +38,13 @@
+ 
+     /**
+      * @dev Returns total USD holdings in strategy.
+-     * return amount is lpBalance x lpPrice + sdt x sdtPrice + _config.crv * crvPrice + extraToken * extraTokenPrice.
++     * return amount is lpBalance x lpPrice + stablecoin balances + token balance.
++     * The extraToken reward is not valued here either (see CurveStakeDaoStratBase.totalHoldings).
+      * @return Returns total USD holdings in strategy
+      */
+     function totalHoldings() public view virtual override returns (uint256) {
+-        uint256 extraEarningsFeeToken = 0;
+-        if (address(extraToken) != address(0)) {
+-            uint256 extraTokenEarned = vault.liquidityGauge().claimable_reward(address(this), address(extraToken));
+-            uint256 amountIn = extraTokenEarned + extraToken.balanceOf(address(this));
+-            extraEarningsFeeToken = priceTokenByExchange(amountIn, extraTokenSwapPath);
+-        }
+-
+         return
+             super.totalHoldings() +
+-            extraEarningsFeeToken *
+-            decimalsMultipliers[feeTokenId] +
+             token.balanceOf(address(this)) *
+             decimalsMultipliers[ZUNAMI_EXTRA_TOKEN_ID];
+     }

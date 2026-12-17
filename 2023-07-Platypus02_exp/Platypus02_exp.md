@@ -370,6 +370,98 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Convert LP between assets by value, not only by decimals.** `withdrawFromOtherAsset()` takes
+`liquidity` in units of the *wanted* asset's LP and must burn the equivalent amount of the
+*initial* asset's LP. The original code converted between the two with a decimals rescale only,
+so one LP-USDC paid for one LP-USDT.e even though the two LP tokens carry different liability per
+share. The patch adds a `convertLp()` view that scales by each asset's `liability / totalSupply`
+and uses it for that conversion. This is the fix Platypus shipped: right after the attack the Pool
+proxy was upgraded to a new implementation
+([`0x6513ad23…7fd6d`](https://snowtrace.io/address/0x6513ad23e1dcb869c6143dc1ae343a055aa7fd6d#code))
+whose `Pool.sol` differs from the vulnerable one only by these lines. Storage layout is unchanged;
+the only interface change is the new public `convertLp()` view.
+
+```diff
+         amount = _withdraw(asset, liquidity, minimumAmount, to);
+ 
+         emit Withdraw(msg.sender, token, amount, liquidity, to);
++    }
++
++    /// @notice Converts amount of lp1 to lp2 taking into account the value of the lp.
++    /// Takes into accounts decimals and LP values
++    function convertLp(
++        Asset lp1,
++        Asset lp2,
++        uint256 amountLp1
++    ) public view returns (uint256) {
++        return
++            (((amountLp1 * (10**lp2.decimals())) / (10**lp1.decimals())) * lp1.liability() * lp2.totalSupply()) /
++            (lp2.liability() * lp1.totalSupply());
+     }
+@@
+         _checkPriceDeviation(initialToken, wantedToken);
+ 
+         // Convert liquidity to d.p of initial asset
+-        uint256 liquidityInInitialAssetDP = (liquidity * 10**initialAsset.decimals()) / (10**wantedAsset.decimals());
++        uint256 liquidityInInitialAssetDP = convertLp(wantedAsset, initialAsset, liquidity);
+ 
+         // require liquidity in initial asset dp to be > 0
+         require(liquidityInInitialAssetDP > 0, 'DUST?');
+```
+
+**Why it stops the exploit.** The attack deposits 85,000 USDC for 91,673.872209 LP-USDC and then
+calls `withdrawFromOtherAsset(USDC, USDT.e, 91,673.872209, …)`, asking for 91,673.87 USDT.e-LP
+worth of USDT.e. At that point one LP-USDC carries 0.9475 USDC of liability (958,821.95 /
+1,011,944.80) and one USDT.e-LP 0.99995 USDT.e (428,470.18 / 428,492.00). The old code burned
+91,673.87 LP-USDC (86,861.38 USDC of liability) for a USDT.e payout of 89,575.53, which the final
+swap turns into 4,472.38 USDC of profit. With `convertLp()` the same request costs 96,748.07
+LP-USDC; the attacker holds only 91,673.87, so pulling the LP reverts with
+`ERC20: transfer amount exceeds balance`. The revert unwinds the deposit and the flash loan: the
+attacker ends with 0 USDC, and the cash and liability of both assets are unchanged.
+
+**Provenance.** The protocol's own upgrade: the Pool proxy `0xbe5254…` was pointed at
+`0x6513ad23…` at Avalanche block 32,513,248
+([tx](https://snowtrace.io/tx/0x53ac2df1a06dbc6406aceb9ace784c8530c2b279bb6b04de77e7da6537bbefdb)),
+about 42,500 blocks after the fork block. Its verified `Pool.sol` is byte-identical to
+[patch/src/contracts/pool/Pool.sol](patch/src/contracts/pool/Pool.sol), `Asset.sol`, `Core.sol`
+and `DSMath.sol` are unchanged, and the patched runtime built here is byte-identical to the
+deployed `0x6513ad23…` code. No post-mortem with code details was published; BlockSec, CertiK
+and DL News only describe a price-gap arbitrage between stablecoins. The fix locates the bug in the
+LP conversion, not in USDT.e's coverage as the sections above suggest: USDT.e's coverage of 1.313
+only lets the `COV_RATIO_LOW` check pass, and the deposit's impairment-gain bonus on its own
+round-trips (the functionality test below deposits 10,000 USDC, receives 10,785.16 LP-USDC and
+gets 9,998.11 USDT.e back). The remark above that "Platypus later patched the impairment-gain /
+cross-asset interaction" should be read as this change.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/pool/Pool.sol](patch/src/contracts/pool/Pool.sol))
+compiles with the on-chain implementation's exact settings (solc 0.8.9, optimizer 200 runs; the
+original source reproduces the deployed bytecode) and is etched over the implementation
+`0x7e1333…2b1e` that the Pool proxy delegatecalls into at the fork block
+([patch/runtime/](patch/runtime/0x7e1333a39abed9a5664661957b80ba01d2702b1e.hex)).
+[test/Platypus02_patch.sol](test/Platypus02_patch.sol) runs the PoC's attack against both versions
+at block 32,470,736:
+
+```bash
+_shared/run_poc.sh 2023-07-Platypus02_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_crossAssetWithdrawOverpays` (control, original code) | PASS: attacker profit 4,472.378061 USDC; the USDC and USDT.e assets together lose 4,514.878061 of cash |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; attacker 0 USDC; cash and liability of both assets unchanged |
+| `test_patched_withdrawFromOtherAssetAtLpValue` (functionality) | PASS: a 10,000 USDC deposit mints 10,785.161436 LP-USDC = 10,238.532293 USDT.e-LP by `convertLp`; redeeming all of it pays 9,998.109523 USDT.e and removes that LP's USDC liability (to within 2 units of rounding) |
+| `test_patched_depositAndWithdrawSameAsset` (functionality) | PASS: deposit 10,000 USDC and withdraw from the same asset returns 9,996.984789 USDC |
+
+The PoC's own `testExploit` still passes on the original code.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the `convertLp()` call in
+`withdrawFromOtherAsset()`; the LP pull a few lines below it then reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

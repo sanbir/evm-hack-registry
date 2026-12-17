@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make the airdrop add 1 wei instead of overwriting the target's balance",
+  "summary": "`_airdrop()` now adds `airdropAmount` to each derived address (`+=`), counts it in `_tTotal` and emits it as a mint, instead of setting `_balances[airdropAddress] = 1`. An attacker can still steer an airdrop onto the FFIST/USDT pair, but that only donates 1 wei, so `sync()` leaves the pool's ~5,696 FFIST reserve in place.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/Phalcon_xyz/status/1681869807698984961",
+    "note": "BlockSec Phalcon's analysis names the cause: attackers manipulate the pseudo-random airdropAddress generator so that `_airdrop()` sets the balance of the pair address to 1. FFIST shipped no fix and no patched redeploy was found, so the code change is ours: the destructive write becomes an additive 1-wei mint (also accounted in `_tTotal` and emitted from address(0), so totalSupply grows with every airdropped wei). This is item 2 of the write-up's Remediation. No storage layout change, no interface change, no constructor or immutable change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x80121da952a74c06adc1d7f85a237089b57af347",
+      "chainId": 56,
+      "contractName": "GoldCoin",
+      "files": [
+        "GoldCoin.sol"
+      ]
+    }
+  ],
+  "test": "test/FFIST_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No profit: the attacker gets back less than its 0.01 WBNB, the pool keeps its 55,423 USDT"
+  },
+  "fix": {
+    "contract": "0x80121da952a74c06adc1d7f85a237089b57af347",
+    "file": "GoldCoin.sol",
+    "line": 357,
+    "occurrence": 17,
+    "title": "Fix: the airdrop adds 1 wei to the pair instead of replacing its balance",
+    "text": "The crafted `to` still steers the first derived `airdropAddress` onto the FFIST/USDT pair. The patched line adds `airdropAmount` (1 wei) to the pair's balance instead of setting it to 1, and the next two lines count that wei in `_tTotal` and emit it as a mint. The pair keeps its ~5,696.53 FFIST and gains 1 wei."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "Same attack: buy a little FFIST",
+      "text": "run() swaps its 0.01 WBNB through WBNB→USDT→FFIST, exactly as in the vulnerable run, and ends with about 0.237 FFIST to sell later."
+    },
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "Craft the colliding airdrop target",
+      "text": "The attacker XORs its own address, `(lastAirdropAddress | block.number)` and the pair address into a `to` that makes `_airdrop()`'s first derived address equal the FFIST/USDT pair. That part of the token is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Zero-value transfer runs the airdrop",
+      "text": "transfer(to, 0) still takes the non-whitelisted path through `_transfer()` and calls `_airdrop()`."
+    },
+    {
+      "contract": "0x80121da952a74c06adc1d7f85a237089b57af347",
+      "file": "GoldCoin.sol",
+      "line": 357,
+      "occurrence": 17,
+      "title": "Fix: the pair's balance grows by 1 wei",
+      "text": "The first airdrop lands on the pair as planned, but `_balances[pair] += 1` keeps its ~5,696.53 FFIST. Before the fix this line set the balance to exactly 1 wei."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "occurrence": 2,
+      "title": "sync() finds nothing to exploit",
+      "text": "The pair's sync() reads its real FFIST balance, which is the old reserve plus 1 wei. The reserves stay where the market left them: about 55,423 USDT against 5,696.53 FFIST."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "The dump sells at the market price",
+      "text": "Selling ~0.237 FFIST into an honest pool returns about 2.2 USDT, which buys back 0.009124 WBNB: less than the 0.01 WBNB the attacker started with. The pool keeps its USDT."
+    }
+  ]
+}

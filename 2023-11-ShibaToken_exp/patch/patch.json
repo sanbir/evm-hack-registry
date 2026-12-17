@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Check the sender's unlocked balance in the lock-token transfer helpers",
+  "summary": "`transferLockToken()` and `batchTransferLockToken()` now require `getAvailableBalance(_msgSender()) >= amount` before they move tokens, the same vesting-lock check the overridden `transfer()` and `transferFrom()` already make. Locked presale SHIBA can then no longer be pushed into the pool through these helpers.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or fixed redeploy of the SHIBAINU DAO Token was found (DeFiHackLabs lists it as a business logic flaw without analysis; Fairyproof's weekly watch only says the ICO contract had a logic issue). The fix is ours: the two public helpers that call super.transfer get the sender-side lock check that transfer()/transferFrom() already enforce, which is item 1 of the write-up's Remediation. The ICO's fixed amountPerStable rate is an owner-set business parameter and stays as it is; without the bypass the cheap presale tokens stay locked: at the fork block vesting releases about 1.53% of a fresh purchase, and buying with the same 20 BNB, unlocking and selling that part returns 14.04 WBNB (test_patched_unlockAndSellIsUnprofitable). Two lines added; no storage, constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x13b1f2e227ca6f8e08ac80368fd637f5084f10a5",
+      "chainId": 56,
+      "contractName": "Token",
+      "files": ["/contracts/Token.sol"]
+    }
+  ],
+  "test": "test/ShibaToken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Not Enough Available Token",
+    "label": "Reverts with \"Not Enough Available Token\": the bought SHIBA stays locked, the SHIBA/USDT pool keeps its 35,167 USDT, no WBNB profit"
+  },
+  "fix": {
+    "contract": "0x13b1f2e227ca6f8e08ac80368fd637f5084f10a5",
+    "file": "/contracts/Token.sol",
+    "line": 69,
+    "title": "Fix: locked SHIBA cannot leave through batchTransferLockToken",
+    "text": "batchTransferLockToken() now checks the caller's available (unlocked) balance before each transfer, like transfer() does. The attacker's contract holds 507,677,278 SHIBA, all of it locked by the presale purchase moments earlier, so its available balance is 0 and the call reverts with \"Not Enough Available Token\". The revert unwinds the presale buy and the flash loan: no SHIBA reaches the pair and no USDT leaves it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Same attack: flash-borrow 20 WBNB",
+      "text": "The exploit borrows 20 WBNB from DODO's pool exactly as in the vulnerable run; the callback unwraps it to BNB to pay the presale."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "The presale purchase still goes through",
+      "text": "buyByBnb{value: 20 BNB} buys SHIBA at the ICO's fixed rate. The ICO is not patched, so the attacker again receives 507,677,278 SHIBA, recorded as locked."
+    },
+    {
+      "contract": "0x13b1f2e227ca6f8e08ac80368fd637f5084f10a5",
+      "file": "/contracts/Token.sol",
+      "line": 57,
+      "title": "Honest path: the ICO's own delivery passes the new check",
+      "text": "The ICO calls transferLockToken() to deliver the tokens. The new check looks at the ICO's own balance, which is unlocked inventory, so the sale works as before and the buyer's tokens are locked."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "The attacker tries the lock bypass",
+      "text": "batchTransferLockToken([{pair, 507.6M SHIBA}]) is called to push the freshly bought, locked SHIBA into the SHIBA/USDT pair, as in the vulnerable run."
+    },
+    {
+      "contract": "0x13b1f2e227ca6f8e08ac80368fd637f5084f10a5",
+      "file": "/contracts/Token.sol",
+      "line": 69,
+      "title": "Fix: the locked tokens cannot move",
+      "text": "The caller's available balance is its balance minus its locked balance: 507.6M - 507.6M = 0. The require fails with \"Not Enough Available Token\" and the whole transaction, flash loan included, reverts. The pool keeps its 35,167 USDT."
+    }
+  ]
+}

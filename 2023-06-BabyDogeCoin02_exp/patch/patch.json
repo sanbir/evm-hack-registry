@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Skip the auto-liquify sell when the pair was already traded in this block",
+  "summary": "`_transfer` now runs `swapAndLiquify()` only if the PancakeSwap pair's `blockTimestampLast` is not the current block's timestamp (new private view `_pairTradedThisBlock()`). The token can no longer be made to sell, with `amountOutMin = 0`, into a price pushed earlier in the same block or transaction; the sell waits for a later block. Storage layout and the external interface are unchanged.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://www.certik.com/resources/blog/sneaky-sandwich-exploit-the-babydoge-attack-caused-442-bnb-loss",
+    "note": "No code fix exists: CoinToken is not upgradeable and its owner() is now address(0) (read via a public BSC RPC, Dec 2026); swapAndLiquifyEnabled is still true. CertiK's analysis describes a sandwich of the token's add-liquidity step that is open when no slippage limit is set, and names a third party's fee exemption as what made it profitable. No official BabyDoge post-mortem was found. This registry write-up's root cause is the slippage-free swapTokensForEth (amountOutMin = 0) that any transfer can trigger right after a same-transaction price move; this patch is our code fix of that cause. The token has no price reference to compute a non-zero minimum from, so instead of a minimum the fix refuses to sell at a price that was set in the current block: a flash-loan crash and its trigger must then sit in different blocks, which a flash loan cannot do. amountOutMin stays 0 because nothing runs between the check and the swap that could move the pair."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc748673057861a797275cd8a068abb95a902e8de",
+      "chainId": 56,
+      "contractName": "CoinToken",
+      "files": [
+        "CoinToken.sol"
+      ]
+    }
+  ],
+  "test": "test/BabyDogeCoin02_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts at the Venus repayment (WBNB.withdraw, no reason): without the token's sale the round trip returns 99,354.7 WBNB against a 99,463.3 WBNB borrow; attacker profit is 0"
+  },
+  "fix": {
+    "contract": "0xc748673057861a797275cd8a068abb95a902e8de",
+    "file": "CoinToken.sol",
+    "line": 1110,
+    "occurrence": 1,
+    "title": "Fix: the pair was traded in this block, so the token does not sell",
+    "text": "The 1-wei trigger transfer reaches the auto-liquify check with the token holding the full threshold. `_pairTradedThisBlock()` reads the Pancake pair's reserves: `blockTimestampLast` equals `block.timestamp` because the attacker's dump wrote them in this transaction (15,370 WBNB against 8.64e24 BABYDOGE). It returns true, so `swapAndLiquify()` is skipped and the transfer completes without selling anything. On the original code this is where the token sold `1.05e23` units for 184.06 WBNB."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "Same attack: flash-loan USDT and BUSD",
+      "text": "`exploit()` borrows all of the PancakeSwap V3 pool's USDT and BUSD, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 204,
+      "title": "Borrow 99,463 WBNB from Venus",
+      "text": "`borrowBNB()` supplies the stablecoins to Venus and borrows 99,463.3 BNB against them. This loan has to be repaid in full at the end."
+    },
+    {
+      "contract": "exploit",
+      "line": 237,
+      "title": "Crash the BABYDOGE price on the Pancake pair",
+      "text": "The BABYDOGE parked in the Pancake pair is swapped out for 12,676 WBNB, leaving the pair at 15,370 WBNB / 8.64e24 BABYDOGE. This swap writes the pair's reserves in the current block."
+    },
+    {
+      "contract": "exploit",
+      "line": 242,
+      "title": "Top up the token and send the 1-wei trigger",
+      "text": "The token's own balance is brought to exactly `numTokensSellToAddToLiquidity` and a 1-wei transfer follows, the call that used to fire `swapAndLiquify()` into the crashed pool."
+    },
+    {
+      "contract": "0xc748673057861a797275cd8a068abb95a902e8de",
+      "file": "CoinToken.sol",
+      "line": 1110,
+      "occurrence": 1,
+      "title": "Fix: the pair was traded in this block",
+      "text": "`blockTimestampLast == block.timestamp`, so the token skips the sell. It keeps its `2.1e23` units and the pool gets none of them at the crashed price."
+    },
+    {
+      "contract": "exploit",
+      "line": 247,
+      "title": "The buy-back finds no extra tokens",
+      "text": "The attacker spends its 12,676 WBNB on BABYDOGE again but gets 3.90e24 back, not 3.995e24: the token's tokens never went into the pool. The final sale on the BabyDoge pair returns 99,354.7 WBNB instead of 99,917.5."
+    },
+    {
+      "contract": "exploit",
+      "line": 266,
+      "title": "Repaying Venus fails",
+      "text": "`WBNB.withdraw(borrowAmount)` needs 99,463.3 WBNB; the attacker has 108.6 less. WBNB reverts, the flash loan unwinds and nothing changes hands."
+    }
+  ]
+}

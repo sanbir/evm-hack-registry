@@ -417,6 +417,71 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Burn in reflection units and shrink `_rTotal` with `_tTotal`.** `_burn()` converts the burned
+amount to reflection units at the current rate (`rValue = _value * _getRate()`), takes that off the
+burner's `_rOwned` and off `_rTotal`, and takes `_value` off `_tTotal` as before (and off `_tOwned`
+when the burner is an excluded account). This is remediation item 1 above; `burn()` stays public,
+and there is no storage layout, interface or constructor change.
+
+```diff
+ 	function _burn(address _who, uint256 _value) internal {
+-		require(_value <= _rOwned[_who]);
+-		_rOwned[_who] = _rOwned[_who].sub(_value);
++		uint256 rValue = _value.mul(_getRate());
++		require(rValue <= _rOwned[_who]);
++		_rOwned[_who] = _rOwned[_who].sub(rValue);
++		if (_isExcluded[_who]) _tOwned[_who] = _tOwned[_who].sub(_value);
++		_rTotal = _rTotal.sub(rValue);
+ 		_tTotal = _tTotal.sub(_value);
+ 		emit Transfer(_who, address(0), _value);
+ 	}
+```
+
+**Why it stops the exploit.** The attack relies on each burn shrinking `_tTotal` while `_rTotal`
+stays fixed, so `currentRate = _rTotal / _tTotal` climbs and the pair's `balanceOf` sinks without
+any HCT leaving it. With the fix both supplies shrink in proportion and the rate does not move.
+After the same 2,200 WBNB buy, the attacker's loop of `burn(balance*8/10 - 1)` only shrinks the
+attacker's own balance: 37 burns take it to dust (51 wei in the forge test) while the pair still
+reports ~1.089e26 HCT. `sync()` then commits honest reserves, the final sell of the dust is worth
+0 WBNB, and the pair rejects the swap with `Pancake: INSUFFICIENT_OUTPUT_AMOUNT`. The revert unwinds
+the burns, the buy and the flash loan: the attacker gets nothing and the pair keeps its 65.997 WBNB.
+
+**Provenance.** No HCT team post-mortem, fix commit or fixed redeploy was found. HCT is a
+token-generator `CoinToken` (the same template as the SHEEP token drained in Feb 2023), and the
+incident references are the analysis thread linked in the PoC's header (`@Analysis`) and the
+DeFiHackLabs entry, which name the unit mismatch in `_burn()` but publish no code. The code fix is ours. It follows the
+token's own reflection arithmetic (`deliver()` and `_reflectFee()` take `tAmount * currentRate` off
+`_rOwned` and `_rTotal`) and adds the `_tOwned` debit that remediation item 1 leaves out, so an
+excluded burner's `balanceOf` also drops. `mint()` has the same unit mismatch but is `onlyOwner`
+and plays no part in this attack, so it is left unchanged.
+
+**Verified with Foundry.** The patched source ([patch/src/CoinToken.sol](patch/src/CoinToken.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.3, 200 runs) and etched over
+the live HCT token at the fork block
+([patch/runtime/](patch/runtime/0x0fdfcfc398ccc90124a0a41d920d6e2d0bd8ccf5.hex)).
+[test/HCT_patch.sol](test/HCT_patch.sol) runs the Playground's exploit contract
+([test/2023-09-HCT.sol](test/2023-09-HCT.sol), the attack of `test/HCT_exp.sol` as a standalone
+contract) against both versions:
+
+```bash
+_shared/run_poc.sh 2023-09-HCT_exp --match-path test/HCT_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_burnLoopDrainsPair` (control, original code) | PASS: attacker keeps 31.049670256646342764 WBNB; pair WBNB reserve 65.997 → 34.948, HCT reserve 65 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Pancake: INSUFFICIENT_OUTPUT_AMOUNT`; attacker 0 WBNB; pair reserves, balances, HCT supply and DODO unchanged |
+| `test_patched_burnDoesNotMovePairBalance` (the key step) | PASS: after the same 2,200 WBNB buy, 37 burns leave the burner 51 wei, cut `totalSupply` by exactly the burned total, and the pair's `balanceOf` stays at 108,899,889.06 HCT after every burn |
+| `test_patched_buyBurnTransferSellStillWork` (token still works) | PASS: buy 483,468,697.88 HCT for 10 WBNB, burn a quarter (balance and supply drop by it), transfer, sell the rest for 5.252 WBNB |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_burn()`. "Go to the fix" stops on the first burn, where the amount
+is converted to reflection units; the walkthrough follows the attack to the reverted dust sell.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

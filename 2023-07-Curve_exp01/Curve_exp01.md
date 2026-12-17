@@ -396,6 +396,96 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Make all five @nonreentrant('lock') functions share one lock slot.** The Vyper source does not
+change; the compiler output does. Vyper 0.2.15 gave each `@nonreentrant('lock')` function its own
+lock slot: `add_liquidity` slot 0, `exchange` 1, `remove_liquidity` 2, `remove_liquidity_imbalance` 3,
+`remove_liquidity_one_coin` 4. The patched runtime checks, sets and clears slot 0 in all five, as
+Vyper 0.3.1 does (one slot per key). Nothing else changes: 12 one-byte `PUSH1` operands, no byte
+moves (every jump target stays valid), no function or storage layout change.
+
+The source is correct as written, so a source edit cannot express the fix. Recompiling with Vyper
+≥ 0.3.1 would allocate one lock slot instead of five ahead of the state variables and shift every
+variable by four slots, which cannot be placed over the live pool's storage. The fix is therefore
+applied to the deployed runtime ([patch/bytecode-patch.py](patch/bytecode-patch.py)), keeping
+`factory` at slot 5 and `balances` at slots 8–9; slots 1–4 go unused. Excerpt of the bytecode diff
+([patch/fix.diff](patch/fix.diff)) for `add_liquidity` (unchanged) and `remove_liquidity`;
+`exchange`, `remove_liquidity_imbalance` and `remove_liquidity_one_coin` change the same way:
+
+```diff
+ # add_liquidity: @nonreentrant('lock') -> slot 0 (unchanged)
+ 00000058: PUSH1 0x00
+ 0000005a: SLOAD
+ 0000005b: PUSH2 0x447a                  // revert(0, 0) if locked
+ 0000005e: JUMPI
+ 0000005f: PUSH1 0x01
+ 00000061: PUSH1 0x00
+ 00000063: SSTORE                        // lock
+ ...
+ # remove_liquidity: @nonreentrant('lock') -> was slot 2
+-00001af4: PUSH1 0x02
++00001af4: PUSH1 0x00
+ 00001af6: SLOAD
+ 00001af7: PUSH2 0x447a
+ 00001afa: JUMPI
+ 00001afb: PUSH1 0x01
+-00001afd: PUSH1 0x02
++00001afd: PUSH1 0x00
+ 00001aff: SSTORE                        // lock
+ ...                                     // loop: balances[0] debited, raw_call(_receiver, value=...)
+ 00001e6c: PUSH1 0x00
+-00001e6e: PUSH1 0x02
++00001e6e: PUSH1 0x00
+ 00001e70: SSTORE                        // unlock before RETURN
+```
+
+**Why it stops the exploit.** The attack's key step is `remove_liquidity(32,431.42 LP)`: its
+native-ETH `raw_call` hands control to the exploit's `receive()`, which re-enters `add_liquidity`
+with 40,000 ETH. On the original runtime `remove_liquidity` holds slot 2 while `add_liquidity`
+checks slot 0, so the re-entry mints 82,182.76 LP against the stale `totalSupply`. On the patched
+runtime both use slot 0: the re-entered `add_liquidity` finds it set and reverts with empty data
+after a few hundred gas, `remove_liquidity`'s `raw_call` fails, and the revert unwinds through the
+exploit and the Balancer flash loan. The attacker ends with 0 WETH; the pool keeps its 6,185.56
+ETH and 5,036.23 pETH, `balances` and LP `totalSupply` unchanged, and the lock slot is clear.
+
+**Provenance.** The compiler fix, as described in
+[Vyper's post-mortem](https://hackmd.io/@vyperlang/HJUgNMhs2): PR #2391 (shipped in 0.2.15, kept
+in 0.2.16 and 0.3.0) allocated a new storage slot for every `@nonreentrant` decorator instead of
+one per key, and [PR #2514](https://github.com/vyperlang/vyper/pull/2514) (completing PR #2439,
+released in 0.3.1) makes a repeated key reuse its slot. Curve's response for this pool was
+operational: Curve pools cannot be paused or upgraded, so the eDAO planned to kill gauge
+emissions and create new plain pools for pETH, alETH and msETH
+([LlamaRisk post-mortem](https://hackmd.io/@LlamaRisk/BJzSKHNjn)). Applying the fix's effect to
+the deployed bytecode is ours. Remediation item 2 above (strict checks-effects-interactions in
+`remove_liquidity`) is useful hardening but not needed once the lock works, and is not part of
+this patch.
+
+**Verified with Foundry.** [patch/bytecode-patch.py](patch/bytecode-patch.py) reads the original
+runtime from `anvil_state.json`, checks that each of the five functions has exactly one check,
+one lock and one unlock site for its slot, and writes
+[patch/runtime/0x6326debbaa15bcfe603d831e7d75f4fc10d9b43e.hex](patch/runtime/0x6326debbaa15bcfe603d831e7d75f4fc10d9b43e.hex),
+which [test/Curve_exp01_patch.sol](test/Curve_exp01_patch.sol) etches over the logic contract
+(the pool is a minimal proxy that delegatecalls it) before running the same attack
+(`CurvePethDrain` from [test/Curve_exp01.sol](test/Curve_exp01.sol)):
+
+```bash
+python3 patch/bytecode-patch.py
+_shared/run_poc.sh 2023-07-Curve_exp01 -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poolDrained` (control, original code) | PASS: attacker profit 6,107.408695702176366805 WETH; pool ETH 6,185.56 → 78.15 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; attacker 0 WETH; pool ETH 6,185.56 and pETH 5,036.23, `balances` and `totalSupply` unchanged |
+| `test_patched_honestLiquidityAndSwapStillWork` (functionality) | PASS: an honest LP's `add_liquidity(100 ETH)` (97.50 LP), `remove_liquidity` (54.17 ETH + 43.40 pETH) and `exchange(10 ETH → 9.45 pETH)` return exactly what the original runtime returns; the lock is released after each call |
+
+The EVM Playground above has no **Patched** mode for this hack: the pool's logic is Vyper, which
+the Playground cannot show as source or recompile, and the fix is a compiler fix applied to the
+bytecode.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

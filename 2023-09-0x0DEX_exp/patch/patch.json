@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Force swap withdrawals to record their own amount, and clear it after the swap",
+  "summary": "`swapOnWithdrawal()` now sets `withdrawalData.wType = Swap` before calling `withdraw()`, so every swap withdrawal writes its own amount to `_lastWithdrawal` instead of being paid out directly, and resets `_lastWithdrawal` to 0 after the swap. A caller-chosen `Direct` type can no longer make the swap spend an amount left over from an earlier withdrawal.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x29d2bcf0d70f95ce16697e645e2b76d218d66109#code",
+    "note": "0x0's redeployed OxODexPool implementation 0x29d2bc… (same deployer 0x27a94d…, block 18,123,127, after the attack at 18,115,707). Its verified source differs from the exploited implementation 0x6128d5… only in these two lines; the patched copy here is byte-identical to it, and the patched runtime equals the redeployed runtime apart from the metadata hash. The cause is the one 0x0's post-mortem gives: https://0x0ai.notion.site/0x0ai/0x0-Privacy-DEX-Exploit-25373263928b4f18b31c438b2a040e33 (the ring signatures were not broken)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x6128d5f7c64dab48a1c66f9d62eaefa1d5aa03ed",
+      "chainId": 1,
+      "contractName": "OxODexPool",
+      "files": ["contracts/OxODexPool.sol"]
+    }
+  ],
+  "test": "test/0x0DEX_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: each cheap swap pays out only its own 0.1 ETH, so the attacker runs out of ETH and the pool keeps its 40 ETH"
+  },
+  "fix": {
+    "contract": "0x6128d5f7c64dab48a1c66f9d62eaefa1d5aa03ed",
+    "file": "contracts/OxODexPool.sol",
+    "line": 367,
+    "occurrence": 3,
+    "title": "Fix: a swap withdrawal is always a Swap",
+    "text": "The attacker's 0.1 ETH call passes `wType = Direct`. `swapOnWithdrawal()` now overwrites it with `Swap` before calling `withdraw()`, so `withdraw()` does not pay the 0.1 ETH out directly but stores it in `_lastWithdrawal`, and the swap that follows spends exactly that 0.1 ETH. The 10 ETH value from the earlier withdrawal is gone: it was cleared after that swap."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Same attack: flash-loan 11 WETH from Balancer",
+      "text": "The attacker borrows 11 WETH (0 fee) as working capital, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "Deposit 10 ETH and swap-withdraw it",
+      "text": "A real 10 ETH deposit, then `swapOnWithdrawal()` with `wType = Swap`. This one is honest: the pool swaps the attacker's own 10 ETH (9.97 ETH after the 0.3% relayer fee) into USDC."
+    },
+    {
+      "contract": "0x6128d5f7c64dab48a1c66f9d62eaefa1d5aa03ed",
+      "file": "contracts/OxODexPool.sol",
+      "line": 395,
+      "title": "Fix: the amount is cleared after the swap",
+      "text": "`_lastWithdrawal = 0;` runs right after the Uniswap swap. The 10 ETH that the vulnerable pool kept in this slot for the next caller is not there any more."
+    },
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "Cheap call: 0.1 ETH deposit, wType Direct",
+      "text": "The loop deposits 0.1 ETH into a fresh ring and calls `swapOnWithdrawal()` with `wType` left at `Direct`, the call that swapped out a stale 9.97 ETH before."
+    },
+    {
+      "contract": "0x6128d5f7c64dab48a1c66f9d62eaefa1d5aa03ed",
+      "file": "contracts/OxODexPool.sol",
+      "line": 367,
+      "occurrence": 3,
+      "title": "Fix: the type is forced to Swap",
+      "text": "`withdrawalData.wType = Types.WithdrawalType.Swap;` overrides the caller's `Direct`. `withdraw()` now records this call's own 0.1 ETH in `_lastWithdrawal` instead of sending it to the attacker."
+    },
+    {
+      "contract": "0x6128d5f7c64dab48a1c66f9d62eaefa1d5aa03ed",
+      "file": "contracts/OxODexPool.sol",
+      "line": 374,
+      "occurrence": 3,
+      "title": "The swap spends 0.1 ETH, not 10",
+      "text": "`uint amountIn = _lastWithdrawal;` reads the 0.1 ETH just written, so the pool swaps 0.0997 ETH for the attacker (0.0003 ETH relayer fee). The pool pays out exactly what was deposited and its balance stays at 40 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 158,
+      "occurrence": 17,
+      "title": "The loop never drains the pool and the attacker runs dry",
+      "text": "`while (pool.balance >= 10 ether)` stays true, and every round costs the attacker 0.1009 ETH for 0.0997 ETH worth of USDC. After 8 rounds it cannot fund the 9th deposit, the call fails and the whole transaction reverts: the flash loan is unwound and the pool keeps all its ETH."
+    }
+  ]
+}

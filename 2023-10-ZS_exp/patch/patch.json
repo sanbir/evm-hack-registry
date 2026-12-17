@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop destory_pair_amount() from burning ZS out of the PancakeSwap pair",
+  "summary": "`destory_pair_amount()` no longer calls `_burn(pancakePair, Burnamount)` and `pair.sync()`; it only clears the pending counter. Nobody can shrink the pool's ZS reserve from outside `swap()` any more, so cornering the pool and firing the burn no longer moves the price.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/MetaSec_xyz/status/1711189697534513327",
+    "note": "MetaSec's post-mortem names the cause: the public destory_pair_amount() is used to boost the ZS price in the pair. No fix commit or fixed redeploy of ZS was found (DeFiHackLabs links only this thread). The code fix is ours. Making the function private alone would not remove the cause: _transfer() calls destory_pair_amount() on every fee-taking wallet-to-wallet transfer, so an attacker could fire the same burn with a plain ZS transfer at the same moment. The patch therefore removes the pool burn itself (the write-up's remediation item 1). No storage, constructor or interface change; the function still exists and still resets Burnamount."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x12b3b6b1055b8ad1ae8f60a0b6c79a9825bcb4bc",
+      "chainId": 56,
+      "contractName": "ZS",
+      "files": [
+        "contracts/ZS.sol"
+      ]
+    }
+  ],
+  "test": "test/ZS_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts: the attacker cannot repay the flash loan, the ZS/BUSD-T pool keeps its BUSD-T"
+  },
+  "fix": {
+    "contract": "0x12b3b6b1055b8ad1ae8f60a0b6c79a9825bcb4bc",
+    "file": "contracts/ZS.sol",
+    "line": 1558,
+    "title": "Fix: the pending burn is dropped, the pool is not touched",
+    "text": "destory_pair_amount() still runs when the attacker calls it, but it only clears Burnamount. No ZS is burned out of the pair and sync() is not called, so the pool keeps its 267,056.75 ZS reserve and its price does not jump."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "Same attack: build the ZS position",
+      "text": "ZSExploit deploys AttackContract with 0.1 BNB. Its constructor buys BUSD-T and then ZS, and seeds the pair with dust, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "Same attack: the flash-loan leg",
+      "text": "exploitZS() sizes a BUSD-T flash loan to buy the pool down to the pending Burnamount (267,056.75 ZS), as before."
+    },
+    {
+      "contract": "0x4f31fa980a675570939b737ebdde0471a4be40eb",
+      "file": "contracts/PancakeV3Pool.sol",
+      "line": 836,
+      "title": "Flash-borrow BUSD-T",
+      "text": "The BUSD-T/USDC V3 pool lends the BUSD-T. In the callback the attacker buys almost all of the pool's ZS, leaving its reserve at about Burnamount, as before."
+    },
+    {
+      "contract": "0x12b3b6b1055b8ad1ae8f60a0b6c79a9825bcb4bc",
+      "file": "contracts/ZS.sol",
+      "line": 1558,
+      "title": "Fix: the burn no longer touches the pair",
+      "text": "The attacker calls destory_pair_amount(). The patched function only clears Burnamount: the pair's ZS balance is not burned and its reserves are not re-synced, so the ZS/BUSD-T price stays where the attacker's own buy left it."
+    },
+    {
+      "contract": "0x55d398326f99059ff775485246999027b3197955",
+      "file": "BEP20USDT.sol",
+      "line": 528,
+      "occurrence": 29,
+      "title": "Selling back cannot repay the flash loan",
+      "text": "With the pool intact, dumping the ZS bag back into it returns less BUSD-T than the attacker paid for it a moment earlier (two 0.25% swap fees). The repayment transfer to the V3 pool fails here with \"BEP20: transfer amount exceeds balance\", the flash loan reverts and the whole attack is rolled back: the pool keeps its 22,185.79 BUSD-T."
+    }
+  ]
+}

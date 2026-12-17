@@ -1,0 +1,47 @@
+--- a/contracts/pool/Loan.sol
++++ b/contracts/pool/Loan.sol
+@@ -130,7 +130,7 @@
+         address[] memory path = new address[](2);
+         path[0] = address(supplyToken);
+         path[1] = address(USDT);
+-        uint256 usdtAmount = router.getAmountsOut(supplyAmount, path)[1];
++        uint256 usdtAmount = _settledQuote(supplyAmount, path);
+ 
+         Order memory order = Order({
+             supplyToken: supplyToken,
+@@ -263,4 +263,35 @@
+     function getUserOrdersLength(address user) external view returns (uint256) {
+         return orders[user].length;
+     }
++
++    // PancakeSwap V2 factory and pair init code hash, as in PancakeLibrary.pairFor
++    address private constant PANCAKE_FACTORY =
++        0xcA143Ce32Fe78f1f7019d7d551a6402fC5350c73;
++    bytes32 private constant PAIR_INIT_CODE_HASH =
++        0x00fb7f630766e6a796048ea87d01acd3068e8ff67d078148a3fa3f4a84f69bd5;
++
++    /**
++     * @dev USDT quote for supplyAmount from reserves not moved in this block
++     */
++    function _settledQuote(
++        uint256 supplyAmount,
++        address[] memory path
++    ) internal view returns (uint256) {
++        (address token0, address token1) = path[0] < path[1]
++            ? (path[0], path[1])
++            : (path[1], path[0]);
++        address pair = address(uint160(uint256(keccak256(abi.encodePacked(
++            hex"ff",
++            PANCAKE_FACTORY,
++            keccak256(abi.encodePacked(token0, token1)),
++            PAIR_INIT_CODE_HASH
++        )))));
++        (, , uint32 blockTimestampLast) = ILoanPancakePair(pair).getReserves();
++        require(blockTimestampLast != uint32(block.timestamp), "Loan: price moved this block");
++        return router.getAmountsOut(supplyAmount, path)[1];
++    }
+ }
++
++interface ILoanPancakePair {
++    function getReserves() external view returns (uint112, uint112, uint32);
++}

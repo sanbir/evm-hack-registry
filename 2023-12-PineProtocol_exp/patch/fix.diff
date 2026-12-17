@@ -1,0 +1,30 @@
+--- a/ERC721LendingPool02.sol
++++ b/ERC721LendingPool02.sol
+@@ -1639,14 +1639,19 @@
+         receiver.executeOperation(_reserve, _amount, amountFee, _params);
+ 
+         //check that the actual balance of the core contract includes the returned amount
+-        uint256 availableLiquidityAfter = _reserve == address(0)
+-            ? address(this).balance
+-            : IERC20(_reserve).balanceOf(_fundSource);
+-
+-        require(
+-            availableLiquidityAfter == availableLiquidityBefore + (amountFee),
+-            "The actual balance of the protocol is inconsistent"
+-        );
++        if (_reserve == address(0)) {
++            require(
++                address(this).balance == availableLiquidityBefore + (amountFee),
++                "The actual balance of the protocol is inconsistent"
++            );
++        } else {
++            //pull the repayment from the receiver itself: an unrelated inflow to the
++            //shared _fundSource (e.g. a repay() on a sibling pool) no longer counts
++            require(
++                IERC20(_reserve).transferFrom(_receiver, _fundSource, _amount + amountFee),
++                "Flash loan: receiver did not repay"
++            );
++        }
+     }
+ 
+     function borrow(

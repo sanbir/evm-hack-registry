@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accept only comptroller-listed markets as the repay and collateral oTokens",
+  "summary": "`liquidateWithSingleRepayFresh()` now requires that `oTokenRepay` and `oTokenCollateral` are markets listed in the comptroller (`markets(oToken).isListed`) before it calls anything on them. A fake `oTokenRepay` can no longer report a zero borrow balance, inflate `extraRepayAmount` to the full `repayAmount` without paying it, and run its own code from the router's `transfer()` call while the comptroller adds that unpaid amount to the seize.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://community.onyx.org/t/onyx-protocol-money-markets-post-mortem/1792",
+    "note": "Onyx's post-mortem names the NFTLiquidation contract, not the empty oETH market, as the primary issue; Halborn's analysis (https://www.halborn.com/blog/post/explained-the-onyx-protocol-hack-september-2024) describes it as missing validation of untrusted user input that let the attacker inflate the self-liquidation reward. Onyx shipped no code fix: OIP-46 shut down the Ethereum money markets and reimbursed lenders. This patch is our code form of that named cause: validate the caller-supplied oToken addresses against the comptroller's own market registry (`markets(address)` returns `isListed` first, as in ComptrollerV2Storage). No storage, constructor or external interface change; the new require replaces a blank line so the original line numbers up to the helper stay the same."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf10bc5be84640236c71173d1809038af4ee19002",
+      "chainId": 1,
+      "contractName": "NFTLiquidation",
+      "files": ["NFTLiquidation.sol"]
+    }
+  ],
+  "test": "test/OnyxDAO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "market not listed",
+    "label": "Reverts with market not listed: the fake oTokenRepay is refused, the whole flash-loan transaction unwinds and no VUSD, XCN, DAI, WBTC or USDT leaves Onyx"
+  },
+  "fix": {
+    "contract": "0xf10bc5be84640236c71173d1809038af4ee19002",
+    "file": "NFTLiquidation.sol",
+    "line": 698,
+    "title": "Fix: the repay and collateral oTokens must be listed markets",
+    "text": "Before it touches `oTokenRepay`, the router asks the comptroller whether both caller-supplied oTokens are listed markets. The attacker's `Fake_oTokenRepay` is not, so the call reverts with market not listed. `extraRepayAmount` is never set to the unpaid 4,764,735 VUSD, the fake's `transfer()` hook never runs, and the comptroller never adds that amount to a seize of the attacker's oETH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Same attack: flash-loan 2,000 WETH",
+      "text": "AttackerC.attack() flash-borrows 2,000 WETH from the Balancer Vault exactly as in the vulnerable run. Nothing in Onyx's markets is patched."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Mint oETH as collateral",
+      "text": "receiveFlashLoan() unwraps the WETH and mints oETH with 1,999.5 ETH, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "The cash markets are still borrowed out",
+      "text": "The attacker borrows the cash of oXCN, oDAI, oBTC and oUSDT and forwards it, as in the vulnerable run. These are ordinary collateralised borrows; to keep them it must take its oETH collateral back without repaying."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Borrow oVUSD into shortfall",
+      "text": "borrow(liq / 1e12) pushes the attacker's own account into shortfall so it passes the router's borrowerShortfall > 0 gate."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Call the router with fake oTokens",
+      "text": "liquidateWithSingleRepay() is called with the attacker as borrower, Fake_oTokenCollateral and Fake_oTokenRepay, and repayAmount 4,764,735,291,322 (4.76M VUSD it never pays)."
+    },
+    {
+      "contract": "0xf10bc5be84640236c71173d1809038af4ee19002",
+      "file": "NFTLiquidation.sol",
+      "line": 698,
+      "title": "Fix: fake oTokens are refused",
+      "text": "The comptroller does not list Fake_oTokenRepay, so the router reverts with market not listed before any call to the fake. The revert unwinds the whole transaction: the flash loan, the oETH mint and every borrow."
+    }
+  ]
+}

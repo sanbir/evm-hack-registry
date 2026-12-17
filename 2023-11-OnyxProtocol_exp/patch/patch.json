@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Round the oTokens burned by redeemUnderlying up, not down",
+  "summary": "`redeemFresh()` now rounds `redeemTokens = redeemAmount / exchangeRate` up whenever the division truncates, so `redeemUnderlying()` can never pay out more underlying than the burned oTokens are worth. After the donation, pulling the ~2.52e30 PEPE back out costs both dust oPEPE wei, the Comptroller refuses that while the oETHER borrow is open, and the donation stays as real collateral.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.certik.com/resources/blog/post-mortem-onyx-protocol",
+    "note": "CertiK's post-mortem names the cause: the new oPEPE market had no liquidity, a donation inflated its exchange rate, and a rounding error let 1 share redeem almost all of the tokens. It also says Onyx had acknowledged the issue in CertiK's audit and decided not to change the contract; we found no fix commit or patched OErc20Delegate redeploy. CertiK's recommendation (mint fresh shares when a market is deployed) is a listing step that cannot be expressed in the deployed runtime, so the code fix is ours: it removes the rounding error the post-mortem names. It is the round-up Venus (another Compound v2 fork) added to `_redeemFresh` in isolated-pools commit aa96690 (https://github.com/VenusProtocol/isolated-pools/commit/aa966900ec5112e2e000ab25c2da851f3803489e), ported to Onyx's OToken (Solidity 0.5.17, CarefulMath style) exactly as in this registry's Hundred Finance #2 patch; unlike Venus it also rounds a 0-token result up to 1. Only the shared OErc20Delegate implementation (used by oPEPE and the other ERC-20 markets) is patched; OEther (sources/OEther_714bD9/OEther.sol) is a separate contract with the same truncating redeemFresh (line 1931); it is not patched here because it is not in the Playground bundle and the attack never calls its redeemUnderlying, but a full fix would apply the same round-up to it."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x9dcb6bc351ab416f35aeab1351776e2ad295abc4",
+      "chainId": 1,
+      "contractName": "OErc20Delegate",
+      "files": ["OErc20Delegate.sol"]
+    }
+  ],
+  "test": "test/OnyxProtocol_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts (Panic 0x11, arithmetic underflow): the 2.52e30 PEPE donation stays in oPEPE, so the helper's seize math gives 0 tokens and 0 - 2 underflows; the whole transaction, the 334.48 ETH borrow included, is undone and no market loses anything"
+  },
+  "fix": {
+    "contract": "0x9dcb6bc351ab416f35aeab1351776e2ad295abc4",
+    "file": "OErc20Delegate.sol",
+    "line": 1942,
+    "title": "Fix: redeemTokens is rounded up from 1 to 2",
+    "text": "The helper asks `redeemUnderlying()` for 2,520,870,348,093,423,681,390,050,791,470 PEPE wei (the whole donation minus 1) at the inflated rate 1.26e48: the division gives 1.99999…, truncated to 1 oPEPE wei. The patched code multiplies back (1 × 1.26e48 / 1e18 = 1.26e30 PEPE wei, half the amount asked for), sees that this is less, and charges 2 oPEPE wei: both dust shares."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "Same attack: flash-loan 4,000 WETH from Aave V3",
+      "text": "`run()` borrows 4,000 WETH from Aave V3 with no capital of its own; `executeOperation()` must repay it plus the 2 WETH premium before the transaction ends."
+    },
+    {
+      "contract": "exploit",
+      "line": 170,
+      "title": "Swap the WETH for PEPE",
+      "text": "All 4,000 WETH are swapped for ~2.52e30 PEPE wei on the PEPE/WETH Uniswap V2 pair, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "The helper inflates oPEPE and borrows all of oETHER's cash",
+      "text": "`IntermediateContractETH.start()` mints oPEPE, redeems it down to 2 wei, donates its PEPE (rate 1.26e48) and borrows oETHER's whole cash, 334.48 ETH. The fix does not stop this: the 2 wei really are backed by the ~2.52e30 PEPE donation, so the borrow is over-collateralized."
+    },
+    {
+      "contract": "0x9dcb6bc351ab416f35aeab1351776e2ad295abc4",
+      "file": "OErc20Delegate.sol",
+      "line": 1942,
+      "title": "Fix: taking the donation back costs both oPEPE wei",
+      "text": "`redeemUnderlying(2.52e30)` used to burn 1 oPEPE wei because 1.99999… was truncated. One wei is worth only 1.26e30 PEPE wei, half of what is asked for, so `redeemTokens` is rounded up to 2."
+    },
+    {
+      "contract": "0x9dcb6bc351ab416f35aeab1351776e2ad295abc4",
+      "file": "OErc20Delegate.sol",
+      "line": 1951,
+      "title": "The Comptroller refuses: the redeem fails, the attack cannot close",
+      "text": "Burning both oPEPE wei would leave the 334.48 ETH borrow with no collateral, so `redeemAllowed()` returns `INSUFFICIENT_LIQUIDITY` and `redeemFresh()` returns `COMPTROLLER_REJECTION` (error 3) before touching any balance. The helper ignores the code, asks the Comptroller how much oPEPE a 1-wei liquidation would seize at the still-inflated rate (0), and its `0 - 2` underflows: the whole transaction reverts, the ETH borrow with it."
+    }
+  ]
+}

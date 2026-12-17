@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop transfers to 0xdEaD from burning the pair's PLN reserve",
+  "summary": "In `_transfer`'s fee-exempt branch, a transfer to `0xdEaD` no longer calls `liqBurnAt()`, so it only moves the sender's own `amount`. No transfer can delete PLN from the WETH/PLN pair and `sync()` it any more, so the pool's `x*y=k` cannot be collapsed for free and the attacker's PLN sells back at the normal price.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/1831525062253654300",
+    "note": "No post-mortem from Planet Finance, fix commit or patched redeploy of PLNTOKEN was found; the only public analysis is the TenArmor alert linked here. The root cause is liqBurnAt(): it moves almost all of the pair's PLN to 0xdEaD and sync()s the pair with no WETH leaving it, and _transfer fires it on any fee-exempt transfer to 0xdEaD, including a free transferFrom(teamWallet, 0xdEaD, 0). The patch removes that call (the write-up's remediation 1), so a transfer to 0xdEaD is an ordinary burn of the sender's own tokens. liqBurnAt() stays in the source but nothing calls it. Requiring amount > 0 (remediation 2) would only stop the zero-value form: the team's own transfers to 0xdEaD would still wipe the pool, and anyone could sandwich them with the same buy-then-sell. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe0c218e1633a5c76d57ff4f11149f07bfff16aea",
+      "chainId": 1,
+      "contractName": "PLNTOKEN",
+      "files": [
+        "PLNTOKEN.sol"
+      ]
+    }
+  ],
+  "test": "test/PLN_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No profit: the 0-value transfer burns nothing, the attacker sells its PLN back at the normal price and loses the swap fees; the pool keeps its ~165.9 WETH"
+  },
+  "fix": {
+    "contract": "0xe0c218e1633a5c76d57ff4f11149f07bfff16aea",
+    "line": 713,
+    "title": "Fix: a transfer to 0xdEaD no longer burns the pair's reserve",
+    "text": "transferFrom(teamWallet, 0xdEaD, 0) still takes the fee-exempt branch, but that branch now only sets finalAmount = amount (0 here). The liqBurnAt() call that followed is gone, so the pair keeps its ~497.3M PLN, nothing calls pair.sync(), and the pool's price is unchanged."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 51,
+      "title": "Same attack: wrap 0.9 ETH into WETH",
+      "text": "AttackerC wraps its 0.9 ETH of working capital into WETH, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "Buy PLN inventory (unchanged)",
+      "text": "The attacker swaps the 0.9 WETH for ~2,704,383.98 PLN. The patch does not touch buying: the pool now holds ~497.3M PLN and ~165.9 WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Fire the free, zero-value transfer",
+      "text": "transferFrom(teamWallet, 0xdEaD, 0) still goes through: zero PLN, no allowance needed, and teamWallet is still fee-exempt."
+    },
+    {
+      "contract": "0xe0c218e1633a5c76d57ff4f11149f07bfff16aea",
+      "line": 713,
+      "title": "Fix: no pool burn",
+      "text": "The fee-exempt branch now only sets finalAmount = amount (0). liqBurnAt() is no longer called, so no PLN leaves the pair, pair.sync() is not called and the reserves stay ~497.3M PLN / ~165.9 WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "The sell gets the normal price",
+      "text": "Selling the 2.70M PLN into the intact pool returns only ~0.8946 WETH, the 0.9 WETH paid minus two 0.3% swap fees, instead of the 165.89 WETH of the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Outcome: a small loss, the pool is intact",
+      "text": "AttackerC forwards ~0.8946 ETH to the attacker EOA: a net loss of ~0.00536 ETH. The ~165 WETH of honest liquidity stays in the pair."
+    }
+  ]
+}

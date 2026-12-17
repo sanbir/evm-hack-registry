@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Charge one fee and move the balance exactly once per transfer",
+  "summary": "_transfer() now picks a single fee (the buy fee if `from` is a market address, else the sell fee if `to` is) and then debits `from` and credits `to` once, on every non-excluded path. A transfer between the pair and the router no longer credits the router twice, so the attacker's BOB is never doubled and every loop round just pays fees.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or fixed redeploy of BOBO_BOY was found (the DeFiHackLabs entry has no analysis links; web search found nothing). The fix makes the two fee blocks mutually exclusive and performs one debit and one credit, as remediation items 1 and 2 of the write-up describe. It also covers the fall-through path where neither side is a market address (wallet-to-wallet transfers moved nothing). No storage layout or interface change; the contract recompiles to the exact on-chain bytecode before patching."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x700ee24c350739e323dcf6a50ae3e7a3329c86ae",
+      "chainId": 56,
+      "contractName": "BOBO_BOY",
+      "files": ["BOBO_BOY.sol"]
+    }
+  ],
+  "test": "test/Bob_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pancake: K",
+    "label": "Reverts with Pancake: K on the 5th loop: nothing gained, the pair keeps its 3.043 WBNB"
+  },
+  "fix": {
+    "contract": "0x700ee24c350739e323dcf6a50ae3e7a3329c86ae",
+    "file": "BOBO_BOY.sol",
+    "line": 495,
+    "occurrence": 16,
+    "title": "Fix: the router is credited once, not twice",
+    "text": "In swapTokensForExactTokens the pair sends 5.836e29 BOB to the router. Both are market addresses, so the original code ran the buy block and the sell block and credited the router about 1.97 times the amount. The patched _transfer charges one fee (buy, 0%) and credits the router exactly once: it receives 5.836e29 BOB, the same amount the pair lost."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-Bob.sol",
+      "line": 46,
+      "title": "Same attack: borrow 100 WBNB",
+      "text": "The exploit takes the same fee-free 100 WBNB flash loan from DODO and runs the same nine-round loop against the patched BOBO_BOY."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-Bob.sol",
+      "line": 82,
+      "occurrence": 1,
+      "title": "The first harvest is just a sell",
+      "text": "The attacker pushes the 6.48e29 BOB it bought into the pair, skims the pair to itself (a pair-to-pair transfer, which now leaves the balance unchanged) and swaps out 99.86 WBNB. That WBNB is paid for BOB the pair really received; nothing has been created yet."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-Bob.sol",
+      "line": 88,
+      "occurrence": 1,
+      "title": "Buy BOB with the router as recipient",
+      "text": "swapTokensForExactTokens(..., router, ...) makes the pair pay 5.836e29 BOB to the PancakeRouter: a transfer between two market addresses, the case the original fee logic counted twice."
+    },
+    {
+      "contract": "0x700ee24c350739e323dcf6a50ae3e7a3329c86ae",
+      "file": "BOBO_BOY.sol",
+      "line": 495,
+      "occurrence": 16,
+      "title": "Fix: one credit for the router",
+      "text": "The patched _transfer charges only the buy fee (0%) and credits the router once. The router holds exactly the 5.836e29 BOB the pair sent, not about 1.97 times as much."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-Bob.sol",
+      "line": 91,
+      "occurrence": 1,
+      "title": "removeLiquidity forwards no extra BOB",
+      "text": "removeLiquidityETHSupportingFeeOnTransferTokens sends the router's whole BOB balance to the attacker. In the vulnerable run that balance was nearly doubled; now it is only what the attacker paid for plus the BOB share of 1 LP token."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-Bob.sol",
+      "line": 98,
+      "occurrence": 1,
+      "title": "Each round now loses WBNB",
+      "text": "After selling its BOB back the attacker holds 99.76 WBNB (101.24 WBNB in the vulnerable run). Fees eat into it every round: 99.51, 99.25, then 98.98 WBNB."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-Bob.sol",
+      "line": 82,
+      "occurrence": 17,
+      "title": "Fifth harvest: Pancake: K",
+      "text": "The exploit asks for WBNB as if 96% of the pair's 5.168e29 BOB were new input, but only 4.958e29 (95.9%) is above the reserve. The pair's constant-product check fails with Pancake: K and the whole flash-loan transaction reverts. The pair keeps its 3.043 WBNB."
+    }
+  ]
+}

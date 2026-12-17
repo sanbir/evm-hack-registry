@@ -244,6 +244,7 @@ contract SELLCPatchTest is Test {
         emit log_named_decimal_uint("vulnerable: StakingRewards SellQILP after", lpAfter, 18);
         assertGt(wbnb, 300 ether, "vulnerable run should cash out well above the 3 WBNB seed");
         assertLt(lpAfter, lpBefore / 5, "vulnerable StakingRewards should lose most of its LP");
+        assertTrue(SR.listToken(address(attacker)), "original addLiquidity lists the attacker's own token");
     }
 
     /// The same attack reverts on the stake check and the custodied LP stays put.
@@ -258,6 +259,42 @@ contract SELLCPatchTest is Test {
         emit log_named_decimal_uint("patched: StakingRewards SellQILP", SellQILP.balanceOf(address(SR)), 18);
         assertEq(SellQILP.balanceOf(address(SR)), lpBefore, "custodied LP must not move");
         assertEq(WBNB.balanceOf(address(attacker)), 3 ether, "seed WBNB is unspent because the attack reverted");
+    }
+
+    /// Root cause, isolated from the new stake check: give the attacker a recorded stake of
+    /// 100 ether in its own token so the tz check passes, then run the same attack. It still
+    /// reverts, because the patched addLiquidity no longer lists the attacker's token (and
+    /// SellQILP is not an allowed payout token).
+    function test_patched_stakedAttackerStillBlocked() public {
+        _applyPatch();
+        uint256 lpBefore = SellQILP.balanceOf(address(SR));
+        SELLCAttacker attacker = _deployAttacker();
+        vm.store(address(SR), _tzSlot(address(attacker), address(attacker)), bytes32(uint256(100 ether)));
+        (, , uint256 tz) = SR.users(address(attacker), address(attacker));
+        assertEq(tz, 100 ether, "stake gate is satisfied for the attacker");
+        deal(address(WBNB), address(attacker), 3 * 1e18);
+        deal(address(QIQI), address(attacker), 3188 * 1e18);
+        vm.expectRevert(bytes(""));
+        attacker.run();
+        emit log_named_decimal_uint("patched (staked attacker): StakingRewards SellQILP", SellQILP.balanceOf(address(SR)), 18);
+        assertEq(SellQILP.balanceOf(address(SR)), lpBefore, "custodied LP must not move");
+
+        // The listing removal on its own: a self-listed token stays unlisted, so even a
+        // staked caller cannot sell it.
+        address mallory = makeAddr("mallory");
+        SHITCOIN tokenA = new SHITCOIN{salt: keccak256("2023-05-SELLC-patch-A")}();
+        SHITCOIN tokenB = new SHITCOIN{salt: keccak256("2023-05-SELLC-patch-B")}();
+        vm.startPrank(mallory);
+        tokenA.mint(100 ether);
+        tokenB.mint(1 ether);
+        SR.addLiquidity(address(tokenA), address(tokenB), 1 ether);
+        vm.stopPrank();
+        assertFalse(SR.listToken(address(tokenA)), "patched addLiquidity does not list the caller's token");
+        vm.store(address(SR), _tzSlot(address(tokenA), mallory), bytes32(uint256(100 ether)));
+        vm.expectRevert(bytes(""));
+        vm.prank(mallory);
+        SR.sell(address(tokenA), address(SellQILP), 1);
+        assertEq(SellQILP.balanceOf(address(SR)), lpBefore, "custodied LP must not move");
     }
 
     /// A user with a recorded QIQI stake can sell QIQI for SELLC. They cannot be paid in SellQILP.
@@ -276,6 +313,9 @@ contract SELLCPatchTest is Test {
 
         address alice = makeAddr("alice");
         assertTrue(SR.listToken(address(QIQI)), "QIQI is the constructor-listed token");
+        // alice's stake is written directly. stake() cannot run in this dump: it prices
+        // SELLC through PancakeSwap's WBNB/USDT pair, which the dump does not contain, and
+        // it needs a referrer with tz > 0 (or the owner, slot 0), which the dump also lacks.
         vm.store(address(SR), _tzSlot(address(QIQI), alice), bytes32(uint256(100 ether)));
         (, , uint256 tz) = SR.users(address(QIQI), alice);
         assertEq(tz, 100 ether, "recorded stake");
@@ -286,16 +326,10 @@ contract SELLCPatchTest is Test {
         SR.sell(address(QIQI), address(SellQILP), 1 ether);
         assertEq(SellQILP.balanceOf(address(SR)), lpBefore, "LP payout is rejected before any transfer");
 
+        // StakingRewards holds no SELLC in the dump, so sell() takes its designed
+        // removeLiquidity branch: it pulls 0.7% of its SellQILP to fund the payout.
         uint256 amount = 1000 ether;
-        address dead = 0x000000000000000000000000000000000000dEaD;
-        if (QIQI.balanceOf(dead) < QIQI.totalSupply() / 10) {
-            uint256 held = QIQI.balanceOf(address(SR));
-            if (held < amount / 2) {
-                deal(address(QIQI), address(SR), held + amount);
-            }
-        }
-        uint256 sellcHeld = SELLC.balanceOf(address(SR));
-        deal(address(SELLC), address(SR), sellcHeld + 1000 ether);
+        assertEq(SELLC.balanceOf(address(SR)), 0, "payout is funded by removeLiquidity");
         deal(address(QIQI), alice, amount);
         vm.prank(alice);
         QIQI.approve(address(SR), type(uint256).max);
@@ -310,6 +344,6 @@ contract SELLCPatchTest is Test {
         emit log_named_decimal_uint("patched: StakingRewards SellQILP after honest sell", SellQILP.balanceOf(address(SR)), 18);
         assertGt(got, 0, "staker is paid in SELLC");
         assertEq(SellQILP.balanceOf(alice), aliceLpBefore, "staker is not paid in LP");
-        assertEq(SellQILP.balanceOf(address(SR)), lpBefore, "honest sell does not move custodied LP");
+        assertEq(SellQILP.balanceOf(address(SR)), lpBefore - lpBefore * 7 / 1000, "honest sell removes only the designed 0.7% of LP");
     }
 }

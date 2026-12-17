@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restrict earn() to the strategy's governance address",
+  "summary": "earn() gets the contract's existing `onlyAllowGov` modifier, so only `govAddress` can harvest and compound. A depositor can no longer force the harvest between its own deposit and withdrawal; the attacker's `earn()` call reverts with \"Not authorised\" and the whole flash-loan transaction unwinds.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/autofarmnetwork/autofarm-v2-contracts/blob/master/StratX2.sol",
+    "note": "No Swamp Finance post-mortem or fixed redeploy was found (only the MetaSec alert). StrategyBelt_Token is an AutoFarm strategy fork (same govAddress 'timelock contract' field and onlyAllowGov modifier). AutoFarm's StratX2.earn() is gov-only by default (onlyGov = true, require(msg.sender == govAddress)), and AutoFarm's governance timelock exposes an EXECUTOR_ROLE-only earn(strat) passthrough for its keepers. Swamp's copy dropped the check. The patch restores it with the modifier the contract already has; no storage, constructor or interface change. Swamp's govAddress at the fork block is an OpenZeppelin TimelockController (BscScan), so compounding would run through it or through a keeper-forwarding gov set with setGov(), as in AutoFarm."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xda937ddd1f2bd57f507f5764a4f9550c750f7b31",
+      "chainId": 56,
+      "contractName": "StrategyBelt_Token",
+      "files": [
+        "StrategyBelt_Token.sol"
+      ]
+    }
+  ],
+  "test": "test/SwampFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Not authorised",
+    "label": "Reverts with Not authorised: the attacker cannot trigger the harvest, so the deposit and the flash loan unwind"
+  },
+  "fix": {
+    "contract": "0xda937ddd1f2bd57f507f5764a4f9550c750f7b31",
+    "file": "StrategyBelt_Token.sol",
+    "line": 1181,
+    "title": "Fix: only governance may harvest",
+    "text": "earn() now runs the onlyAllowGov modifier first. The caller is the attacker's contract, not govAddress, so the require fails with \"Not authorised\" before any reward is harvested or credited to wantLockedTotal. The revert unwinds the NativeFarm deposit, the Venus borrow and the DODO flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "Same attack: flash-loan 3,100 WBNB + 150,000 BUSDT",
+      "text": "run() takes the same DODO flash loan as in the vulnerable run. Everything below happens inside the DPPFlashLoanCall callback."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Lever up through Venus: borrow 500 BNB",
+      "text": "The BUSDT goes in as vUSDT collateral and 500 BNB is borrowed against it, exactly as before. The patch does not touch any of this."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "Deposit into NativeFarm pid 135 (unchanged)",
+      "text": "The ~3,190 beltBNB are deposited and the strategy mints shares at the current wantLockedTotal / sharesTotal ratio. Deposits are untouched by the fix: the attacker again holds about 75% of the shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "The attacker calls earn() to force the harvest",
+      "text": "This is the step the whole sandwich depends on: crediting the pending BELT rewards to wantLockedTotal while the attacker holds most of the shares."
+    },
+    {
+      "contract": "0xda937ddd1f2bd57f507f5764a4f9550c750f7b31",
+      "file": "StrategyBelt_Token.sol",
+      "line": 1181,
+      "title": "Fix: earn() is governance-only",
+      "text": "onlyAllowGov checks msg.sender == govAddress. The attacker's contract is not governance, so earn() reverts with \"Not authorised\". No harvest reaches wantLockedTotal, and the revert rolls back the deposit, the Venus borrow and the flash loan: no profit, the other LPs keep their pending rewards."
+    }
+  ]
+}

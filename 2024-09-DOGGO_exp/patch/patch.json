@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Skip the tax swap when the pair has already traded in this block",
+  "summary": "`_transfer()` now runs the automatic tax swap only if the DOGGO/WETH V2 pair's `blockTimestampLast` is not the current block's timestamp. The swap sells the contract's DOGGO with `amountOutMin = 0`, so it must not run against reserves the caller has just moved; the attacker's front-running sell sets that timestamp, the tax swap is skipped, and there is no dump left to sandwich.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md#20240920-doggo---logic-flaw",
+    "note": "DeFiHackLabs lists the incident as a logic flaw with only the TenArmor alert (https://x.com/TenArmorAlert/status/1837358462076080521) as analysis; no post-mortem, fix commit or redeployed DOGGO contract was found, so the code fix is ours. It removes the cause the write-up names: the contract's own balance, which anyone can top up, lets the caller fire a fixed-size swap with amountOutMin = 0 into the pair at a moment the caller has chosen and priced. A minimum output computed from the pair's current reserves would not help, because the attacker moves those reserves in the same transaction first, and an internal tax accumulator (write-up remediation 1) would need a new storage variable whose fork-block value does not exist on-chain. The patch instead refuses to sell into a pair whose reserves already changed in the current block (Uniswap V2 records the block timestamp of every reserve update), so the tax is only sold at the price the previous block left. The same clause is added to the identical else-if branch, which would otherwise run the swap whenever the first branch is skipped. A private view function and a one-function IUniswapV2Pair interface are added at the end of the file; no storage, constructor or external interface change, and the vulnerable lines keep their numbers. storageOverrides: slot 0x17 (uniswapV2Pair | tradingOpen) is missing from the sparse fork dump because the original _transfer() never reads it; the value is the real one read with eth_getStorageAt from Etherscan's API at the latest block (archive state for the fork block is not served). The slot is written only by the constructor and the one-time enableTrading(), so it is the same at the fork block: pair 0x7EB6...815e (the pair the PoC's swaps hit) and tradingOpen = true."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x240cd7b53d364a208ed41f8ced4965d11f571b7a",
+      "chainId": 1,
+      "contractName": "DOGGO",
+      "files": [
+        "DOGGO.sol"
+      ]
+    }
+  ],
+  "test": "test/DOGGO_patch.sol",
+  "storageOverrides": {
+    "0x240cd7b53d364a208ed41f8ced4965d11f571b7a": {
+      "0x17": "0x0000000000000000000000017eb6d3466600b4857eb60a19e0d2115e65aa815e"
+    }
+  },
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UniswapV2Router: EXCESSIVE_INPUT_AMOUNT",
+    "label": "Reverts with UniswapV2Router: EXCESSIVE_INPUT_AMOUNT: without the tax dump the 7.6187e18 DOGGO buy-back costs 55.36 WETH and the attacker holds 35.23 WETH; the flash loan unwinds, the pair keeps its 73.70 WETH and the attacker gains 0 ETH"
+  },
+  "fix": {
+    "contract": "0x240cd7b53d364a208ed41f8ced4965d11f571b7a",
+    "file": "DOGGO.sol",
+    "line": 267,
+    "occurrence": 11,
+    "title": "Fix: no tax swap into a pair that already traded in this block",
+    "text": "This is the router's transferFrom for the attacker's threshold-sized sell. Every old condition holds: the contract holds 4.2069e18 DOGGO + 2, above `_taxSwapThreshold`, and the transfer goes to the pair. The new last clause, `!_pairTradedThisBlock()`, is false because the attacker's own first sell updated the pair at this block's timestamp. `swapTokensForEth()` does not run (nor does the identical else-if branch), so DOGGO does not dump 4.2069e18 of its own tokens into a price the attacker has just pushed down, and the attacker's sell is simply a sell."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Same attack: flash-borrow DOGGO",
+      "text": "attack() flash-borrows 7.5432e18 DOGGO from the DOGGO/WETH UniswapV3 pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "Front-run: sell 1.9840e18 DOGGO first",
+      "text": "The attacker sells 1.9840e18 DOGGO into the V2 pair for 16.7251 WETH, pushing the price from 10.94 to 6.53 WETH per DOGGO. The pair's sync records this block's timestamp as blockTimestampLast; the patched token will see that."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Arm the trigger with a donation",
+      "text": "The attacker sends 1.3523e18 DOGGO to the DOGGO contract, lifting its balance from 2.8546e18 to 4.2069e18 + 2, just over `_taxSwapThreshold`. The patch does not stop this transfer: the balance can still be topped up, it just no longer decides when a swap runs mid-block."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Sell the threshold amount to trigger the dump",
+      "text": "The attacker sells 4.2069e18 DOGGO. On the original code this sell made DOGGO first dump 4.2069e18 of its own DOGGO into the depressed pair with amountOutMin = 0."
+    },
+    {
+      "contract": "0x240cd7b53d364a208ed41f8ced4965d11f571b7a",
+      "file": "DOGGO.sol",
+      "line": 353,
+      "title": "The pair already traded in this block",
+      "text": "`_pairTradedThisBlock()` reads the pair's getReserves(): blockTimestampLast equals block.timestamp, set by the attacker's first sell a moment ago. The current price is not one the market left; it is one the caller just made."
+    },
+    {
+      "contract": "0x240cd7b53d364a208ed41f8ced4965d11f571b7a",
+      "file": "DOGGO.sol",
+      "line": 267,
+      "occurrence": 11,
+      "title": "Fix: the tax swap is skipped",
+      "text": "The tax-swap condition fails on its new last clause, so swapTokensForEth() is not called. The contract keeps its 4.2069e18 DOGGO, and the attacker's 4.2069e18 DOGGO go into the pair as a plain sell against the reserves its front-run left (8.7227e18 DOGGO / 56.977 WETH), paying 18.5011 WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "The buy-back cannot be paid: revert",
+      "text": "To repay the flash loan the attacker must buy back 7.6187e18 DOGGO. With no tax dump in the pair that costs 55.36 WETH, but the attacker holds only 35.23 WETH, so the router reverts with UniswapV2Router: EXCESSIVE_INPUT_AMOUNT. The whole transaction unwinds: the pair keeps its 73.70 WETH and the DOGGO contract its 2.8546e18 DOGGO of tax."
+    }
+  ]
+}

@@ -29,8 +29,8 @@ ILandMint constant LAND = ILandMint(0x1a62fe088F46561bE92BB5F6e83266289b94C154);
 IMiner constant MINER = IMiner(0x2e599883715D2f92468Fa5ae3F9aab4E930E3aC7);
 
 contract landNFTPatchTest is Test {
-    // `miner` is the 21st storage slot (0-based). keccak256(abi.encode(Miner, 21))
-    // is the slot the fork dump has set to 1 for the whitelisted forwarder.
+    // `miner` mapping is at storage slot index 21; keccak256(abi.encode(account, 21))
+    // holds miner[account] (set to 1 for Miner in the fork state; the test sets it for alice).
     uint256 constant MINER_SLOT = 21;
     string constant PATCHED_RUNTIME = "patch/runtime/0x1a62fe088f46561be92bb5f6e83266289b94c154.hex";
 

@@ -1,0 +1,15 @@
+--- a//Users/build/.repo/evm-contract-jerry.git/bela/contracts/pool/Pool.sol
++++ b//Users/build/.repo/evm-contract-jerry.git/bela/contracts/pool/Pool.sol
+@@ -613,7 +613,11 @@
+ 
+         // calculate liabilityToBurn and Fee
+         uint256 liabilityToBurn;
+-        (amount, liabilityToBurn, , ) = _withdrawFrom(asset, liquidity);
++        bool enoughCash;
++        (amount, liabilityToBurn, , enoughCash) = _withdrawFrom(asset, liquidity);
++
++        // If not enough cash in asset, revert (never burn more liability than the cash paid out)
++        require(enoughCash, 'NOT_ENOUGH_CASH');
+ 
+         require(minimumAmount <= amount, 'AMOUNT_TOO_LOW');
+ 

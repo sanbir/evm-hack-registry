@@ -388,6 +388,86 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Make the harvest entry points nonReentrant.** `batchHarvestMarketRewards()` and
+`harvestMarketReward()` now take the `nonReentrant` lock that `PendleStaking` already inherits
+from `ReentrancyGuardUpgradeable` and already uses on `depositMarket()` / `withdrawMarket()`.
+Nothing else changes: same storage layout, same external interface, same harvest accounting.
+This is the change Penpie shipped in the `PendleStaking` implementation it upgraded the proxy to
+after the incident ([`0xadec92…7cf7`](https://etherscan.io/address/0xadec92ad24029e74dcb91abbb2e0cffc63d17cf7#code)).
+
+```diff
+     function harvestMarketReward(
+         address _market,
+         address _caller,
+         uint256 _minEthRecive
+-    ) external whenNotPaused _onlyActivePool(_market) {
++    ) external nonReentrant whenNotPaused _onlyActivePool(_market) {
+         address[] memory _markets = new address[](1);
+         _markets[0] = _market;
+         _harvestBatchMarketRewards(_markets, _caller, _minEthRecive); // triggers harvest from Pendle finance
+     }
+ 
+     function batchHarvestMarketRewards(
+         address[] calldata _markets,
+         uint256 minEthToRecieve
+-    ) external whenNotPaused {
++    ) external nonReentrant whenNotPaused {
+         _harvestBatchMarketRewards(_markets, msg.sender, minEthToRecieve);
+     }
+```
+
+**Why it stops the exploit.** The attack needs a `depositMarket()` call to run *inside* the harvest,
+between the `amountsBefore` snapshot and the `amountAfter` read: that is how the freshly-minted
+agETH-market / rswETH-market LP lands in `PendleStaking`'s balance and gets counted as reward.
+With the fix the harvest holds `PendleStaking`'s reentrancy lock for its whole run, including the
+call to the fake market's `redeemRewards()`. When the attacker's `claimRewards()` callback deposits
+the LP it just minted, `depositMarket()` finds the lock taken and reverts with
+`ReentrancyGuard: reentrant call`. The revert unwinds the harvest and the Balancer flash loan: no LP
+is queued as reward, `PendleStaking` keeps its 1,489.39 agETH-market and 1,752.24 rswETH-market LP,
+and the attacker ends with 0 agETH and 0 rswETH instead of 1,367.72 agETH + 901.79 rswETH.
+The fake market can still be registered and can still name foreign tokens in `getRewardTokens()`,
+but without a way to pump `PendleStaking`'s balance from inside the harvest it has nothing to steal.
+
+**Provenance.** After the exploit Penpie upgraded the `PendleStaking` proxy
+(`0x6E7997…3652`) to a new verified implementation, `PendleStakingETH` at
+[`0xadec92ad24029e74dcb91abbb2e0cffc63d17cf7`](https://etherscan.io/address/0xadec92ad24029e74dcb91abbb2e0cffc63d17cf7#code).
+In its `contracts/pendle/PendleStakingBaseUpgETH.sol`, `harvestMarketReward()` and
+`batchHarvestMarketRewards()` both carry `nonReentrant` (remediation item 4 above), and the harvest
+accounting itself is unchanged. The patch applies only those two modifiers, verbatim, to the
+verified vulnerable source. The redeploy also adds unrelated features (a `nonHarvestablePools`
+skip list, `emergencyWithdraw`, pool removal) and drops `_onlyActivePool` from
+`harvestMarketReward()`; none of that is part of this patch.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/pendle/PendleStakingBaseUpg.sol](patch/src/contracts/pendle/PendleStakingBaseUpg.sol))
+is compiled with the on-chain implementation's exact compiler settings and etched over the
+`PendleStaking` implementation at the fork block
+([patch/runtime/](patch/runtime/0xff51c6b493c1e4df4e491865352353eadff0f9f8.hex)).
+[test/Penpiexyzio_patch.sol](test/Penpiexyzio_patch.sol) runs the PoC's own `Attacker` against
+both versions:
+
+```bash
+_shared/run_poc.sh 2024-09-Penpiexyzio_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_attackerProfits` (control, original code) | PASS: attacker ends with 1,367.72 agETH + 901.79 rswETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `ReentrancyGuard: reentrant call`; attacker 0 agETH / 0 rswETH; `PendleStaking`'s agETH-market (1,489.39) and rswETH-market (1,752.24) LP and the Balancer Vault's balances unchanged |
+| `test_patched_honestHarvestStillWorks` (functionality) | PASS: an honest pool whose SY pays a real reward token is harvested through both guarded entry points (100 then 50 tokens reach the pool's rewarder), the staker claims 149.99, and a withdraw + deposit afterwards work, so the lock is released |
+
+The test deploys its contracts with CREATE2 and moves the `PendleStaking` / `MasterPenpie` nonces
+past addresses that already hold code in the fork dump. The original `testPoC_A` fails before the
+attack with `CreateCollision` for that reason, with or without the patch.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `PendleStaking`. "Go to the fix" opens `batchHarvestMarketRewards()`;
+the walkthrough follows the harvest until the reentrant `depositMarket()` hits the lock.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

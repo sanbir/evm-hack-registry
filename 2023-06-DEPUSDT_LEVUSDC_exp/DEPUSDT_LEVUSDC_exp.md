@@ -327,6 +327,68 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Make approveToken internal.** In `CurveSwap`, the helper both markets inherit, `approveToken`
+changes from `public` to `internal`. This is remediation item 1 above and nothing more: the
+storage layout, the markets' other external functions and the internal callers stay the same.
+`CurveSwap.sol` is identical in both verified implementations, so the same one-word edit is
+applied to `DepErc20` (behind ProxyDEPUSDT) and `LevErc20` (behind ProxyLEVUSDC).
+
+```diff
+-    function approveToken(address token, address spender, uint _amount) public returns (bool) {
++    function approveToken(address token, address spender, uint _amount) internal returns (bool) {
+         IERC20(token).safeApprove(spender, _amount);
+         return true;
+     }
+```
+
+**Why it stops the exploit.** The whole attack rests on calling `approveToken(token, attacker,
+type(uint256).max)` through the proxy, which made the market approve the attacker over its own
+USDT/USDC. Once the function is `internal`, it has no entry in the implementation's function
+table: the proxy's delegatecall finds no matching selector, there is no fallback, and the call
+reverts with empty data. No allowance is written, so neither `transferFrom` can run. ProxyDEPUSDT
+keeps its 69,961.509697 USDT and ProxyLEVUSDC its 36,142.023929 USDC. The markets' own Curve swaps
+(`changeUSDT2USDC` / `changeUSDC2USDT`) still call `approveToken` internally, as before.
+
+**Provenance.** The Verichains weekly security digest
+(https://blog.verichains.io/p/verichains-weekly-security-digest-57a) attributes the hack to
+`approveToken` being declared public instead of internal; this patch makes exactly that change.
+The protocol did not ship a code fix: each proxy's only `Upgraded` event is at deployment (blocks
+17,300,518 and 17,300,520, before the hack), and both EIP-1967 implementation slots still point
+at the vulnerable implementations. SolidityScan's analysis
+(https://blog.solidityscan.com/depusdt-and-levusdc-hack-analysis-d27032d8f2cd) suggests an
+owner-only modifier instead. That would break the markets: `approveToken`'s legitimate callers are
+the internal swaps inside `DepToken`'s borrow/repay ledger (callable only by LevErc20) and
+`LevToken`'s redeem, rebalance and force-repay paths, where `msg.sender` is a user, a keeper or
+the other market, never the admin.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/CurveSwap.sol](patch/src/contracts/CurveSwap.sol)) is compiled with each
+implementation's on-chain compiler settings and etched over both implementations at the fork block
+([patch/runtime/](patch/runtime/0x94290106d2a32bc89be9f1c3a3f3394f64578aa6.hex)).
+[test/DEPUSDT_LEVUSDC_patch.sol](test/DEPUSDT_LEVUSDC_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2023-06-DEPUSDT_LEVUSDC_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsBothReserves` (control, original code) | PASS: attacker takes 69,961.509697 USDT and 36,142.023929 USDC; both markets end at 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: both `approveToken` calls revert with empty data; the markets keep 69,961.509697 USDT and 36,142.023929 USDC; no allowance, attacker gains 0 |
+| `test_patched_shareApprovalsStillWork` (functionality) | PASS: a holder's `approve` / `allowance` on both markets' share tokens still dispatch to the patched implementations; a plain user's `approveToken` call reverts |
+
+The fork snapshot only holds the state the attack touched, so the full borrow/redeem flows that
+call `approveToken` internally cannot run in this test.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed implementations. "Go to the fix" stops in `DepErc20`, where the
+proxy's delegatecall finds no `approveToken` and reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into this standalone Foundry project (the umbrella DeFiHackLabs repo does not

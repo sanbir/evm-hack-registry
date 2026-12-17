@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay a strategy-funded instant withdrawal no more than the burned shares are worth",
+  "summary": "In the share branch of `instantWithdraw()`, the ETH returned by `StrategyController.forceWithdraw()` is now capped at the share-priced `ethAmount` it was asked for. Any realization surplus the strategies return stays in the `AssetsVault`, where it raises the share price for every `STONE` holder instead of going to the one redeemer.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem or fix was published. The incident is known only from an Ancilia alert (x.com/AnciliaInc/status/1722121056083943909) and the DeFiHackLabs entry. StakeStone never redeployed StoneVault: Minter 0xEc306E46\u2026 still returns vault() = 0xA62F9C5a\u2026 (checked with eth_call on 17 Dec 2026), and the later Veridise audit of StoneVault-V1 (Dec 2023, VAR-StakeStone-231208) has no finding on this path. The fix is ours and is remediation items 1 and 5 of the write-up: settle the strategy branch at the same share price that priced the burned shares (as the idle branch already does). One blank line is replaced, so no other line number, storage slot or interface changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa62f9c5af106feee069f38de51098d9d81b90572",
+      "chainId": 1,
+      "contractName": "StoneVault",
+      "files": [
+        "/contracts/StoneVault.sol"
+      ]
+    }
+  ],
+  "test": "test/RBalancer_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No profit: the attacker is paid the share-priced amount, below its 8,600 ETH deposit; the strategies' surplus stays in the vault (numbers pending a reproducing run)"
+  },
+  "fix": {
+    "contract": "0xa62f9c5af106feee069f38de51098d9d81b90572",
+    "file": "/contracts/StoneVault.sol",
+    "line": 321,
+    "title": "Fix: the payout is capped at the share-priced amount",
+    "text": "forceWithdraw() still unwinds the strategies and sends everything they return to the AssetsVault, but instantWithdraw() now credits the redeemer at most ethAmount, the share-priced amount it requested. Whatever the strategies realize above that stays in the AssetsVault and raises the share price for every STONE holder."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-RBalancer.sol",
+      "line": 38,
+      "title": "Same attack: deposit 8,600 ETH",
+      "text": "The exploit deposits 8,600 ETH into StoneVault exactly as in the vulnerable run and becomes the dominant STONE holder."
+    },
+    {
+      "contract": "0xa62f9c5af106feee069f38de51098d9d81b90572",
+      "file": "/contracts/StoneVault.sol",
+      "line": 321,
+      "title": "Fix: the realization surplus is not paid out",
+      "text": "instantWithdraw() burns the attacker's shares at min(roundPrice, currentSharePrice), forceWithdraw() unwinds the strategies, and the payout is capped at that share-priced amount instead of the full realized return."
+    }
+  ],
+  "_status": "BLOCKED: neither the Playground bundle nor the offline anvil_state.json reproduces the exploit yet; no overlay was published. See the patch agent's report."
+}

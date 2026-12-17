@@ -350,6 +350,62 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Reject a signature that has already been claimed.** `claim()` now requires
+`!signatureClaimed[_signature]` before it marks the signature used and pays out, so the map
+`Bean` already kept becomes the single-use guard it was meant to be (remediation item 1 above).
+One line is added; storage layout, constructor and external interface are unchanged.
+
+```diff
+             }
+             startIndex = endIndex;
+         }
++        require(!signatureClaimed[_signature], "signature already used");
+         signatureClaimed[_signature] = true;
+         // transfer token
+         _transfer(address(this), msg.sender, _claimAmount);
+```
+
+**Why it stops the exploit.** The attack resubmits one valid signature over and over. With the
+guard, the first redemption sets `signatureClaimed[sig] = true` and every later call with the same
+bytes reverts with `"signature already used"` before any BEAN moves. At the fork block this
+signature is already marked used on-chain (it had been redeemed before; the attacker already held
+5,906,250 BEAN from earlier claims, which the PoC hides by `deal`ing the balance to 0), so on the
+patched contract all 200 calls of the replayed transaction revert: the attacker's balance stays at
+5,906,250 BEAN and the claim reserve keeps its 447,031,250 BEAN, instead of losing 6,250,000 BEAN.
+Bean's OpenZeppelin 4.9.0 `ECDSA` accepts only 65-byte low-`s` signatures, so a signature has
+exactly one valid byte encoding and keying the guard on the bytes cannot be sidestepped.
+
+**Provenance.** QuillAudits' analysis ([Decoding Azuki DAO Hack](https://blog.quillaudits.com/2023/07/04/decoding-azuki-dao-hack/))
+names the cause (`claim()` never checks whether the signature was already claimed) and recommends
+`require(!signatureClaimed[_signature])`. AzukiDAO's response was operational: the claim contract
+was paused; no fixed redeploy or fix commit was published, so this code change is ours. It does
+not add the per-NFT `tokenClaimed` check (remediation item 2): that would change which claims the
+backend can issue, and the signature guard alone removes the replay.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Bean.sol](patch/src/contracts/Bean.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live `Bean`
+at the fork block ([patch/runtime/](patch/runtime/0x8189afbe7b0e81dae735ef027cd31371b3974feb.hex)).
+[test/AzukiDAO_patch.sol](test/AzukiDAO_patch.sol) runs the same 200 `claim()` calls against both
+versions:
+
+```bash
+_shared/run_poc.sh 2023-07-AzukiDAO_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_replayDrainsReserve` (control, original code) | PASS: attacker gains 6,250,000 BEAN, the reserve loses 6,250,000 BEAN |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: all 200 calls revert with `signature already used`; attacker stays at 5,906,250 BEAN, reserve stays at 447,031,250 BEAN |
+| `test_patched_freshSignatureClaimsOnce` (claims still work) | PASS: a fresh signature pays 1,000 BEAN once, its replay reverts, a second distinct signature pays again |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `claim()`. "Go to the fix" jumps to the new `require`, where the
+first replayed call reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

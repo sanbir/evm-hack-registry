@@ -1,0 +1,24 @@
+--- a/contracts/core/Vault.sol
++++ b/contracts/core/Vault.sol
+@@ -131,16 +131,16 @@
+         // Calculate share amount to be burnt
+         shares = (totalSupply() * assets) / totalAssets();
+ 
+-        // Calls Withdraw function on controller
+-        (uint256 withdrawn, uint256 fee) = IController(controller).withdraw(assets, receiver);
+-
+-        require(withdrawn > 0, "INVALID_WITHDRAWN_SHARES");
+-
+         // Shares could exceed balance of caller
+         if (balanceOf(msg.sender) < shares) shares = balanceOf(msg.sender);
+ 
+         _burn(msg.sender, shares);
+ 
++        // Calls Withdraw function on controller
++        (uint256 withdrawn, uint256 fee) = IController(controller).withdraw(assets, receiver);
++
++        require(withdrawn > 0, "INVALID_WITHDRAWN_SHARES");
++
+         emit Withdraw(address(asset), msg.sender, receiver, assets, shares, fee);
+     }
+ 

@@ -348,6 +348,114 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Stop valuing SDT, CRV and SPELL rewards in `totalHoldings()`.** The `MIMCurveStakeDao`
+strategy no longer prices `claimable_reward + balanceOf` of its reward tokens through a SushiSwap
+`getAmountsOut()` spot quote. `totalHoldings()` now reports the staked Curve LP (at the pool's
+virtual price) plus the stablecoins and MIM the strategy holds. The change is confined to the two
+`totalHoldings()` functions: no storage layout change, no constructor change, no interface change
+(`priceTokenByExchange()` stays, now unused).
+
+```diff
+     function totalHoldings() public view virtual returns (uint256) {
+         uint256 crvLpHoldings = (vault.liquidityGauge().balanceOf(address(this)) * getCurvePoolPrice()) /
+             CURVE_PRICE_DENOMINATOR;
+-
+-        uint256 sdtEarned = vault.liquidityGauge().claimable_reward(address(this), address(_config.sdt));
+-        uint256 amountIn = sdtEarned + _config.sdt.balanceOf(address(this));
+-        uint256 sdtEarningsInFeeToken = priceTokenByExchange(amountIn, _config.sdtToFeeTokenPath);
+-
+-        uint256 crvEarned = vault.liquidityGauge().claimable_reward(address(this), address(_config.crv));
+-        amountIn = crvEarned + _config.crv.balanceOf(address(this));
+-        uint256 crvEarningsInFeeToken = priceTokenByExchange(amountIn, _config.crvToFeeTokenPath);
+ 
+         uint256 tokensHoldings = 0;
+         for (uint256 i = 0; i < 3; i++) {
+@@
+         return
+             tokensHoldings +
+-            crvLpHoldings +
+-            (sdtEarningsInFeeToken + crvEarningsInFeeToken) *
+-            decimalsMultipliers[feeTokenId];
++            crvLpHoldings;
+     }
+```
+
+and the same for the SPELL extra reward in `CurveStakeDaoExtraStratBase`:
+
+```diff
+     function totalHoldings() public view virtual override returns (uint256) {
+-        uint256 extraEarningsFeeToken = 0;
+-        if (address(extraToken) != address(0)) {
+-            uint256 extraTokenEarned = vault.liquidityGauge().claimable_reward(address(this), address(extraToken));
+-            uint256 amountIn = extraTokenEarned + extraToken.balanceOf(address(this));
+-            extraEarningsFeeToken = priceTokenByExchange(amountIn, extraTokenSwapPath);
+-        }
+-
+         return
+             super.totalHoldings() +
+-            extraEarningsFeeToken *
+-            decimalsMultipliers[feeTokenId] +
+             token.balanceOf(address(this)) *
+             decimalsMultipliers[ZUNAMI_EXTRA_TOKEN_ID];
+     }
+```
+
+(The NatSpec lines above both functions are updated to match; see [patch/fix.diff](patch/fix.diff).)
+
+**Why it stops the exploit.** The attack only works because `totalHoldings()` turns the 55,981.93
+SDT the attacker donated into about 12.6M USD by quoting it against the Sushi SDT/WETH pool it has
+just drained. With the fix that donation and that pool are never read. At the fork block the
+strategy holds no LP and no stablecoins, so it reports 0 USD both before and after the donation.
+`cacheAssetPrice()` then moves the UZD price only from the cached 0.9126 to an honest 0.9137 instead
+of 3.1652, and the attacker's UZD grows to 4,879,360.87 instead of 16,902,957.77. Selling it back
+through Curve yields 6,790,913.32 USDC against the 7,000,000 USDC owed to Balancer, so the
+exploit's `USDC.balanceOf(this) - amounts[0]` underflows (`Panic(0x11)`) and the whole transaction
+reverts: no profit, and the Curve UZD/crvFRAX and crvUSD/UZD pools keep the 1,534,231.30 crvFRAX
+and 640,968.33 crvUSD the original attack takes from them.
+
+**Provenance.** [Zunami's post-mortem](https://twitter.com/ZunamiProtocol/status/1691525413619560448)
+attributes the attack to flash loans used to inflate the prices of SDT and CRV, the reward tokens
+its strategies valued at a spot DEX quote. Zunami did not patch this strategy; the protocol was
+relaunched as [Zunami V2](https://github.com/ZunamiProtocol/ZunamiProtocolV2), where
+`ZunamiStratBase.totalHoldings()` returns only the deposited liquidity valued by an oracle and
+reward tokens are claimed out by the pool instead of being valued. This patch applies that part of
+the V2 design to the vulnerable contract. It covers remediation items 1, 2 and 5 above for this
+strategy (no spot price, no donatable balance, every reward path). Rewards still reach UZD holders
+through `autoCompound()`, which sells them and deposits the proceeds, at which point they count as
+LP. The fix does not touch `UZD.cacheAssetPrice()` (items 3 and 4).
+
+**Verified with Foundry.** The patched sources
+([CurveStakeDaoStratBase.sol](patch/src/contracts/strategies/stakedao/CurveStakeDaoStratBase.sol),
+[CurveStakeDaoExtraStratBase.sol](patch/src/contracts/strategies/stakedao/CurveStakeDaoExtraStratBase.sol))
+are compiled with the on-chain contract's exact compiler settings (Solidity 0.8.16, optimizer 200
+runs) and etched over the live `MIMCurveStakeDao` at the fork block
+([patch/runtime/](patch/runtime/0x9848edb097bee96459dff7609fb582b80a8f8efd.hex)).
+[test/Zunami_patch.sol](test/Zunami_patch.sol) runs the Playground's attack contract
+([test/2023-08-Zunami.sol](test/2023-08-Zunami.sol)) against both versions. Its `setUp()` drops
+one spurious trailing zero byte that `anvil_state.json` stores in the code of the Curve v2 pool
+`0xb576491f…`, the same correction the Playground applies; without it the original PoC reverts
+offline inside `lpPrice()`.
+
+```bash
+_shared/run_poc.sh 2023-08-Zunami_exp --match-path test/Zunami_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitInflatesUZDAndDrainsPools` (control, original code) | PASS: cached UZD price 0.9126 → 3.1652; attacker keeps 1,152.91 WETH + 1,275.24 USDT; the pools lose 1,534,231.30 crvFRAX and 640,968.33 crvUSD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts; cached price stays 0.9126; attacker holds 0 WETH and 0 USDT; both pools' balances unchanged |
+| `test_patched_donationAndSpotSkewDoNotMovePrice` (the attack's core steps, no flash loans) | PASS: after donating 55,981.93 SDT and swapping 10,000 WETH into the Sushi pool, the strategy's `totalHoldings()` stays 0 and the UZD price moves 0.913693 → 0.913695 |
+| `test_patched_holdingsStillCountRealAssets` (functionality) | PASS: with 100,000 USDC and 50,000 MIM in the strategy, the patched and the original `totalHoldings()` both report 150,000 USD |
+| `test_patched_honestUZDRoundTripWorks` (functionality) | PASS: a user buys 100,033.78 UZD for 100,000 crvUSD and sells it back for 99,920.05 crvUSD |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed strategy. "Go to the fix" jumps to the patched `totalHoldings()`
+return inside the `cacheAssetPrice()` rebase, where the donated SDT is no longer counted.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

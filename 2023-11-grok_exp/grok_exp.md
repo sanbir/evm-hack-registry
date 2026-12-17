@@ -382,6 +382,90 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Skip the tax swap when the pair has already traded in this block.** The tax-swap condition in
+`_transfer()` gets one more clause, `!_pairTradedThisBlock()`: a new private view function that
+reads the GROK/WETH V2 pair's `getReserves()` and returns true when its `blockTimestampLast` equals
+`block.timestamp`. A one-function `IUniswapV2Pair` interface is added at the end of the file.
+Nothing else changes: no storage layout change, no constructor change, no change to the external
+interface, and the tax-swap line keeps its number.
+
+```diff
+             uint256 contractTokenBalance = balanceOf(address(this));
+-            if (!inSwap && to   == uniswapV2Pair && swapEnabled && contractTokenBalance>_taxSwapThreshold && _buyCount>_preventSwapBefore) {
++            if (!inSwap && to   == uniswapV2Pair && swapEnabled && contractTokenBalance>_taxSwapThreshold && _buyCount>_preventSwapBefore && !_pairTradedThisBlock()) {
+                 swapTokensForEth(min(amount,min(contractTokenBalance,_maxTaxSwap)));
+```
+
+```diff
+     receive() external payable {}
+ 
++    // The tax swap sells into uniswapV2Pair with no minimum output. If the pair's reserves already
++    // moved in this block, the price may have been set by the caller in the same transaction:
++    // skip the swap and leave the tax for a sell in a later block.
++    function _pairTradedThisBlock() private view returns (bool) {
++        (, , uint32 lastUpdate) = IUniswapV2Pair(uniswapV2Pair).getReserves();
++        return lastUpdate == uint32(block.timestamp);
++    }
++}
++
++interface IUniswapV2Pair {
++    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+ }
+```
+
+**Why it stops the exploit.** The attack is a sandwich of GROK's own tax sale. `swapTokensForEth()`
+sells the contract's GROK with `amountOutMin = 0`, and anyone can make it fire: the attacker sells
+30.70M GROK first (the pair's WETH drops from 200.48 to 146.35), tops the contract up from 66.26M to
+69.0M GROK so it is over `_taxSwapThreshold`, then sells 30M GROK, which makes GROK dump 30M of its
+tax into the depressed pair before the attacker buys the GROK back cheaply. On the patched token the
+attacker's first sell has already updated the pair in this block, so the trigger sell finds
+`blockTimestampLast == block.timestamp` and the tax swap does not run. The attacker's 30M GROK is
+then just a sell (30.54 WETH), the buy-back of 64.07M GROK costs 93.77 WETH instead of 56.31 WETH,
+and the attacker is left with 20.90 WETH for its final 30 WETH swap, which reverts with
+`TransferHelper: TRANSFER_FROM_FAILED`. The pair keeps its 200.48 WETH and the contract its 66.26M
+GROK of tax, where the original code hands the attacker 26.39 WETH.
+
+**Provenance.** [DeFiHackLabs](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2023/README.md#20231110-grok---lack-of-slippage-protection)
+classifies the incident, citing Phalcon's analysis, as lack of slippage protection in the tax swap;
+EigenPhi's [write-up](https://eigenphi.substack.com/p/grok-token-exploiter-rugged-x-token) of the
+same exploiter's attack on another tax token describes the same mechanism (push the token
+contract's balance over the threshold, make it sell into the pool, trade around that sale). No fix
+commit, fixed redeploy or post-mortem from the GROK team was found, so the code fix is ours. A
+minimum output derived from the pair's current reserves would not help, because the attacker
+moves those reserves earlier in the same transaction. The patch instead never sells the tax into a
+pair whose reserves already changed in the current block; Uniswap V2 stamps every reserve update
+with the block timestamp, so the tax can only be sold at the price the previous block left. The
+swap is deferred, not lost: the next first-of-block sell runs it. Two details in the sections
+above do not match the trace: the second flash loan is 63.43M GROK (GROK has 9 decimals), not
+0.0634 GROK, and at the fork block GROK's buy and sell taxes are already 0% (`_buyCount` is past
+both reduce thresholds; Sell A raises the pair's reserve by exactly the 30.70M GROK sold), so the
+82.7M to 113.4M change in the pair's GROK is Sell A itself, not a pre-existing tax gap. The
+contract's 66.26M GROK is tax accrued earlier that was never swapped.
+
+**Verified with Foundry.** The patched source ([patch/src/GROK.sol](patch/src/GROK.sol)) is compiled
+with the on-chain contract's exact compiler settings (Solidity 0.8.20, optimizer 200 runs; the
+unpatched source reproduces the deployed bytecode) and etched over the live `GROK` at the fork
+block ([patch/runtime/](patch/runtime/0x8390a1da07e376ef7add4be859ba74fb83aa02d5.hex)).
+[test/grok_patch.sol](test/grok_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-11-grok_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_taxSwapSandwichDrainsPool` (control, original code) | PASS: attacker nets 26.389 WETH; the pair's WETH falls 200.48 → 182.14; GROK's tax balance falls 66.26M → 39.0M (30M dumped) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `TransferHelper: TRANSFER_FROM_FAILED`; attacker holds 0 WETH; the pair's WETH and GROK, GROK's tax balance and the tax wallet's ETH are unchanged |
+| `test_patched_taxSwapRunsOnFirstSellOfBlock` (functionality) | PASS: in a fresh block, with 79M GROK of tax, an honest 1M GROK sell still triggers the tax swap (1M GROK sold, the tax wallet receives 5.75 ETH, the seller gets 2.33 WETH); a second sell in the same block goes through (2.28 WETH) and leaves the tax untouched; the next block's first sell swaps tax again |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the tax-swap condition in
+`_transfer()` at the trigger sell, where the new clause turns the swap off.
+
+---
+
 ## How to reproduce
 
 The PoC runs in this standalone Foundry project (extracted from DeFiHackLabs, whose

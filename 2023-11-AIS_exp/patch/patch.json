@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Add pending burns up instead of overwriting them, and make setSwapPairs owner-only again",
+  "summary": "`_transferAIS()` now adds each pair transfer's burn to `PendingBrun` (`+=`) instead of overwriting it, so a zero-value transfer can no longer erase the burn that pays for the `PendingMint` accrual; `setSwapPairs()` gets back its commented-out `onlyOwner`. The skim loop then burns more AIS than it mints, and the attacker can no longer make itself a \"pair\".",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy of AISPACE was found: the BlockSec Phalcon alert (https://twitter.com/Phalcon_xyz/status/1729861048004391306) only links the attack tx, and DeFiHackLabs files the incident as access control. The fix is ours. Restoring onlyOwner on setSwapPairs (remediation item 1) is not enough by itself: test_vulnerable_variantWithoutSetSwapPairsStillProfits sells only what the 111% check allows and still takes 59,902 USDT on the original code. The free mint comes from PendingBrun being assigned with `=`: the attacker's `transfer(pair, 0)` and the pair's zero-value second skim reset it to 0, so the 10%/5% burns that are meant to pay for the 8%/4% PendingMint accrual never happen. Accumulating it keeps every accrual backed by a larger burn from the same account. onlyOwner is still needed, because an address flagged as a pair transfers through the Pairs[from] branch, which checks no balance and can spend tokens under a pending burn. The MarketVault's open setAdmin() is also part of the attack, but that contract is unverified and is not patched. No storage layout or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x6844ef18012a383c14e9a76a93602616ee9d6132",
+      "chainId": 56,
+      "contractName": "AISPACE",
+      "files": [
+        "AISPACE.sol"
+      ]
+    }
+  ],
+  "test": "test/AIS_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "OwnableUnauthorizedAccount",
+    "label": "Reverts with OwnableUnauthorizedAccount at setSwapPairs: the flash loan unwinds and the AIS/USDT pair keeps its 68,743 USDT (62,187 USDT drained in the vulnerable run)"
+  },
+  "fix": {
+    "contract": "0x6844ef18012a383c14e9a76a93602616ee9d6132",
+    "file": "AISPACE.sol",
+    "line": 949,
+    "title": "Fix: setSwapPairs is owner-only again",
+    "text": "setSwapPairs() has its onlyOwner modifier back, so the attacker's call to flag its own contract as a pair reverts with OwnableUnauthorizedAccount. By this point the other half of the fix has already shrunk the loot: the pending burns added up during the skim loop, so harvestMarket() minted about 113,970 AIS instead of 1,543,728. The revert unwinds the whole flash-loan callback."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Same attack: borrow 3,000,000 USDT",
+      "text": "The exploit flash-borrows 3,000,000 USDT from the PancakeV3 pool and buys 142,406 AIS with it, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "The skim loop starts",
+      "text": "Each of the 100 rounds sends 90% of the attacker's AIS balance into the AIS/USDT pair, sends 0 AIS, and skims the AIS back. The calls are unchanged."
+    },
+    {
+      "contract": "0x6844ef18012a383c14e9a76a93602616ee9d6132",
+      "file": "AISPACE.sol",
+      "line": 984,
+      "title": "Fix: the sell leg's burn is added, not overwritten",
+      "text": "Each send into the pair still adds 8% to PendingMint, but its 10% burn is now added to PendingBrun. The following `transfer(pair, 0)` adds 0 instead of resetting it to 0, and the skim's 5% burn adds up the same way. The attacker's usable balance (balanceOf minus PendingBrun) shrinks every round: the first round sends 121,757 AIS, not 128,165."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "harvestMarket() mints much less",
+      "text": "With the attacker's balance shrinking, harvestMarket() mints about 113,970 AIS to the MarketVault instead of 1,543,728, while 142,406 AIS of the attacker's own tokens are now pending burn."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "The vault is still open, but holds little",
+      "text": "The MarketVault's setAdmin() is unverified and not patched, so the attacker still takes 90% of the vault: about 102,575 AIS, less than the 135,285 AIS it bought (after the 5% buy burn)."
+    },
+    {
+      "contract": "0x6844ef18012a383c14e9a76a93602616ee9d6132",
+      "file": "AISPACE.sol",
+      "line": 949,
+      "title": "Fix: setSwapPairs(self) reverts",
+      "text": "The attacker tries to flag its own contract as a pair to dump through the unchecked branch. onlyOwner rejects it with OwnableUnauthorizedAccount, and the revert unwinds the flash loan: no AIS is minted and the pair keeps its 68,743 USDT."
+    }
+  ]
+}

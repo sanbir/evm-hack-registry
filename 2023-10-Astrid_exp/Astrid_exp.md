@@ -410,6 +410,64 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Accept only restaked tokens that Astrid's own mapping issued.** `withdraw()` gets one more
+`require`: the token passed in must be the `restakedTokenAddress` that the admin-set
+`stakedTokens` mapping records for the staked token the token claims to back. This is
+remediation item 1 above, and nothing more: no storage layout change, no interface change,
+`_processWithdrawals()` and `claim()` are untouched.
+
+```diff
+     function withdraw(address _restakedTokenAddress, uint256 amount) public nonReentrant whenNotPaused {
+         require(Utils.contractExists(_restakedTokenAddress), "AstridProtocol: Contract does not exist");
++        require(stakedTokens[IRestakedETH(_restakedTokenAddress).stakedTokenAddress()].restakedTokenAddress == _restakedTokenAddress, "AstridProtocol: Restaked token not issued by Astrid");
+         require(amount > 0, "AstridProtocol: Amount must be greater than 0");
+         require(IERC20(_restakedTokenAddress).balanceOf(msg.sender) >= amount, "AstridProtocol: Insufficient balance of restaked token");
+```
+
+**Why it stops the exploit.** The attack works because `withdraw()` queues a request for any
+contract, and processing then lets that contract name the asset (`stakedTokenAddress()`) and the
+amount (`scaledBalanceToBalance()`) Astrid pays out. With the fix, the forged token still says
+"I am backed by stETH", but `stakedTokens[stETH].restakedTokenAddress` is Astrid's rstETH
+(`0xd363…e755`), not the forged contract, so the very first `withdraw()` reverts with
+`AstridProtocol: Restaked token not issued by Astrid`. No request is queued, nothing is claimed, and the whole
+attack transaction reverts: Astrid keeps its 64.176 stETH, 39.166 rETH and 20.000 cbETH. Since
+every queued request now carries a genuine receipt token, `_processWithdrawals()` and `claim()`
+only ever ask Astrid's own tokens for the underlying and the redemption amount. The check is on
+the token's identity, not on `whitelisted`, so holders can still exit a staked token whose
+deposits the admin has switched off.
+
+**Provenance.** Astrid shipped no code fix: it paused the contract and compensated users, and the
+proxy still points at the exploited implementation `0x4d5b…9e0c`. Phalcon's analysis
+([tweet](https://twitter.com/Phalcon_xyz/status/1718454835966775325)) names the cause, an
+unchecked restaked-token argument to `withdraw()`. The patch is ours, following remediation item 1.
+The fork snapshot never stored the three `stakedTokens` entries (the original attack does not read
+them), so the patched run sets them to their real values at block 18,448,167 (rstETH, rrETH and
+rcbETH, all whitelisted, read with `stakedTokens(address)` from an explorer at that block).
+
+**Verified with Foundry.** The patched source ([patch/src/AstridProtocol.sol](patch/src/AstridProtocol.sol))
+is compiled with the on-chain implementation's exact compiler settings, immutables carried over,
+and etched over the implementation at the fork block
+([patch/runtime/](patch/runtime/0x4d5b4b9ccf52bbcfe7b71b3038d8577293779e0c.hex)).
+[test/Astrid_patch.sol](test/Astrid_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-10-Astrid_exp --match-path test/Astrid_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsStakedTokens` (control, original code) | PASS: attacker ends with 127.797499079942863578 ETH; Astrid loses 64.176 stETH, 39.166 rETH, 20.000 cbETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `AstridProtocol: Restaked token not issued by Astrid`; attacker 0 ETH; Astrid still holds 64.176037513415148812 stETH, 39.165842900855519099 rETH, 20.000407064566313222 cbETH; no withdrawal request queued |
+| `test_patched_honestWithdrawAndClaimStillWork` (withdrawals still work) | PASS: a holder of 1 rstETH (a 1:1 stand-in token etched at the real rstETH address, since the snapshot has no rstETH code) withdraws, the request is processed and `claim()` pays 0.999999999999999999 stETH (stETH share rounding) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `withdraw()`. "Go to the fix" jumps to the new check, where the
+first forged-token withdrawal reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

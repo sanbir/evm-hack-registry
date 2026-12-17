@@ -373,6 +373,112 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Clamp each new TWAP sample and refuse samples that disagree with their average.**
+`OracleTWAP.update()` now clamps each new sample to within 5% of the previous sample, and
+`OracleTWAP.latestAnswer()` checks each of its 4 stored samples against their average and
+reverts with `price deviation` when any sample is more than 10% away. Two constants are added;
+storage layout, constructor and the external interface are unchanged.
+
+```diff
+     uint256 public constant updateInterval = 30 minutes;
++    int256 internal constant MAX_DEVIATION_PCT = 10; // max % any sample may differ from the average
++    int256 internal constant MAX_STEP_PCT = 5; // max % a new sample may move from the previous one
+     mapping(address => bool) public exec;
+ ...
+     function latestAnswer() external view returns (int256) {
+         require(block.timestamp < lastTimestamp + (updateInterval * 2), "stale price");
+         int256 price = (prices[0] + prices[1] + prices[2] + prices[3]) / 4;
++        for (uint256 i = 0; i < 4; i++) {
++            int256 diff = prices[i] > price ? prices[i] - price : price - prices[i];
++            require(diff * 100 <= price * MAX_DEVIATION_PCT, "price deviation");
++        }
+         return price;
+     }
+ 
+     function update() external auth {
+         require(block.timestamp > lastTimestamp + updateInterval, "before next update");
++        int256 last = prices[lastIndex];
++        int256 price = currentPrice();
++        int256 maxStep = last * MAX_STEP_PCT / 100;
++        if (price > last + maxStep) price = last + maxStep;
++        if (price < last - maxStep) price = last - maxStep;
+         lastIndex = (lastIndex + 1) % 4;
+-        prices[lastIndex] = currentPrice();
++        prices[lastIndex] = price;
+         lastTimestamp = block.timestamp;
+         emit Updated(prices[lastIndex]);
+     }
+```
+
+**Why it stops the exploit.** The attack needs the oracle to return a poisoned average. The
+poisoning happens in `update()`: the attacker sandwiches the keeper's update so that the pumped
+spot price of the thin Camelot pool is written as a sample. With the clamp, a sandwiched update
+moves the TWAP by at most 5% from the previous sample, whatever the spot reads.
+
+The samples used in this replay were written before the fork block, by the original `update()`,
+so the clamp cannot undo them; the read-time check does. At the fork block the 4 samples are
+$2,639.24, $4,973.35, $4,994.77 and $4,269.73 per unshETH (average $4,219.27). `prices[0]` is in
+line with the Camelot pool's spot at that block ($2,642, computed from the unshETH/WETH and
+USDC/WETH reserves); the other three were taken while the pool was pumped. `prices[0]` sits 37%
+below the average, far outside the 10% band. The first oracle read of the attack is
+`StrategyHelper.swap()` computing the slippage floor for the borrowed USDC → unshETH swap, inside
+`Investor.earn()`. That read now reverts with `price deviation`, so `earn()` and the whole attack
+transaction revert: the 400,000 USDC loan never happens, the USDC pool keeps its 1,741,376 USDC
+and the attacker gets no WETH (144.22 WETH on the original code).
+
+Samples written through the clamp are at most 5% apart from one update to the next, so 4 of them
+stay within about 7.5% of their average and never trip the 10% band. The read check alone would
+not be enough: an attacker who sandwiched all four consecutive updates at one pumped price (one
+more update than this attack used) would leave 4 agreeing samples. The clamp is what bounds that
+case. In the test below, pumping the spot to 1.6x at 4 consecutive updates takes the original
+TWAP to the full 1.6x ($4,227.23), and the patched TWAP only to 1.13x ($2,989.20). Residual risk:
+an attacker who can hold the pool pumped against arbitrage at every update still moves the
+average up by at most 5% per 30-minute update, so reaching the 1.6x price used here takes about
+12 consecutive manipulated updates (6 hours). The clamp also makes the TWAP lag the market after a
+genuine move of more than 5% per 30 minutes, which delays both borrowing limits and liquidations.
+
+**Provenance.** Rodeo's [post-mortem](https://medium.com/@Rodeo_Finance/rodeo-post-mortem-overview-f35635c14101)
+names the cause: a TWAP that averages the last 4 price updates, poisoned with multi-block
+sandwiches of the thin Camelot unshETH pool and then used for LP pricing. The response was
+operational: the protocol was paused, re-opened with only a few strategies, and future farms were
+to require a tamper-proof on-chain oracle or dual price feeds. No fixed `OracleTWAP` was shipped;
+in Rodeo's later source tree `OracleTWAP` and the reserve-ratio `OracleUniswapV2Eth` sit in a
+`graveyard/` folder, replaced by Chainlink, Uniswap V3 cumulative-TWAP and off-chain oracles. The
+patch above is our code fix of the named cause inside `OracleTWAP` itself. A check against the
+live spot price was not used: the underlying spot oracle is not part of the fork state, so it
+could not be replayed. One correction to the sections above: `OracleTWAP` reports **USD** per
+unshETH with 18 decimals (its underlying oracle, `OracleUniswapV2Eth` at
+`0x2d9985e57591def5ef939542e28169c8ea5d05a2`, multiplies the Camelot unshETH/WETH reserve ratio by
+an ETH/USD feed), so the poisoned value is $4,219.27 per unshETH against a pool spot of about
+$2,642, not "4,219 ETH per unshETH" against ~1 ETH.
+
+**Verified with Foundry.** The patched source ([patch/src/src/oracles/OracleTWAP.sol](patch/src/src/oracles/OracleTWAP.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`OracleTWAP` at the fork block ([patch/runtime/](patch/runtime/0xf3721d8a2c051643e06bf2646762522fa66100da.hex)).
+[test/RodeoFinance_patch.sol](test/RodeoFinance_patch.sol) runs the same attack against both
+versions. Because the underlying spot oracle is not in the fork state, the update-path test points
+`OracleTWAP` at a mock spot oracle:
+
+```bash
+_shared/run_poc.sh 2023-07-RodeoFinance_exp --match-path test/RodeoFinance_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poisonedTwapDrainsPool` (control, original code) | PASS: oracle returns $4,219.27; pool lends 400,000 USDC; attacker ends with 144.219004344154985727 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `latestAnswer()` and the attack revert with `price deviation`; pool keeps 1,741,376.033697 USDC; attacker 0 WETH, stash untouched |
+| `test_patched_sustainedPumpClampedPerUpdate` (write path, original then patched) | PASS: spot pumped to 1.6x at 4 consecutive updates; original TWAP $4,227.23 (1.6x), patched TWAP $2,989.20 (1.13x, each sample 5% above the previous); an honest +3% update is recorded exactly |
+| `test_patched_agreeingSamplesStillPriced` (oracle still works) | PASS: samples within ±2% of the $2,642 spot return their exact mean; one sample 20% above the others reverts |
+| `test_patched_honestLeveragedPositionOpens` (borrowing still works) | PASS: with agreeing samples, a user opens a 2x position (1,000 USDC + 1,000 USDC borrowed), health 2.62 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed oracle. "Go to the fix" jumps to the band check in `latestAnswer()`
+that reverts on the first price read inside `earn()`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

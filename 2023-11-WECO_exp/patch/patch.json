@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Store the deposit's reward debt at the same MAGNIFIER scale the claim uses",
+  "summary": "deposit() now sets `offsetPoints = (fullAmount + user.bonusAmount) * accumulatedRewardsPerStakingPower`, without the stray `/ MAGNIFIER`, which is the unit `_claimAndLock()` writes and subtracts. The reward debt after a deposit then equals the depositor's full entitlement, so the next deposit pays only rewards accrued since, and a same-block `deposit(1 ether, 0)` pays nothing.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/MetaSec_xyz/status/1725311048625041887",
+    "note": "No published fix or patched redeploy of WECOStaking was found (searched the MetaSec alert, the DeFiHackLabs entry 20231116 WECO and the web; the alert is not readable without an X login, and the DeFiHackLabs PoC only points at the two offsetPoints writes, lines 599 and 871 of the verified source). The fix is ours: it removes the `/ MAGNIFIER` from deposit()'s offsetPoints write, as the write-up's Remediation item 1 recommends. It also uses `user.bonusAmount` (the bonus deposit() just set, 0 when the deposit is not locked) instead of the cached `bonusStakingPower`, which still holds an expired lock's old bonus on the unlocked path: at the correct scale that stale bonus would make the debt larger than the unlocked entitlement, so `accumulatedRewards - offsetPoints` in _claimAndLock() (and with it claimOrLock, deposit and withdraw) would underflow until the accumulator grew past it. No storage, constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd672b766d66662f5c6fd798a999e1193a7945451",
+      "chainId": 56,
+      "contractName": "WECOStaking",
+      "files": ["WECOStaking.sol"]
+    }
+  ],
+  "test": "test/WECO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts (Panic 0x11, underflow): the second deposit pays 0 WECOIN, so the exploit's per-deposit reward is negative and the whole run unwinds; the staking pool keeps its WECOIN"
+  },
+  "fix": {
+    "contract": "0xd672b766d66662f5c6fd798a999e1193a7945451",
+    "file": "WECOStaking.sol",
+    "line": 600,
+    "title": "Fix: the reward debt is stored at full MAGNIFIER scale",
+    "text": "After the 25,000,000 WECOIN deposit, offsetPoints is set to stake × accumulatedRewardsPerStakingPower, the same MAGNIFIER-scaled value _claimAndLock() computes as the entitlement. In the vulnerable contract this line divided by MAGNIFIER (1e20), leaving a debt of almost zero; now the debt covers everything the stake has already been credited for."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 37,
+      "title": "Same attack: stake 25,000,000 WECOIN",
+      "text": "run() approves WECOStaking and deposits all but 1 of its 25,000,001 WECOIN, exactly as in the vulnerable run. It is the account's first deposit, so _claimAndLock() has nothing to pay."
+    },
+    {
+      "contract": "0xd672b766d66662f5c6fd798a999e1193a7945451",
+      "file": "WECOStaking.sol",
+      "line": 600,
+      "title": "Fix: the debt matches the entitlement",
+      "text": "deposit() records offsetPoints = 25,000,000e18 × accumulatedRewardsPerStakingPower, with no / MAGNIFIER. This is the unit _claimAndLock() uses, so the stake starts with zero claimable reward."
+    },
+    {
+      "contract": "exploit",
+      "line": 45,
+      "title": "The second deposit triggers a claim",
+      "text": "run() deposits its last 1 WECOIN. deposit() first calls _claimAndLock(), which in the vulnerable run paid out about 624,898 WECOIN here."
+    },
+    {
+      "contract": "0xd672b766d66662f5c6fd798a999e1193a7945451",
+      "file": "WECOStaking.sol",
+      "line": 868,
+      "title": "Entitlement minus debt is zero",
+      "text": "No time has passed, so the entitlement stake × accumulatedRewardsPerStakingPower equals the stored offsetPoints. claimableRewards is 0 and no WECOIN is transferred."
+    },
+    {
+      "contract": "exploit",
+      "line": 48,
+      "title": "The exploit's reward per deposit underflows",
+      "text": "The attacker's balance went from 1 WECOIN to 0 (the WECOIN it just staked) instead of up by ~624,898, so balAfterSecondDeposit - balBeforeSecondDeposit reverts with Panic 0x11. The whole transaction unwinds and the staking pool keeps all its WECOIN; the drain loop never starts."
+    }
+  ]
+}

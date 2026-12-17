@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop initialize() from wiping the Initializable flag in slot 0",
+  "summary": "`initialize()` loses its `clearLegacySlot` modifier, which ran `sstore(0, 0)` before `reinitializer(2)` and so reset `_initialized` (slot 0) on every call. The bridge proxy is already at version 2, so a second `initialize()` now reverts and nobody can re-point `messenger` to forge withdrawals.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ethereum-optimism/optimism/commit/f4a234c29b90f2a86e61fc897db343bda651202c",
+    "note": "OP Stack commit f4a234c (Mark Tyneway, 4 Oct 2023, \"contracts-bedrock: update reinitialize value\") deletes the `clearLegacySlot` modifier and drops it from `L1StandardBridge.initialize()`. Hypr deployed an earlier develop-branch build (v1.2.1) that still had it. rekt.news (https://rekt.news/hypr-network-rekt) names `clearLegacySlot` as what made the re-initialization possible and links this commit as the OP team's patch; Verichains (https://blog.verichains.io/p/hypers-op-stack-bridge-exploit-analysis) explains that its `sstore(0, 0)` resets the Initializable flag in slot 0. The patch applies the commit's L1StandardBridge change to the verified v1.2.1 source: the modifier and its comments are deleted and `initialize()` no longer uses it. Deviation: the commit also raised the reinitializer version from 2 to `Constants.INITIALIZER` (3) for its own upgrade path; we keep `reinitializer(2)`, because the live proxy's slot 0 already holds 2 at the fork block and version 3 would allow one more permissionless `initialize()` on this deployment."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe468b43b4ae4d750cd6a5d7edacc1a751302c99c",
+      "chainId": 1,
+      "contractName": "L1StandardBridge",
+      "files": [
+        "src/L1/L1StandardBridge.sol"
+      ]
+    }
+  ],
+  "test": "test/HYPR_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Initializable: contract is already initialized",
+    "label": "Reverts with \"Initializable: contract is already initialized\": messenger stays the real CrossDomainMessenger and the bridge keeps its 2,570,012 HYPR"
+  },
+  "fix": {
+    "contract": "0xe468b43b4ae4d750cd6a5d7edacc1a751302c99c",
+    "file": "src/L1/L1StandardBridge.sol",
+    "line": 77,
+    "title": "Fix: initialize() no longer clears slot 0",
+    "text": "Without `clearLegacySlot`, nothing zeroes slot 0 before `reinitializer(2)` checks it. The proxy was initialized at deployment, so `_initialized` is already 2 and the attacker's `initialize(attacker)` reverts with \"Initializable: contract is already initialized\". `messenger` keeps the real CrossDomainMessenger."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-HYPR.sol",
+      "line": 46,
+      "title": "Same attack: testExploit() starts",
+      "text": "The exploit contract logs its HYPR balance (0) and goes straight for the bridge, exactly as in the vulnerable run. It has no capital, no flash loan and no role."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-HYPR.sol",
+      "line": 51,
+      "title": "Re-initialize the bridge with itself as messenger",
+      "text": "It calls `initialize(address(this))` on the L1ChugSplashProxy. The caller is not the proxy owner, so the proxy asks its owner (ProxyAdmin) whether an upgrade is running and then delegatecalls the L1StandardBridge implementation."
+    },
+    {
+      "contract": "0xba86cd28d937f1cc7c74a365368477408578364a",
+      "file": "contracts/universal/ProxyAdmin.sol",
+      "line": 142,
+      "title": "The proxy forwards the call",
+      "text": "`isUpgrading()` returns false, so `_doProxyCall()` delegatecalls `initialize()` in the proxy's storage, the same as before the fix."
+    },
+    {
+      "contract": "0xe468b43b4ae4d750cd6a5d7edacc1a751302c99c",
+      "file": "src/L1/L1StandardBridge.sol",
+      "line": 77,
+      "title": "Fix: no sstore(0, 0) before the version check",
+      "text": "The patched `initialize()` has only `reinitializer(2)`. The deleted `clearLegacySlot` modifier used to zero slot 0, which holds `_initialized`, right before this check. Now slot 0 keeps the 2 written when the proxy was initialized at deployment."
+    },
+    {
+      "contract": "0xe468b43b4ae4d750cd6a5d7edacc1a751302c99c",
+      "file": "lib/openzeppelin-contracts/contracts/proxy/utils/Initializable.sol",
+      "line": 108,
+      "title": "The re-initialization reverts",
+      "text": "`require(!_initializing && _initialized < version)` sees `_initialized == 2` and reverts with \"Initializable: contract is already initialized\". `messenger` stays the real CrossDomainMessenger 0xf0e9…2a11, the forged `finalizeERC20Withdrawal` never runs, and the bridge keeps its 2,570,012 HYPR."
+    }
+  ]
+}

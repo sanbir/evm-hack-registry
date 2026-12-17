@@ -1,0 +1,35 @@
+--- a/src/oracles/OracleTWAP.sol
++++ b/src/oracles/OracleTWAP.sol
+@@ -12,6 +12,8 @@
+     uint256 public lastIndex;
+     uint256 public lastTimestamp;
+     uint256 public constant updateInterval = 30 minutes;
++    int256 internal constant MAX_DEVIATION_PCT = 10; // max % any sample may differ from the average
++    int256 internal constant MAX_STEP_PCT = 5; // max % a new sample may move from the previous one
+     mapping(address => bool) public exec;
+ 
+     event Updated(int256 price);
+@@ -42,13 +44,22 @@
+     function latestAnswer() external view returns (int256) {
+         require(block.timestamp < lastTimestamp + (updateInterval * 2), "stale price");
+         int256 price = (prices[0] + prices[1] + prices[2] + prices[3]) / 4;
++        for (uint256 i = 0; i < 4; i++) {
++            int256 diff = prices[i] > price ? prices[i] - price : price - prices[i];
++            require(diff * 100 <= price * MAX_DEVIATION_PCT, "price deviation");
++        }
+         return price;
+     }
+ 
+     function update() external auth {
+         require(block.timestamp > lastTimestamp + updateInterval, "before next update");
++        int256 last = prices[lastIndex];
++        int256 price = currentPrice();
++        int256 maxStep = last * MAX_STEP_PCT / 100;
++        if (price > last + maxStep) price = last + maxStep;
++        if (price < last - maxStep) price = last - maxStep;
+         lastIndex = (lastIndex + 1) % 4;
+-        prices[lastIndex] = currentPrice();
++        prices[lastIndex] = price;
+         lastTimestamp = block.timestamp;
+         emit Updated(prices[lastIndex]);
+     }

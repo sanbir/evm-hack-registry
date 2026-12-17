@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Probe every Curve pool's reentrancy lock, not only pools listed with native ETH",
+  "summary": "CurveHandlerV3.reentrancyCheck() returned early for any pool whose registry coin list lacks the 0xEeee native-ETH placeholder, so the WETH-listed rETH/ETH and cbETH/ETH pools were never probed. The fix deletes that early return, so withdraw() reverts when it runs inside a Curve pool's remove_liquidity callback.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ConicFinance/protocol/blob/90f905ca29/contracts/CurveHandler.sol#L162-L167",
+    "note": "Conic's post-mortem (https://medium.com/@ConicFinance/post-mortem-eth-and-crvusd-omnipool-exploits-c9c7fa213a3d) names the root cause: the reentrancy check assumed Curve v2 pools list native ETH as 0xEeee, but they list WETH, so `_isETH` was false and the rETH/ETH pool's lock was never checked. Conic's relaunched protocol repository (initial commit 90f905ca29, 26 Jul 2023) has the same CurveHandler with exactly one logic change in reentrancyCheck(): the `if (!_isETH(_curvePool)) return;` line is gone. This patch applies only that line deletion to the verified CurveHandlerV3 source; the rest of the relaunch (renames, forceApprove) is left out."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd775ae26f89bcd89e66485324d8830c0ef1e8b6c",
+      "chainId": 1,
+      "contractName": "CurveHandlerV3",
+      "files": [
+        "CurveHandlerV3.sol"
+      ]
+    }
+  ],
+  "test": "test/Conic_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CurveHandler: reentrant call",
+    "label": "Reverts with CurveHandler: reentrant call: the over-withdrawal never happens"
+  },
+  "fix": {
+    "contract": "0xd775ae26f89bcd89e66485324d8830c0ef1e8b6c",
+    "file": "CurveHandlerV3.sol",
+    "line": 166,
+    "occurrence": 217,
+    "title": "Fix: the reentrancy lock is probed for every pool",
+    "text": "withdraw() ends with _reentrancyCheck(), which calls reentrancyCheck() for each of the omnipool's Curve pools, the rETH/ETH pool first. The original handler returned at this point for rETH/ETH because its registry coin list holds WETH, not the 0xEeee native-ETH placeholder. With that early return removed, the require runs: isReentrantCall() just reported that the pool is locked, so it reverts with \"CurveHandler: reentrant call\". The revert travels back through the pool's ETH payout, so remove_liquidity, the flash loans and the whole attack transaction revert."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 215,
+      "title": "Same attack: borrow the working capital",
+      "text": "run() stacks the same three flash loans (Aave V2 stETH, Aave V3 cbETH, Balancer rETH/cbETH/WETH) and reaches receiveFlashLoan(). The 7 deposits that follow mint the attacker's cncETH as before; each one also runs the patched reentrancyCheck() on all three pools, which passes because no pool is mid-call."
+    },
+    {
+      "contract": "exploit",
+      "line": 297,
+      "title": "Windows 1 and 2 still open",
+      "text": "LidoCurvePool.remove_liquidity() pays ETH into receive() and the attacker calls handleDepeggedCurvePool() there, as in the vulnerable run. That function does no reentrancy check, so the patch does not stop it, but it moves no funds by itself."
+    },
+    {
+      "contract": "exploit",
+      "line": 290,
+      "title": "reenter_3(): the rETH/ETH window opens",
+      "text": "rETH_ETH_Pool.remove_liquidity(..., use_eth = true) sends native ETH to the attacker before the pool's balances and LP supply are settled, and its reentrancy lock is still held. receive() runs with nonce == 3."
+    },
+    {
+      "contract": "0x7b528b4fd3e9f6b1701817c83f2ccb16496ba03e",
+      "file": "CurveLPOracleV2.sol",
+      "line": 83,
+      "occurrence": 276,
+      "title": "The LP price is still inflated",
+      "text": "Inside the window the oracle still prices rETH/ETH-f from the half-updated pool, about 13,263 USD instead of about 3,921 USD. The patch does not change the oracle; it stops Conic from paying out while this price is visible."
+    },
+    {
+      "contract": "exploit",
+      "line": 303,
+      "title": "Over-redeem attempt: withdraw(6292 cncETH)",
+      "text": "The attacker calls ConicEthPool.withdraw(6292 ether, 0) from receive(). On the original code this paid 9,319 WETH for 6,292 cncETH. The withdrawal is computed and transferred, then _reentrancyCheck() runs at the end."
+    },
+    {
+      "contract": "0xd775ae26f89bcd89e66485324d8830c0ef1e8b6c",
+      "file": "CurveHandlerV3.sol",
+      "line": 159,
+      "occurrence": 19,
+      "title": "The probe finds the pool locked",
+      "text": "isReentrantCall(rETH_ETH_Pool) tries exchange(0, 1, 0, 0) on the pool. The pool's lock is held by remove_liquidity, so the call reverts almost at once, below the 5,000-gas threshold, and the function returns true. The original handler never got here for this pool."
+    },
+    {
+      "contract": "0xd775ae26f89bcd89e66485324d8830c0ef1e8b6c",
+      "file": "CurveHandlerV3.sol",
+      "line": 166,
+      "occurrence": 217,
+      "title": "Fix: reentrant call, everything reverts",
+      "text": "require(!isReentrantCall(...)) fails with \"CurveHandler: reentrant call\". withdraw() reverts, the revert bubbles out of the pool's ETH payout, and the whole transaction is undone: the attacker ends with 0 WETH and the omnipool keeps its funds."
+    }
+  ]
+}

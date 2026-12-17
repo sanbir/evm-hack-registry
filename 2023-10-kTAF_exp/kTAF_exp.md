@@ -392,6 +392,81 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Round the cTokens burned by `redeemUnderlying` up, not down.** In `redeemFresh()`, when a caller
+asks for an amount of underlying, the number of cTokens to burn (`redeemAmountIn / exchangeRate`)
+is now rounded up whenever the division is inexact. Nothing else changes: same storage layout, same
+interface, the exchange-rate formula itself is untouched.
+
+```diff
+             (vars.mathErr, vars.redeemTokens) = divScalarByExpTruncate(redeemAmountIn, Exp({mantissa: vars.exchangeRateMantissa}));
+             if (vars.mathErr != MathError.NO_ERROR) {
+                 return failOpaque(Error.MATH_ERROR, FailureInfo.REDEEM_EXCHANGE_AMOUNT_CALCULATION_FAILED, uint(vars.mathErr));
++            }
++
++            /* Round redeemTokens up: never burn fewer tokens than redeemAmountIn is worth */
++            (vars.mathErr, vars.redeemAmount) = mulScalarTruncate(Exp({mantissa: vars.exchangeRateMantissa}), vars.redeemTokens);
++            if (vars.mathErr == MathError.NO_ERROR && vars.redeemAmount != redeemAmountIn) {
++                vars.redeemTokens = vars.redeemTokens + 1;
+             }
+ 
+             vars.redeemAmount = redeemAmountIn;
+```
+
+**Why it stops the exploit.** The donation only inflates the exchange rate; the theft comes from
+a rounding error at the end of each helper cycle. In the trace, the helper's
+`redeemUnderlying(3,299.999…999 TAF)` at a rate of `1.65e39` works out to 1.999… cTAF wei, and
+`divScalarByExpTruncate` truncates that to **1**
+([output.txt:6342-6390](output.txt): `redeemAllowed(…, 1)`, `Redeem(… redeemTokens: 1)`). So the helper
+receives all the TAF but keeps 1 wei of cTAF. At the inflated rate that wei is still valued at 1,650
+TAF, and 80% of it is exactly the 1,320 DAI it borrowed, so the Comptroller's liquidity check
+passes. With the fix the helper must burn both of its 2 wei, the check sees 1,320 DAI of debt
+with no collateral, and `redeemAllowed` rejects the withdrawal (`INSUFFICIENT_LIQUIDITY`). The
+redeem pays out nothing, the helper has no TAF to return, its `TAF.transfer` reverts with
+`SafeMath: subtraction overflow`, and the whole flash-loan transaction unwinds: `kDAI` keeps all
+8,187.51 DAI. Without the rounding gift the manipulation gains nothing: the 2 wei are worth what was
+donated, and a borrow against them is backed by that TAF.
+
+**Provenance.** No Kerberus post-mortem, fix commit or patched redeploy was found; the public
+entries (DeFiHackLabs, DeFiMon) only describe the exchange-rate manipulation. This is the same
+Compound v2 rounding bug as the Hundred Finance exploit (April 2023), and the fix is the round-up
+Venus added to `VToken._redeemFresh` after it
+([VenusProtocol/isolated-pools@aa96690](https://github.com/VenusProtocol/isolated-pools/commit/aa966900ec5112e2e000ab25c2da851f3803489e)),
+written with this contract's `Exponential`/`MathError` helpers. Unlike Venus, it also rounds a
+truncated result of 0 up to 1, the safe direction. Only `kTAF` is patched: `kDAI` runs the same code,
+but the attack does not call its `redeemUnderlying`. Note on the sections above: the trace shows the
+final `redeemUnderlying` burns 1 wei of cTAF, not 2, and the helper is left with 1 wei of collateral
+rather than zero; keeping only 1 wei after the first redeem would therefore not have worked. Items 2
+and 3 of the Remediation (a permanently locked minimum supply, bounding the rate) are hardening that
+would also have made this market far harder to manipulate.
+
+**Verified with Foundry.** The patched source
+([patch/src/CErc20Immutable.sol](patch/src/CErc20Immutable.sol)) is compiled with the on-chain
+contract's exact compiler settings (solc 0.5.12, 200 runs) and etched over `kTAF` at the fork block
+([patch/runtime/](patch/runtime/0xf5140fc35c6f94d02d7466f793feb0216082d7e5.hex)).
+[test/kTAF_patch.sol](test/kTAF_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-10-kTAF_exp --match-path test/kTAF_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsKDai` (control, original code) | PASS: `kDAI` cash 8,187.51 DAI → 1 wei; attacker ends with 8,187.51 DAI and 3,300 TAF |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `SafeMath: subtraction overflow`; `kDAI` keeps 8,187.51 DAI, attacker gets 0 DAI and 0 TAF |
+| `test_patched_honestMintBorrowRedeemStillWorks` (functionality) | PASS: mint 1,000 TAF, borrow 100 DAI, `redeemUnderlying(500 TAF)` pays exactly 500 TAF and burns the rounded-up cTAF amount; an undercollateralising redeem is still rejected |
+
+The test deploys the attacker with CREATE2: at the fork block the test contract's first CREATE
+addresses already hold code, which is also why the original `testExploit` currently stops with
+`CreateCollision` in this offline harness.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `kTAF`. "Go to the fix" jumps to the line in `redeemFresh()` where the
+burn is rounded up from 1 to 2 wei of cTAF.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

@@ -376,6 +376,87 @@ flowchart LR
 6. **Tie qualification to net deposits, not instantaneous balance.** Keying off `balanceOf >= 30` lets the very
    rewards being paid keep the recipient "qualified," which is what makes the loop compound.
 
+## Fix
+
+**Pay referral rewards as a share of the fee the trade paid, not of the traded amount.**
+`takeAllFee()` passes the fee it has just taken (`payToken + marketing`, 15% of the trade) to
+`promoteReward()` instead of the full `amount`. The tiers (15/10/5/5/5%), the 30-BCT
+qualification, the payout wallet, the storage layout and the external interface are unchanged; the
+five levels together now receive at most 40% of the fee, which is 6% of the trade instead of 40%.
+
+```diff
+         if (from == uniswapV2Pair) {
+             uint payToken = amount.mul(1).div(100);
+             transferToken(from, payTokenAddress, payToken);
+             amountAfter = amountAfter.sub(payToken);
+ 
+             uint marketing = amount.mul(14).div(100);
+             transferToken(from, address(this), marketing);
+             marketingAmount = marketingAmount.add(marketing);
+             amountAfter = amountAfter.sub(marketing);
+ 
+-            promoteReward(to, amount);
++            promoteReward(to, payToken.add(marketing)); // FIX: rewards are a share of the fee this trade paid
+         } else if (to == uniswapV2Pair) {
+             uint payToken = amount.mul(1).div(100);
+             transferToken(from, payTokenAddress, payToken);
+             amountAfter = amountAfter.sub(payToken);
+ 
+             uint marketing = amount.mul(14).div(100);
+             transferToken(from, address(this), marketing);
+             marketingAmount = marketingAmount.add(marketing);
+             amountAfter = amountAfter.sub(marketing);
+ 
+-            promoteReward(from, amount);
++            promoteReward(from, payToken.add(marketing)); // FIX: rewards are a share of the fee this trade paid
+         } else {
+```
+
+**Why it stops the exploit.** The farm moves BCT into BCT's own pair (`cake_lp`) and skims it
+back, again and again. Each leg is taxed as a sell or a buy and, on the original code, pays the
+attacker's self-owned five-level upline 40% of the amount from `payTokenAddress` while costing
+only the 15% fee, so the Tools' balances grow every round. With the fix each leg still costs 15%
+but pays back only 6%, so the loop burns BCT instead of creating it. In the patched run the
+exploit's WBNB balance at the start of each round falls from 13.84 to 5.32, 1.56, 0.41 WBNB and
+on toward zero (on the original code it climbs from 13.84 to 30.18). After the last sale it holds
+about 8.81 WBNB but owes the KIMO/WBNB pool 20.05 WBNB, so the repayment transfer reverts and the
+whole transaction unwinds: the promotion wallet keeps its 2,758,627.97 BCT.
+
+**Provenance.** No post-mortem, fix commit or redeployed BCT contract was found, and the
+DeFiHackLabs entry has no post-mortem link. The patch is our own minimal code fix of the root
+cause named above (a 40% payout against a 15% fee, funded from a shared wallet). It implements
+remediation item 1: the reward is capped at a fraction of the fee the same trade paid. Items 3–6
+(sybil-resistant binding, rate limits, excluding contracts) would add state or change the
+referral rules and are not needed to make the loop unprofitable.
+
+**Verified with Foundry.** The patched source ([patch/src/Token.sol](patch/src/Token.sol)) is
+compiled with the on-chain contract's exact compiler settings (the unpatched source reproduces
+the deployed bytecode) and etched over the live token at the fork block
+([patch/runtime/](patch/runtime/0x70ca72bb4a1386439a2a51476f2335a31005ebe8.hex)).
+[test/BCT_patch.sol](test/BCT_patch.sol) runs the Playground's standalone exploit
+([test/2023-12-BCT.sol](test/2023-12-BCT.sol), a copy of the PoC's inline attack) against both
+versions. It deploys the exploit with CREATE2 because the fork state already has code at the
+test contract's first CREATE address.
+
+```bash
+_shared/run_poc.sh 2023-12-BCT_exp --match-path test/BCT_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_promotionPoolDrained` (control, original code) | PASS: attacker keeps 10.154789069442661927 WBNB; the promotion wallet falls from 2,758,627.97 to 1,628,374.50 BCT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack reverts at the 20.05 WBNB repayment; attacker 0 WBNB, promotion wallet and BCT/WBNB pool unchanged |
+| `test_patched_referralRewardPaidFromFee` (referral program still works) | PASS: an invited buyer buys 0.3135 BCT for 1 USDT and receives it minus the 15% fee; the inviter receives 0.007054 BCT (15% of that fee) from the promotion wallet |
+
+The PoC's own `test/BCT_exp.sol` fails offline before the attack starts (`CreateCollision` when
+it deploys its first `Tool`), and forge also picks up `testExploit` in the Playground exploit
+`test/2023-12-BCT.sol`, which is not a forge test and reverts there; both fail the same way
+without the patch test.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the first taxed buy, where the
+referral reward is now computed from the fee.
+
 ---
 
 ## How to reproduce

@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop redeeming the token's own LP on every transfer into the pair",
+  "summary": "`transferFrom()` no longer calls `sellburnToken(callBurn(_value))` when tokens are moved into a registered pair: the sell path is a plain balance move, like the token's other transfers. A transfer into the pair, which `skim()` hands straight back, can no longer make the token burn its own LP (`removeLp`) and spend its BUSDT buying WGPT out of the pool (`usdtToToken`), so the attacker cannot pull WGPT out of the pool for free and pump the price before dumping.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/Phalcon_xyz/status/1679042549946933248",
+    "note": "No WGPT team post-mortem, fix commit or fixed redeploy was found. The incident references are the Phalcon and Beosin alerts cited by the PoC (X posts are not readable without a login) and the DeFiHackLabs entry, which files it as a business-logic flaw without code. The code change is ours: remediation item 1 of the registry write-up (never call removeLiquidity or any router/pool mutation inside a transfer hook), applied at the single call site. sellburnToken/removeLp/usdtToToken stay in the source as unused private functions, and the burnToken flag stays in storage but no longer gates anything; no storage layout, interface or constructor change. Restricting the hook to router-made sells was considered and rejected: a real router sell still triggers the protocol-funded LP redemption and buy-back, so an attacker can still pump the price with round-trip trades. gasLimits.attack is set to 120M (the bundle has 300M): the patched loop never ends, so any limit is exhausted; the original attack completes inside 120M (forge test_vulnerable_* with the same 120M call gas), and a 300M replay records about three times more futile rounds and ran the headless replay out of its 4 GB heap."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1f415255f7e2a8546559a553e962de7bc60d7942",
+      "chainId": 56,
+      "contractName": "AiWGPTToken",
+      "files": [
+        "AiWGPTToken.sol"
+      ]
+    }
+  ],
+  "test": "test/WGPT_patch.sol",
+  "gasLimits": {
+    "attack": "120000000"
+  },
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts (out of gas): the LP supply never drops, the transferFrom + skim loop never ends, and the flash loans unwind; the pair keeps 152,344 WGPT / 246,892 BUSDT, 0 BUSDT profit"
+  },
+  "fix": {
+    "contract": "0x1f415255f7e2a8546559a553e962de7bc60d7942",
+    "file": "AiWGPTToken.sol",
+    "line": 374,
+    "title": "Fix: a transfer into the pair is a plain balance move",
+    "text": "The sell branch of `transferFrom()` no longer calls `sellburnToken()`. Moving 653.34 WGPT into the pair just debits the attacker and credits the pair: no LP is redeemed, no BUSDT is spent buying WGPT, and the pair's reserves and LP supply (193,750.30) stay where they were."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "Same attack: open the flash-swap leg",
+      "text": "run() starts exactly as before with the attacker-created BUSDT/ExpToken pair; pancakeCall() then opens the nested DODO flash loans."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "Borrow the final BUSDT tranche",
+      "text": "The deepest DODO callback borrows 76,727.75 BUSDT from Pancake V3 and enters the main callback with all the borrowed capital, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Buy a WGPT working inventory",
+      "text": "200,000 BUSDT buys 68,085.17 WGPT out of the pair; after the token's 5% fee the exploit holds 64,680.91 WGPT. The buy is unchanged by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Move ~1% of the WGPT into the pair",
+      "text": "The loop's first round calls transferFrom() for 653.34 WGPT into the pair, the call that used to trigger the sell-burn."
+    },
+    {
+      "contract": "0x1f415255f7e2a8546559a553e962de7bc60d7942",
+      "file": "AiWGPTToken.sol",
+      "line": 374,
+      "title": "Fix: a transfer into the pair is a plain balance move",
+      "text": "The patched sell branch goes straight to the balance update. sellburnToken() is not called, so the token neither burns its LP nor buys WGPT with its BUSDT: the pool's reserves do not move."
+    },
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "skim() just hands the WGPT back",
+      "text": "The pair's WGPT balance is 653.34 above its reserve, so skim() returns exactly that; the token's 5% fee on transfers out of the pair leaves the exploit with 64,648.24 WGPT. The LP supply is still 193,750.30, far above the 100,200 exit threshold."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "occurrence": 34551,
+      "title": "The loop never ends: out of gas",
+      "text": "Every round repeats the same no-op, only shaving 5% of the transferred amount into fees. On round 3,456 the 120M gas runs out: the flash loans revert, nothing is dumped, and the pair keeps its 152,344 WGPT / 246,892 BUSDT."
+    }
+  ]
+}

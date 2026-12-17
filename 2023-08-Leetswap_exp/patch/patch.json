@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make the fee-transfer helper internal",
+  "summary": "`_transferFeesSupportingTaxTokens` changes from `public` to `internal`. `_update0`/`_update1` still call it to move swap fees to the `fees` contract, but an outside caller can no longer reach it, so nobody can ship the pair's reserves out and let `sync()` commit the drained balance.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/peckshield/status/1686209024587710464",
+    "note": "PeckShield and BlockSec name the cause: LeetSwapV2Pair::_transferFeesSupportingTaxTokens() is public with no access control. LeetSwap's response was operational (trading halted, about 220 ETH of remaining pool liquidity withdrawn); no fix commit or fixed redeploy of LeetSwapV2Pair was found. The code fix is ours: the one-word visibility change from public to internal that removes the named cause. No storage, constructor, immutable or other interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x94dac4a3ce998143aa119c05460731da80ad90cf",
+      "chainId": 8453,
+      "contractName": "LeetSwapV2Pair",
+      "files": [
+        "LeetSwapV2Pair.sol"
+      ]
+    }
+  ],
+  "test": "test/Leetswap_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "The direct _transferFeesSupportingTaxTokens call reverts (no such external function): the pair keeps its axlUSDC, sync() changes nothing and the final swap is priced fairly"
+  },
+  "fix": {
+    "contract": "0x94dac4a3ce998143aa119c05460731da80ad90cf",
+    "file": "LeetSwapV2Pair.sol",
+    "line": 12,
+    "occurrence": 4,
+    "title": "Fix: the helper is no longer an external entry point",
+    "text": "The attacker sends the same _transferFeesSupportingTaxTokens(axlUSDC, 216,583.091304) call straight to the pair. With the helper internal, the pair's function dispatcher has no matching selector and no fallback, so the call reverts with empty data before any token moves. The pair keeps all 216,583.091404 axlUSDC."
+  },
+  "story": [
+    {
+      "contract": "0x94dac4a3ce998143aa119c05460731da80ad90cf",
+      "file": "LeetSwapV2Pair.sol",
+      "line": 568,
+      "title": "Same attack: a tiny swap seeds the attacker with axlUSDC",
+      "text": "The attacker swaps 0.001 WETH for 1.796636 axlUSDC through the router, exactly as in the vulnerable run. The patched pair handles the swap normally."
+    },
+    {
+      "contract": "0x94dac4a3ce998143aa119c05460731da80ad90cf",
+      "file": "LeetSwapV2Pair.sol",
+      "line": 302,
+      "title": "swap() still uses the fee helper internally",
+      "text": "_update0 calls _transferFeesSupportingTaxTokens to move the WETH trading fee to the fees contract. Internal calls are unaffected by the fix: fee segregation works as before."
+    },
+    {
+      "contract": "0x94dac4a3ce998143aa119c05460731da80ad90cf",
+      "file": "LeetSwapV2Pair.sol",
+      "line": 12,
+      "occurrence": 4,
+      "title": "Fix: the direct drain call finds no function",
+      "text": "The attacker calls _transferFeesSupportingTaxTokens(axlUSDC, 216,583.091304) on the pair directly. The helper is internal now, so no external function matches the selector and the call reverts with empty data. No axlUSDC leaves the pair."
+    },
+    {
+      "contract": "0x94dac4a3ce998143aa119c05460731da80ad90cf",
+      "file": "LeetSwapV2Pair.sol",
+      "line": 642,
+      "title": "sync() has nothing to commit",
+      "text": "The attacker still calls sync(). Balances already equal the reserves (about 120.19 WETH and 216,583.09 axlUSDC), so the reserves stay as they were instead of collapsing to 100 wei."
+    },
+    {
+      "contract": "0x94dac4a3ce998143aa119c05460731da80ad90cf",
+      "file": "LeetSwapV2Pair.sol",
+      "line": 587,
+      "occurrence": 2,
+      "title": "The final swap is priced against the real reserve",
+      "text": "The attacker sells its 1.796636 axlUSDC back. Against a 216,583 axlUSDC reserve that buys only about 0.000994 WETH, which the pair sends out here."
+    },
+    {
+      "contract": "0x94dac4a3ce998143aa119c05460731da80ad90cf",
+      "file": "LeetSwapV2Pair.sol",
+      "line": 618,
+      "occurrence": 4,
+      "title": "The pool is intact",
+      "text": "The constant-product check passes on honest reserves. The attacker ends with 0.000994 WETH, less than its 0.001 WETH seed, and the pair keeps its 120.19 WETH."
+    }
+  ]
+}

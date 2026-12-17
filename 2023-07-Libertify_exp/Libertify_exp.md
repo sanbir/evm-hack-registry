@@ -425,6 +425,95 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Guard deposit, redeem and exit with a reentrancy lock.** `deposit()`, `depositEth()`,
+`redeem()`, `redeemEth()`, `exit()` and the owner's `rebalance()` take a `nonReentrant` lock, the
+same six functions Libertify guarded in the `LibertiVault` it redeployed after the hack
+([implementation `0x1371…cfb2`](https://polygonscan.com/address/0x137138a0906a1b361f463b38c5ded979e3d7cfb2#code),
+deployed 17 July 2023). The share formula, the 1inch integration and the external interface are
+unchanged; the lock's status is one new storage slot after `exitFee`, so the vault's existing
+layout is unchanged. The diff below shows `deposit()`, `exit()` and the lock; `rebalance()`,
+`redeem()`, `depositEth()` and `redeemEth()` get the same one-word change.
+
+```diff
+     function deposit(
+         uint256 assets,
+         address receiver,
+         bytes calldata data
+-    ) external returns (uint256 shares) {
++    ) external nonReentrant returns (uint256 shares) {
+         uint256 nav = getNavInNumeraire(MathUpgradeable.Rounding.Up);
+         SafeERC20Upgradeable.safeTransferFrom(asset, _msgSender(), address(this), assets);
+         shares = _deposit(assets, receiver, data, nav);
+ ...
+-    function exit() external returns (uint256 amountToken0, uint256 amountToken1) {
++    function exit() external nonReentrant returns (uint256 amountToken0, uint256 amountToken1) {
+ ...
+         return tokenPrice.mulDiv(amount, tokenDecimals, rounding);
+     }
++
++    // FIX: reentrancy guard on every entry point that moves assets or shares (the guard
++    // Libertify added in its post-incident LibertiVault). Its status takes a new slot
++    // after `exitFee`, so the existing storage layout is unchanged.
++    uint256 private _reentrancyStatus;
++
++    modifier nonReentrant() {
++        require(_reentrancyStatus != 2, "ReentrancyGuard: reentrant call");
++        _reentrancyStatus = 2;
++        _;
++        _reentrancyStatus = 1;
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack needs a second `deposit()` to run inside the first one,
+from the 1inch executor callback, so that the outer call reads a `totalSupply()` inflated by the
+nested mint against the `nav` it captured before. With the fix the outer `deposit()` holds the
+lock while it calls 1inch, so the nested `deposit()` reverts with
+`ReentrancyGuard: reentrant call` (1inch passes it on as
+`callBytes failed: Error(ReentrancyGuard: reentrant call)`). The revert unwinds the swap, the
+outer deposit and the Aave flash loan: no shares are minted, and the vault keeps all of its
+129.41 WETH and 81,476 USDT. Honest deposits, which never call back into the vault, are
+unaffected.
+
+**Provenance.** No code-level post-mortem from Libertify was found; PeckShield attributed the
+hack to the missing reentrancy protection on `deposit()`. Six days later the same deployer
+(`0x484f…7138`) deployed the new implementation linked above; the vaults it created afterwards
+(for example `0xc150…836a`) are clones of it. Compared with the vulnerable source, it inherits OpenZeppelin
+`ReentrancyGuardUpgradeable` and adds `nonReentrant` to exactly these six functions; it also adds
+a check that the 1inch calldata uses the `swap` selector, which this attack already uses, so that
+part is left out. One deviation: the redeploy adds `ReentrancyGuardUpgradeable` as a base
+contract, which moves every `LibertiVault` state variable down by 50 slots. That is fine for a
+new implementation with new clones, but the patched code here runs behind the existing clone, so
+the same OpenZeppelin-style lock (same revert string) is declared in `LibertiVault` itself, after
+its last state variable. This matches item 1 of the Remediation above; items 2–5 are not needed
+to stop this attack.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/LibertiVault.sol](patch/src/contracts/LibertiVault.sol)) is compiled with
+the on-chain contract's exact compiler settings, immutables carried over, and etched over the
+`LibertiVault` implementation at the fork block
+([patch/runtime/](patch/runtime/0x089d9868b58ef37d5804281e106d9b7e71a4d05f.hex)); the vault clone
+delegatecalls into it. [test/Libertify_patch.sol](test/Libertify_patch.sol) runs the same attack
+against both versions:
+
+```bash
+_shared/run_poc.sh 2023-07-Libertify_exp --match-path test/Libertify_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reentrantDepositDrainsVault` (control, original code) | PASS: vault WETH 129.4116 → 0.0117; attacker ends with 123.84 WETH + 56,234.45 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `callBytes failed: Error(ReentrancyGuard: reentrant call)`; vault keeps 129.4116 WETH and 81,476.03 USDT, share supply unchanged, attacker keeps only its 0.004 WETH seed |
+| `test_patched_honestDepositAndExitStillWork` (vault still works) | PASS: two consecutive 0.001 WETH deposits through a fair 1inch executor mint shares in proportion to value (within 1%); `exit()` returns $3.753 for $3.768 deposited (vault fees) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the lock check in the nested
+`deposit()`, where the attack now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

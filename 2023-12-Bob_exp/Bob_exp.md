@@ -356,6 +356,87 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Charge one fee and move the balance exactly once per transfer.** `_transfer()` now picks a
+single fee (the buy fee if `from` is a market address, else the sell fee if `to` is) and then
+debits `from` and credits `to` once, on every non-excluded path. Nothing else changes: same
+storage layout, same interface, same fee values.
+
+```diff
+         } else {
++            uint fee = 0;
+             if (isMarket(from)){
+-                uint fee = takeAFee(amount, buyFee);
+-                _balances[from] = fromBalance - amount;
+-                _balances[to] += amount - fee;
+-                _balances[marketWallet] += fee;
++                fee = takeAFee(amount, buyFee);
++            } else if (isMarket(to)){ // FIX: a transfer is a buy OR a sell, never both
++                fee = takeAFee(amount, sellFee);
+             }
+-            if (isMarket(to)){
+-                uint fee = takeAFee(amount, sellFee);
+-                _balances[from] = fromBalance - amount;
+-                _balances[to] += amount - fee;
+-                _balances[marketWallet] += fee;
+-            }
++            // FIX: exactly one debit and one credit on every path (also wallet-to-wallet)
++            _balances[from] = fromBalance - amount;
++            _balances[to] += amount - fee;
++            _balances[marketWallet] += fee;
+         }
+```
+
+**Why it stops the exploit.** The BOB that pays for the drain is created when the pair sends BOB
+to the **router**: both are market addresses, so the original code ran both blocks and credited
+the router `amount + (amount − 3%)`, about 1.97× what the pair lost.
+`swapTokensForExactTokens(..., router, ...)` and `removeLiquidityETHSupportingFeeOnTransferTokens`
+then forward that doubled balance to the attacker, who sells it back for more WBNB than it put in
+(101.24 WBNB after the first round). With the fix the router is credited exactly what the pair
+sent (5.836e29 BOB in the first round), so every round only pays fees: the attacker holds 99.76,
+99.51, 99.25 and then 98.98 WBNB. In the fifth round the exploit asks the pair for WBNB as if 96%
+of its BOB balance were fresh input, but only 95.9% is above the reserve, so `PancakePair.swap`
+reverts with `Pancake: K` and the whole flash-loan transaction unwinds. The pair keeps its
+3.043 WBNB.
+
+**Provenance.** No post-mortem, fix commit or fixed redeploy of BOBO_BOY was found (the
+DeFiHackLabs entry has no analysis links), so this is a derived fix: remediation items 1 and 2
+above, written as a minimal edit of the verified source. It also fixes the fall-through path, so
+a wallet-to-wallet transfer now moves the tokens instead of only emitting `Transfer`. One
+correction to the analysis above: the pair-to-pair transfer done by `skim(cakeLP)` is not where
+the BOB is doubled. With `from == to`, the second block's stale `fromBalance` write cancels the
+first credit, so the pair only loses the 3% fee. The double credit happens on the pair-to-router
+transfers inside `swapTokensForExactTokens` and `removeLiquidityETH…` (in the trace the router
+receives 5.666e29 BOB from the pair and, after the LP burn, holds 1.116e30). The `skim` step matters because the
+token's controller only lets the pair "sell" to the router what it has "bought", and the skim
+registers such a purchase.
+
+**Verified with Foundry.** The patched source ([patch/src/BOBO_BOY.sol](patch/src/BOBO_BOY.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.19, optimizer off) and
+etched over the live token at the fork block
+([patch/runtime/](patch/runtime/0x700ee24c350739e323dcf6a50ae3e7a3329c86ae.hex)).
+[test/Bob_patch.sol](test/Bob_patch.sol) deploys the unchanged exploit contract from
+[test/Bob_exp.sol](test/Bob_exp.sol) against both versions:
+
+```bash
+_shared/run_poc.sh 2023-12-Bob_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker keeps 3.008216838352024283 WBNB; pair WBNB 3.043 → 0.035 |
+| `test_vulnerable_pairToRouterDoubleCredit` (control, original code) | PASS: pair pays out 1.0102e28 BOB, router is credited 1.9902e28 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `testExploit()` reverts; attacker 0 WBNB, pair keeps 3.043052444337947721 WBNB and all its BOB |
+| `test_patched_pairToRouterConservesBalances` (same pair-to-router buy) | PASS: router credited exactly the 1.0102e28 BOB the pair paid out |
+| `test_patched_buyTransferSellStillWork` (token still works) | PASS: buy has no fee, wallet-to-wallet transfer moves the tokens, sell sends 3% to `marketWallet` and 97% to the pair |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the single credit to the router in
+the first round's `swapTokensForExactTokens`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo fails to whole-compile under

@@ -397,6 +397,93 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Make SmartVault swaps demand enough output to keep the vault collateralised.** `SmartVaultV2.swap()`
+no longer sends the vault's collateral to the Uniswap router with `amountOutMinimum: 0`. It first
+computes `calculateMinimumAmountOut()`: the debt's required collateral (`minted × collateralRate`)
+minus what the vault keeps after the swap, converted into the output token with the vault's own
+Chainlink calculator. If the remaining collateral already covers the debt the minimum is 0;
+otherwise the router must deliver at least that much or revert. Storage layout, immutables and the
+external interface are unchanged. This is the check The Standard shipped in `SmartVaultV3` two weeks
+after the exploit ([commit `0e0fd63`](https://github.com/the-standard/smart-vault/commit/0e0fd63c12239827b9085b1ffc43309e44205054)).
+
+```diff
++    function eurToToken(ITokenManager.Token memory _token, uint256 _eurValue) private view returns (uint256) {
++        uint256 oneToken = 10 ** _token.dec;
++        return _eurValue * oneToken / calculator.tokenToEur(_token, oneToken);
++    }
++
++    function calculateMinimumAmountOut(bytes32 _inTokenSymbol, bytes32 _outTokenSymbol, uint256 _amount) private view returns (uint256) {
++        ISmartVaultManager _manager = ISmartVaultManager(manager);
++        uint256 requiredCollateralValue = minted * _manager.collateralRate() / _manager.HUNDRED_PC();
++        uint256 collateralValueMinusSwapValue = euroCollateral() - calculator.tokenToEur(getTokenManager().getToken(_inTokenSymbol), _amount);
++        return collateralValueMinusSwapValue >= requiredCollateralValue ?
++            0 : eurToToken(getTokenManager().getToken(_outTokenSymbol), requiredCollateralValue - collateralValueMinusSwapValue);
++    }
++
+     function swap(bytes32 _inToken, bytes32 _outToken, uint256 _amount) external onlyOwner {
+         uint256 swapFee = _amount * ISmartVaultManagerV2(manager).swapFeeRate() / ISmartVaultManager(manager).HUNDRED_PC();
+         address inToken = getSwapAddressFor(_inToken);
++        uint256 minimumAmountOut = calculateMinimumAmountOut(_inToken, _outToken, _amount);
+         ISwapRouter.ExactInputSingleParams memory params = ISwapRouter.ExactInputSingleParams({
+                 tokenIn: inToken,
+                 tokenOut: getSwapAddressFor(_outToken),
+                 fee: 3000,
+                 recipient: address(this),
+                 deadline: block.timestamp,
+                 amountIn: _amount - swapFee,
+-                amountOutMinimum: 0,
++                amountOutMinimum: minimumAmountOut,
+                 sqrtPriceLimitX96: 0
+             });
+```
+
+**Why it stops the exploit.** After minting, the attacker's vault owes 291,450 EUROs (290,000 plus
+the 0.5% fee), so at 110% it must hold 320,595 EUR of collateral. `swap(WBTC → PAXG, 10 WBTC)` would
+leave it with no WBTC at all, so the PAXG coming back must be worth 320,595 EUR by itself: about
+**175.02 PAXG** at the vault's Chainlink valuation. The attacker's pool returns 99,999,998,982 wei of
+PAXG (about 0.0000001 PAXG), the router reverts with `Too little received`, and the revert unwinds
+the whole flash-loan callback: no EUROs are minted, the vault keeps its 10 WBTC, and the attacker
+ends with nothing but its own PAXG seed. The 290,000-EURO mint itself was honestly collateralised and
+still works; only the swap that strips the collateral is refused.
+
+**Provenance.** The Standard's fix is `calculateMinimumAmountOut()` in `SmartVaultV3`
+([commit `0e0fd63`](https://github.com/the-standard/smart-vault/commit/0e0fd63c12239827b9085b1ffc43309e44205054),
+21 Nov 2023). It is adopted as written with two adaptations: V3 converts EUR to tokens with a new
+`PriceCalculator.eurToToken()` (added in commit `5df77ca`), but each `SmartVaultV2` is bound to the
+already-deployed calculator through an immutable, so `eurToToken` here is a private helper that
+inverts the existing `calculator.tokenToEur()` at one whole token; and V3's local `getToken()` is
+replaced by the existing `TokenManager.getToken()`. Vaults are created at run time by
+`SmartVaultDeployerV2` (`new SmartVaultV2(...)`), so the patch is applied by recompiling the verified
+deployer source with the patched `SmartVaultV2.sol` (the on-chain bytecode is reproduced exactly
+before patching). One correction to the walkthrough above: PAXG has 18 decimals, so the attacker's
+pool seed of `100e9` and the vault's swap output of 99,999,998,982 are about 0.0000001 PAXG each,
+not ~100 PAXG (~$200); the vault received dust.
+
+**Verified with Foundry.** Patched source: [patch/src/contracts/SmartVaultV2.sol](patch/src/contracts/SmartVaultV2.sol)
+([fix.diff](patch/fix.diff)); test: [test/TheStandard_io_patch.sol](test/TheStandard_io_patch.sol).
+The test etches the rebuilt deployer runtime (`patch/runtime/0xcf0cff5283ca10cb44a68417165530b5e8cffa14.hex`)
+and forks the PoC's state through `anvil_state.json`, which records it under block number 18,515,629.
+
+```bash
+_shared/run_poc.sh 2023-11-TheStandard_io_exp --match-path test/TheStandard_io_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_mintsUnbackedEuro` (control, original code) | PASS: attacker keeps 280,000 EUROs + 8,512.23 USDC; the vault has 0 WBTC left and is undercollateralised |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Too little received` (vault demands 175.02 PAXG); attacker EURO 0, USDC 0, EURO supply and flash pool unchanged |
+| `test_patched_debtFreeVaultCanSwap` (functionality) | PASS: a vault with no debt swaps 1 WBTC for 11.82 PAXG in a pool priced at Chainlink (minimum 0) |
+| `test_patched_indebtedVaultSwapsAtFairPrice` (functionality) | PASS: a vault owing 20,100 EUROs swaps 0.5 WBTC for 7.09 PAXG at a fair price and stays collateralised |
+| `test_patched_indebtedVaultRejectsUnderpayingPool` (functionality) | PASS: the same kind of vault swapping into the attacker's mis-priced pool reverts and keeps its 1 WBTC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the attacker's `vault.swap(...)` call,
+where the patched vault's minimum-output check makes the router revert with `Too little received`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not build

@@ -352,6 +352,112 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Give every @nonreentrant('lock') function of the pool one shared lock.** A private
+`reentrancy_lock` flag is appended after the last state variable (slot 43). `add_liquidity`,
+`remove_liquidity`, `remove_liquidity_one_coin`, `exchange`, `exchange_underlying`,
+`claim_admin_fees` and `apply_new_parameters` check and set it on entry and clear it before they
+return. That is the lock the source already asks for: one lock for the key `'lock'`, which is what
+Vyper 0.3.1 compiles. Nothing else changes. The decorators stay, every original storage slot keeps
+its position (checked with `vyper -f layout`), and the external interface is unchanged. This is
+remediation item 4 above, with remediation item 1 (the compiler fix) as its semantics.
+
+```diff
+ admin_fee_receiver: public(address)
++reentrancy_lock: bool  # one lock for every @nonreentrant('lock') function (Vyper 0.2.15-0.3.0 gave each its own)
+ ...
+ @external
+ @nonreentrant('lock')
+ def add_liquidity(amounts: uint256[N_COINS], min_mint_amount: uint256, use_eth: bool = False) -> uint256:
++    assert not self.reentrancy_lock  # dev: reentrant call
++    self.reentrancy_lock = True
+     assert not self.is_killed  # dev: the pool is killed
+ ...
+     log AddLiquidity(msg.sender, amounts, d_token_fee, token_supply)
+ 
++    self.reentrancy_lock = False
+     return d_token
+ ...
+ def remove_liquidity(_amount: uint256, min_amounts: uint256[N_COINS], use_eth: bool = False):
+     """
+     This withdrawal method is very safe, does no complex math
+     """
++    assert not self.reentrancy_lock  # dev: reentrant call
++    self.reentrancy_lock = True
+     _coins: address[N_COINS] = coins
+ ...
+     log RemoveLiquidity(msg.sender, balances, total_supply - _amount)
++    self.reentrancy_lock = False
+ ...
+ def exchange(i: uint256, j: uint256, dx: uint256, min_dy: uint256, use_eth: bool = False) -> uint256:
+     """
+     Exchange using WETH by default
+     """
+-    return self._exchange(msg.sender, msg.value, i, j, dx, min_dy, use_eth)
++    assert not self.reentrancy_lock  # dev: reentrant call
++    self.reentrancy_lock = True
++    dy: uint256 = self._exchange(msg.sender, msg.value, i, j, dx, min_dy, use_eth)
++    self.reentrancy_lock = False
++    return dy
+```
+
+`exchange_underlying` gets the same change as `exchange`. `remove_liquidity_one_coin`,
+`claim_admin_fees` and `apply_new_parameters` get the same entry and exit lines as `add_liquidity`.
+The full diff is [patch/fix.diff](patch/fix.diff).
+
+**Why it stops the exploit.** `remove_liquidity(..., use_eth=True)` sends ETH with `raw_call`
+after it has lowered `self.balances[0]` but before it lowers `self.balances[1]` and `self.D`. The
+attacker's `receive()` uses that window to call `add_liquidity()` (400 ETH) and `exchange()`
+against the stale invariant. Vyper 0.3.0 gave `remove_liquidity` and `add_liquidity` different lock
+slots, so the nested call went through. With the shared flag, the nested `add_liquidity()` fails
+`assert not self.reentrancy_lock`. The `raw_call` then fails, `remove_liquidity()` reverts, and
+the whole flash-loan transaction reverts in the first of the 20 rounds. On the original code the
+same attack ends with 7,929.437137321151670373 WETH profit and the pool's ETH falls from
+11,212.87 to 3,283.44. On the patched code the attacker ends with 0 WETH and the pool's ETH,
+CRV, `balances` and `D` are unchanged.
+
+**Provenance.** Vyper's post-mortem (<https://hackmd.io/@vyperlang/HJUgNMhs2>) names the cause.
+PR #2391 (0.2.15) gave every `@nonreentrant` decorator its own storage slot whatever its key, and
+0.3.1 (PR #2439, completed by PR #2514) made all occurrences of a key share one slot. Curve's
+response for this pool was operational, not a fixed redeploy (LlamaRisk post-mortem,
+<https://hackmd.io/@LlamaRisk/BJzSKHNjn>): part of the funds came back through a whitehat, gauge
+emissions were to be frozen, and a new crvUSD/ETH/CRV pool was set up for CRV liquidity. Recompiling the source with
+Vyper 0.3.1 or later (only its `# @version` line raised) is the real fix, but it moves every state
+variable: the seven per-function lock slots 0-6 collapse into one, so `price_scale` moves from
+slot 7 to slot 1 (`vyper -f layout` with 0.3.1). That runtime cannot be placed over the live
+pool's storage. The code fix here is ours. It gives the
+seven functions the lock semantics 0.3.1 would compile, with an explicit flag, and is compiled with
+the pool's own Vyper 0.3.0 so the layout is preserved.
+
+**Verified with Foundry.** The patched source is
+[patch/src/Vyper_contract.vy](patch/src/Vyper_contract.vy). The crypto.training patch builder
+compiles Solidity only, so [patch/build-runtime.sh](patch/build-runtime.sh) compiles it with the
+official Vyper 0.3.0 binary into
+[patch/runtime/](patch/runtime/0x8301ae4fc9c624d1d396cbdaa1ed877821d7c511.hex). The script
+first checks that the unpatched verified source reproduces the pool's on-chain runtime byte for
+byte (plus the one trailing `0x00` byte the 0.3.0 deployer leaves), and that no original storage
+slot moves. [test/Curve_exp02_patch.sol](test/Curve_exp02_patch.sol) etches that runtime over the
+pool at block 17,807,829. It runs the registry's attack contract
+([test/Curve_exp02.sol](test/Curve_exp02.sol), a copy of the DeFiHackLabs inline attack) against
+both versions:
+
+```bash
+_shared/run_poc.sh 2023-07-Curve_exp02 --match-path test/Curve_exp02_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poolDrained` (control, original code) | PASS: attacker profit 7,929.437137321151670373 WETH; pool ETH 11,212.87 → 3,283.44 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts; attacker 0 WETH; pool keeps 11,212.87 ETH and 29,570,169.02 CRV; `balances`, `D` unchanged; lock slot back to 0 |
+| `test_patched_crossFunctionReentryRefused` (the re-entry itself) | PASS: `add_liquidity()` from inside `remove_liquidity()`'s ETH payout succeeds on the original pool and reverts on the patched one |
+| `test_patched_liquidityAndSwapsUnchanged` (honest users) | PASS: add 10 ETH (246.947 LP), swap 1 ETH → 2,669.07 CRV → 0.994 ETH, `remove_liquidity` and `remove_liquidity_one_coin` give exactly the same amounts as on the original pool |
+
+The EVM Playground above has no **Patched** mode for this page: the pool is a Vyper contract, the
+Playground has no source view for it, and the patch builder cannot compile Vyper.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

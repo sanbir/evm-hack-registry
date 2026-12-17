@@ -1,0 +1,114 @@
+--- a/Vyper_contract.vy
++++ b/Vyper_contract.vy
+@@ -144,6 +144,7 @@
+ admin_actions_deadline: public(uint256)
+ 
+ admin_fee_receiver: public(address)
++reentrancy_lock: bool  # one lock for every @nonreentrant('lock') function (Vyper 0.2.15-0.3.0 gave each its own)
+ 
+ KILL_DEADLINE_DT: constant(uint256) = 2 * 30 * 86400
+ ADMIN_ACTIONS_DELAY: constant(uint256) = 3 * 86400
+@@ -794,7 +795,11 @@
+     """
+     Exchange using WETH by default
+     """
+-    return self._exchange(msg.sender, msg.value, i, j, dx, min_dy, use_eth)
++    assert not self.reentrancy_lock  # dev: reentrant call
++    self.reentrancy_lock = True
++    dy: uint256 = self._exchange(msg.sender, msg.value, i, j, dx, min_dy, use_eth)
++    self.reentrancy_lock = False
++    return dy
+ 
+ 
+ @payable
+@@ -804,7 +809,11 @@
+     """
+     Exchange using ETH
+     """
+-    return self._exchange(msg.sender, msg.value, i, j, dx, min_dy, True)
++    assert not self.reentrancy_lock  # dev: reentrant call
++    self.reentrancy_lock = True
++    dy: uint256 = self._exchange(msg.sender, msg.value, i, j, dx, min_dy, True)
++    self.reentrancy_lock = False
++    return dy
+ 
+ 
+ @external
+@@ -859,6 +868,8 @@
+ @external
+ @nonreentrant('lock')
+ def add_liquidity(amounts: uint256[N_COINS], min_mint_amount: uint256, use_eth: bool = False) -> uint256:
++    assert not self.reentrancy_lock  # dev: reentrant call
++    self.reentrancy_lock = True
+     assert not self.is_killed  # dev: the pool is killed
+     assert amounts[0] > 0 or amounts[1] > 0  # dev: no coins to add
+ 
+@@ -954,6 +965,7 @@
+ 
+     log AddLiquidity(msg.sender, amounts, d_token_fee, token_supply)
+ 
++    self.reentrancy_lock = False
+     return d_token
+ 
+ 
+@@ -963,6 +975,8 @@
+     """
+     This withdrawal method is very safe, does no complex math
+     """
++    assert not self.reentrancy_lock  # dev: reentrant call
++    self.reentrancy_lock = True
+     _coins: address[N_COINS] = coins
+     total_supply: uint256 = CurveToken(token).totalSupply()
+     CurveToken(token).burnFrom(msg.sender, _amount)
+@@ -985,6 +999,7 @@
+     self.D = D - D * amount / total_supply
+ 
+     log RemoveLiquidity(msg.sender, balances, total_supply - _amount)
++    self.reentrancy_lock = False
+ 
+ 
+ @view
+@@ -1067,6 +1082,8 @@
+ @external
+ @nonreentrant('lock')
+ def remove_liquidity_one_coin(token_amount: uint256, i: uint256, min_amount: uint256, use_eth: bool = False) -> uint256:
++    assert not self.reentrancy_lock  # dev: reentrant call
++    self.reentrancy_lock = True
+     assert not self.is_killed  # dev: the pool is killed
+ 
+     A_gamma: uint256[2] = self._A_gamma()
+@@ -1097,13 +1114,17 @@
+ 
+     log RemoveLiquidityOne(msg.sender, token_amount, i, dy)
+ 
++    self.reentrancy_lock = False
+     return dy
+ 
+ 
+ @external
+ @nonreentrant('lock')
+ def claim_admin_fees():
++    assert not self.reentrancy_lock  # dev: reentrant call
++    self.reentrancy_lock = True
+     self._claim_admin_fees()
++    self.reentrancy_lock = False
+ 
+ 
+ # Admin parameters
+@@ -1225,6 +1246,8 @@
+ @external
+ @nonreentrant('lock')
+ def apply_new_parameters():
++    assert not self.reentrancy_lock  # dev: reentrant call
++    self.reentrancy_lock = True
+     assert msg.sender == self.owner  # dev: only owner
+     assert block.timestamp >= self.admin_actions_deadline  # dev: insufficient time
+     assert self.admin_actions_deadline != 0  # dev: no active action
+@@ -1253,6 +1276,7 @@
+                       fee_gamma,
+                       allowed_extra_profit, adjustment_step,
+                       ma_half_time)
++    self.reentrancy_lock = False
+ 
+ 
+ @external

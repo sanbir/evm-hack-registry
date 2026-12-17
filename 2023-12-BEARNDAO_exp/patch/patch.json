@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restrict convertDustToEarned() to the strategy's operator and strategist",
+  "summary": "convertDustToEarned() gets the contract's existing `onlyStrategist` modifier, so only the operator or strategist can trigger the full-balance, `amountOutMin = 0` swap. An attacker can no longer make the strategy sell its BUSD inside a flash loan, right after it has skewed the route's pools.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/AnciliaInc/status/1732159377749180646",
+    "note": "No BEARN/Bvaults post-mortem, fix commit or patched redeploy for the December 2023 incident was found (web search for the incident and the function name only turns up the unrelated May 2021 bEarn exploit; the only analysis is AnciliaInc's alert). The fix is remediation item 1 of the write-up: the maintenance routine gets the access check the contract already uses for its other operational functions (`onlyStrategist`: strategist or operator). One modifier is added to one line; no storage, constructor or interface change. The `amountOutMin = 0` swap itself is left as is: an oracle-bounded minimum would need new state and a price source, which is beyond a minimal patch, and it is no longer reachable by an outsider. Storage overrides: BvaultsStrategy slot 9 (`operator`) and slot 10 (`strategist`) are set to their real values, both 0x4c4871e1c48bc7c1e86d9cf3d41846e9a2c24c36. The vulnerable run never reads these slots, so the sparse fork dump lacks them, but the added modifier does. Values from `cast storage 0x21125d94cfe886e7179c8d2fe8c1ea8d57c73e0e 9|10 --block 34099688` on a BSC archive RPC (slot 11 `timelock` reads back the source's initializer 0x92a0…14d9, which confirms the layout)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x21125d94cfe886e7179c8d2fe8c1ea8d57c73e0e",
+      "chainId": 56,
+      "contractName": "BvaultsStrategy",
+      "files": [
+        "BvaultsStrategy.sol"
+      ]
+    }
+  ],
+  "storageOverrides": {
+    "0x21125d94cfe886e7179c8d2fe8c1ea8d57c73e0e": {
+      "0x9": "0x0000000000000000000000004c4871e1c48bc7c1e86d9cf3d41846e9a2c24c36",
+      "0xa": "0x0000000000000000000000004c4871e1c48bc7c1e86d9cf3d41846e9a2c24c36"
+    }
+  },
+  "test": "test/BEARNDAO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BvaultsStrategy: caller is not the strategist",
+    "label": "Reverts with \"caller is not the strategist\": the flash loan unwinds and the strategy keeps its 768,358.95 BUSD"
+  },
+  "fix": {
+    "contract": "0x21125d94cfe886e7179c8d2fe8c1ea8d57c73e0e",
+    "file": "BvaultsStrategy.sol",
+    "line": 1051,
+    "title": "Fix: an outsider cannot trigger the dust swap",
+    "text": "convertDustToEarned() now runs the onlyStrategist check first. The caller is the attacker's contract, which is neither the strategist nor the operator (both 0x4c48…4c36), so the call reverts before the strategy reads its balance or approves the router. The revert unwinds the whole flash swap: the WBNB→ALPACA dump is undone and the strategy's 768,358.95 BUSD never moves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 54,
+      "title": "Same attack: flash-borrow 10,000 WBNB",
+      "text": "exploit() starts the PancakeSwap flash swap on the CAKE/WBNB pair exactly as before. The pair sends 10,000 WBNB and calls back into pancakeCall()."
+    },
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "The ALPACA pool is still crashed",
+      "text": "pancakeCall swaps the 10,000 WBNB into ALPACA on the shallow ALPACA/WBNB pool, draining its ALPACA side. Nothing in the patch touches the pools; the price is skewed as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "The attacker asks the strategy to dump its BUSD",
+      "text": "pancakeCall calls BvaultsStrategy.convertDustToEarned(), hoping the strategy will sell its 768,358.95 BUSD into the skewed pools as before."
+    },
+    {
+      "contract": "0x21125d94cfe886e7179c8d2fe8c1ea8d57c73e0e",
+      "file": "BvaultsStrategy.sol",
+      "line": 1051,
+      "title": "Fix: onlyStrategist rejects the caller",
+      "text": "The function now carries the onlyStrategist modifier. msg.sender is the exploit contract, not the strategist or operator, so the require fails with \"BvaultsStrategy: caller is not the strategist\". The revert propagates through pancakeCall and the flash swap: no BUSD is sold, nothing is borrowed, the attacker gains nothing."
+    }
+  ]
+}

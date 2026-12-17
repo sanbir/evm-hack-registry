@@ -315,6 +315,66 @@ flowchart TD
 4. **Zero the principal on withdraw.** Setting `deposit.amount = 0` (in addition to the epoch flag)
    makes a re-armed deposit pay out nothing, defending in depth even if a liveness check is missed.
 
+## Fix
+
+**Refuse to claim on a withdrawn deposit.** `_claimMultiple()` gets one line: it reverts with
+`NotAvailable()` when a deposit's `rewardReferenceEpoch` is `0`, the same tombstone check
+`_withdrawMultiple()` already makes. This is remediation item 1 above and nothing more: no storage
+layout change, no interface change, no constructor or immutable change. `compound()` shares
+`_claimMultiple()`, so it gets the same check.
+
+```diff
+         uint32 currentEpoch = _currentEpoch;
+         for (uint256 i; i < length; ) {
+             if (total <= _indexes[i]) revert DepositNotFound(_indexes[i]);
++            if (_deposits[_msgSender()][_indexes[i]].rewardReferenceEpoch == 0) revert OTSeaErrors.NotAvailable();
+             totalRewards += _calculateRewards(_msgSender(), _indexes[i]);
+             _deposits[_msgSender()][_indexes[i]].rewardReferenceEpoch = currentEpoch;
+             unchecked {
+```
+
+**Why it stops the exploit.** Every pass of the attack needs `claim()` to turn a withdrawn deposit
+(`rewardReferenceEpoch == 0`, `amount` still stored) back into a live one so `withdraw()` pays its
+`amount` again. With the guard, `claim()` reverts on the first withdrawn index instead. At the fork
+block the attacker's deposits 0–19 (151,349.83 OTSea each, 3,026,996.65 in total) were already
+withdrawn, so the PoC's very first `claim()` reverts on index 0, and so does every later
+`claim`/`withdraw` pair whose list holds a withdrawn index. Of the 92 calls, only the first batch-3
+pair (live deposits 20–43 and 70) succeeds: it pays the attacker's own stake once,
+2,408.81 OTSea, instead of 43,944,445 OTSea, and the 6M OTSea sale reverts.
+
+**Provenance.** No official OTSea post-mortem, fix commit or patched redeploy of `OTSeaStaking`
+was found (web search; the DeFiHackLabs entry has no analysis link), so the fix is derived: it
+mirrors `withdraw()`'s existing guard inside `claim()`. Remediation items 2–4 above (a separate
+`withdrawn` flag, rejecting duplicate indexes, zeroing `amount`) are not needed to stop the
+attack: once `claim()` cannot re-arm a deposit, a duplicate index in `withdraw()` hits the
+existing `rewardReferenceEpoch == 0` revert, and a duplicate in `claim()` earns nothing the second
+time. One correction to the walkthrough above: the first `withdraw` of indexes 0–20 was not the
+attacker's legitimate entitlement. Deposits 0–19 had already been withdrawn before the fork block,
+so the first `claim()` was already re-arming them; the attacker's live stake at the fork block was
+2,408.84 OTSea.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/token/OTSeaStaking.sol](patch/src/contracts/token/OTSeaStaking.sol)) is
+compiled with the on-chain contract's exact compiler settings (solc 0.8.20, the on-chain bytecode
+reproduced), immutables carried over, and etched over the live `OTSeaStaking` at the fork block
+([patch/runtime/](patch/runtime/0xf2c8e860ca12cde3f3195423ecf54427a4f30916.hex)).
+[test/OTSeaStaking_patch.sol](test/OTSeaStaking_patch.sol) runs the PoC's 46 `claim`/`withdraw`
+pairs and the 6M OTSea sale against both versions:
+
+```bash
+_shared/run_poc.sh 2024-09-OTSeaStaking_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsStakers` (control, original code) | PASS: `OTSeaStaking` loses 43,944,445.17 OTSea; the attacker keeps 37,944,445.17 OTSea after selling 6M |
+| `test_patched_exploitBlocked` (same calls, patched code) | PASS: the first `claim` and `withdraw` revert with `NotAvailable()`; 2 of 92 calls succeed; `OTSeaStaking` loses 2,408.81 OTSea, the attacker's own live stake; the sale reverts |
+| `test_patched_claimWithdrawStillWork` (staking still works) | PASS: on live deposit 70, `claim` pays ETH, `withdraw` pays its 2,408.77 OTSea once, then both revert with `NotAvailable()` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same calls against the fixed `claim()`. "Go to the fix" jumps to the new guard reverting on the
+attack's first call.
+
 ---
 
 ## How to reproduce

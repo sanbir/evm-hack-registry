@@ -358,6 +358,75 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Check that the router's input-token balance did not drop, not only its output-token balance.**
+`route()` now snapshots the router's balance of the input token `path[0]` next to the existing
+snapshot of the output token `path[last]`, and after the plugins have run requires neither to
+have decreased, using the router's existing `_ensureBalance` check. The two snapshots share a
+`uint[2] memory` array because a second `uint` local makes `route()` fail with "Stack too deep"
+under the original compiler settings. Nothing else changes: same storage, same interface, same
+constructor.
+
+```diff
+   ) external payable returns(bool) {
+-    uint balanceBefore = _balanceBefore(path[path.length-1]);
++    uint[2] memory balanceBefore; // [tokenOut, tokenIn]
++    balanceBefore[0] = _balanceBefore(path[path.length-1]);
++    balanceBefore[1] = _balanceBefore(path[0]);
+     _ensureTransferIn(path[0], amounts[0]);
+     _execute(path, amounts, addresses, plugins, data);
+-    _ensureBalance(path[path.length-1], balanceBefore);
++    _ensureBalance(path[path.length-1], balanceBefore[0]);
++    _ensureBalance(path[0], balanceBefore[1]);
+     return true;
+   }
+```
+
+**Why it stops the exploit.** The router held 877,961,918 USDC before the call. The attacker
+paid in 877,961,918 more, and the duplicated swap plugin spent 2 × 877,961,918, leaving the router
+with 0 USDC. The output-token check still passes (the router received about 1e30 FakeToken), but
+the new check compares 0 USDC with the 877,961,918 snapshot and reverts with
+`DePay: Insufficient balance after payment!`. The revert unwinds the swaps, the pay-in and the
+attacker's flash swap: the router keeps its 877.96 USDC and the attacker gets nothing. The check
+fixes the cause rather than this transaction: whatever the plugin list does, a payment can no
+longer spend input token the caller did not pay in. A payment that only swaps what was paid in
+leaves the input balance where it started, so honest routes pass.
+
+**Provenance.** Derived. No DePay post-mortem or V1 fix commit was found; CertiK's alert is the
+only public analysis. By the time of the exploit DePay had already moved to DePayRouterV2
+(deployment addresses published in its repository on 6 September 2023), whose
+[`_validatePostConditions()`](https://github.com/DePayFi/depay-evm-router/blob/72b4bc868e67e51356dfb5d53ab4df5fe795cdbc/contracts/DePayRouterV2.sol#L196-L223)
+checks the router's `tokenIn` balance as well as its `tokenOut` balance against snapshots taken
+before the payment. This patch applies that post-condition to V1's `route()` with V1's own
+`_balanceBefore`/`_ensureBalance` helpers. It is item 1 of the Remediation above in the form DePay
+itself adopted; it does not de-duplicate the plugin list (item 2), which the balance check makes
+unnecessary for this drain.
+
+**Verified with Foundry.** The patched source ([patch/src/DePayRouterV1.sol](patch/src/DePayRouterV1.sol))
+is compiled with the on-chain contract's exact compiler settings (the verified source reproduces
+the deployed bytecode), the `configuration` immutable carried over, and etched over the live
+router at the fork block ([patch/runtime/](patch/runtime/0xae60ac8e69414c2dc362d0e6a03af643d1d85b92.hex)).
+[test/DePayRouter_patch.sol](test/DePayRouter_patch.sol) runs the Playground's exploit contract
+([test/2023-10-DePayRouter.sol](test/2023-10-DePayRouter.sol)) against both versions:
+
+```bash
+_shared/run_poc.sh 2023-10-DePayRouter_exp --match-path test/DePayRouter_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_routerUsdcDrained` (control, original code) | PASS: router USDC 877.961918 → 0; attacker keeps 870.917088 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `DePay: Insufficient balance after payment!`; router keeps 877.961918 USDC, attacker 0 |
+| `test_patched_tokenSwapStillWorks` (USDC → WETH payment) | PASS: 1,000 USDC swapped to 0.604572482463365091 WETH through the approved Uniswap plugin; the router's own USDC is untouched |
+| `test_patched_ethSwapStillWorks` (ETH → USDC payment) | PASS: 1 ETH swapped to 1,643.997253 USDC; the `msg.value` deduction keeps the new input check correct for ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" opens the new `_ensureBalance(path[0], …)`
+line in `route()`, where the run reverts after both swaps have emptied the router's USDC.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

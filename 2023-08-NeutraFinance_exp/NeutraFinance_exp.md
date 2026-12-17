@@ -391,6 +391,110 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Pay migrations at a governance-set rate instead of the pairs' live reserves.** `getAmountOut()`
+no longer reads `getReserves()` and `totalSupply()` of the old and new Camelot pairs. It returns
+`_amount * rate / 1e18`, where `rate` is the number of new-LP paid per 1e18 old-LP. `rate` is a new
+state variable that only governance sets, with a new `onlyGov` function `setRate()`. It is declared
+after `pairToken`, so it takes the next free slot (4) and slots 0-3 (`gov`/`_paused`, `inputToken`,
+`outputToken`, `pairToken`) are unchanged. `convert()`, `setConfigs()` and the other functions are
+unchanged. While no rate is set, `getAmountOut()` reverts with `rate not set` instead of taking a
+user's LP for nothing.
+
+```diff
+     ICamelotPair public inputToken;
+     ICamelotPair public outputToken;
+     address public pairToken;
++    // Output-LP wei paid per 1e18 input-LP wei, set by governance (appended: storage slot 4).
++    uint256 public rate;
+ 
+     event Converted(address indexed receiver, uint256 amountInt, uint256 amountOut);
+@@
+         outputToken = ICamelotPair(_outputToken);
+     }
+ 
++    function setRate(uint256 _rate) external onlyGov {
++        rate = _rate;
++    }
++
+     function convert(uint256 _amount) external whenNotPaused {
+@@
+     function getAmountOut(uint256 _amount) view public returns(uint256) {
+-        (uint256 reserves0, uint256 reserves1,,) = inputToken.getReserves();
+-        uint256 inputTotalSupply = inputToken.totalSupply();
+-
+-        uint256 pairTokenAmount;
+-        if (pairToken == inputToken.token0()) {
+-            pairTokenAmount = reserves0 * _amount / inputTotalSupply;
+-        } else {
+-            pairTokenAmount = reserves1 * _amount / inputTotalSupply;
+-        }
+-
+-        (uint256 reserves2, uint256 reserves3,,) = outputToken.getReserves();
+-        uint256 outputTotalSupply = outputToken.totalSupply();
+-
+-        if (pairToken == outputToken.token0()) {
+-            return outputTotalSupply * pairTokenAmount / reserves2;
+-        } else {
+-            return outputTotalSupply * pairTokenAmount / reserves3;
+-        }
++        // A fixed rate: live pair reserves can be moved by a swap in the caller's own transaction.
++        require(rate > 0, "rate not set");
++        return _amount * rate / 1e18;
+     }
+```
+
+**Why it stops the exploit.** The attack works because `convert()` prices the attacker's 7.39
+old-LP from the old pool's WETH reserve right after the attacker's own 849-WETH swap has pushed it
+to 858.68 WETH. With the fix, that swap no longer changes the payout. In the test, governance sets
+the rate the original formula gives for 1e18 old-LP at the fork block with honest reserves:
+1.428306774802600588 new-LP per old-LP. `convert(7.390794 old-LP)` then pays 10.556321 new-LP
+instead of 951.74. After the swap back, the burn and the NEU1 sale, the attack contract holds
+999.9387 WETH and cannot repay the 1,000 WETH flash loan. The whole transaction reverts with
+`ERC20: transfer amount exceeds balance`, and `Convert` keeps all 951.992685 new-LP of its
+treasury.
+
+**Provenance.** Derived. No Neutra Finance post-mortem, fix commit or patched redeploy was found.
+The incident sources describe the cause but no code change: the
+[Phalcon alert](https://twitter.com/phalcon_xyz/status/1686654241111429120), the DeFiHackLabs entry,
+and DefiLlama's hack record (`https://api.llama.fi/hacks`: "Oracle Manipulation", "Spot Price
+Manipulation"). A migration contract should not price a deposit from reserves that a swap can move
+inside the same transaction. These Camelot pairs keep no TWAP accumulator to read instead: the old
+pair's code has no `price0CumulativeLast`/`price1CumulativeLast`. So the fix drops the reserve read
+and pays a fixed rate set by governance. This is a simpler version of the Remediation above
+(oracle pricing, or terms fixed before the migration window). The rate is a governance parameter;
+the test's value is read from the original contract at the fork block, before the attack. The
+source is `Convert` as verified on
+[Arbiscan](https://arbiscan.io/address/0xdbd3d6040f87A9F822839Cb31195Ad25C2D0D54d#code), the same
+file as [sources/Convert_dbd3d6/contracts_Convert.sol](sources/Convert_dbd3d6/contracts_Convert.sol).
+
+**Verified with Foundry.** The verified source set is in [patch/verified/](patch/verified/) and the
+patched file is [patch/src/contracts/Convert.sol](patch/src/contracts/Convert.sol).
+[patch/build-runtime.py](patch/build-runtime.py) compiles both with the verified settings
+(solc 0.8.11, optimizer 1 run). It checks that the original reproduces the on-chain runtime byte
+for byte, metadata included, and that the storage layout only gains slot 4. It then writes
+[patch/runtime/0xdbd3d6040f87a9f822839cb31195ad25c2d0d54d.hex](patch/runtime/0xdbd3d6040f87a9f822839cb31195ad25c2d0d54d.hex).
+[test/NeutraFinance_patch.sol](test/NeutraFinance_patch.sol) etches that runtime over `Convert`
+and replays the same attack:
+
+```bash
+python3 patch/build-runtime.py
+_shared/run_poc.sh 2023-08-NeutraFinance_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_treasuryDrained` (control, original code) | PASS: `Convert`'s new-LP falls from 951.992685 to 0.257154; the attacker keeps 23.572628500527017010 WETH after repaying |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance` at the 1,000 WETH repayment; `Convert` keeps 951.992685 new-LP, its old-LP balance is unchanged, the attack contract holds 0 WETH |
+| `test_patched_payoutIgnoresSpotReserves` (fix in isolation) | PASS: after the 849-WETH swap (old-pool WETH reserve 858.676390), the quote is unchanged and 7.390794 old-LP converts to 10.556321 new-LP, the fixed-rate amount |
+| `test_patched_honestMigrationStillWorks` (functionality) | PASS: a migrator's 45.237951 old-LP converts to 71.500466 new-LP, the same as the original formula at honest reserves (up to rounding); a non-governance `setRate` reverts `Governable: forbidden`; with the rate at 0, `getAmountOut` reverts `rate not set` |
+
+The EVM Playground above has no **Patched** mode for this hack. The page's data has no source for
+`Convert`: it was built for chain id 1, where this Arbitrum address has no verified contract.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

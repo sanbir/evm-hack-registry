@@ -1,0 +1,10 @@
+--- a/MultiSender.sol
++++ b/MultiSender.sol
+@@ -330,6 +330,7 @@
+         address token,
+         uint256 totalAmount
+     ) internal {
++        require(_from == msg.sender, "unauthorized");
+         require(
+             IERC20(token).allowance(msg.sender, address(this)) >= totalAmount,
+             "allowance is not sufficient"

@@ -369,6 +369,79 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Skip the auto-liquify sell when the pair was already traded in this block.** `_transfer` now
+runs `swapAndLiquify()` only if the PancakeSwap pair's reserves were not written earlier in the
+current block (`getReserves().blockTimestampLast != block.timestamp`, checked by a new private
+view `_pairTradedThisBlock()`). When they were, the transfer goes through and the sell waits for
+a later block. Nothing else changes: no new state, same storage layout, same external interface.
+
+```diff
+             overMinTokenBalance &&
+             !inSwapAndLiquify &&
+             from != uniswapV2Pair &&
+-            swapAndLiquifyEnabled
++            swapAndLiquifyEnabled && !_pairTradedThisBlock()
+         ) {
+             contractTokenBalance = numTokensSellToAddToLiquidity;
+             //add liquidity
+@@
++    // True when the pair's reserves were already written in this block, so its
++    // price may be the one an earlier trade in the same block (or transaction)
++    // just set. The swap then waits for a later block, where the reserves carry
++    // the price the market left at the end of the previous block.
++    function _pairTradedThisBlock() private view returns (bool) {
++        (, , uint32 lastUpdate) = IUniswapV2Pair(uniswapV2Pair).getReserves();
++        return lastUpdate == uint32(block.timestamp);
++    }
+```
+
+**Why it stops the exploit.** The attack needs the token to sell into a price it set one call
+earlier: the dump leaves the Pancake pair at 15,370 WBNB / 8.64e24 BABYDOGE, and only then does the
+1-wei transfer fire `swapAndLiquify()`. That dump writes the pair's reserves in the same block, so
+on the patched token the trigger transfer skips the sell and the token keeps its `2.1e23` units.
+Without the token's sale the round trip loses money: the final sale on the BabyDoge pair returns
+99,354.7 WBNB instead of 99,917.5, which is 108.6 WBNB short of the 99,463.3 WBNB Venus borrow, so
+`WBNB.withdraw` reverts and the whole flash-loan transaction unwinds. The swap keeps
+`amountOutMin = 0` because nothing runs between the check and the swap that could move the pair;
+what the fix removes is the attacker's ability to choose that price in the same transaction. A
+price moved in an earlier block has to be held across blocks, which a flash loan cannot do.
+
+**Provenance.** No code fix exists: `CoinToken` is not upgradeable and its `owner()` is now the
+zero address. [CertiK's analysis](https://www.certik.com/resources/blog/sneaky-sandwich-exploit-the-babydoge-attack-caused-442-bnb-loss)
+describes a sandwich of the token's add-liquidity step that works when no slippage limit is set,
+and names a third-party contract's fee exemption as what made it profitable; no official BabyDoge
+post-mortem was found. The patch is our code fix of the root cause in this write-up, following
+Remediation item 3 (do not let the sell run in the transaction that just moved the pool). Item 1's
+oracle-based minimum would need a price reference the token does not have. Note on units: BABYDOGE
+has 9 decimals, so the threshold of `2.1e23` raw units is 210 trillion tokens and the half sold is
+105 trillion, not "210,000" and "105,000" as written above.
+
+**Verified with Foundry.** The patched source ([patch/src/CoinToken.sol](patch/src/CoinToken.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live token at the fork block
+([patch/runtime/](patch/runtime/0xc748673057861a797275cd8a068abb95a902e8de.hex)).
+[test/BabyDogeCoin02_patch.sol](test/BabyDogeCoin02_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2023-06-BabyDogeCoin02_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_sandwichExtractsWbnb` (control, original code) | PASS: attacker ends with 441.905 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts at `WBNB.withdraw`; attacker 0 WBNB, the token's own balance and the pair's 28,046.55 WBNB reserve unchanged |
+| `test_patched_liquifyWaitsForNextBlockThenSellsAtMarket` (functionality) | PASS: after a buy in the same block a transfer leaves the sell for later; in the next block the next transfer runs `swapAndLiquify` and receives the market quote, 607.57 BNB for the half the attack sold for 184.06 |
+| `testExploit` (the original PoC) | PASS: 441.905524988599288965 WBNB |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the trigger transfer, where
+`_pairTradedThisBlock()` sees the attacker's own dump and the token does not sell.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

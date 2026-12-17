@@ -1,0 +1,11 @@
+--- a/contracts/periphery/V3Migrator.sol
++++ b/contracts/periphery/V3Migrator.sol
+@@ -48,7 +48,7 @@
+     function migrate(MigrateParams calldata params) external override returns(uint refund0, uint refund1){
+ 
+         // burn v2 liquidity to this address
+-        IBiswapPair(params.pair).transferFrom(params.recipient, params.pair, params.liquidityToMigrate);
++        IBiswapPair(params.pair).transferFrom(msg.sender, params.pair, params.liquidityToMigrate);
+         (uint256 amount0V2, uint256 amount1V2) = IBiswapPair(params.pair).burn(address(this));
+ 
+         // calculate the amounts to migrate to v3

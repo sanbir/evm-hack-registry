@@ -706,11 +706,6 @@ contract CoinToken is Context, IERC20, Ownable {
     
     uint256 public _maxTxAmount;
     uint256 public numTokensSellToAddToLiquidity;
-
-    // Appended. Reserves of the Pancake pair last observed while it had not
-    // yet been written in that block. 0 until the first idle observation.
-    uint112 private _fairReserveIn;
-    uint112 private _fairReserveOut;
     
     event MinTokensBeforeSwapUpdated(uint256 minTokensBeforeSwap);
     event SwapAndLiquifyEnabledUpdated(bool enabled);
@@ -1015,10 +1010,6 @@ contract CoinToken is Context, IERC20, Ownable {
         if(from != owner() && to != owner())
             require(amount <= _maxTxAmount, "Transfer amount exceeds the maxTxAmount.");
 
-        // Snapshot the pair only outside swapAndLiquify, so the swap's own
-        // transfer cannot replace the reference with the price it is creating.
-        if (!inSwapAndLiquify) _noteFairReserves();
-
         // is the token balance of this contract address over the min number of
         // tokens that we need to initiate a swap + liquidity lock?
         // also, don't get caught in a circular liquidity event.
@@ -1035,7 +1026,7 @@ contract CoinToken is Context, IERC20, Ownable {
             overMinTokenBalance &&
             !inSwapAndLiquify &&
             from != uniswapV2Pair &&
-            swapAndLiquifyEnabled
+            swapAndLiquifyEnabled && !_pairTradedThisBlock()
         ) {
             contractTokenBalance = numTokensSellToAddToLiquidity;
             //add liquidity
@@ -1054,59 +1045,10 @@ contract CoinToken is Context, IERC20, Ownable {
         _tokenTransfer(from,to,amount,takeFee);
     }
 
-    function _orderedReserves(uint112 r0, uint112 r1) private view returns (uint112 reserveIn, uint112 reserveOut) {
-        if (IUniswapV2Pair(uniswapV2Pair).token0() == address(this)) return (r0, r1);
-        return (r1, r0);
-    }
-
-    // PancakeSwap V2: 0.25% fee. Quote includes this trade's own price impact.
-    function _quoteEthOut(uint256 amountIn, uint256 reserveIn, uint256 reserveOut) private pure returns (uint256) {
-        if (amountIn == 0 || reserveIn == 0 || reserveOut == 0) return 0;
-        uint256 amountInWithFee = amountIn.mul(9975);
-        uint256 numerator = amountInWithFee.mul(reserveOut);
-        uint256 denominator = reserveIn.mul(10000).add(amountInWithFee);
-        return numerator / denominator;
-    }
-
-    function _noteFairReserves() private {
-        (uint112 r0, uint112 r1, uint32 ts) = IUniswapV2Pair(uniswapV2Pair).getReserves();
-        // A same-block write is the attacker's price, not a reference.
-        if (ts == uint32(block.timestamp) || r0 == 0 || r1 == 0) return;
-        (uint112 reserveIn, uint112 reserveOut) = _orderedReserves(r0, r1);
-        if (_fairReserveOut != 0) {
-            uint256 prev = uint256(_fairReserveOut);
-            uint256 cur = uint256(reserveOut);
-            uint256 diff = cur > prev ? cur - prev : prev - cur;
-            // Do not adopt a reserve that jumped more than 10% (the sandwich).
-            if (diff.mul(10) > prev) return;
-        }
-        _fairReserveIn = reserveIn;
-        _fairReserveOut = reserveOut;
-    }
-
-    // 0 means "do not sell": the pair was moved this block, or the spot quote
-    // is more than 1% under the last idle snapshot.
-    function _minEthOut(uint256 tokenAmount) private view returns (uint256) {
-        (uint112 r0, uint112 r1, uint32 ts) = IUniswapV2Pair(uniswapV2Pair).getReserves();
-        (uint112 reserveIn, uint112 reserveOut) = _orderedReserves(r0, r1);
-        uint256 spot = _quoteEthOut(tokenAmount, uint256(reserveIn), uint256(reserveOut));
-        if (spot == 0) return 0;
-        if (_fairReserveIn == 0 || _fairReserveOut == 0) {
-            if (ts == uint32(block.timestamp)) return 0;
-            return spot.mul(99) / 100;
-        }
-        uint256 fair = _quoteEthOut(tokenAmount, uint256(_fairReserveIn), uint256(_fairReserveOut));
-        if (fair == 0 || spot < fair.mul(99) / 100) return 0;
-        return spot.mul(99) / 100;
-    }
-
     function swapAndLiquify(uint256 contractTokenBalance) private lockTheSwap {
         // split the contract balance into halves
         uint256 half = contractTokenBalance.div(2);
         uint256 otherHalf = contractTokenBalance.sub(half);
-
-        uint256 amountOutMin = _minEthOut(half);
-        if (amountOutMin == 0) return;
 
         // capture the contract's current ETH balance.
         // this is so that we can capture exactly the amount of ETH that the
@@ -1115,7 +1057,7 @@ contract CoinToken is Context, IERC20, Ownable {
         uint256 initialBalance = address(this).balance;
 
         // swap tokens for ETH
-        swapTokensForEth(half, amountOutMin); // <- this breaks the ETH -> HATE swap when swap+liquify is triggered
+        swapTokensForEth(half); // <- this breaks the ETH -> HATE swap when swap+liquify is triggered
 
         // how much ETH did we just swap into?
         uint256 newBalance = address(this).balance.sub(initialBalance);
@@ -1126,7 +1068,7 @@ contract CoinToken is Context, IERC20, Ownable {
         emit SwapAndLiquify(half, newBalance, otherHalf);
     }
 
-    function swapTokensForEth(uint256 tokenAmount, uint256 amountOutMin) private {
+    function swapTokensForEth(uint256 tokenAmount) private {
         // generate the uniswap pair path of token -> weth
         address[] memory path = new address[](2);
         path[0] = address(this);
@@ -1137,7 +1079,7 @@ contract CoinToken is Context, IERC20, Ownable {
         // make the swap
         uniswapV2Router.swapExactTokensForETHSupportingFeeOnTransferTokens(
             tokenAmount,
-            amountOutMin,
+            0, // accept any amount of ETH
             path,
             address(this),
             block.timestamp
@@ -1157,6 +1099,15 @@ contract CoinToken is Context, IERC20, Ownable {
             owner(),
             block.timestamp
         );
+    }
+
+    // True when the pair's reserves were already written in this block, so its
+    // price may be the one an earlier trade in the same block (or transaction)
+    // just set. The swap then waits for a later block, where the reserves carry
+    // the price the market left at the end of the previous block.
+    function _pairTradedThisBlock() private view returns (bool) {
+        (, , uint32 lastUpdate) = IUniswapV2Pair(uniswapV2Pair).getReserves();
+        return lastUpdate == uint32(block.timestamp);
     }
 
     //this method is responsible for taking all fee, if takeFee is true

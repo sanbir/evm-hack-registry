@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Check the payment token against the whitelist inside _buy()",
+  "summary": "The `paymentsTokens.contains(payToken)` check moves from the last `else` branch of `buyTokens()` into `_buy()`, the helper every paid purchase goes through. The locked and `manualPrice` branches can then no longer be paid with an arbitrary contract, so a fake token whose `transferFrom` returns `true` is rejected before any BTCMT leaves.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://sourcify.dev/server/v2/contract/56/0x6afe59db0cbfb23cc77a60dd103940eb6d05d7a2?fields=sources",
+    "note": "Minto deployed a new ReferralCrowdsale implementation at 0x6afe59db0cbfb23cc77a60dd103940eb6d05d7a2 (BSC block 30,239,163, about 21 hours after the attack at 30,214,253); the crowdsale proxy 0xDbF1C56b points to it today (EIP-1967 implementation slot). Its verified source (Sourcify exact match, solc 0.8.16) differs from the exploited 0x0d116e implementation in one semantic change only: the `Wrong paymentToken` require was removed from the final `else` branch of buyTokens() and added at the top of _buy(). Everything else in the diff is formatting. The patch applies that change verbatim to the verified 0x0d116e source; no public post-mortem was found."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x0d116ed40831fef8e21ece57c8455ae3b1e4041b",
+      "chainId": 56,
+      "contractName": "ReferralCrowdsale",
+      "files": ["ReferralCrowdsale.sol"]
+    }
+  ],
+  "test": "test/MintoFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Wrong paymentToken",
+    "label": "Reverts with \"Wrong paymentToken\": no BTCMT leaves the crowdsale, the attacker gets nothing to dump"
+  },
+  "fix": {
+    "contract": "0x0d116ed40831fef8e21ece57c8455ae3b1e4041b",
+    "file": "ReferralCrowdsale.sol",
+    "line": 2488,
+    "title": "Fix: _buy() rejects a payment token that is not whitelisted",
+    "text": "_buy() now starts with `require(paymentsTokens.contains(payToken), \"Wrong paymentToken\")`. Every paid purchase path (locked, manual price, DEX, CEX) goes through _buy(), so the check covers the manualPrice branch the attacker used. The exploit passed its own address as payToken; it is not on the whitelist (USDT and BUSD are), so the call reverts before _give() sends any BTCMT."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "Same attack: the exploit names itself as the payment token",
+      "text": "run() builds the same purchase as before: paymentToken = the exploit's own address, usdtAmount = 12,100e18, reusing an existing enabled referral link."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "buyTokens() on the crowdsale proxy",
+      "text": "The exploit calls buyTokens(). The proxy delegates to the patched ReferralCrowdsale logic."
+    },
+    {
+      "contract": "0x0d116ed40831fef8e21ece57c8455ae3b1e4041b",
+      "file": "ReferralCrowdsale.sol",
+      "line": 2137,
+      "title": "Still routed to the manualPrice branch",
+      "text": "dexInfo.manualPrice is 0.83e18 at this block, so buyTokens() takes the manual-price branch and calls _buy() with the caller's payToken, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x0d116ed40831fef8e21ece57c8455ae3b1e4041b",
+      "file": "ReferralCrowdsale.sol",
+      "line": 2228,
+      "title": "Priced at the manual rate",
+      "text": "getPrice() still computes 12,100 / 0.83 = 14,578.31 BTCMT as the argument for _buy(). Nothing has been paid out yet."
+    },
+    {
+      "contract": "0x0d116ed40831fef8e21ece57c8455ae3b1e4041b",
+      "file": "ReferralCrowdsale.sol",
+      "line": 2488,
+      "title": "Fix: the whitelist check now runs on this path",
+      "text": "_buy() checks paymentsTokens.contains(payToken). The exploit contract is not a whitelisted payment token, so the call reverts with \"Wrong paymentToken\". _give() never runs: the crowdsale keeps its 14,990.25 BTCMT and the attacker has nothing to swap."
+    }
+  ]
+}

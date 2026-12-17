@@ -351,6 +351,79 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Make each migration claimable only a lock period after that user's own lock.** `lockTokens()`
+now records a per-user unlock time, `block.timestamp + 1 days`, and `claimTokens()` reverts with
+`WaitNotOver()` until both the global `lockTimestamp` and the caller's own unlock time have
+passed. The new mapping is declared after the existing state (slot 6) and the duration is a
+constant, so the storage layout and the external interface are unchanged.
+
+```diff
+         userShidoV1[msg.sender] += amount;
+-
++        userUnlockTimestamp[msg.sender] = block.timestamp + LOCK_DURATION;
+         IERC20(shidoV1).transferFrom(msg.sender, rewardWallet, amount);
+     }
+ 
+     function claimTokens() external {
+-        if (block.timestamp < lockTimestamp) revert WaitNotOver();
++        if (block.timestamp < lockTimestamp || block.timestamp < userUnlockTimestamp[msg.sender]) revert WaitNotOver();
+ 
+         uint256 amount = userShidoV1[msg.sender] * 10 ** 9;
+```
+
+```diff
+         IERC20(shidoV2).transferFrom(rewardWallet, msg.sender, amount);
+     }
++
++    uint256 private constant LOCK_DURATION = 1 days;
++    mapping(address => uint256) private userUnlockTimestamp;
+ }
+```
+
+**Why it stops the exploit.** The attack buys V1, locks it, claims V2 and sells it, all inside
+one DODO flash-loan callback. That only works because the single global unlock time (14:00 UTC
+on 23 June 2023, `lockTimestamp = 1687528800`) had already passed, so `claimTokens()` paid out
+V1 locked a moment earlier. With the fix, the `lockTokens()` call sets the attacker's unlock time
+one day ahead, and the `claimTokens()` call in the same transaction reverts with `WaitNotOver()`.
+The flash loan cannot be repaid and the whole transaction reverts: the attacker ends with 0 WBNB,
+the SHIDO-V2/WBNB pool keeps its 1193.80 WBNB and the reward wallet keeps its SHIDO. The fix
+removes the zero-delay, flash-loan-funded path. It does not add a holder snapshot: someone who
+buys V1 with their own capital and holds it through the lock period can still migrate it 1:1,
+which is what the migration offers every V1 holder.
+
+**Provenance.** SolidityScan's analysis
+(<https://blog.solidityscan.com/?p=99>) names the cause: the unlock time was fixed at 14:00 on
+23 June 2023 regardless of when tokens were locked, so after that moment lock and claim could run
+back to back. No Shido fix commit or verified fixed `ShidoLock` redeploy was found; Verichains'
+weekly digest only says that a fix was deployed. The code change that ties the unlock to each
+user's lock time is ours, and the one-day duration is our choice (any non-zero period breaks the
+same-transaction attack). The snapshot or whitelist in the Remediation section above would
+also block market-bought V1, but it needs the pre-migration holder list, which is not public.
+
+**Verified with Foundry.** The patched source ([patch/src/ShidoLock.sol](patch/src/ShidoLock.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`ShidoLock` at the fork block
+([patch/runtime/](patch/runtime/0xaf0ca21363219c8f3d8050e7b61bb5f04e02f8d4.hex)).
+[test/SHIDO_patch.sol](test/SHIDO_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-06-SHIDO_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker nets 977.065114464703755854 WBNB; pool WBNB 1193.80 → 177.72 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `WaitNotOver()`; attacker 0 WBNB, pool still 1193.80 WBNB, reward wallet SHIDO unchanged |
+| `test_patched_migrationClaimableAfterLockPeriod` (migration still works) | PASS: a holder locks 498,068.663250589 V1; the claim reverts in the same block and one second before the day is up, then pays exactly 498,068.663250589 SHIDO |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `ShidoLock`. "Go to the fix" jumps to the `claimTokens()` check
+that reverts with `WaitNotOver()`.
+
+---
+
 ## How to reproduce
 
 The PoC runs in a standalone Foundry project (the umbrella DeFiHackLabs repo has unrelated PoCs that

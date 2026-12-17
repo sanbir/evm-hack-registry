@@ -411,6 +411,57 @@ this class of bug":
 
 ---
 
+## Fix
+
+**Let addLiquidityETH() move only the caller's own tokens.** `addLiquidityETH()` gets one new
+first line, `require(devaddr == _msgSender(), ...)`, so its 80% debit can only come out of the
+caller's own balance. Nothing else changes: same storage layout, same external interface, and
+`_transfer` with its external balance router is left as it is.
+
+```diff
+     function addLiquidityETH(address routeraddr,address lpraddr,address devaddr) external payable {
++        require(devaddr == _msgSender(), "VINU: can only add your own tokens");
+         uint256 senderBalance = _balances[devaddr] * 80 /100;
+         _balances[devaddr] -= senderBalance;
+         _balances[address(this)] = senderBalance;
+```
+
+**Why it stops the exploit.** The attack depends on naming the VINU/WETH pair as `devaddr`, so that
+each call moves 80% of the pair's VINU out of the pool while its WETH stays. With the fix the
+first `addLiquidityETH(fakeRouter, self, Pair)` reverts with `VINU: can only add your own tokens`
+before any balance is touched. The revert unwinds the whole attack, including the 0.1 ETH buy:
+the pair keeps its 3.3311 WETH and 481,195,916.97 VINU, and the attacker gets 0 WETH instead of
+3.2565 WETH.
+
+**Provenance.** VINU was a throwaway memecoin: there is no fixed redeploy, no audit and no
+post-mortem with a code fix, only the Hexagate alert in the reference below. The patch is
+derived and is remediation item 1 above: a public function must not debit an address other than
+the caller. `onlyOwner` was not used, because it would still let the owner empty the pair the same
+way. The external balance router in `_transfer` (remediation item 2) is a separate backdoor that
+this attack does not rely on, so the patch leaves it alone.
+
+**Verified with Foundry.** The patched source ([patch/src/VINU.sol](patch/src/VINU.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `VINU` at
+the fork block ([patch/runtime/](patch/runtime/0xf7ef0d57277ad6c2babf87ab64ba61abdd2590d2.hex)).
+[test/VINU_patch.sol](test/VINU_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-06-VINU_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poolDrained` (control, original code) | PASS: attacker ends with 3.2565 WETH; the pair's WETH falls from 3.3311 to 0.1746 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `VINU: can only add your own tokens`; attacker 0 WETH, pair keeps 3.3311 WETH and 481,195,916.97 VINU |
+| `test_patched_cannotDebitAnotherHolder` (another holder as `devaddr`) | PASS: reverts, the holder's balance is unchanged |
+| `test_patched_buyAndOwnLiquidityStillWork` (functionality) | PASS: a 0.1 ETH buy through Uniswap returns 13,983,585.45 VINU; `addLiquidityETH` on the buyer's own tokens moves 80% (11,186,868.36 VINU) to the token contract and approves the named router |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `VINU`. "Go to the fix" stops on the new check in
+`addLiquidityETH()`, where the first call naming the pair reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

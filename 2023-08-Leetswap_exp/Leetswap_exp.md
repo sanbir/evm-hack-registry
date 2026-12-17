@@ -386,6 +386,58 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Make the fee-transfer helper internal.** `_transferFeesSupportingTaxTokens` changes from
+`public` to `internal`, which is remediation item 1 above. One word changes: no storage layout,
+immutable or constructor change, and every other external function stays as it was.
+
+```diff
+     // Used to transfer fees when calling _update[01]
+     function _transferFeesSupportingTaxTokens(address token, uint256 amount)
+-        public
++        internal
+         returns (uint256)
+     {
+```
+
+**Why it stops the exploit.** The attack needs one direct call to the helper to move the pair's
+axlUSDC out without going through `swap()`. With the helper internal, the pair has no external
+function with that selector and no fallback, so the call reverts with empty data and no token
+moves. `sync()` then has nothing to commit (balances still equal the reserves), and the
+attacker's 1.796636 axlUSDC sells into the real 216,583 axlUSDC reserve for 0.000994 WETH, less
+than its 0.001 WETH seed. The pair keeps its 120.19 WETH. `swap()` still calls the helper
+through `_update0`/`_update1`, so trading fees still reach the `fees` contract.
+
+**Provenance.** PeckShield and BlockSec name the cause (the public, unguarded
+`_transferFeesSupportingTaxTokens`). LeetSwap's response was operational: trading was halted
+and the remaining pool liquidity (about 220 ETH) was withdrawn. No fix commit or fixed redeploy
+of `LeetSwapV2Pair` was found, so the visibility change is our code fix of the named cause. The
+Remediation section above calls it "the actual on-chain fix"; we could not confirm that LeetSwap
+shipped it.
+
+**Verified with Foundry.** The patched source
+([patch/src/LeetSwapV2Pair.sol](patch/src/LeetSwapV2Pair.sol)) is compiled with the on-chain
+contract's exact compiler settings, immutables carried over, and etched over the live pair at
+the fork block ([patch/runtime/](patch/runtime/0x94dac4a3ce998143aa119c05460731da80ad90cf.hex)).
+[test/Leetswap_patch.sol](test/Leetswap_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-08-Leetswap_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsWeth` (control, original code) | PASS: attacker ends with 120.181808 WETH; pair WETH 120.187521 → 0.006709 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the helper call reverts with empty data; axlUSDC reserve stays 216,583.091404; attacker ends with 0.000994 WETH; pair WETH does not fall |
+| `test_patched_swapsStillPayFeesToFeesContract` (swaps still work) | PASS: 1 WETH buys 1,781.870582 axlUSDC, the round trip returns 0.994034 WETH, and both trading fees reach the `fees` contract |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pair. "Go to the fix" stops on the direct helper call that now
+reverts in the pair's function dispatcher.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

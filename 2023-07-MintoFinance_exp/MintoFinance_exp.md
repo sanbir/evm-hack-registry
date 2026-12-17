@@ -392,6 +392,84 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Check the payment token against the whitelist inside `_buy()`.** The
+`require(paymentsTokens.contains(...), "Wrong paymentToken")` check moves from the last `else`
+branch of `buyTokens()` into `_buy()`, the helper that every paid purchase goes through (locked,
+manual price, DEX and CEX). No storage layout change, no interface change. This is the fix Minto
+shipped in its redeployed `ReferralCrowdsale` implementation
+[`0x6afe59db…d7a2`](https://sourcify.dev/server/v2/contract/56/0x6afe59db0cbfb23cc77a60dd103940eb6d05d7a2?fields=sources),
+applied verbatim to the exploited source.
+
+```diff
+         } else {
+-            require(
+-                paymentsTokens.contains(purchaseParams.paymentToken),
+-                "Wrong paymentToken"
+-            );
+             if (dexInfo.enabled) {
+                 _buyFromDex(
+                     purchaseParams.paymentToken,
+@@
+         uint256 bonusPercent,
+         bytes32 link
+     ) internal {
++        require(
++            paymentsTokens.contains(payToken),
++            "Wrong paymentToken"
++        );
+         if (lockedDuration == 0 && dexInfo.manualPrice == 0)
+             require(
+                 (10**IERC20Metadata(BTCMT).decimals() * payAmount) /
+```
+
+**Why it stops the exploit.** The attack pays with its own contract, whose `transferFrom` returns
+`true` and moves nothing, through the `manualPrice > 0` branch that never checked the token. With
+the check inside `_buy()`, that branch rejects the attacker's address (the whitelist at the fork
+block holds USDT and BUSD) before `_give()` sends any BTCMT. The same attack reverts with
+`Wrong paymentToken`: the crowdsale keeps all 14,990.25 BTCMT and the attacker ends with 0 BTCMT
+and 0 USDT, against 14,724.10 BTCMT taken and 9,682.22 USDT profit on the original code. A
+whitelisted stablecoin's `transferFrom` really moves the funds or reverts, and a revert undoes
+the BTCMT payout of the same call, so the remaining send-before-collect order no longer gives
+anything away.
+
+**Provenance.** The crowdsale proxy `0xDbF1C56b…f3e5` now points (EIP-1967 implementation slot)
+to `0x6afe59db0cbfb23cc77a60dd103940eb6d05d7a2`, deployed at BSC block 30,239,163, about 21 hours
+after the attack. Its verified source (Sourcify exact match, solc 0.8.16) differs from the
+exploited `0x0d116e…041b` in this one change; the rest of the diff is formatting. Minto did not
+adopt the balance-delta check or the reorder suggested under Remediation, and no public
+post-mortem was found. Correction to the Background table above: at block 30,214,253
+`getAllPaymentTokens()` returns USDT and BUSD, not USDT alone.
+
+**Verified with Foundry.** The patched source
+([patch/src/ReferralCrowdsale.sol](patch/src/ReferralCrowdsale.sol)) is compiled with the
+on-chain contract's exact compiler settings and etched over the vulnerable implementation behind
+the proxy at the fork block
+([patch/runtime/](patch/runtime/0x0d116ed40831fef8e21ece57c8455ae3b1e4041b.hex)).
+[test/MintoFinance_patch.sol](test/MintoFinance_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2023-07-MintoFinance_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_freeBtcmtDrained` (control, original code) | PASS: crowdsale loses 14,724.10 BTCMT, attacker ends with 9,682.22 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Wrong paymentToken`; crowdsale keeps 14,990.25 BTCMT, attacker gets 0 BTCMT / 0 USDT |
+| `test_patched_usdtPurchaseStillWorks` (functionality) | PASS: a buyer paying 100 USDT on the same manual-price path receives 121.69 BTCMT (100 / 0.83 plus the link's 1% bonus) and the USDT reaches the crowdsale |
+
+The functionality test restores the crowdsale's real whitelist entry for USDT
+(`_indexes[USDT] = 1`, read from a BSC archive node at the fork block), which the sparse fork
+state does not include.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" jumps to the new check in `_buy()`, where
+the run reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

@@ -378,6 +378,100 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Re-append the real sender to every multicall sub-call made through a trusted forwarder.**
+`multicall` now reads `_msgSender()` once; when the call came through a trusted forwarder
+(`msg.sender != _msgSender()`), it delegatecalls each sub-call with that verified sender appended
+(`abi.encodePacked(data[i], sender)`), so inside the sub-call the trailing 20 bytes are the signer
+again, not bytes the caller chose. `MulticallUpgradeable` gets a `_msgSender()` hook that
+`TokenERC20._msgSender()` now also overrides. Nothing else changes: same storage layout, same
+external interface. This is the fix thirdweb shipped for its prebuilt contracts
+([thirdweb-dev/contracts `efd2218`](https://github.com/thirdweb-dev/contracts/commit/efd2218ff9cbbfe326c33ce661042d7c19c17317),
+"Patch extension/Multicall", #588), applied to the `MulticallUpgradeable` this implementation inherits.
+
+```diff
+     function multicall(bytes[] calldata data) external virtual returns (bytes[] memory results) {
+         results = new bytes[](data.length);
++        address sender = _msgSender();
++        bool isForwarder = msg.sender != sender;
+         for (uint256 i = 0; i < data.length; i++) {
+-            results[i] = _functionDelegateCall(address(this), data[i]);
++            if (isForwarder) {
++                results[i] = _functionDelegateCall(address(this), abi.encodePacked(data[i], sender));
++            } else {
++                results[i] = _functionDelegateCall(address(this), data[i]);
++            }
+         }
+         return results;
+     }
+ 
++    /// @notice Returns the sender in the given execution context.
++    function _msgSender() internal view virtual returns (address) {
++        return msg.sender;
++    }
++
+```
+
+```diff
+         internal
+         view
+         virtual
+-        override(ContextUpgradeable, ERC2771ContextUpgradeable)
++        override(ContextUpgradeable, ERC2771ContextUpgradeable, MulticallUpgradeable)
+         returns (address sender)
+     {
+         return ERC2771ContextUpgradeable._msgSender();
+```
+
+**Why it stops the exploit.** The attack relies on the inner `burn` frame ending in bytes the
+attacker wrote (the pair's address) while `msg.sender` is still the trusted Forwarder. With the
+fix, the Forwarder still appends the signer to the outer `multicall` calldata, `multicall` reads it
+as `sender`, and the `burn` sub-call becomes `burn(1,970,000 DTT) ++ pairAddress ++ signer`.
+`_msgSender()` inside `burn` returns the signer, who holds no DominoTT, so `_burn` reverts with
+`ERC20: burn amount exceeds balance`; the Forwarder re-raises it and the flash loan unwinds. The pair
+keeps its 2,172,773.91 DTT and 5.2439 WBNB, no DTT is burned, and the attacker gets nothing (instead
+of 4.8445 WBNB). Direct `multicall` calls, and forwarded ones that only act for the signer, behave
+as before.
+
+**Provenance.** thirdweb's own fix commit (above), released after thirdweb disclosed the issue in
+its prebuilt contracts in early December 2023; OpenZeppelin published the same class of bug on
+7 December 2023 ([disclosure](https://www.openzeppelin.com/news/arbitrary-address-spoofing-vulnerability-erc2771context-multicall-public-disclosure))
+and fixed its `Multicall` in 4.9.4 / 5.0.1. By the time of the commit thirdweb's `TokenERC20` used
+its own `extension/Multicall`; the deployed implementation still inherits OpenZeppelin's
+`MulticallUpgradeable`, so the commit's `multicall` body and `_msgSender()` hook go into that file
+(using its private `_functionDelegateCall` in place of thirdweb's `Address.functionDelegateCall`).
+The advisory ID `GHSA-g4vp-m682-qqmp` and the "late 2022" date in the Root cause section above are
+not this bug: that advisory is an unrelated August 2023 OpenZeppelin issue; this one was disclosed
+in December 2023.
+
+**Verified with Foundry.** The patched sources
+([MulticallUpgradeable.sol](patch/src/lib/openzeppelin-contracts-upgradeable/contracts/utils/MulticallUpgradeable.sol),
+[TokenERC20.sol](patch/src/contracts/token/TokenERC20.sol)) compile with the on-chain
+implementation's exact settings (solc 0.8.12, optimizer 20 runs; the original source reproduces the
+deployed bytecode) and are etched over the `TokenERC20` implementation `0xaE5b…438d` that the
+DominoTT EIP-1167 clone delegatecalls
+([patch/runtime/](patch/runtime/0xae5be6d490c47c7417e91b7911d3a0ce3553438d.hex)).
+[test/DominoTT_patch.sol](test/DominoTT_patch.sol) runs the PoC's attack (same request, same
+signature) against both versions at the PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2023-12-DominoTT_exp --match-path test/DominoTT_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_spoofedBurnDrainsPool` (control, original code) | PASS: 1,970,000 DTT burned from the pair; attacker profit 4.8445 WBNB, the pair loses 4.8445 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: burn amount exceeds balance`; pair still 2,172,773.91 DTT / 5.2439 WBNB, total supply unchanged, attacker 0 WBNB |
+| `test_patched_forwardedMulticallActsForSigner` (functionality) | PASS: a signed forwarded `multicall([transfer(bob, 100), burn(50) ++ pairAddress])` moves 100 DTT to bob and burns 50 DTT from the signer; the pair is untouched |
+| `test_patched_directMulticallStillWorks` (functionality) | PASS: a direct `multicall([transfer, approve])` transfers and approves for the caller |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the `multicall` line that appends the
+verified signer to the `burn` sub-call, just before that burn reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

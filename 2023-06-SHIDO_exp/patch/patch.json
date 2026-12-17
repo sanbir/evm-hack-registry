@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make each migration claimable only a lock period after that user's own lock",
+  "summary": "lockTokens() now records a per-user unlock time (`block.timestamp + 1 days`) and claimTokens() reverts with `WaitNotOver()` until both the global `lockTimestamp` and the caller's own unlock time have passed. V1 bought and locked in a transaction can no longer be claimed as V2 in the same transaction, so the flash-loan-funded buy-lock-claim-dump cannot repay its loan.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.solidityscan.com/?p=99",
+    "note": "SolidityScan's analysis names the cause: ShidoLock's unlock time was fixed at 14:00 on 23 June 2023 (lockTimestamp = 1687528800) regardless of when tokens were locked, so after that moment lockTokens() and claimTokens() could run back to back. No Shido fix commit or verified fixed redeploy was found (Verichains' digest only says a fix was deployed). The code fix is ours: it ties the unlock to each user's lock time. The 1-day duration is our choice; any non-zero period breaks the atomic attack. The new mapping is declared after the existing state (slot 6) and the constant needs no storage, so the layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xaf0ca21363219c8f3d8050e7b61bb5f04e02f8d4",
+      "chainId": 56,
+      "contractName": "ShidoLock",
+      "files": [
+        "ShidoLock.sol"
+      ]
+    }
+  ],
+  "test": "test/SHIDO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "WaitNotOver()",
+    "label": "Reverts with WaitNotOver(): no V2 is paid out, the flash loan unwinds and the SHIDO-V2/WBNB pool keeps its 1193.80 WBNB"
+  },
+  "fix": {
+    "contract": "0xaf0ca21363219c8f3d8050e7b61bb5f04e02f8d4",
+    "file": "ShidoLock.sol",
+    "line": 133,
+    "title": "Fix: the claim waits for this user's own lock period",
+    "text": "claimTokens() now also checks the caller's unlock time, set by lockTokens() to the lock time plus one day. The attacker locked its V1 a moment ago in the same transaction, so block.timestamp is still below its unlock time and the call reverts with WaitNotOver(). No V2 leaves the reward wallet."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Same attack: flash-loan 40 WBNB from DODO",
+      "text": "run() borrows 40 WBNB from the DODO pool exactly as in the vulnerable run. The DPPFlashLoanCall callback has to repay it before the transaction ends."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Buy V1 (SHIDOINU) on the open market",
+      "text": "39 WBNB buys about 10.44e18 raw SHIDOINU, routed through the project's FeeFreeRouter and addLiquidityETH so the full amount reaches the attacker untaxed. Nothing here changed."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "lockTokens() still accepts the bought V1",
+      "text": "The patched ShidoLock still lets any V1 holder lock: the attacker's whole V1 balance moves to the reward wallet and is credited to it."
+    },
+    {
+      "contract": "0xaf0ca21363219c8f3d8050e7b61bb5f04e02f8d4",
+      "file": "ShidoLock.sol",
+      "line": 128,
+      "title": "New: the lock starts this user's own timer",
+      "text": "lockTokens() records userUnlockTimestamp[attacker] = block.timestamp + 1 day. Before the fix only the global lockTimestamp (14:00 on 23 June 2023) gated claims, and it had already passed."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "claimTokens() in the same transaction",
+      "text": "The attacker immediately asks for 10.44e18 x 1e9 = 1.0437e28 raw SHIDO (V2), as in the original attack."
+    },
+    {
+      "contract": "0xaf0ca21363219c8f3d8050e7b61bb5f04e02f8d4",
+      "file": "ShidoLock.sol",
+      "line": 133,
+      "title": "Fix: WaitNotOver(), nothing to dump",
+      "text": "block.timestamp is below the attacker's one-day unlock time, so claimTokens() reverts with WaitNotOver(). The revert unwinds the whole flash loan: no SHIDO is sold, and the pool keeps its 1193.80 WBNB."
+    }
+  ]
+}

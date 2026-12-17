@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Convert LP between assets by value, not only by decimals",
+  "summary": "`withdrawFromOtherAsset()` now turns the requested wanted-asset LP into initial-asset LP with a new `convertLp()`, which scales by each asset's liability per LP share. Before, it only rescaled decimals, so one LP-USDC (worth 0.9475 USDC of liability) redeemed one LP-USDT.e (worth 0.99995 USDT.e).",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://snowtrace.io/address/0x6513ad23e1dcb869c6143dc1ae343a055aa7fd6d#code",
+    "note": "Platypus upgraded the Pool proxy 0xbe5254… to the new implementation 0x6513ad23… at Avalanche block 32,513,248 (tx 0x53ac2df1…befdb), about 42,500 blocks after the fork block 32,470,736. Its verified Pool.sol differs from the vulnerable implementation 0x7e1333… only by the new convertLp() view and the one-line change in withdrawFromOtherAsset(); Asset.sol, Core.sol and DSMath.sol are unchanged. The patched source here is byte-identical to that Pool.sol, and the builder's patched runtime is byte-identical to the deployed 0x6513ad23… runtime. No official post-mortem with code details was found (BlockSec, CertiK and DL News only describe a stablecoin price-gap arbitrage); the upgrade is the protocol's own fix."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7e1333a39abed9a5664661957b80ba01d2702b1e",
+      "chainId": 43114,
+      "contractName": "Pool",
+      "files": ["contracts/pool/Pool.sol"]
+    }
+  ],
+  "test": "test/Platypus02_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts with 'ERC20: transfer amount exceeds balance': the 91,673.87 USDT.e-LP asked for now costs 96,748.07 LP-USDC, the flash loan unwinds and no USDT.e leaves the Pool"
+  },
+  "fix": {
+    "contract": "0x7e1333a39abed9a5664661957b80ba01d2702b1e",
+    "file": "contracts/pool/Pool.sol",
+    "line": 713,
+    "title": "Fix: LP is converted between assets at its liability value",
+    "text": "withdrawFromOtherAsset() now asks convertLp(wantedAsset, initialAsset, liquidity) how much LP-USDC the requested 91,673.87 USDT.e-LP is worth. One USDT.e-LP carries 0.99995 USDT.e of liability, one LP-USDC only 0.9475 USDC, so the answer is 96,748.07 LP-USDC, not 91,673.87 as the old decimals-only conversion said."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Same attack: flash-loan 85,000 USDC",
+      "text": "run() opens the same Aave v3 flashLoanSimple for 85,000 USDC. Everything below happens inside the callback, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "Deposit into the USDC asset, as before",
+      "text": "The 85,000 USDC is deposited into the USDC asset and mints 91,673.872209 LP-USDC, the same as in the vulnerable run: the deposit path is not changed by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Ask for 91,673.87 USDT.e-LP worth of USDT.e",
+      "text": "withdrawFromOtherAsset(USDC, USDT.e, 91,673.872209, ...) passes the LP-USDC balance as `liquidity`, which the Pool reads in USDT.e-LP units. The old code burned the same number of LP-USDC for it."
+    },
+    {
+      "contract": "0x7e1333a39abed9a5664661957b80ba01d2702b1e",
+      "file": "contracts/pool/Pool.sol",
+      "line": 713,
+      "title": "Fix: convert the request at LP value",
+      "text": "The 1:1 decimals rescale is replaced by convertLp(wantedAsset, initialAsset, liquidity)."
+    },
+    {
+      "contract": "0x7e1333a39abed9a5664661957b80ba01d2702b1e",
+      "file": "contracts/pool/Pool.sol",
+      "line": 673,
+      "occurrence": 2,
+      "title": "Price both LP tokens by liability per share",
+      "text": "convertLp multiplies by USDT.e's liability/totalSupply (428,470.18 / 428,492.00 = 0.99995) and divides by USDC's (958,821.95 / 1,011,944.80 = 0.9475). 91,673.87 USDT.e-LP is worth 96,748.07 LP-USDC."
+    },
+    {
+      "contract": "0x7e1333a39abed9a5664661957b80ba01d2702b1e",
+      "file": "contracts/pool/Pool.sol",
+      "line": 719,
+      "title": "Pulling 96,748.07 LP-USDC reverts",
+      "text": "safeTransferFrom asks for 96,748.07 LP-USDC; the attacker holds 91,673.87, so the LP token reverts with 'ERC20: transfer amount exceeds balance'. The revert unwinds the deposit and the flash loan: no USDT.e is paid out and the attacker ends with 0 USDC."
+    }
+  ]
+}

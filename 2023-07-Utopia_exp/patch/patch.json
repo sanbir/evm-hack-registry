@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make the airdrop add 1 wei instead of overwriting the target's balance",
+  "summary": "`_airdrop()` now adds `airdropAmount` to the derived address (`+=`), counts it in `_tTotal` and emits it as a mint, instead of setting `_balances[airdropAddress] = 1`. The attacker can still steer the airdrop onto the Utopia/WBNB pair, but that only donates 1 wei, so `skim()` + `sync()` leave the pool's Utopia reserve in place.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2023/README.md#20230720-utopia---business-logic-flaw",
+    "note": "No fix, patched redeploy or project post-mortem from Utopia was found. The DeFiHackLabs entry only labels it a business-logic flaw; its PoC (\"Setting balance of the pair to 1 by calculating the receiver's address\") and the verified source show the cause: `_airdrop()` overwrites a predictable target's balance with 1 wei. The linked DeDotFi/bulu4477 X posts could not be read (login wall). The code change is ours and the same as the FFIST patch for the identical airdrop code: the destructive write becomes an additive 1-wei mint (counted in `_tTotal` and emitted from address(0), so totalSupply grows with every airdropped wei). This is item 1 of the write-up's Remediation. No storage layout change, no interface change, no constructor or immutable change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb1da08c472567eb0ec19639b1822f578d39f3333",
+      "chainId": 56,
+      "contractName": "Utopia",
+      "files": [
+        "Utopia.sol"
+      ]
+    }
+  ],
+  "test": "test/Utopia_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No profit: the attacker spends its 0.01 WBNB seed and gets back 9 wei of WBNB; the pool keeps its ~507.5 WBNB"
+  },
+  "fix": {
+    "contract": "0xb1da08c472567eb0ec19639b1822f578d39f3333",
+    "file": "Utopia.sol",
+    "line": 334,
+    "occurrence": 9,
+    "title": "Fix: the airdrop adds 1 wei to the pair instead of replacing its balance",
+    "text": "The crafted skim recipient still steers `_airdrop()`'s derived address onto the Utopia/WBNB pair. The patched line adds `airdropAmount` (1 wei) to the pair's balance instead of setting it to 1, and the next two lines count that wei in `_tTotal` and emit it as a mint. The pair keeps its Utopia."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Same attack: buy a little Utopia",
+      "text": "The exploit swaps its 0.01 WBNB seed for Utopia through PancakeRouter, exactly as in the vulnerable run. The taxed buy also advances `lastAirdropAddress`."
+    },
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Compute the colliding skim recipient",
+      "text": "From the public `lastAirdropAddress` and `block.number` the exploit still computes a skim recipient that makes the next `_airdrop()` land on the pair. The target derivation is unchanged."
+    },
+    {
+      "contract": "0xb1da08c472567eb0ec19639b1822f578d39f3333",
+      "file": "Utopia.sol",
+      "line": 334,
+      "occurrence": 9,
+      "title": "Fix: the pair's balance grows by 1 wei",
+      "text": "During `skim()` the airdrop lands on the pair as planned, but `_balances[pair] += 1` keeps its Utopia. Before the fix this line set the pair's balance to exactly 1 wei."
+    },
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "sync() finds nothing to exploit",
+      "text": "`sync()` reads the pair's real Utopia balance, which is still the market reserve, so the pool keeps pricing Utopia against ~507.5 WBNB at the market rate."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "32 wei now quotes dust",
+      "text": "`getAmountOut(32, reserveUtopia, reserveWBNB)` is computed against the real Utopia reserve, so 32 wei of Utopia is worth only 9 wei of WBNB."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "The final swap pays dust",
+      "text": "The swap sends the exploit 9 wei of WBNB. It spent its 0.01 WBNB seed on Utopia, so it ends 0.01 WBNB down and the pool keeps its WBNB."
+    }
+  ]
+}

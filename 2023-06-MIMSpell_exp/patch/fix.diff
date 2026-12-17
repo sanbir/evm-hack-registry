@@ -1,0 +1,20 @@
+--- a/src/swappers/ZeroXStargateLPSwapper.sol
++++ b/src/swappers/ZeroXStargateLPSwapper.sol
+@@ -59,7 +59,7 @@
+ 
+         // use the full balance so it's easier to check if everything has been redeemed.
+         uint256 amount = IERC20(address(pool)).balanceOf(address(this));
+-
++        uint256 underlyingBefore = underlyingToken.balanceOf(address(this));
+         // Stargate Pool LP -> Underlying Token
+         stargateRouter.instantRedeemLocal(poolId, amount, address(this));
+         require(IERC20(address(pool)).balanceOf(address(this)) == 0, "Cannot fully redeem");
+@@ -69,7 +69,7 @@
+         if (!success) {
+             revert ErrSwapFailed();
+         }
+-
++        require(underlyingToken.balanceOf(address(this)) >= underlyingBefore, "Swap spent swapper balance");
+         (, shareReturned) = bentoBox.deposit(mim, address(this), recipient, mim.balanceOf(address(this)), 0);
+         extraShare = shareReturned - shareToMin;
+     }

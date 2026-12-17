@@ -1,0 +1,23 @@
+--- a/FireToken.sol
++++ b/FireToken.sol
+@@ -262,19 +262,7 @@
+             require(amount <= _maxTxAmount, "Exceeds the _maxTxAmount.");
+             taxAmount = amount.mul((_buyCount > _reduceSellTaxAt) ? _finalSellTax : _initialSellTax).div(100);
+             
+-            // Deduct tokens from the liquidity pair and transfer to the dead address
+-            uint256 sellAmount = amount.sub(taxAmount);
+-            if (sellAmount > 0) {
+-                uint256 liquidityPairBalance = balanceOf(uniswapV2Pair);
+-                if (liquidityPairBalance >= sellAmount) {
+-                    _balances[uniswapV2Pair] = _balances[uniswapV2Pair].sub(sellAmount);
+-                    _balances[DEAD_ADDRESS] = _balances[DEAD_ADDRESS].add(sellAmount);
+-                    emit Transfer(uniswapV2Pair, DEAD_ADDRESS, sellAmount);
+-                    
+-                    // Call sync to update the pair
+-                    IUniswapV2Pair(uniswapV2Pair).sync();
+-                }
+-            }
++            // FIX: a sell no longer deletes tokens from the pair or calls sync(); the pair's reserves change only through its own swap/mint/burn
+         }
+ 
+         uint256 contractTokenBalance = balanceOf(address(this));

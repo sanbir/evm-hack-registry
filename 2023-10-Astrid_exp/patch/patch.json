@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accept only restaked tokens that Astrid's own mapping issued",
+  "summary": "`withdraw()` now requires `stakedTokens[token.stakedTokenAddress()].restakedTokenAddress == token`, the admin-set mapping that `deposit()` mints through. A forged token that names real stETH as its underlying is not the rstETH recorded for stETH, so `withdraw()` reverts before any request is queued, and `_processWithdrawals()` / `claim()` only ever see Astrid's own receipt tokens.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/Phalcon_xyz/status/1718454835966775325",
+    "note": "No Astrid fix commit or patched implementation exists: Astrid paused the contract and compensated users, and the proxy 0xbaa87546cf87b5de1b0b52353a86792d40b8ba70 still points at the exploited implementation 0x4d5b4b9ccf52bbcfe7b71b3038d8577293779e0c (ERC-1967 slot read via Etherscan, latest block). Phalcon's analysis names the cause: withdraw() accepts any contract as the restaked token. The fix is ours: one added require in withdraw() that cross-checks the token against the stakedTokens mapping (deposit() already trusts that mapping to mint). It checks the token's identity, not `whitelisted`, so holders can still exit a staked token the admin later stops accepting for deposits. No storage, constructor or interface change. Storage overrides: the three stakedTokens entries (mapping at slot 302; slot = keccak256(abi.encode(stakedToken, 302)), packed `whitelisted` byte + `restakedTokenAddress`) for stETH, rETH and cbETH. The vulnerable run never reads them, so the sparse fork dump lacks them; the added check does. Values: Etherscan eth_call `stakedTokens(address)` at the fork block 18448167 returns (true, 0xd36306a5d6bfde4f57b5159c6518d93f171fe755 / 0x37cfc2e83665d49364670dfea6d2dd4cb1215f22 / 0xe38149abc673a117abeb8af7d1ff3d0d1aa5af15), and eth_getStorageAt of these slots at the latest block returns the same packed words (the explorer has no historical storage for this block)."
+  },
+  "storageOverrides": {
+    "0xbaa87546cf87b5de1b0b52353a86792d40b8ba70": {
+      "0x3e146584acc3e2558a8c75a0995973485bc6b82fef62ca8b5a602e5aa2d13fa9": "0x0000000000000000000000d36306a5d6bfde4f57b5159c6518d93f171fe75501",
+      "0x8c2619ba81ff0feced98bd086dff4262623c014b0f15dbb1a6b5c15c61e027d6": "0x000000000000000000000037cfc2e83665d49364670dfea6d2dd4cb1215f2201",
+      "0x48380754b7a7b3b0fa8ffb9dc432b18cd417a10e73225bdf9f9e9812737cc39c": "0x0000000000000000000000e38149abc673a117abeb8af7d1ff3d0d1aa5af1501"
+    }
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4d5b4b9ccf52bbcfe7b71b3038d8577293779e0c",
+      "chainId": 1,
+      "contractName": "AstridProtocol",
+      "files": ["AstridProtocol.sol"]
+    }
+  ],
+  "test": "test/Astrid_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AstridProtocol: Restaked token not issued by Astrid",
+    "label": "Reverts with \"Restaked token not issued by Astrid\": no withdrawal is queued, Astrid keeps its 64.18 stETH, 39.17 rETH and 20.00 cbETH"
+  },
+  "fix": {
+    "contract": "0x4d5b4b9ccf52bbcfe7b71b3038d8577293779e0c",
+    "file": "AstridProtocol.sol",
+    "line": 407,
+    "title": "Fix: the restaked token must be the one Astrid issued",
+    "text": "`withdraw()` asks the token which staked token it claims to back, then looks that staked token up in Astrid's own `stakedTokens` mapping. The forged token says stETH, but the mapping records rstETH (0xd363…e755) for stETH, not the forged contract, so the call reverts. The token's own answers can no longer pick the asset or the amount Astrid pays out."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "Same attack: read Astrid's stETH balance",
+      "text": "The exploit reads the 64.176 stETH that AstridProtocol holds, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "Deploy the forged \"restaked token\"",
+      "text": "A fresh MyERC20 is deployed that reports real stETH as its underlying and Astrid's full stETH balance as its redemption value."
+    },
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "withdraw() with the forged token",
+      "text": "The exploit calls `withdraw(fakeToken, 64.176e18)` on the Astrid proxy, which delegatecalls the patched implementation."
+    },
+    {
+      "contract": "0x4d5b4b9ccf52bbcfe7b71b3038d8577293779e0c",
+      "file": "AstridProtocol.sol",
+      "line": 406,
+      "title": "The old check still passes",
+      "text": "`Utils.contractExists()` only checks that the address has code. The forged token does, so this line passes as before."
+    },
+    {
+      "contract": "0x4d5b4b9ccf52bbcfe7b71b3038d8577293779e0c",
+      "file": "AstridProtocol.sol",
+      "line": 407,
+      "title": "Fix: the mapping does not know this token",
+      "text": "`stakedTokens[stETH].restakedTokenAddress` is rstETH, not the forged contract. `withdraw()` reverts with \"Restaked token not issued by Astrid\" before any token is locked or any request queued, and the whole attack transaction reverts. Astrid keeps its stETH, rETH and cbETH."
+    }
+  ]
+}

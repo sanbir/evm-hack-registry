@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let addLiquidityETH() move only the caller's own tokens",
+  "summary": "addLiquidityETH() now requires `devaddr == _msgSender()`, so the 80% debit can only come out of the caller's own balance. Naming the Uniswap pair as `devaddr` reverts, and the pair's VINU reserve can no longer be pulled out from under its WETH.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/hexagate_/status/1666051854386511873",
+    "note": "VINU was a throwaway memecoin. No post-mortem with a code fix, fixed redeploy or audit exists; the only public analysis is the Hexagate alert linked here (an X post, not readable without login). A search for a post-mortem found nothing more. The fix is derived: the root cause is that a public function debits a caller-chosen `devaddr`, so it now only accepts the caller's own address (the write-up's remediation item 1). An `onlyOwner` modifier was not used: it would still let the owner gut the pair, and the owner slot is not in the fork dump. No storage, interface or constructor change; `_transfer` and its external balance router are untouched."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf7ef0d57277ad6c2babf87ab64ba61abdd2590d2",
+      "chainId": 1,
+      "contractName": "VINU",
+      "files": [
+        "VINU.sol"
+      ]
+    }
+  ],
+  "test": "test/VINU_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "VINU: can only add your own tokens",
+    "label": "Reverts on the first addLiquidityETH(fakeRouter, self, Pair): the pair keeps its VINU and WETH, nothing is drained"
+  },
+  "fix": {
+    "contract": "0xf7ef0d57277ad6c2babf87ab64ba61abdd2590d2",
+    "file": "VINU.sol",
+    "line": 553,
+    "title": "Fix: addLiquidityETH() only debits the caller",
+    "text": "The first thing addLiquidityETH() now does is check that `devaddr` is the caller. The exploit names the VINU/WETH pair as `devaddr`, so the check fails and the call reverts with \"VINU: can only add your own tokens\" before any balance is touched. The revert unwinds the whole attack, including the 0.1 ETH buy."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Same attack: buy VINU as ammo",
+      "text": "run() starts as before and swaps 0.1 ETH for VINU through the real Uniswap router. Transfers are unchanged by the patch, so the buy goes through."
+    },
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Deploy the fake router stub",
+      "text": "The no-op Router stub is deployed exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "addLiquidityETH(fakeRouter, self, Pair)",
+      "text": "The first of the four calls names the VINU/WETH pair as `devaddr`, trying to move 80% of the pair's VINU into the token contract."
+    },
+    {
+      "contract": "0xf7ef0d57277ad6c2babf87ab64ba61abdd2590d2",
+      "file": "VINU.sol",
+      "line": 553,
+      "title": "Fix: devaddr must be the caller",
+      "text": "`devaddr` is the pair, not the caller, so the new check reverts with \"VINU: can only add your own tokens\". No balance is debited, the pair keeps its VINU reserve, and the whole attack, including the buy, is rolled back."
+    }
+  ]
+}

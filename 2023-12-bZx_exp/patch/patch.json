@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price iTokens from a tracked deposit balance, not balanceOf(this)",
+  "summary": "The iToken logic keeps the pool's underlying in `internalBalanceOf` (the old `baseRate_UNUSED` slot), updated only when the iToken itself moves the loan token, and `_totalAssetSupply`, `_burnToken` and `_borrowOrTrade` read it instead of `balanceOf(this)`. YFI sent to iYFI with a plain `transfer` is no longer counted, so the donation cannot inflate `tokenPrice()` and 5 wei of iYFI cannot collateralize a loan.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/OokiTrade/contractsV2/commit/243894e6cf6cbe1561a11a5034e9f6aa5aff7154",
+    "note": "Ooki/bZx's own 'Disallow donation (#335)' commit of 26 Jan 2024, deployed as new iToken logic by governance proposal OOIP-21 (setTarget on every iToken, then consume(2**256-1) to seed internalBalanceOf with each pool's balance). Adopted verbatim for the iToken part (LoanTokenBase.sol + LoanTokenLogicStandard.sol) on the verified logic 0x624f7f… that iYFI and iWBTC delegatecall into. Left out: whitespace-only lines, the unrelated approval reset in initialize(), and the commit's changes to other contracts (LoanTokenLogicWeth, PriceFeeds' getMaxDrawdown, LoanClosings, LoanOpenings), which are not in this replay or not verified in the bundle. No storage override: the slot (5) is zero at the fork block (the governance consume(2**256-1) would overflow otherwise), and the Playground replays that state without the consume step; the forge test also runs the attack after the consume step."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x624f7f89414011b276c60ea2337bfba936d1cbbe",
+      "chainId": 1,
+      "contractName": "LoanTokenLogicStandard",
+      "files": ["LoanTokenLogicStandard.sol", "LoanTokenBase.sol"]
+    }
+  ],
+  "test": "test/bZx_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "collateral insufficient",
+    "label": "Reverts with \"collateral insufficient\" at the iETH borrow: iYFI stays priced at 1.0, iETH keeps its 38.09 WETH and iWBTC its 0.2265 WBTC"
+  },
+  "fix": {
+    "contract": "0x624f7f89414011b276c60ea2337bfba936d1cbbe",
+    "file": "LoanTokenLogicStandard.sol",
+    "line": 910,
+    "occurrence": 2,
+    "title": "Fix: iYFI's price ignores the donated YFI",
+    "text": "bZx's price feed asks iYFI for `tokenPrice()` to value the 5 wei of iYFI collateral. `_totalAssetSupply` now adds the outstanding borrows to `internalBalanceOf` (5 wei: the attacker's own deposit) instead of `balanceOf(this)` (~19.36 YFI after the donation). The price is 5 * 1e18 / 5 = 1.0 YFI per iYFI, not the 3.87e18 YFI per iYFI the vulnerable code reported."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Same attack: flash-swap ~19.36 YFI",
+      "text": "attack() flash-swaps a tenth of the YFI/WETH pair's YFI reserve, exactly as in the vulnerable run. The pair calls back into uniswapV2Call()."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "Mint 5 wei of iYFI into the empty pool",
+      "text": "iYFI has no shares left after the setup burn, so `mint(this, 5)` mints 5 wei of iYFI at the initial price of 1.0, as before."
+    },
+    {
+      "contract": "0x624f7f89414011b276c60ea2337bfba936d1cbbe",
+      "file": "LoanTokenLogicStandard.sol",
+      "line": 769,
+      "title": "The deposit is recorded",
+      "text": "The iToken pulls the 5 wei of YFI with `_safeTransferFrom`, which now calls `_modifyBalances`: `internalBalanceOf` goes from 0 to 5. Only transfers the iToken itself makes are counted."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "The donation is not recorded",
+      "text": "`YFI.transfer(iYFI, balance)` still moves ~19.36 YFI into the iToken, but it is a plain ERC-20 transfer: the iToken never runs, so `internalBalanceOf` stays at 5."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "Borrow the whole iETH pool against 5 wei of iYFI",
+      "text": "stealETH() asks iETH for all 38.09 WETH with the 5 wei of iYFI as collateral. bZx's LoanOpenings values that collateral through the price feed, which reads iYFI's `tokenPrice()`."
+    },
+    {
+      "contract": "0x624f7f89414011b276c60ea2337bfba936d1cbbe",
+      "file": "LoanTokenLogicStandard.sol",
+      "line": 910,
+      "occurrence": 2,
+      "title": "Fix: the price comes from the tracked balance",
+      "text": "`_totalAssetSupply` returns `internalBalanceOf + borrows` = 5 wei, so `tokenPrice()` is 1.0. The 5 wei of collateral is worth 5 wei of YFI, not the ~19.36 YFI the donation made it worth before."
+    },
+    {
+      "contract": "0xf426f2609784541653cc351485592e82e57dcb58",
+      "file": "LoanOpenings.sol",
+      "line": 271,
+      "title": "Outcome: \"collateral insufficient\"",
+      "text": "`_isCollateralSatisfied` fails for a 38.09 WETH loan backed by 5 wei of YFI and the borrow reverts, unwinding the whole flash swap. iETH keeps its 38.09 WETH, iWBTC its 0.2265 WBTC, and the exploit ends with no WETH."
+    }
+  ]
+}

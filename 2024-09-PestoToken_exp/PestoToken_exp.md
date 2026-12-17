@@ -404,6 +404,97 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Skip the tax swap when the pair has already traded in this block.** `_transfer()` runs the
+automatic tax swap only if the PESTO/WETH V2 pair's `blockTimestampLast` is not the current
+block's timestamp. A private view helper and a one-function `IUniswapV2Pair` interface are added
+at the end of the file; storage layout, constructor and external interface are unchanged, and the
+vulnerable lines keep their numbers.
+
+```diff
+             uint256 contractTokenBalance = balanceOf(address(this));
+-            if (!inSwap && to == uniswapV2Pair && swapEnabled && contractTokenBalance > _taxSwapThreshold && _buyCount > _preventSwapBefore) {
++            if (!inSwap && to == uniswapV2Pair && swapEnabled && contractTokenBalance > _taxSwapThreshold && _buyCount > _preventSwapBefore && !_pairTradedThisBlock()) {
+                 if (block.number > lastSellBlock) {
+                     sellCount = 0;
+                 }
+@@
+         if(ethBalance>0){
+           sendETHToFee(ethBalance);
+         }
++    }
++
++    // The tax swap sells into uniswapV2Pair with no minimum output. If the pair's reserves already
++    // moved in this block, the price may have been set by the caller in the same transaction:
++    // skip the swap and leave the tax for a sell in a later block.
++    function _pairTradedThisBlock() private view returns (bool) {
++        (, , uint32 lastUpdate) = IUniswapV2Pair(uniswapV2Pair).getReserves();
++        return lastUpdate == uint32(block.timestamp);
+     }
++}
++
++interface IUniswapV2Pair {
++    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+ }
+```
+
+**Why it stops the exploit.** The attack needs the tax dump to land on a price the attacker has
+just pushed down. Its first sell (13.3854e18 PESTO for 6.2090 WETH) updates the pair in the
+current block, so when the 4.2e18 PESTO trigger sell arrives `_pairTradedThisBlock()` is true and
+`swapTokensForEth()` does not run. The attacker's 4.2e18 PESTO go into the pair as a plain sell
+(1.1520 WETH), leaving it 7.3610 WETH in total; buying back the 19.0956e18 PESTO it owes the flash
+loan now costs 8.5512 WETH (6.6284 WETH in the vulnerable run), so the router reverts with
+`UniswapV2Router: EXCESSIVE_INPUT_AMOUNT` and the whole transaction unwinds. The pair keeps its
+18.0382 WETH and the contract its 2.8789e18 PESTO of tax. Topping up the contract's balance still
+works, but it can no longer make the token sell into a price set earlier in the same block; the
+tax is sold by the first sell of a later block.
+
+**Provenance.** Derived: DeFiHackLabs
+([entry](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md#20240923-pestotoken---price-manipulation))
+lists only the TenArmor alert, and no post-mortem, fix commit or redeployed PESTO contract was
+found. Of the remediations above, a minimum output computed from the pair's current reserves
+(item 2) would not help, because the attacker moves those reserves in the same transaction first,
+and an internal tax accumulator (item 3) would not either: the 70% wallet-to-wallet transfer tax
+lets the attacker create real tax as cheaply as it donates tokens. Item 1 (removing the automatic
+swap and relying on the tax wallet's `manualSwap()`) would also work; the patch keeps the automatic
+swap and only removes the caller's control over the price it runs at, the same fix used for the
+DOGGO, HANA and GROK tokens of this tax-token family. Replay timing: the pair also traded inside
+the fork block (20,811,948), so at that block's timestamp the new check holds even before the
+attack's first sell, and that is how the Playground replays it; the real attack ran one block
+later (20,811,949), where it is the attacker's own first sell that trips the check. The forge test
+runs the attack both ways.
+
+**Verified with Foundry.** The patched source
+([patch/src/PestoTheBabyKingPenguin.sol](patch/src/PestoTheBabyKingPenguin.sol)) is compiled with
+the on-chain contract's exact compiler settings (it reproduces the deployed bytecode before the
+change) and etched over the live token at the fork block
+([patch/runtime/](patch/runtime/0xe81c4a73bfddb1ddadf7d64734061be58d4c0b4c.hex)).
+[test/PestoToken_patch.sol](test/PestoToken_patch.sol) runs the unchanged `AttackerC` from the
+PoC against both versions (deployed with CREATE2, because the fork state already has code at the
+attacker's next CREATE address):
+
+```bash
+_shared/run_poc.sh 2024-09-PestoToken_exp --match-path test/PestoToken_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_taxSwapSandwichDrainsPool` (control, original code, attack block 20,811,949) | PASS: attacker 459 wei → 0.5039 ETH; contract tax 2.8789e18 → 2 (raw units), 1.1568 ETH to the tax wallet; pair WETH 18.0382 → 16.3583 |
+| `test_patched_exploitBlocked` (same attack, patched code, attack block 20,811,949) | PASS: the pair has not traded at this timestamp before the attack; reverts with `UniswapV2Router: EXCESSIVE_INPUT_AMOUNT`; attacker keeps 459 wei; pair, tax balance and tax wallet unchanged |
+| `test_patched_exploitBlockedAtForkTimestamp` (same attack at the fork block's timestamp, as the Playground replays it) | PASS: same revert; pair WETH stays 18.0382, contract tax stays 2.8789e18 |
+| `test_patched_taxSwapRunsOnFirstSellOfBlock` (tax swap still works) | PASS: the first sell of a block swaps 1e18 PESTO of tax (0.6855 ETH to the tax wallet); a second sell in the same block goes through and defers the swap; the next block's first sell swaps again |
+
+The PoC's own `testPoC()` currently fails with `CreateCollision` (the fork state already has code
+at the address its `new AttackerC()` would take), with or without the patch test; the control
+above runs the same attack with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the tax-swap check for the
+attacker's 4.2e18 PESTO trigger sell, where the new clause skips the dump.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella

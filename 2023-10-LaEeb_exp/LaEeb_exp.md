@@ -395,6 +395,97 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Take the BNB buy-back out of the transfer path.** `_transfer()` no longer spends 4 BNB of the
+token's own balance buying LaEeb for the dead wallet whenever a transfer goes to the pair. The
+buy-back becomes `buyBackAndBurn(amountOutMin)`, callable only by `newmarket` (the contract's
+existing `executeDo` admin), with a caller-set minimum output, and it now subtracts the BNB it
+spends from `AmountCountDeadBNB`. The fee auto-sells are unchanged. The storage layout is
+unchanged; the only interface change is the new function.
+
+```diff
+             swapping = true;
+-            if(address(this).balance >= AmountDeadBNB && AmountCountDeadBNB >= AmountDeadBNB){
+-                 swapETHForTokensToAddress(AmountDeadBNB,deadWallet);  
+-            }
++            // The BNB buy-back-and-burn no longer runs inside a transfer: a seller could pump
++            // the price, trigger the buy-back with its own sell and dump into it.
++            // newmarket runs it with buyBackAndBurn() and a minimum output instead.
+             if(AmountLiquidityFee >= (30000 * (10**18))  &&  balanceOf(address(this)) >= AmountLiquidityFee ){
+                  swapAndLiquify(AmountLiquidityFee);  
+              }
+@@
+-    function swapETHForTokensToAddress(uint256 ethAmount,address to) private {
++    function swapETHForTokensToAddress(uint256 ethAmount,address to,uint256 amountOutMin) private {
+         address[] memory path = new address[](2);
+         path[0] = uniswapV2Router.WETH();
+         path[1] = address(this);
+         // make the swap
+         uniswapV2Router.swapExactETHForTokensSupportingFeeOnTransferTokens{value:ethAmount}(
+-            0,
++            amountOutMin,
+             path,
+             to,
+             block.timestamp
+@@
++    function buyBackAndBurn(uint256 amountOutMin) public executeDo {
++        require(address(this).balance >= AmountDeadBNB && AmountCountDeadBNB >= AmountDeadBNB, "nothing to buy back");
++        AmountCountDeadBNB = AmountCountDeadBNB.sub(AmountDeadBNB);
++        swapping = true;
++        swapETHForTokensToAddress(AmountDeadBNB,deadWallet,amountOutMin);
++        swapping = false;
++    }
+```
+
+**Why it stops the exploit.** The value the attacker takes comes from this buy-back, not from
+the fee auto-sells (those sell LaEeb into the pair and push its price down). At the fork block
+the token held 3.57 BNB and `AmountCountDeadBNB` was already 78.56 BNB (it is never
+decremented), so only the balance check stood between any seller and a 4 BNB buy-back. The ten
+transfer-and-skim rounds make the fee swaps lift the token's BNB just over 4. The final sell
+then enters the swap engine, which first spends 4 BNB buying LaEeb for the dead wallet with no
+minimum output (the pair's WBNB reserve goes from 16.56 to 20.56) and only then lets the
+attacker's 6.95e31 LaEeb reach the pair: the dump returns 10.41 WBNB, 8.6 repay the loan and
+1.81 stay. On the patched token no buy-back runs inside the sell. The same steps return about
+7.50 WBNB, the 8.6 WBNB repayment fails, and the whole transaction reverts; the pool and the
+token's BNB are untouched.
+
+**Provenance.** Derived. No post-mortem, fix commit or redeploy of LaEeb was found: the token's
+owner is renounced, the only analysis is the MetaSec note referenced below, and
+[DeFiHackLabs](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2023/README.md#20231030-laeeb---lack-slippage-protection)
+lists the incident as "Lack Slippage Protection". A minimum output alone cannot be set safely
+inside a transfer (any on-chain reference price is the one the attacker just moved), so the fix
+moves the buy-back to the trusted `newmarket` admin, who passes the minimum output. This also
+corrects the sections above, which attribute the profit to the fee auto-sells: the trace
+(the `Swap` with `amount1In` 4 BNB to the dead wallet during the final sell) shows the 4 BNB
+buy-back at [LaEeb.sol:1070-1072](sources/LaEeb_a2B8A1/LaEeb.sol#L1070-L1072) is what the
+attack harvests.
+
+**Verified with Foundry.** The patched source ([patch/src/LaEeb.sol](patch/src/LaEeb.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `LaEeb`
+at the fork block ([patch/runtime/](patch/runtime/0xa2b8a15a07385ea933088c6bcbb38b84c1051a58.hex));
+the tests are in [test/LaEeb_patch.sol](test/LaEeb_patch.sol).
+
+```bash
+_shared/run_poc.sh 2023-10-LaEeb_exp --match-path test/LaEeb_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_buybackSandwichProfits` (control, original code) | PASS: the token's BNB goes from 3.57 to 0.03, the dump returns 10.41 WBNB, the attacker keeps 1.810006799591890007 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts repaying the loan; attacker 0 WBNB, pool WBNB and token BNB unchanged; without the loan wrapper the same steps return 7.50 WBNB for 8.6 and the token keeps 4.02 BNB |
+| `test_patched_buyAndSellStillWork` (functionality) | PASS: with 4.57 BNB in the token, a 1 WBNB buy and sell returns 0.92 WBNB, fees are still auto-sold, no BNB is spent and nothing goes to the dead wallet |
+| `test_patched_buyBackAndBurnIsAdminOnly` (functionality) | PASS: other callers revert with `failed`; `newmarket` buys back exactly 4 BNB of LaEeb for the dead wallet and `AmountCountDeadBNB` drops by 4; an unreachable minimum output reverts |
+
+The folder's `test/2023-10-LaEeb.sol` is the Playground's cheatcode-free copy of the exploit (it
+has no fork set-up) and fails under `forge test` with or without the patch.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops in LaEeb's swap engine during the
+attacker's final sell, where the buy-back used to run.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has

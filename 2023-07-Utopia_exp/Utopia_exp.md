@@ -378,6 +378,66 @@ the "airdrop" recipient was never random.
 
 ---
 
+## Fix
+
+**Make the airdrop add 1 wei instead of overwriting the target's balance.** `_airdrop()` now
+adds `airdropAmount` to the derived address, counts it in `_tTotal`, and emits it as a mint from
+`address(0)`, so the airdrop is a real 1-wei mint and `totalSupply()` grows with every airdropped
+wei. This is item 1 of the Remediation above. Nothing else changes: no storage layout change, no
+interface change, no constructor or immutable change. The predictable target derivation stays as
+it was.
+
+```diff
+         uint256 airdropAmount = 1;
+         for (uint256 i; i < num;) {
+             airdropAddress = address(uint160(seed | tAmount));
+-            _balances[airdropAddress] = airdropAmount;
+-            emit Transfer(airdropAddress, airdropAddress, airdropAmount);
++            _balances[airdropAddress] += airdropAmount;
++            _tTotal += airdropAmount;
++            emit Transfer(address(0), airdropAddress, airdropAmount);
+         unchecked{
+             ++i;
+             seed = seed >> 1;
+```
+
+**Why it stops the exploit.** The attacker can still solve for a skim recipient that steers the
+airdrop onto the Utopia/WBNB pair, but the write no longer replaces the pair's balance. It adds
+1 wei. `skim()` + `sync()` then leave the Utopia reserve at about 1,768.80 Utopia instead of
+1 wei, so the pool keeps pricing Utopia at the market rate. The final 32-wei sell quotes only
+9 wei of WBNB: the attacker ends with 0.000000000000000009 WBNB of its 0.01 WBNB seed, and the
+pair's WBNB goes from 507.4949 to 507.5049 (the attacker's buy) instead of being drained.
+
+**Provenance.** No fix, patched redeploy or post-mortem from Utopia was found; the
+[DeFiHackLabs entry](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2023/README.md#20230720-utopia---business-logic-flaw)
+only labels it a business-logic flaw, and its PoC and the verified source show the cause (the
+balance overwrite). The code change is ours, and it is the same patch as for FFIST, which shipped
+the identical airdrop code the same day. An additive write is enough on its own: whatever address
+an attacker steers the airdrop onto, it can only gain 1 wei, never lose its balance.
+
+**Verified with Foundry.** The patched source ([patch/src/Utopia.sol](patch/src/Utopia.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.19), immutables
+carried over, and etched over the live `Utopia` token at the fork block
+([patch/runtime/](patch/runtime/0xb1da08c472567eb0ec19639b1822f578d39f3333.hex)).
+[test/Utopia_patch.sol](test/Utopia_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-07-Utopia_exp --match-path test/Utopia_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker 0.01 → 492.088605739133158123 WBNB; pair WBNB 507.4949 → 15.4163 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker 0.01 → 0.000000000000000009 WBNB (no profit); pair WBNB 507.4949 → 507.5049; Utopia reserve 1,768.84 → 1,768.80 |
+| `test_patched_airdropAddsToExistingBalance` (airdrop steered onto the pair) | PASS: the pair keeps its reserve and gains exactly 1 wei; `totalSupply()` grows by that wei |
+| `test_patched_buyAndTransferStillWork` (honest buy + wallet transfer) | PASS: 1 WBNB buys 3.4005 Utopia through the router; a 1 Utopia transfer debits and credits exactly |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the airdrop write that lands on the
+pair during `skim()`: it now adds 1 wei, and the pool keeps its reserves.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

@@ -359,6 +359,10 @@ contract MultiChainCapitalPatchTest is Test {
         uint256 supplyBefore = MCC.totalSupply();
 
         uint256 burnAmt = aliceMcc / 2;
+        // Read alice's balance right before deliver(): bob's buy paid a 10% fee
+        // that was reflected onto alice after aliceMcc was recorded.
+        uint256 aliceBefore = MCC.balanceOf(alice);
+        uint256 bobBefore = MCC.balanceOf(bob);
         vm.prank(alice);
         MCC.deliver(burnAmt);
 
@@ -369,13 +373,9 @@ contract MultiChainCapitalPatchTest is Test {
         emit log_named_uint("patched: bob MCC after deliver", bobAfter);
         emit log_named_uint("patched: pair MCC after deliver", pairAfter);
         emit log_named_uint("patched: supply after", MCC.totalSupply());
-        uint256 paid = aliceMcc - aliceAfter;
         assertEq(pairAfter, pairMcc, "deliver must not inflate the pair");
-        assertEq(bobAfter, bobMcc, "deliver must not reflect onto another holder");
-        // Integer rate keeps bob and the pair flat; alice's debit is the burn
-        // less a rounding remainder (here about 0.6% of the burned amount).
-        assertLe(paid, burnAmt, "alice does not pay more than she burned");
-        assertGt(paid, burnAmt * 99 / 100, "alice pays at least 99% of the burned amount");
+        assertEq(bobAfter, bobBefore, "deliver must not reflect onto another holder");
+        assertEq(aliceBefore - aliceAfter, burnAmt, "alice is debited exactly the burned amount");
         assertEq(MCC.totalSupply(), supplyBefore - burnAmt, "supply falls by the burned amount");
         (uint112 reserve0After, uint112 reserve1After,) = PAIR.getReserves();
         assertEq(reserve0After, reserve0, "deliver does not move MCC reserves");

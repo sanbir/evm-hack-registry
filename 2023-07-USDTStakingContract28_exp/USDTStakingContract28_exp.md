@@ -312,6 +312,70 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Restrict tokenAllowAll() to the owner.** `tokenAllowAll(asset, allowee)` gets the `onlyOwner`
+modifier that `USDTStakingContract28` already defines and already uses on `blacklist`,
+`unblacklist` and `transferAllFunds`. Only the function header changes; no line moves, and the
+storage layout, the external interface and the function body are unchanged.
+
+```diff
+-    function tokenAllowAll(address asset, address allowee) public {
++    function tokenAllowAll(address asset, address allowee) public onlyOwner {
+         IERC20 token = IERC20(asset);
+ 
+         if (token.allowance(address(this), allowee) != uint256(-1)) {
+```
+
+**Why it stops the exploit.** The attack's only real step is a stranger making the staking
+contract approve the attacker's `Money` contract for `uint256(-1)` USDT. With the fix,
+`onlyOwner` checks `msg.sender == _owner` before the body runs; `Money` is not the owner, so the
+call reverts with `Not the contract owner.` and `safeApprove` never executes. `Money`'s typed call
+bubbles the revert up, so `attack()` reverts before its `transferFrom` is sent (which would have
+had no allowance to spend anyway): the attacker receives 0 USDT, no allowance is granted, and the
+staking contract keeps all 20,999.916289 USDT.
+
+**Provenance.** The incident alert cited by DeFiHackLabs
+([DecurityHQ](https://x.com/DecurityHQ/status/1680117291013267456)) and later summaries name the
+cause: `tokenAllowAll()` has no access control, so anyone can have the contract approve an
+address they control. No post-mortem from the deployer, fix commit or fixed redeploy was found,
+so the code change is ours: item 1 of the Remediation above, using the contract's own modifier.
+It restores the intended access boundary only; the owner can still grant allowances and sweep the
+pool with `transferAllFunds()` (removing the function, item 2, is a larger design change and is
+not part of this patch).
+
+**Verified with Foundry.** The patched source
+(`patch/src/BUSD staking.sol`, in [patch/src/](patch/src/)) is compiled with the on-chain
+contract's exact compiler settings (0.7.6, optimizer off) and etched over `USDTStakingContract28`
+at the fork block
+([patch/runtime/](patch/runtime/0x800cfd4a2ba8ce93ea2cc814fce26c3635169017.hex)).
+[test/USDTStakingContract28_patch.sol](test/USDTStakingContract28_patch.sol) runs the PoC's
+`Money` attack against both versions. The offline fork state holds only the slots the original
+PoC touched, so the test stores the constructor's values into `_owner` (slot 0: the contract
+creator, `0xdcBeEFB1…2c155`) and `_token` (slot 1: USDT). The attack contract is deployed with
+CREATE2, because the fork state already has code at the test contract's first CREATE address.
+
+```bash
+_shared/run_poc.sh 2023-07-USDTStakingContract28_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poolDrained` (control, original code) | PASS: attacker receives 20,999.916289 USDT, staking contract left with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `Not the contract owner.`; attacker 0 USDT, staking contract keeps 20,999.916289 USDT, no allowance granted |
+| `test_patched_ownerCanStillApproveAndSweep` (owner paths work) | PASS: the owner grants a max allowance via `tokenAllowAll` and sweeps the pool with `transferAllFunds` |
+| `test_patched_depositAndWithdrawStillWork` (staking works) | PASS: a 500 USDT 7-day deposit is refused before the lockup ends and withdrawn in full after it; the staker's own `tokenAllowAll` call reverts |
+
+The original `test/USDTStakingContract28_exp.sol` fails on the offline fork state with
+`CreateCollision` (the recorded state already holds code at its `Money` address); that failure
+does not depend on the patch.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the `onlyOwner` check that
+rejects `Money`'s `tokenAllowAll` call.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has unrelated

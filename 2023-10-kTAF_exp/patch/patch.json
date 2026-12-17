@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Round the cTokens burned by redeemUnderlying up, not down",
+  "summary": "`redeemFresh()` now rounds `redeemTokens = redeemAmountIn / exchangeRate` up whenever the division is inexact. At the inflated rate the helper's `redeemUnderlying(3,300 TAF)` must burn both of its 2 wei of cTAF instead of 1, so the Comptroller's liquidity check sees the 1,320 DAI debt with no collateral left and rejects the withdrawal; the borrowed DAI stays backed by the TAF in kTAF.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/VenusProtocol/isolated-pools/commit/aa966900ec5112e2e000ab25c2da851f3803489e",
+    "note": "No Kerberus post-mortem, fix commit or patched redeploy was found (the DeFiHackLabs/DeFiMon entries only name the exchange-rate manipulation). The trace shows the theft needs the rounding: redeemUnderlying(3,299.999…TAF) burns redeemTokens = 1 (1.99999… truncated), and the 1 wei left (worth 1,650 TAF x 80% = 1,320) exactly covers the 1,320 DAI borrow in redeemAllowed. This is the Hundred Finance (Apr 2023) Compound-v2 rounding bug. The fix is the round-up Venus added to VToken._redeemFresh in isolated-pools commit aa96690 (May 2023), written with this contract's Exponential/MathError helpers. Unlike Venus it also rounds up when the truncated result is 0 (burns 1 token instead of 0), which is the safe direction. Only kTAF's runtime is patched; kDAI runs the same code but its redeemUnderlying is not used by the attack."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf5140fc35c6f94d02d7466f793feb0216082d7e5",
+      "chainId": 1,
+      "contractName": "CErc20Immutable",
+      "files": [
+        "CErc20Immutable.sol"
+      ]
+    }
+  ],
+  "test": "test/kTAF_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SafeMath: subtraction overflow",
+    "label": "Reverts: the helper's redeemUnderlying is rejected, so it has no TAF to hand back and the whole flash loan unwinds; kDAI keeps its 8,187.51 DAI"
+  },
+  "fix": {
+    "contract": "0xf5140fc35c6f94d02d7466f793feb0216082d7e5",
+    "file": "CErc20Immutable.sol",
+    "line": 1735,
+    "title": "Fix: redeemUnderlying burns 2 wei of cTAF, not 1",
+    "text": "The helper asks for 3,299.999…999 TAF at an exchange rate of 1.65e39. That is 1.999… cTAF wei: the original code truncated it to 1 and let the helper keep the other wei, still worth 1,650 TAF. The patched code multiplies back, sees the result is short of the requested amount and burns one more wei, so the redeem must give up all of the helper's collateral."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Same attack: flash-loan 4,000 DAI",
+      "text": "testExploit() borrows 4,000 DAI from Balancer exactly as in the vulnerable run. The liquidations of the underwater borrower that follow use redeem(), not redeemUnderlying, and are unchanged by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "Seize the borrower's last kTAF (unchanged)",
+      "text": "The partial liquidations of the real underwater borrower run as before and end with this call, which moves the borrower's remaining kTAF to the attacker. They use redeem(), not redeemUnderlying(), so the fix does not touch them."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "The helper inflates the rate and borrows",
+      "text": "helper.start() mints kTAF with 3,300 TAF, redeems all but 2 wei and donates the TAF back: 3,300 TAF of cash against 2 wei of supply, an exchange rate of 1.65e39. kDAI.borrow(1,320 DAI) still passes, because 2 wei are worth 3,300 TAF and 80% of that covers the debt. Then the helper calls redeemUnderlying(3,299.999…999 TAF)."
+    },
+    {
+      "contract": "0xf5140fc35c6f94d02d7466f793feb0216082d7e5",
+      "file": "CErc20Immutable.sol",
+      "line": 1727,
+      "occurrence": 1,
+      "title": "The burn amount is still divided down",
+      "text": "redeemFresh computes 3,299.999…999 TAF / 1.65e39 = 1.999… cTAF wei and truncates it to 1, as before. In the vulnerable run this 1 is what went to the Comptroller: the helper kept 1 wei, still worth 1,650 TAF, which exactly covered its 1,320 DAI debt."
+    },
+    {
+      "contract": "0xf5140fc35c6f94d02d7466f793feb0216082d7e5",
+      "file": "CErc20Immutable.sol",
+      "line": 1735,
+      "title": "Fix: the burn is rounded up to 2 wei",
+      "text": "Multiplying 1 wei back by the rate gives 1,650 TAF, short of the 3,299.999… requested, so the patched code adds one wei. The helper must now burn both of its cTAF wei, and the Comptroller sees 1,320 DAI of debt with no collateral left."
+    },
+    {
+      "contract": "0xf5140fc35c6f94d02d7466f793feb0216082d7e5",
+      "file": "CErc20Immutable.sol",
+      "line": 1744,
+      "title": "The redeem is rejected",
+      "text": "redeemAllowed returns INSUFFICIENT_LIQUIDITY, so redeemFresh returns an error code without paying out any TAF. Compound-style markets do not revert here; the TAF simply stays in kTAF, backing the DAI the helper borrowed."
+    },
+    {
+      "contract": "0xf573e6740045b5387f6d36a26b102c2adf639af5",
+      "file": "AssetToken.sol",
+      "line": 137,
+      "occurrence": 8,
+      "title": "The helper has no TAF to return",
+      "text": "The helper then tries to send 3,300 TAF back to the attacker, but it holds none: TAF's transfer reverts with \"SafeMath: subtraction overflow\". The whole flash-loan transaction unwinds and kDAI keeps its 8,187.51 DAI."
+    }
+  ]
+}

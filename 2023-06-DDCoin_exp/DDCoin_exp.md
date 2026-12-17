@@ -393,6 +393,70 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Drop the stray BUSDT allowance sellItem() grants the seller.** `sellItem()` no longer calls
+`usdt.approve(msg.sender, _amount)`; the line becomes a comment so later line numbers stay put.
+The `usdt.transfer` of 99.5% right below it is the seller's only payout. This is remediation
+item 1 above, applied to `sellItem()` only: no storage layout change, no interface change.
+
+```diff
+         buyOrder[listedItem.buyer].push(sellCount); 
+         sellOrder[msg.sender].push(sellCount);
+         sellAmount[msg.sender] += _amount;
+-        usdt.approve(msg.sender, _amount);
++        // no usdt.approve(msg.sender, _amount): the transfer below is the seller's only payout
+         usdt.transfer(msg.sender, _amount * (1000-charge)/1000);
+         if(charge>0){
+             usdt.transfer(charge_address, _amount * charge/1000);
+```
+
+**Why it stops the exploit.** The second copy of each payout came from the allowance `sellItem()`
+left behind, which the attack loop collected with `BUSDT.transferFrom(Marketplace, attacker, allowance)`.
+With the fix that allowance stays 0 and the call moves nothing. Over the same 100 orders the
+escrow pays the 66,000 BUSDT of filled buy-orders once instead of twice: the Marketplace goes
+from 307,800 to 242,800 BUSDT (+1,000 of the attacker's deposits, −66,000 paid out) instead of
+176,800, and the attacker ends with 60,409.24 BUSDT instead of 126,409.24.
+
+Those 60,409.24 BUSDT are not a second payout: they are the 99.5% seller share of the 66,000 BUSDT
+of buy-orders, which the attacker filled with 3,300 DD bought for about 4,261 BUSDT on PancakeSwap,
+minus its 1,000 BUSDT of deposits. Every matched buyer receives the DD its order asked for at the
+price it posted (20 BUSDT per DD, against about 1.28 in the pool). The attacker could sell that much
+because the selling-credit check does not hold it back: on-chain, `inviteRadio[0]` holds
+`0x180d113cdb781bbc2c7b8caf2055955d4edc350b` read as a number (about 1.37e47) instead of a
+per-mille ratio such as 200 (storage slot `keccak256(28)` of the Marketplace at block 28,714,107),
+so the helper's one invited 500 BUSDT order hands the attacker practically unlimited
+`inviteLimit`. That is a configuration value the owner set, not code, and this patch leaves it as
+it is; correcting it (and bounding `setInviteRadio()`) is a separate fix.
+
+**Provenance.** No post-mortem, fix commit or redeployed Marketplace was found; the incident
+analyses are two tweets (ImmuneBytes, ChainAegis) and the DeFiHackLabs entry, none of which
+describes a fix. The patch removes the cause this write-up names. The same approve-then-transfer
+pattern in the owner-only `pay()` / `payCoin()` is left alone: there the recipient is the owner,
+who can already withdraw everything.
+
+**Verified with Foundry.** The patched source ([patch/src/Marketplace.sol](patch/src/Marketplace.sol))
+recompiles with the on-chain contract's exact compiler settings and is etched over the live
+`Marketplace` at the fork block
+([patch/runtime/](patch/runtime/0xb3a636ac4c271e6cd962cad98eae9cf71f5a49c8.hex)).
+[test/DDCoin_patch.sol](test/DDCoin_patch.sol) runs the PoC's attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-06-DDCoin_exp --match-path test/DDCoin_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_escrowPaysTwice` (control, original code) | PASS: attacker ends with 126,409.24 BUSDT; the escrow pays the 66,000 BUSDT of filled orders twice (307,800 → 176,800 BUSDT) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: allowance 0, the escrow pays the filled orders once (307,800 → 242,800 BUSDT); attacker ends with 60,409.24 BUSDT, within the 99.5% seller share |
+| `test_patched_sellItemPaysSellerOnce` (selling still works) | PASS: an honest seller filling a 100 BUSDT order gets 99.5 BUSDT, the fee address 0.5, the buyer its 5 DD, and no allowance is left |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `sellItem()`. "Go to the fix" stops on the payout transfer that is now
+the only one; the walkthrough then shows the loop's `transferFrom` pulling 0 BUSDT.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo

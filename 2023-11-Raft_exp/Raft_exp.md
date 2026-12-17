@@ -405,6 +405,63 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Round collateral share mints down instead of up.** `ERC20Indexable.mint()` converts the
+deposited amount to raw shares with `divDown` instead of `divUp`, so a deposit worth less than
+one share at the current index mints nothing. This is remediation item 3 above and nothing more:
+one line, no storage layout change, no interface change, no constructor or immutable change.
+`burn()` keeps rounding up, so both directions now favour the protocol.
+
+```diff
+     function mint(address to, uint256 amount) public virtual override onlyPositionManager {
+-        _mint(to, amount.divUp(storedIndex));
++        _mint(to, amount.divDown(storedIndex));
+     }
+```
+
+**Why it stops the exploit.** The donate-then-liquidate step still runs and `setIndex()` still
+pushes the index to ~6.745e37, so one raw share is worth ~67.45 cbETH. But the attacker's
+1-wei deposits now mint `divDown(1, 6.745e37) = 0` shares instead of 1, so they buy no phantom
+collateral. On the first loop iteration the attacker's position holds 3,100 of debt against 0
+collateral and the PositionManager's position check reverts with `NewICRLowerThanMCR(0)`. The
+whole flash-loan transaction unwinds: no R is minted, the attacker keeps only its 3,405 R seed,
+and the index and the PositionManager's cbETH balance are unchanged. In general, after the fix a
+deposit of `x` cbETH is credited at most `x`, so inflating the index no longer creates collateral.
+
+**Provenance.** Raft's [post-mortem](https://mirror.xyz/0xa486d3a7679D56D545dd5d357469Dd5ed4259340/_Nk6_1_VvInyC0pdvHiZuAXiqm6tYSsGYGHSfOhcO1I)
+names the primary root cause as a precision calculation issue when minting the share token. Raft's
+response was operational (all contracts paused, then a recovery plan); no fix commit was pushed to
+[raft-fi/contracts](https://github.com/raft-fi/contracts) after the incident and no fixed contract
+was redeployed. The code change is ours: the rounding direction of `mint()`, the step the
+post-mortem identifies. The index inflation itself (items 1, 2, 4 and 5 above) is left as is: it
+no longer creates collateral, but at an inflated index a deposit can still lose up to one share's
+worth to rounding, which those items would address.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/ERC20Indexable.f.sol](patch/src/contracts/ERC20Indexable.f.sol))
+is compiled with the on-chain contract's exact compiler settings (0.8.19, via-IR), the
+`positionManager` immutable carried over, and etched over the live rcbETH-c at the fork block
+([patch/runtime/](patch/runtime/0xd0db31473caad65428ba301d2174390d11d0c788.hex)).
+[test/Raft_patch.sol](test/Raft_patch.sol) runs the Playground's copy of the attack
+(`test/2023-11-Raft.sol`, with the original test's seeds) against both versions:
+
+```bash
+_shared/run_poc.sh 2023-11-Raft_exp --match-path test/Raft_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_phantomCollateralBorrowsR` (control, original code) | PASS: index 2.25e34 → 6.745e37, R supply +6,635,530, attacker profit 6,548,962.82 R |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `NewICRLowerThanMCR(0)`; attacker keeps its 3,405 R seed, 0 rcbETH-c, R supply, index and PositionManager cbETH unchanged |
+| `test_patched_subShareDepositMintsNothing` (rounding) | PASS: at the inflated index a 1-wei mint gives 0 shares |
+| `test_patched_openBorrowRepayClose` (positions still work) | PASS: 10 cbETH deposit is credited 9.9802 cbETH (less than one 0.0225 cbETH share lost to rounding), 3,500 R borrowed, full repayment returns the 9.9802 cbETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `mint()`. "Go to the fix" stops on the first 1-wei deposit, where
+`mint()` now rounds the share amount down to zero.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

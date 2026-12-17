@@ -1,0 +1,16 @@
+--- a/CoinToken.sol
++++ b/CoinToken.sol
+@@ -640,8 +640,11 @@
+ 	
+ 
+ 	function _burn(address _who, uint256 _value) internal {
+-		require(_value <= _rOwned[_who]);
+-		_rOwned[_who] = _rOwned[_who].sub(_value);
++		uint256 rValue = _value.mul(_getRate());
++		require(rValue <= _rOwned[_who]);
++		_rOwned[_who] = _rOwned[_who].sub(rValue);
++		if (_isExcluded[_who]) _tOwned[_who] = _tOwned[_who].sub(_value);
++		_rTotal = _rTotal.sub(rValue);
+ 		_tTotal = _tTotal.sub(_value);
+ 		emit Transfer(_who, address(0), _value);
+ 	}

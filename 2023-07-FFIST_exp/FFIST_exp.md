@@ -413,6 +413,66 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Make the airdrop add 1 wei instead of overwriting the target's balance.** `_airdrop()` now
+adds `airdropAmount` to each derived address, counts it in `_tTotal`, and emits it as a mint from
+`address(0)`, so the airdrop is a real 1-wei mint and `totalSupply()` grows with every airdropped
+wei. This is item 2 of the Remediation above. Nothing else changes: no storage layout
+change, no interface change, no constructor or immutable change. The pseudo-random target
+derivation stays as it was.
+
+```diff
+         address airdropAddress;
+         for (uint256 i; i < num;) {
+             airdropAddress = address(uint160(seed | tAmount));
+-            _balances[airdropAddress] = airdropAmount;
+-            emit Transfer(airdropAddress, airdropAddress, airdropAmount);
++            _balances[airdropAddress] += airdropAmount;
++            _tTotal += airdropAmount;
++            emit Transfer(address(0), airdropAddress, airdropAmount);
+         unchecked{
+             ++i;
+             seed = seed >> 1;
+```
+
+**Why it stops the exploit.** The attacker can still solve for a `to` that steers the first
+airdrop onto the FFIST/USDT pair, but the write no longer replaces the pair's balance. It adds
+1 wei. `pair.sync()` then reads about 5,696.53 FFIST plus 1 wei, so the reserves stay at the
+market price (about 55,423 USDT against 5,696.53 FFIST). Selling the attacker's ~0.237 FFIST
+into that pool returns about 2.2 USDT, which buys back 0.009124 WBNB: less than the 0.01 WBNB it
+started with. The pool keeps its USDT (55,420.69 before the attack, 55,420.89 after).
+
+**Provenance.** BlockSec Phalcon's
+[analysis](https://twitter.com/Phalcon_xyz/status/1681869807698984961) names the cause: attackers
+manipulate the random `airdropAddress` generator so that `_airdrop()` sets the pair's balance to
+1. FFIST shipped no fix and no patched redeploy was found, so the code change is ours. An
+additive write is enough on its own: whatever address an attacker steers the airdrop onto, it can
+only gain 1 wei, never lose its balance, so the predictable target derivation is left as it was.
+
+**Verified with Foundry.** The patched source ([patch/src/GoldCoin.sol](patch/src/GoldCoin.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.17, 200 runs) and
+etched over the live `GoldCoin` at the fork block
+([patch/runtime/](patch/runtime/0x80121da952a74c06adc1d7f85a237089b57af347.hex)).
+[test/FFIST_patch.sol](test/FFIST_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-07-FFIST_exp --match-path test/FFIST_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker 0.01 → 228.297650 WBNB; pair USDT 55,420.69 → 0.000000000000244153 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker 0.01 → 0.009124208913720390 WBNB (no profit); pair USDT 55,420.69 → 55,420.89; FFIST reserve 5,696.78 → 5,696.76 |
+| `test_patched_airdropAddsToExistingBalance` (airdrop onto a holder) | PASS: an airdrop steered onto the pair adds exactly 1 wei to its balance; `totalSupply()` grows by the 4 airdropped wei |
+| `test_patched_transferStillWorks` (wallet transfer) | PASS: a 4 FFIST transfer debits the sender and credits the recipient exactly |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the airdrop write that lands on the
+pair: it now adds 1 wei, and the pool keeps its reserves.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

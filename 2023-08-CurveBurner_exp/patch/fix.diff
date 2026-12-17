@@ -1,0 +1,32 @@
+--- a/Vyper_contract.vy
++++ b/Vyper_contract.vy
+@@ -11,6 +11,7 @@ from vyper.interfaces import ERC20
+ 
+ interface StableSwap:
+     def add_liquidity(amounts: uint256[3], min_mint_amount: uint256): nonpayable
++    def get_virtual_price() -> uint256: view
+ 
+ interface RegistrySwap:
+     def exchange_with_best_rate(
+@@ -50,6 +51,9 @@ SUSD: constant(address) = 0x57Ab1ec28D129707052df4dF418D58a2D46d5f51
+ SUSD_CURRENCY_KEY: constant(bytes32) = 0x7355534400000000000000000000000000000000000000000000000000000000
+ TRACKING_CODE: constant(bytes32) = 0x4355525645000000000000000000000000000000000000000000000000000000
+ 
++BPS: constant(uint256) = 10000
++SLIPPAGE: constant(uint256) = 50  # 0.5% below the deposit's value at the pool's virtual price
++
+ is_approved: HashMap[address, HashMap[address, bool]]
+ 
+ receiver: public(address)
+@@ -179,7 +183,10 @@ def execute() -> bool:
+         ERC20(TRIPOOL_COINS[2]).balanceOf(self),
+     ]
+     if amounts[0] != 0 and amounts[1] != 0 and amounts[2] != 0:
+-        StableSwap(TRIPOOL).add_liquidity(amounts, 0)
++        # value of the deposit in 3CRV at the virtual price (DAI has 18 decimals, USDC and USDT 6)
++        min_mint_amount: uint256 = (amounts[0] + (amounts[1] + amounts[2]) * 10 ** 12) * 10 ** 18 / StableSwap(TRIPOOL).get_virtual_price()
++        min_mint_amount -= min_mint_amount * SLIPPAGE / BPS
++        StableSwap(TRIPOOL).add_liquidity(amounts, min_mint_amount)
+ 
+     amount: uint256 = ERC20(TRIPOOL_LP).balanceOf(self)
+     if amount != 0:

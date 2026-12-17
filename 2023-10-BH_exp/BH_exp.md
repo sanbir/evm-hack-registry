@@ -353,6 +353,131 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse BH redemptions when the pair's spot price is more than 5% off its 30-minute TWAP.** The
+manager's BH-to-BUSDT redemption `cafuxpm()` (selector `0x4e290832`) gets one new first step,
+`_requireSpotNearTwap()`. It rolls a time-weighted average price built from the BUSDT/BH pair's own
+cumulative price (`updatePrice()`, callable by anyone, at most once per 30 minutes) and reverts when
+the pair's live BUSDT/BH balance ratio, the ratio `cafuxpm()` prices its payout from, is more than
+5% away from that average. The three new variables are declared last, so they take slots 16-18 and
+slots 0-15 are unchanged. No existing function changes its signature or its arithmetic.
+
+```diff
+ 
+     function cafuxpm(uint256 amount) external {
+         require(swapOn == true, "c n s");
++        _requireSpotNearTwap();
+         IBEP20(tokenD).transferFrom(msg.sender, address(this), amount);
+         IBEP20(tokenD).transfer(address(0), amount);
+         uint256 liq = amount.mul(amount).mul(IBEP20(tokenC).balanceOf(pair)).div(IBEP20(tokenD).balanceOf(pair));
+             x = (y / x + x) / 2;
+         }
+         return z;
++    }
++
++    // Declared last: new slots after dividendcontract. priceAverage = TWAP of tokenD in tokenC (UQ112x112).
++    uint256 private constant TWAP_PERIOD = 30 minutes;
++    uint256 public priceCumulativeLast;
++    uint256 public priceTimestampLast;
++    uint256 public priceAverage;
++
++    function updatePrice() public {
++        (uint256 cumulative, uint256 timestamp) = _currentCumulativePrice();
++        if (timestamp - priceTimestampLast < TWAP_PERIOD) return;
++        unchecked { if (priceTimestampLast != 0) priceAverage = (cumulative - priceCumulativeLast) / (timestamp - priceTimestampLast); }
++        (priceCumulativeLast, priceTimestampLast) = (cumulative, timestamp);
++    }
++
++    // Uniswap V2 oracle math (wraps by design). A swap earlier in this block adds nothing, so a flash-loan move cannot shift it.
++    function _currentCumulativePrice() private view returns (uint256 cumulative, uint256 timestamp) {
++        IPancakePair p = IPancakePair(pair);
++        bool cIsToken0 = p.token0() == tokenC;
++        cumulative = cIsToken0 ? p.price1CumulativeLast() : p.price0CumulativeLast();
++        (uint112 r0, uint112 r1, uint32 last) = p.getReserves();
++        (uint256 rC, uint256 rD) = cIsToken0 ? (uint256(r0), uint256(r1)) : (uint256(r1), uint256(r0));
++        timestamp = block.timestamp;
++        unchecked { cumulative += ((rC << 112) / rD) * (uint32(timestamp) - last); }
+     }
++
++    // cafuxpm prices its payout from the pair's live balances: refuse it when they are more than 5% off the TWAP.
++    function _requireSpotNearTwap() private {
++        updatePrice();
++        require(priceAverage != 0, "twap not ready");
++        uint256 spot = (IBEP20(tokenC).balanceOf(pair) << 112) / IBEP20(tokenD).balanceOf(pair);
++        require(spot * 100 <= priceAverage * 105 && spot * 100 >= priceAverage * 95, "spot price off twap");
++    }
+ }
++
++interface IPancakePair {
++    function token0() external view returns (address);
++    function price0CumulativeLast() external view returns (uint256);
++    function price1CumulativeLast() external view returns (uint256);
++    function getReserves() external view returns (uint112, uint112, uint32);
++}
+```
+
+**Why it stops the exploit.** The attacker sells BH to the manager at the pair's live ratio right
+after pushing 22,000,000 BUSDT into the pair. In the patched run the first `0x4e290832` call sees the
+pair at 26,405,698 BUSDT / 42,011,431 BH, about 0.629 BUSDT per BH, against a TWAP of 0.0104 BUSDT
+per BH (the fork block's price), roughly 60 times higher, and reverts with `spot price off twap`. The
+PoC's `require(success, ...)` turns that into a revert of the whole flash-loan stack: the attacker
+ends with 0 BUSDT instead of 1,277,481.82, the pair keeps its 1,393,467.01 BUSDT and the manager its
+13,628,344.13 LP tokens. Calling `updatePrice()` after the pump does not help the attacker: Uniswap V2
+style pairs add the pre-swap price to the cumulative value, and a swap in the current block
+contributes nothing, so the average stays at 0.0104. The guard is set by two parameters, the 30-minute
+period and the 5% band, and only protects against price moves that do not last long enough to reach
+the average. Holding the price up for many blocks is a different, far more expensive attack. The patched
+manager also needs two `updatePrice()` calls at least 30 minutes apart before `cafuxpm()` works
+again (until then it reverts with `twap not ready`), and if nobody calls it for a long time the
+average covers that whole stretch, so a keeper should call it regularly.
+
+**Provenance.** Our fix of the cause the post-mortems name. No fix, post-mortem or redeploy from the
+BH team was found. [Halborn](https://www.halborn.com/blog/post/explained-the-bh-token-hack-october-2023)
+describes the attack as liquidity extracted at a price inflated inside one transaction, and recommends
+a manipulation-resistant price or slippage protection that keeps the value inside a set range. The
+patch does that with the pair's built-in cumulative price and a 5% band. Update to "The vulnerable
+code" above: the manager's source, unavailable when this write-up was built, is now verified on
+[Sourcify](https://sourcify.dev/server/v2/contract/56/0x8cA7835aa30b025b38A59309DD1479d2F452623a)
+(contract `Game` in `Main.sol`, solc 0.8.4; its identifiers such as `field0` and `stor0` look
+decompiler-style, but it recompiles to the deployed runtime apart from the metadata hash). It shows
+that `0x4e290832` is `cafuxpm(uint256 amount)`: `amount` is BH the caller hands over (the manager
+sends it to `address(0)`), the manager removes `sqrt(amount² × BUSDT/BH)` LP tokens at the pair's
+live balances and pays the caller 85% of the BUSDT it receives. It reads no principal recorded at
+deposit, so any BH holder can sell to it. `0x33688938` is the deposit `euxvwev(uint256)`; in this
+attack the deposit (and `Upgrade`) are where the attacker gets BH from the manager, which matters
+because BH only moves to or from whitelisted addresses, such as the manager or the sink, and the
+pair is not one of them.
+
+**Verified with Foundry.** The verified source is [patch/verified/Main.sol](patch/verified/Main.sol)
+and the patched copy [patch/src/Main.sol](patch/src/Main.sol).
+[patch/build-runtime.py](patch/build-runtime.py) compiles both with the verified settings, checks
+that the original reproduces the on-chain runtime apart from the metadata hash and that the storage
+layout only gains slots 16-18, and writes
+[patch/runtime/0x8ca7835aa30b025b38a59309dd1479d2f452623a.hex](patch/runtime/0x8ca7835aa30b025b38a59309dd1479d2f452623a.hex),
+which [test/BH_patch.sol](test/BH_patch.sol) etches over the manager. The patched tests first warm
+the TWAP up (one `updatePrice()`, 30 minutes, a second one) and then replay the PoC's attack:
+
+```bash
+python3 patch/build-runtime.py
+_shared/run_poc.sh 2023-10-BH_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsPairViaSpotPricedRedemption` (control, original code) | PASS: attacker profit 1,277,481.82 BUSDT; pair BUSDT 1,393,467.01 → 47,126.19 |
+| `test_vulnerable_drainAfterWarmUpWindow` (control, original code, 30 minutes later) | PASS: same 1,277,481.82 BUSDT profit, so the warm-up alone stops nothing |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the first `0x4e290832` reverts with `spot price off twap` (spot 0.629 vs TWAP 0.0104 BUSDT per BH); attacker 0 BUSDT, pair keeps 1,393,467.01 BUSDT, manager keeps 13,628,344.13 LP |
+| `test_patched_redemptionRefusedAtPumpedPrice` (where the fix bites) | PASS: after the PoC's 22M BUSDT pump (spot 2.924 BUSDT per BH; without the attacker's 3M BUSDT deposit first, so the pool is thinner than in the attack) a same-block `updatePrice()` leaves the TWAP at 0.0104 and a participant's redemption reverts with `spot price off twap` |
+| `test_patched_honestRedemptionUnchanged` (functionality) | PASS: a participant (five `Upgrade` levels, a 1,000 BUSDT deposit) redeems its 28,734.82 BH for 254.917 BUSDT, exactly what the original contract pays |
+| `test_patched_refusesUntilTwapReady` (functionality) | PASS: before the TWAP has two observations, `cafuxpm()` reverts with `twap not ready` |
+
+The PoC's own `testExploit` still passes. The EVM Playground above has no **Patched** mode for this
+hack: it needs the vulnerable contract's source in the page's data to show and recompile, and the
+manager's verified source is on Sourcify, which the page's data was not built from.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

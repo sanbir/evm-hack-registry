@@ -310,6 +310,91 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Write rewardDebt before minting the reward points.** `deposit()` and `withdraw()` compute
+`pending`, update `user.amount` and `user.rewardDebt`, and only then call `_mint` — the call that
+hands control to the receiver's `onERC1155Received` (Checks-Effects-Interactions). This is
+remediation item 2 above and nothing more: no new state variable, no storage layout change, no
+interface change.
+
+```diff
+         updatePool(_pid);
++        uint256 pending = 0;
+         if (user.amount > 0) {
+-            uint256 pending = user.amount.mul(pool.accPointsPerShare).div(1e18).sub(user.rewardDebt);
+-            if(pending > 0) {
+-                bytes memory data;
+-                _mint(msg.sender, _pid, pending, data);
+-            }
++            pending = user.amount.mul(pool.accPointsPerShare).div(1e18).sub(user.rewardDebt);
+         }
+         if(_amount > 0) {
+             pool.uToken.safeTransferFrom(address(msg.sender), address(this), _amount);
+             user.amount = user.amount.add(_amount);
+         }
+         user.rewardDebt = user.amount.mul(pool.accPointsPerShare).div(1e18);
++        if(pending > 0) {
++            bytes memory data;
++            _mint(msg.sender, _pid, pending, data);
++        }
+         emit Deposit(msg.sender, _pid, _amount);
+     }
+ ...
+         uint256 pending = user.amount.mul(pool.accPointsPerShare).div(1e18).sub(user.rewardDebt);
+-        if(pending > 0) {
+-            bytes memory data;
+-            _mint(msg.sender, _pid, pending, data);
+-        }
+         if(_amount > 0) {
+             user.amount = user.amount.sub(_amount);
+             pool.uToken.safeTransfer(address(msg.sender), _amount);
+         }
+         user.rewardDebt = user.amount.mul(pool.accPointsPerShare).div(1e18);
++        if(pending > 0) {
++            bytes memory data;
++            _mint(msg.sender, _pid, pending, data);
++        }
+         emit Withdraw(msg.sender, _pid, _amount);
+```
+
+**Why it stops the exploit.** The attack re-enters `deposit(0, 0)` from the mint callback while
+`rewardDebt` still holds its old value, so each nested call mints the same 3,528 pending points
+again (3 mints, 10,584 points). With the fix, `rewardDebt` already covers those 3,528 points when
+the callback fires. The callback still re-enters, but the nested call computes `pending = 0`, mints
+nothing and fires no further callback. The attacker ends with the 3,528 points it earned, and
+`PointShop.redeem` reverts with `ERC1155: burn amount exceeds balance` when it tries to burn the
+10,000-point price. Realm #4689 stays in `PointShop`.
+
+**Provenance.** Decurity's incident thread
+(https://twitter.com/DecurityHQ/status/1703096116047421863) names the cause, a classic
+reentrancy in `PointFarm`. No Unicly post-mortem, fix commit or patched redeploy of `PointFarm`
+was found, so the code fix is ours. A `nonReentrant` guard (item 1) would also block the loop but
+adds state; the reorder removes the cause in both functions that mint.
+
+**Verified with Foundry.** The patched source ([patch/src/PointFarm.sol](patch/src/PointFarm.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.6.12, optimizer off; the
+unpatched source reproduces the deployed bytecode) and etched over the live `PointFarm` at the
+fork block ([patch/runtime/](patch/runtime/0xd3c41c85be295607e8ea5c58487ec5894300ee67.hex)).
+[test/uniclyNFT_patch.sol](test/uniclyNFT_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-09-uniclyNFT_exp --match-path test/uniclyNFT_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reentrancyStealsRealm` (control, original code) | PASS: 3,528 points earned, minted 3 times; attacker redeems Realm #4689 and keeps 584 points |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attack reverts with `ERC1155: burn amount exceeds balance`; Realm #4689 stays in `PointShop`; the reentrant claim alone mints 3,528 points once (1 callback) |
+| `test_patched_honestStakerClaimsOnce` (farming still works) | PASS: a staker claims exactly its pending points (1,766), a second claim mints nothing, withdraw returns the stake |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `PointFarm`. "Go to the fix" jumps to the `rewardDebt` write that now
+runs before the mint; the walkthrough follows the nested deposit minting nothing and the redeem
+reverting.
+
+---
+
 ## How to reproduce
 
 The PoC is an isolated Foundry project (the umbrella DeFiHackLabs repo does not whole-compile under `forge test`).

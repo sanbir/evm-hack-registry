@@ -376,6 +376,74 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Probe every Curve pool's reentrancy lock, not only pools listed with native ETH.**
+`CurveHandlerV3.reentrancyCheck()` loses its early return, so `isReentrantCall()` runs for every
+pool the omnipool uses, including the WETH-listed rETH/ETH and cbETH/ETH pools. Nothing else
+changes: no storage, no interface, no change to `ConicEthPool` or the oracle. This is the fix
+Conic shipped in its relaunched `CurveHandler`
+([ConicFinance/protocol](https://github.com/ConicFinance/protocol/blob/90f905ca29/contracts/CurveHandler.sol#L162-L167)).
+
+```diff
+     /// @dev Reverts if it is in reentrancy
+     /// @param _curvePool Curve pool to validate
+     function reentrancyCheck(address _curvePool) external override {
+-        if (!_isETH(_curvePool)) return;
+         require(!isReentrantCall(_curvePool), "CurveHandler: reentrant call");
+     }
+```
+
+**Why it stops the exploit.** The profit comes from `ConicEthPool.withdraw(6292 cncETH)` called
+inside the ETH payout of `rETH_ETH_Pool.remove_liquidity(..., use_eth = true)`, while the oracle
+prices rETH/ETH-f at about 13,263 USD instead of about 3,921 USD. `withdraw()` ends with
+`_reentrancyCheck()`, which checks the rETH/ETH pool first. `_isETH()` asks the registry whether
+the pool's coins include the `0xEeee…` native-ETH placeholder; Curve v2 pools list WETH, so the
+original handler returned without probing. With the early return gone, `isReentrantCall()` tries
+`exchange(0, 1, 0, 0)` on the pool, which hits the lock `remove_liquidity` still holds and reverts
+cheaply, so the require fails with `CurveHandler: reentrant call`. The revert bubbles out of the
+pool's ETH payout and undoes the whole transaction: the attacker ends with 0 WETH instead of
+1,724.21 WETH, and the cncETH supply and the omnipool's WETH are unchanged. Outside a callback the
+probe passes, so deposits and withdrawals keep working. `handleDepeggedCurvePool()` still has no
+reentrancy check (root-cause item 4); the patch does not change it, and the attack no longer pays
+without the over-withdrawal.
+
+**Provenance.** Conic's [post-mortem](https://medium.com/@ConicFinance/post-mortem-eth-and-crvusd-omnipool-exploits-c9c7fa213a3d)
+names the root cause: the reentrancy check assumed the Curve registry returns the `0xEeee…`
+address for ETH in Curve v2 pools, but those pools use WETH, so `_isETH` was false and the
+rETH/ETH pool's lock was never checked. Conic's relaunched protocol repository (initial commit
+`90f905ca29`, 26 July 2023) contains the same `CurveHandler` with one logic change in
+`reentrancyCheck()`: this line is deleted. The patch applies only that deletion to the verified
+`CurveHandlerV3` source; the relaunch's renames and `forceApprove` changes are left out.
+
+**Verified with Foundry.** The patched source ([patch/src/CurveHandlerV3.sol](patch/src/CurveHandlerV3.sol))
+is compiled with the on-chain contract's exact compiler settings, the `controller` immutable
+carried over, and etched over the live `CurveHandlerV3` at the fork block
+([patch/runtime/](patch/runtime/0xd775ae26f89bcd89e66485324d8830c0ef1e8b6c.hex)).
+[test/Conic_patch.sol](test/Conic_patch.sol) runs the PoC's attack, moved into its own contract,
+against both versions. The offline fork state stores the shared Curve v2 pool implementation
+with trailing padding bytes that break its `WETH20` immutable read (the original `testExploit`
+fails offline with `pool is not balanced` for this reason), so the test first cuts that code back
+to its real on-chain size of 23,818 bytes.
+
+```bash
+_shared/run_poc.sh 2023-07-Conic_exp --match-path test/Conic_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsOmnipool` (control, original code) | PASS: attacker ends with 1,724.209743940156328037 WETH |
+| `test_vulnerable_reentrancyCheckSkipsWethListedPool` (control, original code) | PASS: `reentrancyCheck(rETH_ETH_Pool)` inside the `remove_liquidity` callback returns without reverting |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `CurveHandler: reentrant call`; attacker 0 WETH and 0 cncETH; cncETH supply (3,408.79) and the omnipool's WETH unchanged |
+| `test_patched_reentrancyCheckCatchesWethListedPool` (patched code) | PASS: the same call inside the callback now reverts with `CurveHandler: reentrant call` |
+| `test_patched_depositWithdrawStillWorks` (patched code) | PASS: all three pools pass the check outside a callback; 100 WETH deposits for 99.774 cncETH and withdraws for 99.914 WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `CurveHandlerV3`. "Go to the fix" jumps to the failing `require`
+in `reentrancyCheck()` during the reentrant `withdraw()`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

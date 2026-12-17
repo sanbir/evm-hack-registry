@@ -341,6 +341,118 @@ and selectors; the historical contract above remained vulnerable for any unrevok
 
 ---
 
+## Fix
+
+**Only call allow-listed router and selector pairs.** Every aggregator call in `FiberRouter`
+(`swapAndCrossOneInch`, `nonEvmSwapAndCrossOneInch`, `withdrawSignedAndSwapOneInch`) now goes
+through one private helper, `_callAllowListedRouter`, which requires the owner to have
+allow-listed the exact `swapRouter` + function-selector pair before it makes the call. This is
+the router/selector allow-list Ferrum built into its later `FiberRouter`
+([ferrumnet/MultiSwap](https://github.com/ferrumnet/MultiSwap/blob/6bbd20f2c6ba431102e69d548547c3ebc40df107/contracts/multiswap-contracts/FiberRouter.sol)).
+The external interface is unchanged; the new `routerAllowList` mapping is declared after the
+last state variable, so the storage layout of the existing variables does not move.
+
+```diff
+         IERC20(foundryToken).approve(swapRouter, amountIn);
+-        (bool success, ) = address(swapRouter).call(_calldata);
++        bool success = _callAllowListedRouter(swapRouter, _calldata); // FIX: allow-listed router + selector only
+ ...
+     ) internal {
+-        (bool success, ) = address(swapRouter).call(_calldata);
++        bool success = _callAllowListedRouter(swapRouter, _calldata); // FIX: allow-listed router + selector only
+ ...
+     ) internal {
+-        (bool success, ) = address(swapRouter).call(_calldata);
++        bool success = _callAllowListedRouter(swapRouter, _calldata); // FIX: allow-listed router + selector only
+ ...
++    // FIX: the router and the function selector of every aggregator call must be
++    // allow-listed by the owner (Ferrum's FiberRouter router/selector allow-list).
++    mapping(bytes32 => bool) private routerAllowList; // appended after the last state variable
++
++    event RouterAndSelectorWhitelisted(address router, bytes4 selector);
++    event RouterAndSelectorRemoved(address router, bytes selector);
++
++    function addRouterAndSelectors(address router, bytes4[] memory selectors) external onlyOwner {
++        for (uint256 i = 0; i < selectors.length; i++) {
++            routerAllowList[_getKey(router, abi.encodePacked(selectors[i]))] = true;
++            emit RouterAndSelectorWhitelisted(router, selectors[i]);
++        }
++    }
++
++    function removeRouterAndSelector(address router, bytes calldata selector) external onlyOwner {
++        routerAllowList[_getKey(router, selector)] = false;
++        emit RouterAndSelectorRemoved(router, selector);
++    }
++
++    function isAllowListed(address router, bytes memory selector) public view returns (bool) {
++        return routerAllowList[_getKey(router, selector)];
++    }
++
++    function _getKey(address router, bytes memory data) private pure returns (bytes32) {
++        bytes32 key; // Takes the shape of 0x{4byteFuncSelector}00..00{20byteRouterAddress}
++        assembly {
++            key := or(
++                and(mload(add(data, 0x20)), 0xffffffff00000000000000000000000000000000000000000000000000000000),
++                router
++            )
++        }
++        return key;
++    }
++
++    function _callAllowListedRouter(address router, bytes memory data) private returns (bool success) {
++        require(isAllowListed(router, data), "FR: Router and selector not whitelisted");
++        (success, ) = router.call(data);
++    }
+```
+
+**Why it stops the exploit.** The attack needs `FiberRouter` to call `USDC.transferFrom(victim,
+attacker, 59.01 USDC)` on its own behalf. With the fix the router first looks up the pair
+(USDC, `transferFrom`) in the owner's allow-list; only real aggregator routers and their swap
+selectors are ever added, so the lookup fails and `swapAndCrossOneInch` reverts with
+`FR: Router and selector not whitelisted`. The `transferFrom` never runs: the victim keeps all
+59.012161810470474620 USDC and its approval to the router, and the attacker ends with 0 USDC.
+Real swaps still work once the owner allow-lists them.
+
+**Provenance.** Ferrum fixed the bug in two steps in its `FiberRouter` (ferrumnet/MultiSwap).
+Two weeks after the incident ([commit 614ca46](https://github.com/ferrumnet/MultiSwap/commit/614ca46736cbf8d1fc7384deb4b0a07d352ee669),
+12 Dec 2023) it removed the caller-supplied `swapRouter`, called only an owner-set
+`oneInchAggregatorRouter` and accepted only three 1inch selectors. From April 2024
+([commit eb691b0](https://github.com/ferrumnet/MultiSwap/commit/eb691b079440e186ad18c013612887dba3267980))
+every router call requires an owner-managed router + selector allow-list; the patch adopts that
+allow-list code (`routerAllowList`, `addRouterAndSelectors`, `removeRouterAndSelector`,
+`isAllowListed`, `_getKey`) as it appears in the current contract. Deviations: the check and the
+call are wrapped in one private helper, so the three vulnerable call lines are edited in place
+and the function signatures stay the same; Ferrum's later `amountIn != 0` and balance-delta
+slippage checks are left out, because the allow-list alone removes the arbitrary call. The
+"redesigned to validate aggregator targets and selectors" note in the Remediation section above
+matches these commits. At the fork block the router's `owner()` is the victim address itself
+(`0x4da3…306a`, read from storage slot 1 on a BSC archive node).
+
+**Verified with Foundry.** The patched source ([patch/src/FiberRouter.sol](patch/src/FiberRouter.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.2, the bytecode of the
+original source reproduces exactly) and etched over the live `FiberRouter` at the fork block
+([patch/runtime/](patch/runtime/0x4826e896e39dc96a8504588d21e9d44750435e2d.hex)).
+[test/FiberRouter_patch.sol](test/FiberRouter_patch.sol) runs the Playground's attack contract
+(`FiberRouterDrain` from [test/2023-11-FiberRouter.sol](test/2023-11-FiberRouter.sol)) against
+both versions:
+
+```bash
+_shared/run_poc.sh 2023-11-FiberRouter_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsVictimApproval` (control, original code) | PASS: victim 59.012161810470474620 → 0 USDC, attacker +59.012161810470474620 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `FR: Router and selector not whitelisted`; victim keeps 59.012161810470474620 USDC and its approval, attacker 0 USDC |
+| `test_patched_allowListedSwapAndCrossStillWorks` (router still works) | PASS: the owner allow-lists `PancakeRouter.swapExactTokensForTokens`; a user swaps 0.01 WBNB → USDC through `swapAndCrossOneInch` and the pool receives the 1 USDC `amountCrossMin`; a non-owner cannot extend the allow-list |
+
+The original `testExploit` in [test/FiberRouter_exp.sol](test/FiberRouter_exp.sol) still passes
+on the unpatched code.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the allow-list check that reverts
+the `USDC.transferFrom` call.
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

@@ -1,0 +1,18 @@
+--- a//contracts/Token.sol
++++ b//contracts/Token.sol
+@@ -54,6 +54,7 @@
+     }
+ 
+     function transferLockToken(address _wallet, uint256 _amount) public {
++        require(getAvailableBalance(_msgSender()) >= _amount, "Not Enough Available Token");
+         users[_wallet].lockedBalance   = users[_wallet].lockedBalance.add(_amount);
+         users[_wallet].unlockPerSecond = users[_wallet].lockedBalance.mul(unlockPercent).div(100).div(duration);
+ 
+@@ -65,6 +66,7 @@
+             // don't use this.transferTokenLock because payer modifier
+             address wallet = _airdrops[i].wallet;
+             uint256 amount = _airdrops[i].amount;
++            require(getAvailableBalance(_msgSender()) >= amount, "Not Enough Available Token");
+ 
+             users[wallet].lockedBalance = users[wallet].lockedBalance.add(amount);
+             users[wallet].unlockPerSecond = users[wallet].lockedBalance.mul(unlockPercent).div(100).div(duration);

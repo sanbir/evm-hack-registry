@@ -341,6 +341,74 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Stop burning the pair's UN and syncing its reserve on every transfer into the pair.** `_swapBurn()`,
+which UN's `_transfer` runs on every transfer to `swapPair`, no longer burns `(amount * 40) / 100` UN
+out of the pair's own balance. It still forwards the fee UN the token contract has collected and calls
+`sync()`. Nothing else changes: no storage layout, interface or constructor change, and the
+buy/sell fee branches of `_transfer` are untouched.
+
+```diff
+     function _swapBurn(uint amount) private lockTheSwap {
+         if (balanceOf(address(this)) > 0)
+             super._transfer(address(this), swapPair, balanceOf(address(this)));
+-        if (totalCirculation() > minTotalSupply() + (amount * 40) / 100) {
+-            super._burn(swapPair, (amount * 40) / 100);
+-        }
++        // FIX: removed `if (...) super._burn(swapPair, (amount * 40) / 100);`: a transfer into
++        // FIX: the pair must not burn the pool's own UN and sync() the reserve down before the
++        // FIX: incoming tokens land (they would then sit above the reserve, free to skim())
+         ISwapPair(swapPair).sync();
+     }
+```
+
+**Why it stops the exploit.** Each `UN.transfer(pair, x)` in the attack first ran `_swapBurn(x)`:
+40% of `x` was burned from the pair and `sync()` lowered `reserve0` to match, and only then did the
+attacker's UN arrive, above the new reserve, where `skim()` handed it straight back. In the first
+round the original code burned 31,648.67 UN and synced the reserve down to 64,746.20 UN; three rounds
+took it from 95,431.88 to 21,473.11 UN while the BUSD reserve stayed at 59,365.80, and the final sell
+pulled out 42,512.36 BUSD. With the fix the same transfer only adds the token's 963 UN of collected
+fees and syncs (reserve 96,394.88 UN), so `skim()` returns nothing but the attacker's own UN minus
+fees. After the three rounds the UN reserve is 99,145.99, the final sell asks for 20,974.11 BUSD for
+UN of which only 90.5% arrives, and the pair rejects it with `Unswap: K`. The whole transaction
+reverts and the pair keeps its 30,265.80 BUSD. Even a version of the loop that prices the final sell
+correctly ends 9,584.09 BUSD short.
+
+**Provenance.** MetaTrust's analysis ([tweet](https://twitter.com/MetaTrustAlert/status/1667041877428932608))
+describes the transfer-to-pair + `skim()` loop and attributes it to a flaw in the UN token without
+naming the code; no fix commit or patched redeploy of UN was found, so the patch is ours. The trace
+pins the cause on `_swapBurn()` ([output.txt:82-93](output.txt): the transfer of 79,121.67 UN burns
+31,648.67 UN from the pair, then `Sync` to 64,746.20 UN). This corrects the root cause given above:
+the buy-side branch (`from == swapPair`) does not leak extra UN from the pair. Its fee legs and the
+buyer's 93% add up to exactly the swapped amount, and the pair reads its balances after the transfer,
+so `reserve0` equals the pair's balance after a buy. The time-gated `burnSwapPool()` (1% of the
+pair at most once every 43,000 s) is a separate, rate-limited burn the attack does not use; it is
+left unchanged.
+
+**Verified with Foundry.** The patched source ([patch/src/UN.sol](patch/src/UN.sol)) is compiled with
+the on-chain contract's exact compiler settings and etched over the live `UN` at the fork block
+([patch/runtime/](patch/runtime/0x1afa48b74ba7ac0c3c5a2c8b7e24eb71d440846f.hex)).
+[test/UN_patch.sol](test/UN_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-06-UN_exp --match-path test/UN_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker contract ends with 13,412.34 BUSD; the pair's BUSD reserve falls from 30,265.80 to 16,853.46 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Unswap: K`; attacker 0 BUSD, the pair keeps 30,265.80 BUSD and both reserves |
+| `test_patched_feeAwareLoopLosesMoney` (best case for the attacker) | PASS: with the final sell priced on the UN actually received, the loop runs to the end and loses 9,584.09 BUSD |
+| `test_patched_buyAndSellStillWork` (trading still works) | PASS: a 1,000 BUSD buy delivers 93% of the output, selling it back pays 840.52 BUSD, and the sell raises the UN reserve instead of burning it |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `UN`. "Go to the fix" stops on the `sync()` in `_swapBurn()` that now
+books the reserve without burning the pool's UN; the walkthrough follows the attack until the final
+sell reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many PoCs that

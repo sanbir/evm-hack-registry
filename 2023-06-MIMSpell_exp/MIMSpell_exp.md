@@ -368,6 +368,80 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Let the relayed swap spend only the underlying this call redeemed.** `swap()` records the
+swapper's USDT balance before it redeems the Stargate LP and, after the 0x call, requires the
+balance to be back at that level or higher. The relayed calldata can still sell the USDT this call
+redeemed, but not USDT the swapper already held. Two blank lines are replaced, so no line moves;
+storage, immutables, constructor and interface are unchanged.
+
+```diff
+         // use the full balance so it's easier to check if everything has been redeemed.
+         uint256 amount = IERC20(address(pool)).balanceOf(address(this));
+-
++        uint256 underlyingBefore = underlyingToken.balanceOf(address(this));
+         // Stargate Pool LP -> Underlying Token
+         stargateRouter.instantRedeemLocal(poolId, amount, address(this));
+         require(IERC20(address(pool)).balanceOf(address(this)) == 0, "Cannot fully redeem");
+@@
+         if (!success) {
+             revert ErrSwapFailed();
+         }
+-
++        require(underlyingToken.balanceOf(address(this)) >= underlyingBefore, "Swap spent swapper balance");
+         (, shareReturned) = bentoBox.deposit(mim, address(this), recipient, mim.balanceOf(address(this)), 0);
+         extraShare = shareReturned - shareToMin;
+     }
+```
+
+**Why it stops the exploit.** The attack's calldata sells 17,975.143719 USDT, the swapper's whole
+balance before the call, while the redeem adds only 1.957318 USDT. After the 0x call the swapper
+holds 1.957318 USDT, below the 17,975.143719 USDT snapshot, so `swap()` reverts with
+`Swap spent swapper balance`. The revert also undoes the 0x sale, so the attacker receives no MIM
+and the swapper keeps all 17,975.143719 USDT.
+
+**Provenance.** No official post-mortem was found; the incident was reported by
+[Hexagate](https://twitter.com/hexagate_/status/1671188024607100928). Abracadabra's response was a new
+deployment, `StargateLPSwapper`
+[`0xe6eDa77d32460dE791EB7B28fB51ba7De38D5Af1`](https://etherscan.io/address/0xe6eDa77d32460dE791EB7B28fB51ba7De38D5Af1),
+from commit [`36ea1ff`](https://github.com/Abracadabra-money/abracadabra-money-contracts/commit/36ea1ffb1f)
+(4 July 2023). It adds one line after the swap,
+`underlyingToken.safeTransfer(recipient, underlyingToken.balanceOf(address(this)))`, so no USDT is
+left in the swapper between calls. That keeps a fresh deployment empty, but it does not protect a
+swapper that already holds a residual: the 0x call runs first and drains it, and the refund line
+would hand any remainder to the caller's `recipient`. The arbitrary call and the standing approval
+stayed in the new contract. This patch is ours: it keeps the protocol's intent (a swap must not
+touch value the swapper holds between calls) and enforces it with a balance check around the
+relayed call, which is remediation items 1 and 4 above in one check.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/swappers/ZeroXStargateLPSwapper.sol](patch/src/src/swappers/ZeroXStargateLPSwapper.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live swapper at the fork block
+([patch/runtime/](patch/runtime/0xa5564a2d1190a141cac438c9fde686ac48a18a79.hex)).
+[test/MIMSpell_patch.sol](test/MIMSpell_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-06-MIMSpell_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsSwapperUsdt` (control, original code) | PASS: swapper USDT 17,975.143719 → 1.957318; exploiter gains 17,991.956694335799894602 MIM |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Swap spent swapper balance`; swapper keeps 17,975.143719 USDT; exploiter gains 0 MIM |
+| `test_patched_honestSwapStillWorks` (functionality) | PASS: 1,000 SUSDT of LP redeemed and 1,000 USDT sold through the same 0x/Curve route; 1,000.937297 MIM credited to the recipient in DegenBox; the swapper's existing USDT is untouched |
+
+The functionality test restores the swapper's MIM → DegenBox allowance (set to
+`type(uint256).max` in the constructor) with a prank, because the local fork state only holds the
+slots the exploit touched.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `swap()`. "Go to the fix" jumps to the balance check that reverts
+right after the 0x call.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

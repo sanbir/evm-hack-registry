@@ -397,6 +397,86 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Pay the seller only after sell() has priced and rebalanced the pool.** `sell()` swaps the
+seller's CAROL for ETH to `CAROLProtocol` itself instead of to `msg.sender`, sizes and removes
+the balancing liquidity as before, and only then forwards `ethAmount` to the seller with a
+full-gas call (the same kind of transfer the router made before). Three lines change. The storage
+layout, the external interface and the `liquidity` formula stay as they were.
+
+```diff
+     uint256[] memory amounts = IUniswapV2Router01(UNISWAP_ROUTER_ADDRESS).swapExactTokensForETH(
+       tokensAmount,
+       0,
+       path,
+-      msg.sender,
++      address(this),
+       block.timestamp + 5 minutes
+     );
+     uint256 ethAmount = amounts[1];
+@@
+       block.timestamp + 5 minutes
+     );
+ 
+-    
++    (bool sent, ) = payable(msg.sender).call{value: ethAmount}("");
++    require(sent, "Sell: ETH transfer failed");
+     
+-    
+ 
+     emit Events.Sell(
+       msg.sender, tokensAmount, ethAmount, block.timestamp
+```
+
+**Why it stops the exploit.** The attack needs its `receive()` to run between the CAROL-to-ETH swap
+and the `getTokenLiquidity()` read, so that it can dump CAROL and crash the pair's WETH reserve,
+the denominator of the LP-redemption formula. With the fix the router pays `CAROLProtocol`, whose
+empty `receive()` just accepts the ETH, so no seller code runs before the read. The reserve
+`sell()` sees is the real one. The attacker's `receive()` still fires, but only on the final
+payout, when nothing in `sell()` depends on the reserve any more. On the same fork state, with
+the attacker holding the 3,400 WETH outright, `sell()` redeems **364.53 LP** of the protocol's
+28,132.12 instead of **21,528.42**. The attacker ends with 3,401.05 WETH instead of 3,431.75.
+That is less than the 1.91 WETH fee on its Uniswap V2 flash swap alone, so the real flash-loan
+attack cannot repay Synapse and reverts. The protocol's LP is untouched.
+
+The ~1 WETH the attacker still nets is the ordinary spot-price exposure of selling a bond into a
+pool it has just pumped, the design issue in remediation item 4. The patch does not change that,
+because it is a pricing redesign rather than the cause of this exploit.
+
+**Provenance.** MetaSec's incident alert
+([x.com/MetaSec_xyz](https://x.com/MetaSec_xyz/status/1730496513359647167)) names the cause: the
+exploiter re-enters during `sell()` to sell more CAROL, which manipulates the pair's `reserve0`.
+No fix commit, patched redeploy or official post-mortem from CAROL was found. The project's
+documentation still lists the same main contract. The code fix is ours: Checks-Effects-Interactions
+on `sell()`, which is remediation item 3 above. Item 1 (`nonReentrant` on `sell()`) would not stop
+this exploit on its own. The callback re-enters the router and the pair, not `CAROLProtocol`, and
+the pair's own lock has already been released when the router sends the ETH.
+
+**Verified with Foundry.** The patched source ([patch/src/CAROLProtocol.sol](patch/src/CAROLProtocol.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.18, 200 runs), immutables
+carried over. It is etched over the live `CAROLProtocol` at the fork block
+([patch/runtime/](patch/runtime/0x26fe408bbd7a490feb056da8e2d1e007938e5685.hex)).
+[test/CAROLProtocol_patch.sol](test/CAROLProtocol_patch.sol) runs the PoC's attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-11-CAROLProtocol_exp --match-path test/CAROLProtocol_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsProtocolLiquidity` (control, original code) | PASS: attacker ends with 28.47 ETH; protocol LP 28,132.12 → 6,603.71 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack reverts; protocol LP stays 28,132.12, pair reserves unchanged, attacker gains 0 |
+| `test_patched_reentrantDumpNoLongerInflatesRedemption` (attacker funded with 3,400 WETH, both versions) | PASS: LP redeemed 21,528.42 (original) vs 364.53 (patched); attacker ends with 3,431.75 vs 3,401.05 WETH |
+| `test_patched_honestSellUnchanged` (honest seller, both versions) | PASS: the seller receives the same 0.00133 ETH and the protocol removes the same 0.7637 LP as on the original |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `sell()`. "Go to the fix" jumps to the swap that now pays the
+contract; the walkthrough follows the honest reserve read, the late payout and the failed
+Synapse repayment.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo fails to

@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop burning sold tokens out of the liquidity pair",
+  "summary": "placeholder",
+  "provenance": { "type": "postmortem", "url": "https://blog.verichains.io/p/fire-token-incident-analysis", "note": "placeholder" },
+  "targets": [
+    { "kind": "etch", "address": "0x18775475f50557b96c63e8bbf7d75bfeb412082d", "chainId": 1, "contractName": "FireToken", "files": ["FireToken.sol"] }
+  ],
+  "test": "test/FireToken_patch.sol",
+  "outcome": { "type": "revert", "revertReason": "", "label": "placeholder" },
+  "fix": { "contract": "0x18775475f50557b96c63e8bbf7d75bfeb412082d", "file": "FireToken.sol", "line": 263, "title": "Fix: placeholder", "text": "placeholder" },
+  "story": [
+    { "contract": "exploit", "line": 45, "title": "a", "text": "a" },
+    { "contract": "0x18775475f50557b96c63e8bbf7d75bfeb412082d", "file": "FireToken.sol", "line": 263, "title": "b", "text": "b" }
+  ]
+}

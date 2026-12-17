@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Mint shares at the same LP-per-share rate that withdrawals pay out",
+  "summary": "deposit() and depositWithSushi() now mint `amountLP * totalShares() / withdrawableTotalLPs` shares instead of the spot-price SUSHI quote; the quote only prices the very first deposit. Shares are minted and redeemed on the same LP basis, so a rigged quote can no longer mint a claim on other depositors' LP.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/MetaSec_xyz/status/1730044259087315046",
+    "note": "No post-mortem with a fix or fixed redeploy was found: the protocol's source repository (github.com/ohgeez-dao/fsushi) was last pushed in January 2023, and the incident alert (MetaSec) gives no fix. The patch is remediation item 2 of the write-up (mint in LP units relative to withdrawableTotalLPs), applied to both minting paths (depositWithSushi mints the SUSHI input through caller-chosen paths and has the same flaw). No storage, interface or immutable change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x44d1c6b94b282c678c95b7f4b18de5a53ea4fa9f",
+      "chainId": 1,
+      "contractName": "FarmingLPToken",
+      "files": [
+        "contracts/FarmingLPToken.sol"
+      ]
+    }
+  ],
+  "test": "test/Burntbubba_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with Panic(0x11): the rigged deposit mints 2.81 fLP instead of 132,925.9, the exploit's share split underflows and the flash loans unwind; fLP keeps all 21,344,470,251,714 pooled SLP"
+  },
+  "fix": {
+    "contract": "0x44d1c6b94b282c678c95b7f4b18de5a53ea4fa9f",
+    "file": "contracts/FarmingLPToken.sol",
+    "line": 217,
+    "title": "Fix: shares are sized by the LP actually deposited",
+    "text": "The rigged quote still comes back as ~132,924 SUSHI, but it no longer decides the mint. `_sharesForLPs()` sizes the deposit at the rate `emergencyWithdraw()` pays out: 25,156,809,832 SLP x 2,387.98 fLP outstanding / 21,344,470,251,714 SLP pooled = 2.81 fLP. The attacker gets a claim on exactly the ~2 USDC of LP it brought, nothing of the other depositors' LP."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-Burntbubba.sol",
+      "line": 133,
+      "title": "Same attack: borrow working capital from Balancer",
+      "text": "testExploit() flash-borrows 800 USDC + 0.5 WETH from the Balancer Vault, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-Burntbubba.sol",
+      "line": 142,
+      "title": "Nested SushiSwap BentoBox flash loan",
+      "text": "receiveFlashLoan() borrows 400,000 SUSHI from BentoBox; onFlashLoan() runs inside this call."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-Burntbubba.sol",
+      "line": 151,
+      "title": "Real LP plus two rigged routing pools",
+      "text": "onFlashLoan() mints 25,156,809,832 real USDC/WETH SLP, then creates and seeds USDC/AST and SUSHI/AST so the USDC->AST->SUSHI route quotes a huge SUSHI figure. Nothing here touches the patched contract."
+    },
+    {
+      "contract": "0x44d1c6b94b282c678c95b7f4b18de5a53ea4fa9f",
+      "file": "contracts/FarmingLPToken.sol",
+      "line": 215,
+      "title": "The rigged quote is still computed",
+      "text": "deposit() still quotes the LP's ~2 USDC leg through the attacker's path and gets ~132,924 SUSHI back. On the original code this number became the minted shares."
+    },
+    {
+      "contract": "0x44d1c6b94b282c678c95b7f4b18de5a53ea4fa9f",
+      "file": "contracts/FarmingLPToken.sol",
+      "line": 217,
+      "title": "Fix: shares are sized by the LP actually deposited",
+      "text": "The quote is replaced by amountLP x totalShares() / withdrawableTotalLPs, the rate emergencyWithdraw() pays out: 2.81 fLP instead of 132,925.9. The attacker now holds about 0.12% of the shares, matching its 0.12% of the pooled LP."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-Burntbubba.sol",
+      "line": 170,
+      "title": "The share split underflows: the attack reverts",
+      "text": "The exploit keeps only enough shares to redeem 20,144,470,251,714 SLP (~2,253.7 fLP at the new rate) and transfers the rest. It holds 2.81 fLP, so balance - target underflows (Panic 0x11). Both flash loans unwind and fLP keeps all of its honest depositors' LP."
+    }
+  ]
+}

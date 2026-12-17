@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Skip the tax swap when the pair has already traded in this block",
+  "summary": "`_transfer()` now runs the automatic tax swap only if the GROK/WETH V2 pair's `blockTimestampLast` is not the current block's timestamp. The swap sells the accrued tax with `amountOutMin = 0`, so it must not run against reserves the caller has just moved; the attacker's front-running sell sets that timestamp, the tax swap is skipped, and there is no dump left to sandwich.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2023/README.md#20231110-grok---lack-of-slippage-protection",
+    "note": "DeFiHackLabs classifies the incident (citing Phalcon's analysis, https://twitter.com/Phalcon_xyz/status/1722841076120130020) as lack of slippage protection: GROK's swapTokensForEth() sells the contract's tax tokens with amountOutMin = 0, and anyone can make it fire by topping the contract's balance over _taxSwapThreshold and selling. EigenPhi's write-up of the same exploiter's attack on the X token describes the same mechanism. No fix commit, fixed redeploy or official post-mortem from the GROK team was found; the code fix is ours. A minimum output computed from the pair's current reserves would not help, because the attacker moves those reserves in the same transaction first. The patch instead refuses to sell into a pair whose reserves already changed in the current block (Uniswap V2 records the block timestamp of every reserve update), so the tax can only be sold at the price the previous block left. A new private view function and a one-function IUniswapV2Pair interface are added at the end of the file; no storage, constructor or interface change, and the vulnerable line keeps its number."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8390a1da07e376ef7add4be859ba74fb83aa02d5",
+      "chainId": 1,
+      "contractName": "GROK",
+      "files": ["GROK.sol"]
+    }
+  ],
+  "test": "test/grok_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TransferHelper: TRANSFER_FROM_FAILED",
+    "label": "Reverts with TransferHelper: TRANSFER_FROM_FAILED: without the tax dump the buy-back costs 93.77 WETH, the attacker is left with 20.90 WETH for its final 30 WETH swap, and the pair keeps its 200.48 WETH"
+  },
+  "fix": {
+    "contract": "0x8390a1da07e376ef7add4be859ba74fb83aa02d5",
+    "file": "GROK.sol",
+    "line": 241,
+    "occurrence": 21,
+    "title": "Fix: no tax swap into a pair that already traded in this block",
+    "text": "The trigger sell meets every old condition: the contract holds 69.0M GROK, above _taxSwapThreshold, and the transfer goes to the pair. The new last condition, !_pairTradedThisBlock(), is false because the attacker's own first sell updated the pair at this block's timestamp. swapTokensForEth() does not run, so GROK does not dump 30M of its tax into a price the attacker has just pushed down, and the attacker's sell is simply a sell."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-grok.sol",
+      "line": 33,
+      "title": "Same attack: borrow WETH and GROK",
+      "text": "testExpolit() flash-borrows 30 WETH, and the callback flash-borrows 63.43M GROK from the GROK/WETH V3 pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-grok.sol",
+      "line": 62,
+      "title": "Front-run: sell 30.70M GROK first",
+      "text": "The attacker sells 30.70M GROK into the V2 pair for 54.13 WETH, pushing the GROK price down. The pair's sync records this block's timestamp as blockTimestampLast; the patched token will see that."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-grok.sol",
+      "line": 66,
+      "title": "Arm and trigger the tax swap",
+      "text": "After topping the GROK contract up by 2.74M to 69.0M GROK (above the 69M threshold), the attacker sells another 30M GROK. On the original code this sell made GROK dump 30M of its tax into the depressed pair first."
+    },
+    {
+      "contract": "0x8390a1da07e376ef7add4be859ba74fb83aa02d5",
+      "file": "GROK.sol",
+      "line": 331,
+      "title": "The pair already traded in this block",
+      "text": "_pairTradedThisBlock() reads the pair's getReserves(): blockTimestampLast equals block.timestamp, set by the attacker's first sell a moment ago. The current price is not one the market left; it is one the caller just made."
+    },
+    {
+      "contract": "0x8390a1da07e376ef7add4be859ba74fb83aa02d5",
+      "file": "GROK.sol",
+      "line": 241,
+      "occurrence": 21,
+      "title": "Fix: the tax swap is skipped",
+      "text": "The tax-swap condition fails on its new last clause, so swapTokensForEth() is not called. The 69.0M GROK stay in the contract and the attacker's 30M GROK go into the pair as a plain sell, paying 30.54 WETH."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-grok.sol",
+      "line": 71,
+      "title": "The buy-back is now expensive",
+      "text": "To repay the GROK flash loan the attacker buys back 64.07M GROK. With no 30M tax dump in the pair it costs 93.77 WETH, against 56.31 WETH in the vulnerable run, leaving the attacker 20.90 WETH."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-grok.sol",
+      "line": 76,
+      "title": "The final swap cannot be paid: revert",
+      "text": "The attacker's second step tries to swap 30 WETH but holds only 20.90 WETH, so the router's transferFrom fails with TransferHelper: TRANSFER_FROM_FAILED. The whole transaction unwinds: the V2 pair keeps its 200.48 WETH and the GROK contract its tax."
+    }
+  ]
+}

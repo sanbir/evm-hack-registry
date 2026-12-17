@@ -337,6 +337,73 @@ re-pricing the pool with a temporary deposit, and redeeming dear — all inside 
 
 ---
 
+## Fix
+
+**Let only the PlpManager call `buyUSDP()` and `sellUSDP()`.** `_validateManager()` no longer
+depends on the `inManagerMode` switch, which was off at the fork block. `buyUSDP()` and
+`sellUSDP()` now require the caller to be the PlpManager proxy or a manager governance has
+registered, and revert with the Vault's own `Vault: forbidden` message otherwise. The storage
+layout and the external interface are unchanged: the PlpManager address is a private constant.
+
+```diff
++    // buyUSDP/sellUSDP move poolAmount, which prices PLP: only the PlpManager (or a registered manager) may call them
++    address private constant PLP_MANAGER = 0x6876B9804719d8D9F5AEb6ad1322270458fA99E0;
++
+     // we have this validation as a function instead of a modifier to reduce contract size
+     function _validateManager() private view {
+-        if (inManagerMode) {
+-            _validate(isManager[msg.sender], 45);
+-        }
++        require(msg.sender == PLP_MANAGER || isManager[msg.sender], "Vault: forbidden");
+     }
+```
+
+**Why it stops the exploit.** The attack needs one `buyUSDP()` call that adds BUSDT to
+`poolAmount` without minting PLP, so that the PLP it has just bought is redeemed at a doubled
+AUM. With the fix, the PLP purchase still goes through, because there the PlpManager is the
+caller. The exploit's own `buyUSDP()` with 2,000,000 BUSDT reverts with `Vault: forbidden`. The
+revert unwinds the purchase and the Radiant flash loan, so the attacker ends with 0 BUSDT, and the
+Vault keeps its 1,073,754.40 BUSDT, its `poolAmount` and the PLP supply.
+
+**Provenance.** SlowMist's
+[analysis](https://slowmist.medium.com/analysis-of-palmswap-incident-c6b5e3eb2815) names the cause:
+the Vault was not in manager mode, so anyone could call `buyUSDP()` directly. Palmswap's response
+was to shut the pool down rather than fix it: the post-incident implementation
+([sources/Vault_e90571](sources/Vault_e90571/contracts_core_Vault.sol)) makes `buyUSDP()` and
+`increasePosition()` start with `revert("paused")`, which also stops honest PLP purchases, and adds a
+governance-only `withdrawTokens()` that empties the Vault. The code fix here is ours. It makes manager
+mode unconditional, which is how GMX, the code Palmswap forked, runs its Vault: on Arbitrum its Vault
+has `inManagerMode` on, with its GlpManager contracts registered as managers. At the fork block `inManagerMode` is `false` and
+`isManager[PlpManager]` is also `false` (read from a BSC archive node at block 30,248,636). Enforcing
+the existing `isManager` mapping alone would therefore block honest purchases too. An etched
+implementation cannot get new storage or constructor arguments, so the patch names the deployment's
+PlpManager proxy as a constant and keeps `isManager` for managers added later. The revert string is the
+on-chain `errors[45]` text, written as a literal. The remediation section above calls the `revert("paused")`
+the team's fix; it removes the AUM lever by stopping deposits, not by restricting who can call it.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/core/Vault.sol](patch/src/contracts/core/Vault.sol))
+is compiled with the on-chain implementation's exact compiler settings and etched over the Vault
+implementation the proxy delegates to
+([patch/runtime/](patch/runtime/0xea625e24a40b07f5094b390257f772580e757055.hex)).
+[test/Palmswap_patch.sol](test/Palmswap_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-07-Palmswap_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPlpPool` (control, original code) | PASS: attacker profit 901,456.59 BUSDT, Vault loses 904,156.59 BUSDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Vault: forbidden`; attacker 0 BUSDT; Vault balance, `poolAmount` and PLP supply unchanged |
+| `test_patched_directBuyAndSellUSDPRefused` | PASS: a direct `buyUSDP()` or `sellUSDP()` from any other address reverts with `Vault: forbidden` |
+| `test_patched_purchaseAndRedeemPlpStillWork` (PLP flow still works) | PASS: 10,000 BUSDT buys 9,963.24 PLP; redeeming half returns 4,967.76 BUSDT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Vault. "Go to the fix" jumps to the moment the exploit's direct
+`buyUSDP()` fails the new caller check.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

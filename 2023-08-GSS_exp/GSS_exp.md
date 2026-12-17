@@ -389,6 +389,71 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Process a transfer between the two GSS pairs only once.** In `GSS._transfer` the
+`processPair1` branch becomes an `else if`. Nothing else changes: no storage layout change, no
+interface change, no constructor change (the line count of the file is the same).
+
+```diff
+         if (from == uniswapV2Pair0 || to == uniswapV2Pair0) {
+             processPair0(from, to, amount);
+         }
+-
+-        if (from == uniswapV2Pair1 || to == uniswapV2Pair1) {
++        // A pair0 <-> pair1 transfer is processed once: each processPairX moves `amount` itself.
++        else if (from == uniswapV2Pair1 || to == uniswapV2Pair1) {
+             processPair1(from, to, amount);
+         }
+```
+
+**Why it stops the exploit.** `processPair0` and `processPair1` each end with a
+`super._transfer(sender, recipient, amount)` of their own. A transfer from the GSS/USDT pair to
+the GSS/GSSDAO pair matches both `if` blocks, so on the original token it was executed twice. In
+the trace, the single `GSS.transfer(GSS_GSSDAO_POOL, 671,804 GSS)` made by
+`GSS_USDT_POOL.skim(GSS_GSSDAO_POOL)` emits two `Transfer(GSS_USDT_POOL → GSS_GSSDAO_POOL, 638,214
+GSS)` events ([output.txt:1902](output.txt#L1902) and [1942](output.txt#L1942)). That double move
+is where the free GSS comes from: the GSS/USDT pair drops to 36,357 GSS, `sync()` writes that as
+its reserve0 (making GSS about 19 times more expensive in USDT), and the GSS/GSSDAO pair holds a
+1,276,428 GSS surplus that the second `skim` hands to the attacker. With the fix the transfer is
+moved once: the GSS/USDT pair ends at exactly its 708,162 GSS reserve0, `sync()` changes nothing,
+the second `skim` pays only the 638,214 GSS the GSSDAO pair really received, and selling the GSS
+returns about 26,251 USDT. The attacker cannot repay the 30,000 USDT flash loan; the transaction
+reverts with `BEP20: transfer amount exceeds balance` and the GSS/USDT pool keeps its 27,719.87
+USDT.
+
+**Provenance.** No post-mortem with a code fix and no fixed redeploy of GSS was found; the
+DeFiHackLabs entry only tags the incident "skim token balance" and links the alert in the
+reference below. The fix is derived from the trace above. Note that the root-cause and
+Remediation sections of this write-up attribute the free GSS to the fee / airdrop machinery
+re-inflating pair balances; the trace shows the amount moved to the GSSDAO pair is exactly twice
+the single fee-netted transfer (2 × 638,214 = 1,276,428 GSS), so the cause is the double
+execution of one transfer. Excluding the pairs from fees (Remediation item 2) would not remove it:
+`_tokenTransfer0` and `_tokenTransfer1` both move the amount even when `takeFee` is false.
+
+**Verified with Foundry.** The patched source ([patch/src/GSS.sol](patch/src/GSS.sol)) is
+compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `GSS` token at the fork block
+([patch/runtime/](patch/runtime/0x37e42b961ae37883bac2fc29207a5f88efa5db66.hex)).
+[test/GSS_patch.sol](test/GSS_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-08-GSS_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsUsdtPool` (control, original code) | PASS: attacker gains 24,883.44 USDT; the GSS/USDT pool's USDT falls from 27,719.87 to 1,755.15 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; attacker gains nothing; the pool's USDT, GSS and reserves are unchanged |
+| `test_patched_pairToPairTransferMovesAmountOnce` (pair-to-pair transfer) | PASS: `skim` of a 671,804.23 GSS surplus leaves the GSS/USDT pair at exactly its reserve0 (708,161.97 GSS) and credits the GSSDAO pair 638,214.02 GSS, the surplus minus the 5% fee, once |
+| `test_patched_buyAndSellStillWork` (trading still works) | PASS: 1,000 USDT buys 48,526.66 GSS, selling it returns 900.16 USDT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops in `GSS._transfer` as the skimmed
+surplus is moved from the GSS/USDT pair to the GSS/GSSDAO pair: only the pair0 branch runs.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella

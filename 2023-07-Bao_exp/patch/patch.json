@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Round the cTokens burned by redeemUnderlying up, not down",
+  "summary": "`redeemFresh()` now rounds `redeemTokens` up when `redeemAmountIn` does not divide evenly by the exchange rate. The Comptroller's `redeemAllowed` check then sees the full cToken cost of the withdrawal, so a borrower can no longer pull its collateral out while a truncated cToken still counts as backing for its loan.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://medium.com/baomunity/analysis-and-response-to-the-july-4th-baoeth-exploit-3d60b886fcce",
+    "note": "Bao's post-mortem attributes the exploit to non-seeded collateral: bSTBL was not initialized correctly in the bdbSTBL market, so the attacker's 1-wei first deposit set its exchange rate. Bao's response was operational (baoETH vault deposits and further borrowing paused); baofinance/bao-markets-contracts has no commit after 15 Jul 2022, so no code fix was published. This code fix is ours: it removes the rounding step the attack profits from (redeemUnderlying burning a truncated number of cTokens, which the Comptroller's redeemAllowed check then trusts). One hunk in redeemFresh() (CToken.sol); no storage, constructor or interface change. The full Medium post was not readable from this environment (HTTP 403); the points above come from its indexed text."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xdb3401bef8f66e7f6cd95984026c26a4f47eee84",
+      "chainId": 1,
+      "contractName": "CErc20Delegate",
+      "files": [
+        "contracts/CToken/CToken.sol"
+      ]
+    }
+  ],
+  "test": "test/Bao_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SafeMath: subtraction overflow",
+    "label": "Reverts with SafeMath: subtraction overflow: the Comptroller refuses to release the donated bSTBL, so exitPool cannot burn it and the flash loan is never repaid; no baoETH leaves bdbaoETH"
+  },
+  "fix": {
+    "contract": "0xdb3401bef8f66e7f6cd95984026c26a4f47eee84",
+    "file": "contracts/CToken/CToken.sol",
+    "line": 1619,
+    "title": "Fix: the withdrawal costs 2 cTokens, not 1",
+    "text": "`redeemUnderlying(34,819,000e18)` at an exchange rate of ~1.74e25 bSTBL per cToken truncates to 1 cToken. The new check sees that 1 cToken is worth less than the amount asked for and rounds up to 2. `redeemAllowed` is then asked about burning all of the attacker's cTokens while it owes 41.3 baoETH, and rejects the redeem."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "Same attack: seed the empty market and shrink it to 2 cTokens",
+      "text": "After the flash loan and joinPool, `bdbSTBL.mint(1, true)` turns 1 wei of bSTBL into 5 cTokens and `redeem(3)` burns 3 of them, exactly as in the vulnerable run. `redeem(cTokens)` is not touched by the patch."
+    },
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "Donate 34,819,000 bSTBL to the cToken",
+      "text": "The transfer still inflates the exchange rate to ~1.74e25 bSTBL per cToken: the patch does not change how `exchangeRateStoredInternal()` reads cash."
+    },
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "Borrow 41.3 baoETH",
+      "text": "The Comptroller still approves the borrow. At this point it is genuinely collateralized: 34.8M bSTBL sits in the market behind the attacker's 2 cTokens."
+    },
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "Try to pull the donation back out",
+      "text": "`redeemUnderlying(34,819,000e18)` asks for the whole donation. On the original code this burned only 1 cToken, and the Comptroller valued the remaining one at the old rate, so the loan looked covered."
+    },
+    {
+      "contract": "0xdb3401bef8f66e7f6cd95984026c26a4f47eee84",
+      "file": "contracts/CToken/CToken.sol",
+      "line": 1619,
+      "title": "Fix: the withdrawal costs 2 cTokens, not 1",
+      "text": "34,819,000e18 / ~1.74e25 truncates to 1 cToken, but 1 cToken is worth less than the amount asked for, so `redeemTokens` is rounded up to 2: all the attacker holds."
+    },
+    {
+      "contract": "0xdb3401bef8f66e7f6cd95984026c26a4f47eee84",
+      "file": "contracts/CToken/CToken.sol",
+      "line": 1628,
+      "title": "The Comptroller rejects the redeem",
+      "text": "`redeemAllowed` checks the account with both cTokens gone and 41.3 baoETH still owed: insufficient liquidity. `redeemFresh` returns error 3 (COMPTROLLER_REJECTION) and no bSTBL leaves the market."
+    },
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "exitPool has nothing to burn, the whole tx reverts",
+      "text": "The donated 34,819,000e18 bSTBL is still in the market, so the attacker holds no bSTBL and `exitPool` reverts with `SafeMath: subtraction overflow`. The flash loan cannot be repaid, everything unwinds, and bdbaoETH keeps its 1,000 baoETH."
+    }
+  ]
+}

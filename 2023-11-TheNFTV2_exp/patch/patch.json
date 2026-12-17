@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Clear the token's approval when burn() moves it to the dead address",
+  "summary": "`burn()` now resets `approval[id]` before moving the NFT to `DEAD_ADDRESS`. An approval granted before the burn can no longer authorize `transferFrom(DEAD_ADDRESS, …)`, so a burned NFT leaves the dead address only through the fee-charging `restore()`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/0xTycoon/thedao-nft/commit/e7dd6d65e970fd154c25f539c2086e723f4eec47",
+    "note": "TheNFT's author fixed the bug in TheNFTv3 (commit e7dd6d6, 7 Dec 2023: `approval[id] = address(0); // clear previous approval` added to burn() before the move to the dead address); the v3 header describes this exact hack. v3 was later not deployed (a Redeemer contract replaced it), so the patch applies that one-line fix to the verified TheNFTV2 source. No storage, interface or other change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x79a7d3559d73ea032120a69e59223d4375deb595",
+      "chainId": 1,
+      "contractName": "TheNFTV2",
+      "files": ["TheNFTv2.sol"]
+    }
+  ],
+  "test": "test/TheNFTV2_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not permitted",
+    "label": "Reverts with \"not permitted\": the burned NFT cannot be pulled back, no TheDAO leaves the contract and the flash swap is undone"
+  },
+  "fix": {
+    "contract": "0x79a7d3559d73ea032120a69e59223d4375deb595",
+    "file": "TheNFTv2.sol",
+    "line": 234,
+    "occurrence": 1,
+    "title": "Fix: burn() clears the approval",
+    "text": "Before moving NFT #1071 to the dead address, burn() resets approval[1071] to zero. The approval the exploit gave itself a moment earlier is gone, so nothing authorizes it to move the token once the dead address owns it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 36,
+      "title": "Same attack: flash-swap ~1.91 WETH",
+      "text": "test() calls the TheDAO/WETH pair's swap() for 1.906 WETH exactly as in the vulnerable run; the pair sends the WETH and calls uniswapV2Call()."
+    },
+    {
+      "contract": "exploit",
+      "line": 51,
+      "title": "The exploit approves itself for NFT #1071",
+      "text": "While it still owns #1071, the exploit calls approve(address(this), 1071). This is allowed: the owner may approve anyone, and approval[1071] now points at the exploit."
+    },
+    {
+      "contract": "0x79a7d3559d73ea032120a69e59223d4375deb595",
+      "file": "TheNFTv2.sol",
+      "line": 234,
+      "occurrence": 1,
+      "title": "Fix: burn() clears that approval",
+      "text": "burn() pays the 1 DAO refund as before, then resets approval[1071] to zero before handing the token to the dead address. In the vulnerable contract this line did not exist and the approval survived the burn."
+    },
+    {
+      "contract": "exploit",
+      "line": 53,
+      "title": "The exploit tries to pull the NFT back",
+      "text": "transferFrom(deadaddress, this, 1071): the token's owner is now the dead address, and the exploit is neither that owner, nor its approved address, nor an operator for it."
+    },
+    {
+      "contract": "0x79a7d3559d73ea032120a69e59223d4375deb595",
+      "file": "TheNFTv2.sol",
+      "line": 428,
+      "title": "The permission check fails",
+      "text": "require(o == msg.sender || a == msg.sender || approvalAll[o][msg.sender]) reverts with \"not permitted\". The revert unwinds the burn, the refund and the flash swap: the exploit gains nothing and TheNFTV2 keeps its TheDAO."
+    }
+  ]
+}

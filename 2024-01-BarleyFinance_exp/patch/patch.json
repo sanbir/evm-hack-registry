@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Lock flash(), bond() and debond() against re-entry",
+  "summary": "A shared `lock` modifier (the reentrancy lock of Peapods' later DecentralizedIndex, the codebase wBARL is built on) now guards `flash()`, `bond()` and `debond()`. While the flash loan is out, the borrower's callback can no longer `bond()` the borrowed BARL back in, so the loan can only be repaid with a plain transfer and mints no wBARL.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/peapodsfinance/contracts/blob/8bcb1c1da08017564f3f7e7bd7c54b130027607f/contracts/DecentralizedIndex.sol#L56-L61",
+    "note": "No Barley Finance post-mortem or fixed redeploy was found. wBARL is a Peapods pod (WeightedIndex/DecentralizedIndex, Solidity 0.7.6; DecentralizedIndex.sol is byte-identical to the ppPP pod hit the same week). Peapods' rewritten DecentralizedIndex (public repo, first commit 8bcb1c1, 10 Jan 2024, reviewed by yAudit) guards flash(), bond() and debond() with a `lock` modifier; the immutable wBARL deployment predates it. The patch adopts only that lock, on the same three functions. Peapods' version stores `bool _unlocked = true`; because an etched runtime never runs initializers, the patch inverts it to `bool _locked` (default false), declared at the end of DecentralizedIndex so it packs into the free byte after `_swapOn` (storage slot 12, verified 0 at the fork block)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x04c80bb477890f3021f03b068238836ee20aa0b8",
+      "chainId": 1,
+      "contractName": "WeightedIndex",
+      "files": [
+        "contracts/DecentralizedIndex.sol",
+        "contracts/WeightedIndex.sol"
+      ]
+    }
+  ],
+  "test": "test/BarleyFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "LOCKED",
+    "label": "Reverts with LOCKED on the first bond(): no wBARL minted, wBARL keeps its 8,611,951 BARL"
+  },
+  "fix": {
+    "contract": "0x04c80bb477890f3021f03b068238836ee20aa0b8",
+    "file": "contracts/DecentralizedIndex.sol",
+    "line": 288,
+    "occurrence": 2,
+    "title": "Fix: bond() is locked while the flash loan is out",
+    "text": "flash() took the lock on entry. When the callback calls bond(), the same lock check finds it held and reverts with LOCKED, before bond() can mint any wBARL. The revert unwinds the callback, the loan and the 10 DAI fee, so the first of the 20 loop iterations already fails and wBARL's 8,611,951 BARL never move."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 56,
+      "title": "Same attack: approve the 10 DAI flash fee",
+      "text": "run() starts exactly as in the vulnerable run: approve wBARL to take the flat 10 DAI flash fee."
+    },
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "Flash-borrow wBARL's entire BARL balance",
+      "text": "flash() is called for all 8,611,951 BARL that wBARL holds, as before."
+    },
+    {
+      "contract": "0x04c80bb477890f3021f03b068238836ee20aa0b8",
+      "file": "contracts/DecentralizedIndex.sol",
+      "line": 288,
+      "title": "flash() takes the lock",
+      "text": "The new lock modifier runs first: the lock is free, so flash() takes it and keeps it until the loan is checked. The loan itself and the callback are unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "The callback tries to bond() the borrowed BARL",
+      "text": "Inside callback() the attacker approves and bonds the borrowed BARL, hoping to repay the loan with a deposit that also mints wBARL."
+    },
+    {
+      "contract": "0x04c80bb477890f3021f03b068238836ee20aa0b8",
+      "file": "contracts/DecentralizedIndex.sol",
+      "line": 288,
+      "occurrence": 2,
+      "title": "Fix: bond() reverts with LOCKED",
+      "text": "bond() carries the same lock. It is still held by flash(), so bond() reverts before minting anything. The revert unwinds the callback, the BARL transfer and the 10 DAI fee: the whole attack transaction fails."
+    }
+  ]
+}

@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Settle the reward on the old principal before adding the new stake",
+  "summary": "In `stake()`, the existing staker's `earned` is now topped up with `_userEarned()` before `staked` grows, then `start` is reset. The reward for the past period is computed on the principal that was actually staked during it, so a deposit into an old zero-principal slot earns nothing retroactively.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/bulu4477/status/1693636187485872583",
+    "note": "The incident analysis cited by the DeFiHackLabs PoC names the cause: stake() updates staked before calculating earned. No fixed redeploy or fix commit of EHIVE was found; the code change is ours: swap the two statements so earned is settled on the old principal first (remediation item 1 of the write-up). No storage, constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4ae2cd1f5b8806a973953b76f9ce6d5fab9cdcfd",
+      "chainId": 1,
+      "contractName": "EHIVE",
+      "files": [
+        "EHIVE.sol"
+      ]
+    }
+  ],
+  "test": "test/EHIVE_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the cascade mints no reward, the dump returns less than the 18.009 WETH Aave is owed, so the flash-loan repayment fails and the pool keeps its WETH"
+  },
+  "fix": {
+    "contract": "0x4ae2cd1f5b8806a973953b76f9ce6d5fab9cdcfd",
+    "file": "EHIVE.sol",
+    "line": 951,
+    "title": "Fix: the reward is settled on the old principal first",
+    "text": "When a helper restakes its whole EHIVE balance, stake() now adds _userEarned() to earned while staked is still the 0 it registered 38 days ago, so the settled reward is 0. Only then is the new principal added and start reset to now. The same-block unstake() therefore mints back exactly the principal and no reward."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/2023-08-EHIVE.sol",
+      "line": 79,
+      "title": "Same attack: flash-borrow 18 WETH",
+      "text": "The 28 helpers are registered as zero-principal stakers with 38-day-old start times, exactly as in the vulnerable run. The exploit borrows 18 WETH from Aave."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-08-EHIVE.sol",
+      "line": 108,
+      "title": "Buy EHIVE from the pool",
+      "text": "The WETH is swapped for EHIVE in the EHIVE/WETH pair, as before."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-08-EHIVE.sol",
+      "line": 93,
+      "title": "Send the bag into helper zero",
+      "text": "The purchased EHIVE goes to the first helper, whose stake slot still carries the 38-day-old start time."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-08-EHIVE.sol",
+      "line": 96,
+      "title": "Helper zero restakes the whole bag",
+      "text": "The cascade starts: the helper calls stake() with its full EHIVE balance into its old zero-principal slot, then unstake()."
+    },
+    {
+      "contract": "0x4ae2cd1f5b8806a973953b76f9ce6d5fab9cdcfd",
+      "file": "EHIVE.sol",
+      "line": 951,
+      "title": "Fix: the reward is settled on the old principal",
+      "text": "stake() computes _userEarned() while staked is still 0, so earned stays 0. The new principal is added on the next line and start is reset to now. The same-block unstake() mints back exactly the principal."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-08-EHIVE.sol",
+      "line": 98,
+      "title": "The bag comes back unchanged",
+      "text": "Every helper hop returns exactly what went in, so after 28 hops the exploit holds the same EHIVE it bought instead of a bag about 3.9 times larger."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-08-EHIVE.sol",
+      "line": 114,
+      "title": "Dump the EHIVE back to WETH",
+      "text": "The exploit sells the unchanged bag. Without the minted reward it gets back less WETH than it borrowed."
+    },
+    {
+      "contract": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+      "file": "WETH9.sol",
+      "line": 63,
+      "occurrence": 6,
+      "title": "Aave cannot pull its repayment",
+      "text": "Aave's transferFrom of 18.009 WETH (loan plus premium) fails this balance check. The whole transaction reverts: the pair keeps its WETH and no EHIVE is minted."
+    }
+  ]
+}

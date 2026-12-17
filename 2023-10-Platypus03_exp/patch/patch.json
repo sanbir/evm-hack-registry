@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "PoolSAvax 0xe5c84c7630a505b6adf69b5594d0ff7fedd5f447 is verified on Snowtrace / the Etherscan V2 API (chain 43114), but the Playground bundle public/poc-data/2023-10-Platypus03.json was built from the auto-generated config with chainId 1, so its contractSources is empty and the page has no source view for the pool; build-poc-patch.mjs cannot build a Patched overlay without changing the config and rebuilding the bundle, which a per-PoC patch may not do. The verified sources are in sources/PoolSAvax_e5c84c/ (byte-identical to the explorer's standard-json input); patch/build-runtime.py shows they compile (solc 0.8.9, optimizer 200 runs, literal-content metadata) to the deployed runtime byte for byte, compiles the patched copy into patch/runtime/<impl>.hex, which the Foundry test etches over the implementation behind the pool proxy, and writes patch/fix.diff.",
+  "title": "Refuse a withdrawal the asset cannot fully pay or that pushes its coverage below xThreshold",
+  "summary": "`_withdraw()` now keeps the `enoughCash` flag that `_withdrawFrom()` returns and requires it (`require(enoughCash, 'N_ENOUGH_CASH')`, the check `withdrawFromOtherAsset()` already makes), and refuses a withdrawal that would leave the asset's coverage below the pool's own `_xThreshold` (`COV_RATIO_LOW`). A withdrawal can no longer remove much more liability than cash and drop the asset into the slippage curve's linear tail, where the next swap back into the asset pays a bonus large enough to drain the other asset.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://dedaub.com/blog/platypus-finance-hack/",
+    "note": "Dedaub's analysis names the cause: a withdrawal decreases the liability by more than the cash, which skews the slippage calculation in the attacker's favour (BlockSec, https://blocksec.com/blog/5-platypus-finance-surviving-three-attacks-with-a-stroke-of-luck, likewise attributes it to manipulated cash and liability). Platypus's response was operational: it paused all pools and negotiated the return of about 90% of the funds; we found no fix commit or patched PoolSAvax redeploy, so the code change is ours. The cash check alone (require(enoughCash), as withdrawFromOtherAsset() does) blocks the replayed transaction but not the cause: a pivot withdrawal sized to the remaining cash still removes about 942,838 liability for 721,228 cash (the withdrawal fee stays in cash), and the same swap sequence then nets about 183,059 AVAX on our fork. Burning only the paid-out liability instead (keeping the fee as liability) let a dominant LP recover most of the fee and still left about 8,084 AVAX of profit in our sweep. The coverage floor at _xThreshold (where the slippage curve switches to its linear tail) removes the lever: no variant in a 220-run sweep (drain-swap, pivot-withdrawal and re-fill-swap sizes) gained value, best -334 AVAX; the committed test runs 30 of them. withdrawFromOtherAsset() already checks coverage after a withdrawal (>= 1 on the asset paid out). Trade-off: while an asset is below _xThreshold coverage its LPs cannot withdraw from it until swaps restore coverage. No storage, interface or other function changes; withdrawETH() uses _withdraw() and is covered too."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe5c84c7630a505b6adf69b5594d0ff7fedd5f447",
+      "chainId": 43114,
+      "contractName": "PoolSAvax",
+      "files": [
+        "contracts/pool/PoolSAvax.sol"
+      ],
+      "verifiedSource": "https://snowtrace.io/address/0xe5c84c7630a505b6adf69b5594d0ff7fedd5f447#code",
+      "original": "sources/PoolSAvax_e5c84c/contracts_pool_PoolSAvax.sol",
+      "runtimeBuilder": "patch/build-runtime.py",
+      "compiler": "solc 0.8.9, optimizer enabled, 200 runs, default EVM version"
+    }
+  ],
+  "test": "test/Platypus03_patch.sol"
+}

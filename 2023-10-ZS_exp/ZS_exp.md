@@ -374,6 +374,72 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop `destory_pair_amount()` from burning ZS out of the PancakeSwap pair.** The function no
+longer calls `_burn(pancakePair, Burnamount)` and `IPancakePair(pancakePair).sync()`; it only
+clears the pending `Burnamount` counter. This is remediation item 1 above. Nothing else changes:
+no storage layout change, no constructor change, and the function keeps its selector, so the
+internal call from `_transfer` still compiles and runs.
+
+```diff
+         if (Burnamount > 0){
+             
+             if(_balances[pancakePair]  >= 0){
+-                _burn(pancakePair, Burnamount);
++                // FIX: no _burn(pancakePair, Burnamount): never destroy ZS out of the pool's reserve
+                 Burnamount = 0;
+-                IPancakePair(pancakePair).sync();
++                // FIX: no pancakePair.sync(): the pool's reserves move only through its own swap/mint/burn
+             }
+         }
+         return ;
+```
+
+**Why it stops the exploit.** The attack buys the pool's ZS reserve down to the pending
+`Burnamount` (267,056.75 ZS) and then calls `destory_pair_amount()` to burn that reserve to 1 wei
+with no BUSD-T leaving the pool. With the fix the call only resets the counter: the pair keeps its
+ZS, its reserves are not re-synced, and the price stays where the attacker's own buy left it.
+Selling the ZS bag back into an intact pool returns less BUSD-T than the attacker just paid (two
+swap fees), so the flash-loan repayment fails with `BEP20: transfer amount exceeds balance`, the
+whole transaction reverts, and the pool keeps its 22,185.79 BUSD-T.
+
+**Provenance.** MetaSec's post-mortem
+([thread](https://x.com/MetaSec_xyz/status/1711189697534513327)) names the cause: the public
+`destory_pair_amount()` is used to boost the ZS price in the pair. No fix commit or fixed
+redeploy of ZS was found, so the code change is ours. Making the function `private` alone would
+not remove the cause: `_transfer` also calls `destory_pair_amount()` on every fee-taking
+wallet-to-wallet transfer, so an attacker could fire the same burn with a plain ZS transfer at the
+same moment. The patch therefore removes the pool burn itself.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/ZS.sol](patch/src/contracts/ZS.sol)) is compiled with the on-chain
+contract's exact compiler settings and etched over the live `ZS` at the fork block
+([patch/runtime/](patch/runtime/0x12b3b6b1055b8ad1ae8f60a0b6c79a9825bcb4bc.hex)).
+[test/ZS_patch.sol](test/ZS_patch.sol) runs the PoC's `AttackContract` against both versions
+(deployed with CREATE2, because the offline fork state already has code at the test contract's
+first CREATE address):
+
+```bash
+_shared/run_poc.sh 2023-10-ZS_exp --match-path test/ZS_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: exploiter gains 14,026.76 BUSD-T; pool BUSD-T 22,185.79 → 2 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `exploitZS()` reverts with `BEP20: transfer amount exceeds balance`; pool keeps 22,185.79 BUSD-T and its reserves, exploiter gets 0 |
+| `test_patched_pendingBurnLeavesPoolIntact` (the burn alone) | PASS: anyone calling `destory_pair_amount()` clears the 267,056.75 ZS `Burnamount`; the pair's ZS balance and reserves are unchanged |
+| `test_patched_transfersAndSellsStillWork` (token still works) | PASS: a 1,000 ZS transfer pays 970 ZS + 30 ZS fee and leaves the pool alone; a 4,000 ZS router sell pays 0.45 BUSD-T and books 4,000 ZS into `Burnamount` |
+
+The functionality test restores two settings the attack never reads, so the offline snapshot
+lacks them: `transferFee` = 30 and `dayrate` = 5, the on-chain values at block 32,429,591.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `destory_pair_amount()`. "Go to the fix" stops on the line where the
+pending burn is dropped without touching the pair.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

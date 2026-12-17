@@ -1,0 +1,97 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price protocol fees before each swap, and keep the fund's unprotected sale for the strategist",
+  "summary": "FireBirdPair.swap() now calls `_mintFee()` before it moves the reserves, so `collectedFee0/1` is turned into LP at the reserves the fee-paying swap left behind and can no longer be priced against a reserve the attacker has just emptied. FirebirdReserveFund.sellTokensToUsdc(), which sells with `amountOutMin = 1`, is `onlyStrategist`, so nobody can trigger that sale inside a transaction that has just skewed the WMATIC/USDC pool.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2023/README.md#20230930-firebirdpair---lack-slippage-protection",
+    "note": "No FireBird post-mortem or fixed redeploy was found: on Polygon today the ReserveFund proxy still points at the same implementation (0xd01224…) and publicAllowed is still true. DeFiHackLabs classifies the incident as 'Lack Slippage Protection' (the fund's sale with amountOutMin = 1); the registry write-up names the manipulable fee-LP mint. Both parts are needed: with only the pair fixed the same attack still nets 162.12 WMATIC (the fund's own fee income, bought cheaply from its unprotected sale); with only the fund gated the fee mint can still be inflated against a skewed reserve. Part 1 (pair) converts the fee counters at the start of swap(), so they are always priced at the reserves the fee-paying swap left (mint() and burn() already convert them first). Part 2 gives sellTokensToUsdc() the fund's existing onlyStrategist check, the one its other selling functions (forceSell, forceSellToUsdc, firebirdSwapToken) already use; a real price floor would need an oracle the fund does not have. No storage, constructor or interface change in either contract."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x5e9cd0861f927adeccfeb2c0124879b277dd66ac",
+      "chainId": 137,
+      "contractName": "FireBirdPair",
+      "files": [
+        "FireBirdPair.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0xd01224268a0f2ff5659a14af96051701070a1211",
+      "chainId": 137,
+      "contractName": "FirebirdReserveFund",
+      "files": [
+        "FirebirdReserveFund.sol"
+      ]
+    }
+  ],
+  "test": "test/FireBirdPair_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "!strategist",
+    "label": "Reverts with !strategist at the first sellTokensToUsdc(): no profit, FLP keeps its 19,214 WMATIC / 6.81M HOPE"
+  },
+  "fix": {
+    "contract": "0xd01224268a0f2ff5659a14af96051701070a1211",
+    "file": "FirebirdReserveFund.sol",
+    "line": 2057,
+    "title": "Fix: the fund's unprotected sale is for the strategist only",
+    "text": "sellTokensToUsdc() swaps every WMATIC the fund holds into USDC with amountOutMin = 1. It now carries onlyStrategist instead of checkPublicAllow, so a public caller cannot fire it right after skewing the WMATIC/USDC pool. The first call in the attack reverts with !strategist and the whole flash-loan transaction unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "Same attack: flash-borrow 286,000 WMATIC",
+      "text": "testExploit() borrows 286,000 WMATIC from Balancer exactly as in the vulnerable run, and Balancer calls back into receiveFlashLoan()."
+    },
+    {
+      "contract": "exploit",
+      "line": 100,
+      "occurrence": 1,
+      "title": "Wash swap: 226,000 WMATIC into FLP",
+      "text": "The attacker swaps 226,000 WMATIC for HOPE through FLP, which leaves the pool holding ~245,214 WMATIC and only a small share of its HOPE."
+    },
+    {
+      "contract": "0x5e9cd0861f927adeccfeb2c0124879b277dd66ac",
+      "file": "FireBirdPair.sol",
+      "line": 515,
+      "occurrence": 1,
+      "title": "Fix, part 1: pending fees are priced before the swap",
+      "text": "swap() now runs _mintFee() before it moves the reserves. The fees already waiting in the counters (13,325 HOPE among them) are turned into LP at the pool's normal reserves. Only this swap's own 452 WMATIC fee stays in the counter."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "occurrence": 1,
+      "title": "The public harvest runs as before",
+      "text": "collectFeeFromProtocol() makes the fee remover burn its LP, which runs _mintFee() against the skewed reserves."
+    },
+    {
+      "contract": "0x5e9cd0861f927adeccfeb2c0124879b277dd66ac",
+      "file": "FireBirdPair.sol",
+      "line": 459,
+      "occurrence": 3,
+      "title": "The fee LP is no longer oversized",
+      "text": "In the vulnerable run this mint was 5,435 FLP, because 13,325 HOPE of older fees were priced against a nearly empty HOPE reserve. Now only the 452 WMATIC fee is left to convert, so the mint is about 377 FLP."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "occurrence": 1,
+      "title": "The attacker calls the fund's sale",
+      "text": "sellTokensToUsdc() would sell every WMATIC the fund holds into the WMATIC/USDC pool the attacker has just flooded with 60,000 WMATIC, at any price."
+    },
+    {
+      "contract": "0xd01224268a0f2ff5659a14af96051701070a1211",
+      "file": "FirebirdReserveFund.sol",
+      "line": 1718,
+      "occurrence": 1,
+      "title": "Reverts: !strategist",
+      "text": "onlyStrategist rejects the attacker, so the sale never happens. The revert unwinds the whole flash-loan transaction: no profit, and FLP keeps its reserves."
+    }
+  ]
+}

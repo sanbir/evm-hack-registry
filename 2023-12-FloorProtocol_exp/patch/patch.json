@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove the permissionless arbitrary-call extMulticall from the periphery",
+  "summary": "`extMulticall` and its helper `multicall2` are deleted from `Multicall`, and `extMulticall` from `IMulticall`, as Flooring Lab did in the implementation it deployed about 75 minutes (382 blocks) after the attack. Nobody can make the periphery call an arbitrary target any more, so the NFT approvals users gave it can no longer be spent by outsiders.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x2e43130be449511dc32775f1e07dbf0eb1803515#code",
+    "note": "Flooring Lab upgraded the periphery proxy 0x49AD262C… to implementation 0x2e43130b… at block 18,802,671 (tx 0x7995735703527927a2c0aac2a3b59033a925fa0dc054090212c03e293d9d2824), 382 blocks after this attack tx (block 18,802,289). Its verified source differs from the exploited 0xc538d17a… only in src/Multicall.sol (extMulticall and multicall2 removed) and src/interface/IMulticall.sol (extMulticall removed); the patch applies those two files verbatim. The fix did not add an onlyOwner check; it removed the function. The delegatecall-to-self multicall(bytes[]) stays."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc538d17a6aacc5271be5f51b891e2e92c8187edd",
+      "chainId": 1,
+      "contractName": "FlooringPeriphery",
+      "files": ["src/Multicall.sol", "src/interface/IMulticall.sol"]
+    }
+  ],
+  "test": "test/FloorProtocol_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts with empty data: no extMulticall any more, the victim keeps all 36 Pudgy Penguins"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/2023-12-FloorProtocol.sol",
+    "line": 61,
+    "title": "Fix: the periphery has no extMulticall to call",
+    "text": "The exploit sends the same `extMulticall(calls)` with 36 `safeTransferFrom(victim, attacker, id)` entries. The proxy delegatecalls into the patched `FlooringPeriphery`, which no longer has a function for that selector and only a `receive()`, so the call reverts with empty data before a single PPG transfer is attempted."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-FloorProtocol.sol",
+      "line": 47,
+      "title": "Same attack: testExploit() starts",
+      "text": "The attacker runs the same transaction as in the vulnerable replay. The victim still holds 36 Pudgy Penguins and still has `setApprovalForAll(periphery, true)` set."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-FloorProtocol.sol",
+      "line": 51,
+      "title": "One call entry per victim NFT",
+      "text": "The exploit sizes its `CallData[]` to the victim's PPG balance, 36 entries."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-FloorProtocol.sol",
+      "line": 56,
+      "title": "Each entry is a transfer from the victim",
+      "text": "Every entry targets the PPG contract with `safeTransferFrom(victim, attacker, id)`. Sent by the periphery, an approved operator, each would succeed on its own."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-FloorProtocol.sol",
+      "line": 61,
+      "title": "Fix: extMulticall is gone, the call reverts",
+      "text": "The patched periphery has no `extMulticall`, so it never relays the calls. The revert unwinds `testExploit()`; the attacker ends with 0 PPG and the victim keeps all 36."
+    }
+  ]
+}

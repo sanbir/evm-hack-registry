@@ -1,0 +1,11 @@
+--- a/BUSD staking.sol
++++ b/BUSD staking.sol
+@@ -146,7 +146,7 @@
+         return interest + interestClaimed;
+     }
+ 
+-    function tokenAllowAll(address asset, address allowee) public {
++    function tokenAllowAll(address asset, address allowee) public onlyOwner {
+         IERC20 token = IERC20(asset);
+ 
+         if (token.allowance(address(this), allowee) != uint256(-1)) {

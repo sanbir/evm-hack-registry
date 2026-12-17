@@ -371,6 +371,89 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Skip the tax swap when the pair has already traded in this block.** `_transfer()` runs the
+automatic tax swap only if the DOGGO/WETH V2 pair's `blockTimestampLast` is not the current
+block's timestamp. The same clause goes on the identical `else if` branch (otherwise skipping the
+first branch would fall straight into it). A private view helper and a one-function
+`IUniswapV2Pair` interface are added at the end of the file; storage layout, constructor and
+external interface are unchanged.
+
+```diff
+             uint256 contractTokenBalance = balanceOf(address(this));
+-            if (!inSwap && marketPair[to] && swapEnabled && contractTokenBalance>_taxSwapThreshold && _buyCount>_preventSwapBefore) {
++            if (!inSwap && marketPair[to] && swapEnabled && contractTokenBalance>_taxSwapThreshold && _buyCount>_preventSwapBefore && !_pairTradedThisBlock()) {
+                 if (block.number > lastSellBlock) {
+                     sellCount = 0;
+                 }
+@@
+-            else if(!inSwap && marketPair[to] && swapEnabled && contractTokenBalance>_taxSwapThreshold && _buyCount>_preventSwapBefore) {
++            else if(!inSwap && marketPair[to] && swapEnabled && contractTokenBalance>_taxSwapThreshold && _buyCount>_preventSwapBefore && !_pairTradedThisBlock()) {
+                 swapTokensForEth(min(amount,min(contractTokenBalance,_maxTaxSwap)));
+@@
+     receive() external payable {}
++
++    // The tax swap sells into uniswapV2Pair with no minimum output. If the pair's reserves already
++    // moved in this block, the price may have been set by the caller in the same transaction:
++    // skip the swap and leave the tax for a sell in a later block.
++    function _pairTradedThisBlock() private view returns (bool) {
++        (, , uint32 lastUpdate) = IUniswapV2Pair(uniswapV2Pair).getReserves();
++        return lastUpdate == uint32(block.timestamp);
++    }
++}
++
++interface IUniswapV2Pair {
++    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+ }
+```
+
+**Why it stops the exploit.** The attack needs the tax dump to land on a price the attacker has
+just pushed down. Its first sell (1.9840e18 DOGGO for 16.7251 WETH) updates the pair at this
+block's timestamp, so when the threshold-sized sell arrives `_pairTradedThisBlock()` is true and
+`swapTokensForEth()` does not run. The attacker's 4.2069e18 DOGGO go into the pair as a plain sell
+(18.5011 WETH), leaving it 35.23 WETH in total; buying back the 7.6187e18 DOGGO it owes the flash
+loan now costs 55.36 WETH, so the router reverts with `UniswapV2Router: EXCESSIVE_INPUT_AMOUNT` and
+the whole transaction unwinds. The pair keeps its 73.70 WETH and the contract its 2.8546e18 DOGGO
+of tax. Topping up the contract's balance still works, but it can no longer make the token sell
+into a price set earlier in the same block; the tax is sold by the first sell of a later block.
+
+**Provenance.** Derived: DeFiHackLabs
+([entry](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md#20240920-doggo---logic-flaw))
+lists only the TenArmor alert, and no post-mortem, fix commit or redeployed DOGGO contract was
+found. Of the remediations above, a minimum output computed from the pair's current reserves
+(item 2) would not help, because the attacker moves those reserves in the same transaction first,
+and an internal tax accumulator (item 1) needs a new storage variable whose value at the fork
+block does not exist on-chain. Blocking a swap into a pair that already traded in the current
+block removes the attacker's control over the price the tax is sold at, with no new state. The
+patched code reads `uniswapV2Pair` (slot 23), which the original `_transfer()` never touched, so
+the sparse fork state lacks it: the test and the Playground restore its real on-chain value (the
+pair `0x7EB6…815e`, `tradingOpen = true`; written only by the constructor and the one-time
+`enableTrading()`).
+
+**Verified with Foundry.** The patched source ([patch/src/DOGGO.sol](patch/src/DOGGO.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `DOGGO`
+at the fork block ([patch/runtime/](patch/runtime/0x240cd7b53d364a208ed41f8ced4965d11f571b7a.hex)).
+[test/DOGGO_patch.sol](test/DOGGO_patch.sol) runs the unchanged `AttackerC` from the PoC against
+both versions (deployed with CREATE2, because the fork state already has code at the attacker's
+next CREATE address):
+
+```bash
+_shared/run_poc.sh 2024-09-DOGGO_exp --match-path test/DOGGO_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_taxSwapSandwichDrainsPool` (control, original code) | PASS: attacker 378 wei → 2.7177 ETH; contract tax 2.8546e18 → 2 (raw units); pair WETH 73.70 → 52.38 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `UniswapV2Router: EXCESSIVE_INPUT_AMOUNT`; attacker keeps 378 wei; pair, tax balance and tax wallet unchanged |
+| `test_patched_taxSwapRunsOnFirstSellOfBlock` (tax swap still works) | PASS: the first sell of a block swaps 1e17 DOGGO of tax (1.0745 ETH to the tax wallet); a second sell in the same block goes through and defers the swap; the next block's first sell swaps again |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the tax-swap check for the
+attacker's threshold-sized sell, where the new clause skips the dump.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

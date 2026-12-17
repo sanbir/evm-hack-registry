@@ -396,6 +396,79 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Let a transfer trigger the token's automatic buyback at most once per block.** `_transfer()`
+records the block of the last automatic buyback in a new `lastBuyBackBlock` variable and skips
+the buyback when one already ran in the current block. The variable is appended after the last
+state variable; there is no constructor, immutable or interface change, and the transfer fee,
+`swapAndLiquify` and the buyback amount are unchanged.
+
+```diff
+     mapping (address => bool) private _isExcludedFromFeesAndSwapLiquify;
++
++    // block of the last automatic buyback: at most one buyback per block
++    uint256 private lastBuyBackBlock;
+ 
+ ...
+-        if(canBuyBack && address(this).balance > buyBackAmount * 10 && !automatedMarketMakerPairs[from] && !swapping){
++        if(canBuyBack && address(this).balance > buyBackAmount * 10 && !automatedMarketMakerPairs[from] && !swapping && block.number > lastBuyBackBlock){
++                lastBuyBackBlock = block.number;
+                 buyBackTokens(buyBackAmount);
+         }
+```
+
+**Why it stops the exploit.** The profit does not come from the pair's `skim`: it comes from the
+token contract's own BNB. On the original code every EHX transfer from a non-pair address, while
+the contract holds more than 0.01 BNB, makes the contract spend `buyBackAmount` (0.001 BNB) buying
+EHX for `0xdead`, with `amountOutMin` 0. The donate-and-skim loop is just a cheap way to make 2,000
+such transfers (each slice is `balance / 300e6` and `skim` returns most of it). In the vulnerable
+run the contract spends **2.001 BNB** on 2,001 buybacks (2,000 loop transfers plus the final sell)
+into a pool that held only 0.118 WBNB at the fork block, and the attacker sells into that pump for
+7.498 WBNB. With the fix only the first loop transfer buys back; the other 2,000 transfers in the
+block skip it. The sell then returns 5.5006 WBNB, short of the 5.5893 WBNB flash loan, so the repay
+`WBNB.transfer` reverts and the whole attack unwinds; the token contract keeps its 5.288 BNB.
+
+**Provenance.** No post-mortem from Eterna and no fixed redeploy were found. MetaSec's alert
+(https://x.com/MetaSec_xyz/status/1724691996638618086) and the
+[DeFiHackLabs entry](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2023/README.md#20231115-ehx---lack-of-slippage-control)
+("Lack of Slippage Control") only name the incident, so this fix is derived. A slippage bound on the
+buyback computed from the pool's own reserves would not help (the attacker sets those reserves);
+what makes the attack pay is that anyone can repeat the buyback as often as they like in one
+transaction, so the fix removes the repeatability. This also corrects the root cause given above:
+the sections "Root cause" and "Remediation" attribute the loss to a `skim`/`sync` reserve desync
+caused by the transfer fee, but excluding the pair from fees would not stop the attack (the
+buyback is triggered by the sender, not by the fee), and the measured profit (1.909 WBNB) is the
+2.001 BNB of buybacks less swap costs.
+
+**Verified with Foundry.** The patched source ([patch/src/Token.sol](patch/src/Token.sol)) is
+compiled with the on-chain contract's exact compiler settings (solc 0.8.7), immutables carried
+over, and etched over the live token at the fork block
+([patch/runtime/](patch/runtime/0xe1747a23c44f445062078e3c528c9f4c28c50a51.hex)).
+[test/EHX_patch.sol](test/EHX_patch.sol) deploys the exploit contract of
+[test/2023-11-EHX.sol](test/2023-11-EHX.sol) unchanged and runs it against both versions. The
+attack needs about 170M gas, more than the forked BSC block's gas limit, so the block gas limit is
+disabled (without the flag the original `testExploit()` fails with `OutOfGas` as well):
+
+```bash
+_shared/run_poc.sh 2023-11-EHX_exp --disable-block-gas-limit -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_buybackLoopDrainsTokenBnb` (control, original code) | PASS: exploit ends with 1.909089115730585116 WBNB; the EHX contract spends 2.001 BNB on buybacks |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts on the flash-loan repay; exploit holds 0 WBNB, the EHX contract keeps 5.288328092301986679 BNB, pair WBNB unchanged |
+| `test_patched_loopTriggersOneBuyback` (the loop alone, 50 iterations) | PASS: the contract spends exactly 0.001 BNB (one buyback) |
+| `test_patched_buybackStillRunsOncePerBlock` (honest transfers) | PASS: the recipient gets 75% (25% fee unchanged); the first transfer buys back, a second in the same block does not, the next block's does |
+
+The PoC's own `testExploit()` (both test files) still passes: 1.909089115730585116 WBNB.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the second loop transfer, where the
+buyback check now fails and the contract spends no BNB.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella

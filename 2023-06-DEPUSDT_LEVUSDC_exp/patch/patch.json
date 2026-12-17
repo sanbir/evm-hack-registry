@@ -6,7 +6,7 @@
   "provenance": {
     "type": "postmortem",
     "url": "https://blog.verichains.io/p/verichains-weekly-security-digest-57a",
-    "note": "Verichains (23 Jun 2023) states approveToken was declared public instead of internal. SolidityScan (https://blog.solidityscan.com/depusdt-and-levusdc-hack-analysis-d27032d8f2cd) recommends a generic onlyOwner modifier; that would also reject the market's own swaps, because changeUSDT2USDC/changeUSDC2USDT run with msg.sender equal to the other market, not the admin. Numen Cyber: https://twitter.com/numencyber/status/1669278694744150016. Neither proxy was upgraded after the hack: the EIP-1967 implementation slots still point at 0x94290106d2a32bc89be9f1c3a3f3394f64578aa6 and 0x27c55a6bd85e79c70c9b2caa003d55a2ece01565, and there are no Upgraded events from block 17,484,161. The code change is the visibility fix Verichains names; the protocol did not ship it. The same one-word edit is applied to both implementations. CurveSwap.sol is identical in both verified sources, so they share one patched file."
+    "note": "Verichains (weekly security digest, 23 Jun 2023) states the exploit happened because approveToken was declared public instead of internal. SolidityScan (https://blog.solidityscan.com/depusdt-and-levusdc-hack-analysis-d27032d8f2cd) recommends a generic onlyOwner-style access check. That would break the protocol: approveToken's only legitimate callers are the markets' internal Curve swaps (changeUSDT2USDC in DepToken's borrow/repay ledger, callable only by LevErc20; changeUSDC2USDT in LevToken's redeem, rebalance and forceRepay paths), which run with msg.sender = a user, a keeper or the other market, not the admin. Internal visibility removes the external entry and keeps those swaps working. Analysis thread: https://twitter.com/numencyber/status/1669278694744150016. The protocol shipped no code fix: each proxy's only Upgraded event is at deployment (blocks 17,300,520 and 17,300,518, before the hack) and the EIP-1967 implementation slots still hold 0x94290106d2a32bc89be9f1c3a3f3394f64578aa6 and 0x27c55a6bd85e79c70c9b2caa003d55a2ece01565 (Etherscan logs and eth_getStorageAt). The code change is the one Verichains names, applied by us. CurveSwap.sol is byte-identical in both verified implementations, so both targets share one patched file."
   },
   "targets": [
     {
@@ -14,40 +14,59 @@
       "address": "0x94290106d2a32bc89be9f1c3a3f3394f64578aa6",
       "chainId": 1,
       "contractName": "DepErc20",
-      "files": ["contracts/CurveSwap.sol"]
+      "files": [
+        "contracts/CurveSwap.sol"
+      ]
     },
     {
       "kind": "etch",
       "address": "0x27c55a6bd85e79c70c9b2caa003d55a2ece01565",
       "chainId": 1,
       "contractName": "LevErc20",
-      "files": ["contracts/CurveSwap.sol"]
+      "files": [
+        "contracts/CurveSwap.sol"
+      ]
     }
   ],
   "test": "test/DEPUSDT_LEVUSDC_patch.sol",
   "outcome": {
     "type": "revert",
     "revertReason": "",
-    "label": "Reverts with empty data on approveToken: ProxyDEPUSDT keeps 69,961.509697 USDT and ProxyLEVUSDC keeps 36,142.023929 USDC"
+    "label": "Reverts with empty data on the first approveToken call: ProxyDEPUSDT keeps its 69,961.509697 USDT and ProxyLEVUSDC its 36,142.023929 USDC"
   },
   "fix": {
-    "contract": "exploit",
-    "line": 44,
-    "title": "Fix: approveToken is no longer an external function",
-    "text": "run() still calls ProxyDEPUSDT.approveToken(USDT, address(this), type(uint256).max). DepErc20's patched CurveSwap declares that helper internal, so the delegatecall matches no function and reverts with empty data. No allowance is stored. transferFrom never runs, and the LEVUSDC drain is never reached."
+    "contract": "0x94290106d2a32bc89be9f1c3a3f3394f64578aa6",
+    "file": "contracts/DepErc20.sol",
+    "line": 12,
+    "title": "Fix: DepErc20 has no external approveToken any more",
+    "text": "ProxyDEPUSDT delegatecalls the call into DepErc20. In the patched CurveSwap, `approveToken` is `internal`, so it is no longer in DepErc20's function table: the dispatcher finds no match for the selector, there is no fallback, and the call reverts with empty data. No allowance is written, so the `transferFrom` that drained 69,961.509697 USDT never runs."
   },
   "story": [
     {
       "contract": "exploit",
-      "line": 44,
-      "title": "Same attack: self-approve on ProxyDEPUSDT",
-      "text": "run() calls approveToken on the USDT market and passes itself as spender with type(uint256).max, the call that used to grant an unlimited allowance over the proxy's own USDT."
+      "line": 41,
+      "title": "Same attack: run() starts",
+      "text": "The exploit starts exactly as in the vulnerable run. ProxyDEPUSDT holds 69,961.509697 USDT and ProxyLEVUSDC holds 36,142.023929 USDC."
     },
     {
       "contract": "exploit",
       "line": 44,
-      "title": "Fix: the call reverts",
-      "text": "approveToken is internal on the etched DepErc20. The proxy's delegatecall finds no matching function and reverts with empty data. The proxy's 69,961.509697 USDT stays put, the USDC drain never starts, and ProxyLEVUSDC keeps its 36,142.023929 USDC."
+      "title": "The self-approve call goes out",
+      "text": "`run()` calls `approveToken(USDT, address(this), type(uint256).max)` on ProxyDEPUSDT, the same selector and arguments that used to grant the exploit an unlimited allowance over the market's own USDT."
+    },
+    {
+      "contract": "0x94290106d2a32bc89be9f1c3a3f3394f64578aa6",
+      "file": "contracts/DepErc20.sol",
+      "line": 12,
+      "title": "Fix: no external approveToken in DepErc20",
+      "text": "The proxy delegatecalls DepErc20. `approveToken` is now `internal`, so the implementation's dispatcher has no entry for it and reverts with empty data. Only the market's own Curve swap code can still call it."
+    },
+    {
+      "contract": "exploit",
+      "line": 44,
+      "occurrence": 4,
+      "title": "The attack reverts",
+      "text": "The failed call bubbles up and `run()` reverts. No allowance was stored, the USDT `transferFrom` and the whole USDC drain never run, and both markets keep their reserves."
     }
   ]
 }

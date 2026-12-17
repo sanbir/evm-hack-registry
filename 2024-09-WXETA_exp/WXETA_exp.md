@@ -332,6 +332,68 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Make the facet initializer one-shot: set the flag and refuse once an owner exists.**
+`initialize()` now writes the `s.initialized = true` that the original never wrote, and its guard
+also treats a facet that already has an `owner` as initialized. Nothing else changes: same storage
+layout, same external interface, and the diamond itself is untouched.
+
+```diff
+     function initialize(uint256 max) public {
+         WXETASTORAGE storage s = getWXETAStorage();
+-        require(!s.initialized, "WXETA: already initialized");
++        require(!s.initialized && s.owner == address(0), "WXETA: already initialized");
++        s.initialized = true;
+         s._maxSupply = max;
+         s.owner = msg.sender;
+         s.authorized[msg.sender] = true;
+```
+
+**Why it stops the exploit.** The facet had already been initialized by its deployer: at the fork
+block its storage holds `owner = 0xb071…9efd`, the name, symbol, decimals and a cap of
+5,000,000,000 WXETA. Only the `initialized` flag is still `false`, because the original
+`initialize()` never set it. The attack's first call, `initialize(type(uint256).max)`, now sees an
+existing owner and reverts with `WXETA: already initialized`. The attacker never becomes owner or
+minter, nothing is minted into the pair, and the revert unwinds the whole attack: the WXETA/BUSD
+pair keeps its 49,848.5 BUSD and the attacker stays at 0.02 BNB.
+
+**Provenance.** TenArmor's alert names the root cause: the developer forgot to set
+`s.initialized` in `initialize()` ([TenArmor](https://x.com/TenArmorAlert/status/1835494807495659645)).
+No fix commit or patched facet was found, so the code fix is ours. Setting the flag alone is enough
+for a fresh deployment, but not for this diamond, whose storage was already initialized with the
+flag left at `false`; hence the extra `s.owner == address(0)` condition. This also corrects the
+sections above: `initialize()` *had* been called on the facet's namespace (by
+`0xb071…9efd`, also the Diamond owner). The trace's `0 → 1` write is `authorized[attack contract]`,
+not the `initialized` flag; the attack re-initialized the facet and overwrote its owner and cap.
+
+**Verified with Foundry.** The patched source ([patch/src/WXETA.sol](patch/src/WXETA.sol)) is
+compiled with the on-chain facet's exact compiler settings and etched over the live `WXETA` facet
+at the fork block ([patch/runtime/](patch/runtime/0x7c83dc9221cfd48ac760710b7f1cd7b76ff6fcc2.hex));
+the diamond keeps delegatecalling it. [test/WXETA_patch.sol](test/WXETA_patch.sol) runs the same
+attack contract against both versions:
+
+```bash
+_shared/run_poc.sh 2024-09-WXETA_exp --match-path test/WXETA_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reinitializeDrainsPair` (control, original code) | PASS: facet owner becomes the attack contract; pair BUSD 49,848.50 → 1.00; attacker 0.02 → 88.312 BNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `WXETA: already initialized`; owner, supply, 5,000,000,000 cap and pair balances unchanged; attacker stays at 0.02 BNB |
+| `test_patched_ownerMintAndTransfersStillWork` (token still works) | PASS: the real owner authorizes a minter, it mints 1,000 WXETA within the cap, holders transfer; re-running `initialize()` reverts even for the owner |
+| `test_patched_freshDeploymentInitializesOnce` (fresh deployment) | PASS: the first `initialize()` sets owner and cap; a second call reverts |
+
+The PoC's own `testPoC` fails offline with `CreateCollision` (the attack contract's CREATE address
+is already occupied in the snapshot), with or without the patch test; the patch test deploys the
+same attack contract with CREATE2 instead.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed facet. "Go to the fix" stops on the guard in `initialize()` that now
+reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

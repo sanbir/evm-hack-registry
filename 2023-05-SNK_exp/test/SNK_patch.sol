@@ -149,6 +149,36 @@ contract SNKPatchTest is Test, IPancakeCallee {
         assertEq(BUSD.balanceOf(address(this)), busdBefore, "attacker must gain no BUSD");
     }
 
+    /// One attack cycle without the flash swap, so the payout can be measured: a child
+    /// bound and staked with 76,000 SNK in the same block adds nothing to the parent's
+    /// payout. The parent is paid exactly its private reward on its own 100 SNK.
+    function test_patched_jitChildAddsNoReferralReward() public {
+        _applyPatch();
+        _age();
+        deal(address(SNK), address(this), 76_000 ether);
+        SNKPatchActor parent = SNKPatchActor(parents[0]);
+        uint256 priv = MINER.privateEarned(address(parent));
+        assertEq(MINER.dynamicEarned(address(parent)), 0, "parent has no children yet");
+
+        SNKPatchActor child = new SNKPatchActor{salt: bytes32(uint256(200))}();
+        child.bind(address(parent));
+        SNK.transfer(address(child), 76_000 ether);
+        child.stake();
+        assertEq(MINER.balanceOf(address(child)), 76_000 ether, "child staked 76,000 SNK");
+        assertEq(MINER.dynamicEarned(address(parent)), 0, "fresh child stake earns the parent nothing");
+
+        uint256 minerBefore = SNK.balanceOf(address(MINER));
+        parent.exit2();
+        uint256 paidOut = minerBefore - SNK.balanceOf(address(MINER));
+        uint256 reward = paidOut - 100 ether; // exit2 also returns the parent's 100 SNK stake
+        emit log_named_decimal_uint("parent private reward (20 days, 100 SNK)", priv, 18);
+        emit log_named_decimal_uint("parent paid (patched)", reward, 18);
+        assertEq(reward, priv, "parent is paid only its private reward");
+
+        child.exit1();
+        assertEq(SNK.balanceOf(address(this)), 76_000 ether + 100 ether + priv, "child stake and parent funds return");
+    }
+
     /// An honest parent earns the 45% dynamic stream on a child who was actually staked
     /// during the window, keeps it if the child then exits, and earns nothing for a child
     /// staked in the same block.

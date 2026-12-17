@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Take the BNB buy-back out of the transfer path",
+  "summary": "`_transfer()` no longer spends 4 BNB of the contract's balance buying LaEeb for the dead wallet whenever a transfer goes to the pair; the buy-back becomes `buyBackAndBurn(amountOutMin)`, callable only by `newmarket`. A seller can no longer trigger that buy-back inside its own sell and dump its bag into the price it just lifted.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2023/README.md#20231030-laeeb---lack-slippage-protection",
+    "note": "No post-mortem, fix commit or redeploy of LaEeb was found (DeFiHackLabs lists the incident as 'Lack Slippage Protection'; the only analysis is a MetaSec tweet; the token's owner is renounced). The trace shows where the profit comes from: the attacker's final sell enters _transfer(), whose swap engine first runs swapETHForTokensToAddress(AmountDeadBNB, deadWallet) - a 4 BNB market buy of LaEeb with amountOutMin 0 - before the attacker's tokens reach the pair, lifting reserve1 from 16.56 to 20.56 WBNB. The fix is ours: the buy-back leaves the transfer path and becomes an executeDo (newmarket-only) function with a caller-set minimum output that also consumes AmountCountDeadBNB, which the original never decremented. Storage layout unchanged, no constructor or immutable change; the only interface change is the added function."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa2b8a15a07385ea933088c6bcbb38b84c1051a58",
+      "chainId": 56,
+      "contractName": "LaEeb",
+      "files": ["LaEeb.sol"]
+    }
+  ],
+  "test": "test/LaEeb_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts repaying the flash loan: without the buy-back the final dump returns ~7.50 WBNB of the 8.6 borrowed; the pool and the token's BNB are untouched"
+  },
+  "fix": {
+    "contract": "0xa2b8a15a07385ea933088c6bcbb38b84c1051a58",
+    "file": "LaEeb.sol",
+    "line": 1073,
+    "occurrence": 31,
+    "title": "Fix: the attacker's sell no longer buys LaEeb back",
+    "text": "This is the swap engine running inside the attacker's final sell. In the original code the lines just above spent 4 BNB of the token's own balance buying LaEeb from this pair, with no minimum output, before the attacker's tokens arrived, so the bag was sold into a price the token had just pushed up. That buy-back is gone from the transfer path; only newmarket can run it, through buyBackAndBurn(amountOutMin). The engine goes straight on to its usual fee sells, which push the price down."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 26,
+      "title": "Same attack: flash-borrow 8.6 WBNB",
+      "text": "testExploit() borrows 8.6 WBNB from the DODO DPP pool, exactly as in the vulnerable run. It has to repay it before the transaction ends."
+    },
+    {
+      "contract": "exploit",
+      "line": 30,
+      "title": "Buy a giant LaEeb bag",
+      "text": "The callback swaps all 8.6 WBNB for LaEeb through PancakeSwap. The patched token handles the buy like any other."
+    },
+    {
+      "contract": "exploit",
+      "line": 33,
+      "title": "Ten rounds of transfer-then-skim",
+      "text": "Each round sends 3,255,594,269,218 LaEeb into the pair and skims the surplus back. Every round pays fees into the token contract and starts its swap engine."
+    },
+    {
+      "contract": "0xa2b8a15a07385ea933088c6bcbb38b84c1051a58",
+      "file": "LaEeb.sol",
+      "line": 1074,
+      "title": "The fee auto-sells still run",
+      "text": "swapAndLiquify and the other fee swaps still sell the accumulated fee tokens into the pair. Over the loop they lift the contract's BNB from about 3.57 to just over 4, but they push LaEeb's price down, not up."
+    },
+    {
+      "contract": "exploit",
+      "line": 37,
+      "title": "Dump the whole bag",
+      "text": "The attacker sells all its LaEeb back to WBNB. The transfer to the pair enters LaEeb's swap engine once more, which is where the original code spent its BNB."
+    },
+    {
+      "contract": "0xa2b8a15a07385ea933088c6bcbb38b84c1051a58",
+      "file": "LaEeb.sol",
+      "line": 1073,
+      "occurrence": 31,
+      "title": "Fix: no buy-back inside the sell",
+      "text": "With the buy-back out of _transfer(), nothing buys LaEeb in front of the attacker's tokens. The bag is sold at the price the attacker's own buy and the fee sells left behind."
+    },
+    {
+      "contract": "exploit",
+      "line": 38,
+      "title": "The flash loan cannot be repaid",
+      "text": "The dump returned about 7.50 WBNB, less than the 8.6 borrowed, so WBNB.transfer(DPP, 8.6 WBNB) reverts and the whole transaction unwinds. The pool's WBNB and the token's BNB stay where they were."
+    }
+  ]
+}

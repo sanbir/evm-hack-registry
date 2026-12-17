@@ -1,0 +1,91 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make the harvest entry points nonReentrant",
+  "summary": "batchHarvestMarketRewards() and harvestMarketReward() now take PendleStaking's existing reentrancy lock, which depositMarket() and withdrawMarket() already use. A market's redeemRewards() callback can no longer deposit LP into PendleStaking between the harvest's before/after balance snapshots, so the balance delta cannot be inflated and nothing is credited as a fake reward.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xadec92ad24029e74dcb91abbb2e0cffc63d17cf7#code",
+    "note": "After the incident Penpie upgraded the PendleStaking proxy (0x6E7997…3652) to a new verified implementation, PendleStakingETH at 0xadec92ad24029e74dcb91abbb2e0cffc63d17cf7. In its contracts/pendle/PendleStakingBaseUpgETH.sol both harvestMarketReward() and batchHarvestMarketRewards() carry `nonReentrant`; that is the part of the redeploy applied here, verbatim, to the verified vulnerable source. The redeploy also adds other features (a nonHarvestablePools skip list, emergencyWithdraw, pool removal), which are left out. Its harvestMarketReward() also drops the _onlyActivePool modifier; that change is unrelated and is not adopted. Veridise's analysis names the same missing modifier as the cause."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xff51c6b493c1e4df4e491865352353eadff0f9f8",
+      "chainId": 1,
+      "contractName": "PendleStaking",
+      "files": [
+        "contracts/pendle/PendleStakingBaseUpg.sol"
+      ]
+    }
+  ],
+  "test": "test/Penpiexyzio_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ReentrancyGuard: reentrant call",
+    "label": "Reverts with \"ReentrancyGuard: reentrant call\": no LP is credited as reward, the flash loan unwinds, the attacker keeps 0 agETH"
+  },
+  "fix": {
+    "contract": "0xff51c6b493c1e4df4e491865352353eadff0f9f8",
+    "file": "contracts/pendle/PendleStakingBaseUpg.sol",
+    "line": 298,
+    "title": "Fix: the harvest holds the reentrancy lock",
+    "text": "batchHarvestMarketRewards() is now nonReentrant (its modifier list, line 301), the same guard depositMarket() and withdrawMarket() already use; harvestMarketReward() gets it too (line 292). The lock stays held while PendleStaking calls the fake market's redeemRewards(), so when the attacker's callback tries to deposit freshly-minted LP into PendleStaking, depositMarket() reverts with \"ReentrancyGuard: reentrant call\". PendleStaking's balance between the two snapshots can no longer be pumped from inside the harvest."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 199,
+      "title": "Same attack: flash-loan the war chest",
+      "text": "The attacker flash-borrows the Balancer Vault's ~1,387 agETH and ~906 rswETH, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 210,
+      "title": "Harvest the fake pool",
+      "text": "It calls PendleStaking.batchHarvestMarketRewards() on the fake market it registered and staked into during setup."
+    },
+    {
+      "contract": "0xff51c6b493c1e4df4e491865352353eadff0f9f8",
+      "file": "contracts/pendle/PendleStakingBaseUpg.sol",
+      "line": 298,
+      "title": "Fix: the harvest is now nonReentrant",
+      "text": "The patched batchHarvestMarketRewards() carries the nonReentrant modifier (line 301), the same guard depositMarket() and withdrawMarket() already use."
+    },
+    {
+      "contract": "0xff51c6b493c1e4df4e491865352353eadff0f9f8",
+      "file": "@openzeppelin/contracts-upgradeable/security/ReentrancyGuardUpgradeable.sol",
+      "line": 60,
+      "occurrence": 1,
+      "title": "The lock is taken for the whole harvest",
+      "text": "The guard sets PendleStaking's reentrancy status to ENTERED. It stays set until the harvest returns, including while PendleStaking calls out to the market."
+    },
+    {
+      "contract": "0xff51c6b493c1e4df4e491865352353eadff0f9f8",
+      "file": "contracts/pendle/PendleStakingBaseUpg.sol",
+      "line": 632,
+      "title": "The fake market still names the real LP tokens",
+      "text": "getRewardTokens() still returns the agETH-market and rswETH-market LP tokens, and PendleStaking snapshots its balances of them. The fix does not change this part."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Reentrant: mint real agETH-market LP",
+      "text": "Inside redeemRewards() -> claimRewards() the attacker still adds its flash-loaned agETH to the real agETH market and receives LP tokens."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "The attacker deposits the LP into PendleStaking",
+      "text": "As before, the callback deposits the freshly-minted LP into PendleStaking through the deposit helper, which calls PendleStaking.depositMarket() while the harvest is still running."
+    },
+    {
+      "contract": "0xff51c6b493c1e4df4e491865352353eadff0f9f8",
+      "file": "@openzeppelin/contracts-upgradeable/security/ReentrancyGuardUpgradeable.sol",
+      "line": 57,
+      "occurrence": 2,
+      "title": "depositMarket() hits the held lock and reverts",
+      "text": "The reentrant depositMarket() finds the status still ENTERED and reverts with \"ReentrancyGuard: reentrant call\". The revert unwinds the harvest and the flash loan: no LP is queued as reward, nothing is claimed, and the attacker ends with 0 agETH."
+    }
+  ]
+}

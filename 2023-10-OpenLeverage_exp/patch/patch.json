@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restrict initialize() to the admin",
+  "summary": "`RewardVault.initialize()` gets the contract's existing `onlyAdmin` modifier. The delegator's constructor makes the deployer `admin` before it delegatecalls `initialize`, so the one legitimate call still passes; afterwards a stranger calling `initialize` through the proxy's fallback reverts instead of overwriting `admin`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/OpenLeverageDev/openleverage-contracts/blob/main/contracts/ControllerV1.sol",
+    "note": "No OpenLeverage post-mortem or fixed RewardVault was found (the RewardVault source is not in OpenLeverage's public repo; the other verified RewardVault deployments found, e.g. on Arbitrum, carry the same unguarded initialize). The fix follows the pattern the delegator was written for: RewardVaultDelegator's constructor sets `admin = msg.sender` 'during initialization' before delegatecalling initialize, and OpenLeverage's other delegate implementations (ControllerV1, OpenLevV1, XOLE, OleLpStakeAutomator) open initialize with `require(msg.sender == admin, ...)`. We use RewardVault's own `onlyAdmin` modifier (same check) so only the initialize line changes. No storage, constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x3d11015d9044cabbb2504448e37f20d0d56e36f8",
+      "chainId": 56,
+      "contractName": "RewardVault",
+      "files": ["/contracts/RewardVault.sol"]
+    }
+  ],
+  "test": "test/OpenLeverage_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "caller must be admin",
+    "label": "Reverts with \"caller must be admin\": admin stays the OpenLeverage Deployer and no token leaves the proxy or its approvers"
+  },
+  "fix": {
+    "contract": "0x3d11015d9044cabbb2504448e37f20d0d56e36f8",
+    "file": "/contracts/RewardVault.sol",
+    "line": 54,
+    "title": "Fix: initialize() is admin-only",
+    "text": "initialize() now carries onlyAdmin. It still runs by delegatecall in the proxy's storage, so it compares the caller with the proxy's admin, the OpenLeverage Deployer. The attack contract is not the admin, so the call reverts with \"caller must be admin\" before admin is written."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "Same attack: re-initialize the proxy",
+      "text": "run() calls RewardVaultDelegator.initialize(this, this, 1), exactly as in the vulnerable run. The proxy has no initialize of its own, so its fallback delegatecalls the call into RewardVault."
+    },
+    {
+      "contract": "0x3d11015d9044cabbb2504448e37f20d0d56e36f8",
+      "file": "/contracts/RewardVault.sol",
+      "line": 54,
+      "title": "Fix: initialize() now checks the caller",
+      "text": "The patched initialize() has the onlyAdmin modifier. Running in the proxy's context, it reads the proxy's admin slot, which still holds the OpenLeverage Deployer."
+    },
+    {
+      "contract": "0x3d11015d9044cabbb2504448e37f20d0d56e36f8",
+      "file": "/contracts/Adminable.sol",
+      "line": 19,
+      "title": "The caller is not the admin: revert",
+      "text": "require(msg.sender == admin, \"caller must be admin\") fails for the attack contract. admin is never overwritten, so setImplementation() and the delegatecalled drain never happen; the whole run() reverts and no token moves."
+    }
+  ]
+}

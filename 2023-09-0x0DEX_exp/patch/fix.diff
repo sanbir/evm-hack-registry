@@ -1,0 +1,19 @@
+--- a/contracts/OxODexPool.sol
++++ b/contracts/OxODexPool.sol
+@@ -364,6 +364,7 @@
+     ) external {
+         require(recipient != address(0), "ZERO_ADDRESS");
+         
++        withdrawalData.wType = Types.WithdrawalType.Swap;
+         withdraw(
+             recipient, 
+             withdrawalData,
+@@ -390,7 +391,7 @@
+             recipient, 
+             deadline
+         );
+-        
++        _lastWithdrawal = 0;
+         emit Swap(tokenOut, withdrawalData.amount, amountIn);
+     }
+ 

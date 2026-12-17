@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The Playground bundle has no source for the vulnerable manager 0x8ca7835aa30b025b38a59309dd1479d2f452623a (it was unverified when the bundle was built, and the Etherscan V2 key the builder uses does not serve BSC), so there is no Source pane to patch and build-poc-patch.mjs cannot build an overlay. Sourcify now has a verified match for the deployed contract (contract Game in Main.sol, solc 0.8.4, optimizer 200 runs); that file is in patch/verified/, recompiles to the on-chain runtime apart from the CBOR metadata hash (as in Sourcify's own match), and patch/build-runtime.py compiles the patched copy for the Foundry test.",
+  "title": "Refuse BH redemptions when the pair's spot price is more than 5% off its 30-minute TWAP",
+  "summary": "`cafuxpm()` (selector `0x4e290832`) pays BUSDT for BH at the pair's live balance ratio. It now first rolls a 30-minute TWAP built from the pair's own cumulative price (`updatePrice()`, three new slots after `dividendcontract`) and reverts when the live ratio is more than 5% away from it. A flash-loan pump moves the live ratio but adds nothing to the cumulative price inside the same block, so the redemption at the pumped price reverts.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.halborn.com/blog/post/explained-the-bh-token-hack-october-2023",
+    "note": "No BH team post-mortem, fix commit or patched redeploy was found. Halborn's analysis (and Neptune Mutual's, https://medium.com/neptune-mutual/analysis-of-the-blackhole-token-exploit-e7072ef64f24, via search snippets) names the cause: the manager values BH on-chain from the BUSDT/BH pair, so a flash-funded 22M BUSDT swap lets the attacker extract liquidity at the inflated price. Halborn recommends a manipulation-resistant price or slippage protection that limits how far the value may move outside a set range. The code fix is ours and does exactly that with the pair's built-in Uniswap V2 cumulative price: a TWAP over at least 30 minutes and a 5% band around it, checked in cafuxpm() before any BH is taken. The vulnerable source is the Sourcify-verified Main.sol (https://sourcify.dev/server/v2/contract/56/0x8cA7835aa30b025b38A59309DD1479d2F452623a); its identifiers (field0, stor0, array1) look decompiler-style, but it recompiles to the deployed runtime byte for byte apart from the metadata hash. Storage slots 0-15 are unchanged; priceCumulativeLast, priceTimestampLast and priceAverage take slots 16-18. The 30-minute period and the 5% band are parameters, not part of the root-cause fix. The patched contract needs two updatePrice() calls at least 30 minutes apart before cafuxpm() works (fails closed with \"twap not ready\" until then)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8ca7835aa30b025b38a59309dd1479d2f452623a",
+      "chainId": 56,
+      "contractName": "Game",
+      "files": [
+        "Main.sol"
+      ]
+    }
+  ],
+  "test": "test/BH_patch.sol"
+}

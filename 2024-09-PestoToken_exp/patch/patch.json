@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Skip the tax swap when the pair has already traded in this block",
+  "summary": "`_transfer()` now runs the automatic tax swap only if the PESTO/WETH V2 pair's `blockTimestampLast` is not the current block's timestamp. The swap sells the contract's PESTO with `amountOutMin = 0`, so it must not run against reserves the caller has just moved; the attacker's front-running sell sets that timestamp, the tax swap is skipped, and there is no dump left to sandwich.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md#20240923-pestotoken---price-manipulation",
+    "note": "DeFiHackLabs lists the incident as price manipulation with only TenArmor's alert (https://x.com/TenArmorAlert/status/1838225968009527652) as analysis; no post-mortem, fix commit or redeployed PESTO contract was found, so the code fix is ours. It removes the cause the write-up names: anyone can top the contract's balance over _taxSwapThreshold and then sell, making swapTokensForEth() dump the contract's PESTO with amountOutMin = 0 into a pair the caller has just pushed down in the same transaction. A minimum output computed from the pair's current reserves (write-up remediation 2) would not help, because the attacker moves those reserves first; an internal tax accumulator (remediation 3) would not either, because the 70% wallet-to-wallet transfer tax lets the attacker manufacture real tax just as cheaply as a donation, and it needs new state. The patch refuses to sell the tax into a pair whose reserves already changed in the current block (Uniswap V2 stamps every reserve update with the block timestamp), so the tax is only sold at the price the previous block left. It is the same fix applied to the DOGGO, HANA and GROK tokens (same tax-token family, same attacker technique). A private view function and a one-function IUniswapV2Pair interface are added at the end of the file; no storage, constructor or external interface change, and the vulnerable lines keep their numbers. The patched code reads uniswapV2Pair, which the original _transfer() already reads, so no storage override is needed. Replay timing: the Playground replays the attack at the fork block's timestamp (block 20811948), and the pair had already traded in that block; the real attack ran one block later (20811949), where the attacker's own first sell is what trips the check. The forge test covers both."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe81c4a73bfddb1ddadf7d64734061be58d4c0b4c",
+      "chainId": 1,
+      "contractName": "PestoTheBabyKingPenguin",
+      "files": [
+        "PestoTheBabyKingPenguin.sol"
+      ]
+    }
+  ],
+  "test": "test/PestoToken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UniswapV2Router: EXCESSIVE_INPUT_AMOUNT",
+    "label": "Reverts with UniswapV2Router: EXCESSIVE_INPUT_AMOUNT: without the tax dump, buying back the 19.0956e18 PESTO owed to the flash pool costs 8.5512 WETH but the attacker holds 7.3610 WETH, so the attack unwinds and the pair keeps its 18.0382 WETH"
+  },
+  "fix": {
+    "contract": "0xe81c4a73bfddb1ddadf7d64734061be58d4c0b4c",
+    "file": "PestoTheBabyKingPenguin.sol",
+    "line": 244,
+    "occurrence": 21,
+    "title": "Fix: no tax swap into a pair that already traded in this block",
+    "text": "This is the router's transferFrom for the attacker's 4.2e18 PESTO trigger sell. Every old condition holds: the contract now holds 4.2e18 + 2 PESTO, above `_taxSwapThreshold`, and the transfer goes to the pair. The new last clause, `!_pairTradedThisBlock()`, is false because the pair's reserves already changed in this block (the attacker's own first sell updated them). `swapTokensForEth()` does not run, so PESTO does not dump 4.2e18 of its own tokens into the price the attacker has just pushed down, and the attacker's sell is simply a sell."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Same attack: flash-borrow 18.9065e18 PESTO",
+      "text": "attack() flash-borrows 18,906,536,720,334,536,200 PESTO from the PESTO/WETH UniswapV3 pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "Front-run: sell 13.3854e18 PESTO first",
+      "text": "The attacker sells 13.3854e18 PESTO into the V2 pair for 6.2090 WETH, taking the pair from 18.0382 WETH / 25.4249e18 PESTO to 11.8292 WETH / 38.8104e18 PESTO. The pair's sync stamps this block's timestamp as blockTimestampLast; the patched token will read that."
+    },
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "Arm the trigger with a donation",
+      "text": "The attacker sends 1.3211e18 PESTO to the token contract, lifting its balance from 2.8789e18 to 4.2e18 + 2, just over `_taxSwapThreshold`. The patch does not stop this transfer: the balance can still be topped up, it just no longer decides when a swap runs mid-block."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Sell 4.2e18 PESTO to trigger the dump",
+      "text": "The attacker sells its remaining 4.2e18 PESTO. On the original code this sell made PESTO first dump 4.2e18 of its own PESTO into the depressed pair with amountOutMin = 0."
+    },
+    {
+      "contract": "0xe81c4a73bfddb1ddadf7d64734061be58d4c0b4c",
+      "file": "PestoTheBabyKingPenguin.sol",
+      "line": 361,
+      "title": "The pair already traded in this block",
+      "text": "`_pairTradedThisBlock()` reads the pair's getReserves(): blockTimestampLast equals block.timestamp, because the attacker's first sell updated the pair moments ago (this replay runs at the fork block's timestamp, when the pair had also traded earlier). The current price is not one the market left; it may be one the caller just made."
+    },
+    {
+      "contract": "0xe81c4a73bfddb1ddadf7d64734061be58d4c0b4c",
+      "file": "PestoTheBabyKingPenguin.sol",
+      "line": 244,
+      "occurrence": 21,
+      "title": "Fix: the tax swap is skipped",
+      "text": "The tax-swap condition fails on its new last clause, so swapTokensForEth() is not called. The contract keeps its 4.2e18 PESTO and the attacker's 4.2e18 PESTO go into the pair as a plain sell, paying 1.1520 WETH (0.9473 in the vulnerable run, where the dump came first)."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "The buy-back cannot be paid: revert",
+      "text": "To repay the flash loan the attacker must buy back 19.0956e18 PESTO. With no tax dump in the pair that costs 8.5512 WETH (6.6284 in the vulnerable run), but the attacker holds 7.3610 WETH, so the router reverts with UniswapV2Router: EXCESSIVE_INPUT_AMOUNT. The whole transaction unwinds: the pair keeps its 18.0382 WETH and the token contract its 2.8789e18 PESTO of tax."
+    }
+  ]
+}

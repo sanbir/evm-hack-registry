@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Give the strategy's Curve deposit a slippage floor",
+  "summary": "StrategyDAICurve.deposit() used to add its yDAI to the Curve y-pool with `min_mint_amount = 0`. It now asks for at least 99% of the LP tokens the deposit is worth at the pool's virtual price (`_y * yDAI.getPricePerFullShare() / get_virtual_price()`), so a deposit into a pool the caller has just skewed reverts instead of handing the depositors' value to whoever skewed it.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/numencyber/status/1666346419702362112",
+    "note": "Numen's analysis of the 7 June 2023 attack (also at https://rivers.chaitin.cn/blog/cq954190lnechd244nhg) puts the loss on the changed ratio of the liquidity pool and recommends checking that liquidity is added at a normal ratio instead of pushing a single coin into the pool. Compounder had been abandoned after its December 2020 rug pull and shipped no fix, so the code change is ours: the one call that adds single-sided liquidity, StrategyDAICurve.deposit() -> add_liquidity([_y,0,0,0], 0), gets a minimum mint derived from the pool's virtual price, the same quantity the strategy already uses to value its LP in balanceOfYYCRVinyTUSD(). No storage, constructor or interface change; deposit() stays public."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xaf274e912243b19b882f02d731dacd7cd13072d0",
+      "chainId": 1,
+      "contractName": "StrategyDAICurve",
+      "files": [
+        "StrategyDAICurve.sol"
+      ]
+    }
+  ],
+  "test": "test/CompounderFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Slippage screwed you",
+    "label": "Reverts with Slippage screwed you: the strategy refuses to mint LP at 11% of the deposit's value, so the attacker gets nothing and the vault's other depositors keep their 32,637 DAI"
+  },
+  "fix": {
+    "contract": "0xaf274e912243b19b882f02d731dacd7cd13072d0",
+    "file": "StrategyDAICurve.sol",
+    "line": 204,
+    "title": "Fix: deposit() demands a fair LP amount",
+    "text": "add_liquidity now asks for at least 99% of the LP tokens the yDAI is worth at the pool's virtual price. Here that floor is 3,320,034 yCRV for 33,735 yDAI; in the pool the attacker has just skewed, the deposit would mint only 361,386 yCRV (about 11% of its value, which is what the original code accepted). Curve reverts with `Slippage screwed you` and the whole flash-loan transaction unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "Same attack: flash-loan 1,239,990 DAI",
+      "text": "run() borrows 1,239,990 DAI from the Uniswap V3 DAI/USDC pool and runs the rest of the attack in uniswapV3FlashCallback(), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Buy 86% of the vault",
+      "text": "Depositing 200,000 DAI into cVault_DAI (32,637 DAI, 219,108 cDAI) mints 1,342,703 cDAI at the fair price. The attacker now owns 86% of the vault; the other depositors' 14% is worth their 32,637 DAI."
+    },
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "Skew the Curve y-pool",
+      "text": "The attacker deposits 1,000,000 DAI into yDAI and swaps all 882,026 yDAI into yUSDC, yTUSD and yUSDT. The y-pool is now stuffed with yDAI, so anyone adding more yDAI gets very few LP tokens. Curve is not patched; this still succeeds."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Leave the honest depositors' share in the strategy",
+      "text": "After donating its last 39,990 DAI to StrategyDAICurve, the attacker redeems its cDAI and receives 234,379 DAI. That empties the vault: the 38,247 DAI left in the strategy is everything that backs the other depositors' 219,108 cDAI."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "Call the strategy's public deposit()",
+      "text": "In the vulnerable run this pushed the depositors' 38,247 DAI into the skewed pool for whatever LP it would mint. deposit() is still public in the patched contract."
+    },
+    {
+      "contract": "0xaf274e912243b19b882f02d731dacd7cd13072d0",
+      "file": "StrategyDAICurve.sol",
+      "line": 198,
+      "title": "DAI becomes 33,735 yDAI",
+      "text": "deposit() turns the 38,247 DAI into 33,735 yDAI (price per share 1.1338), unchanged from the original code."
+    },
+    {
+      "contract": "0xaf274e912243b19b882f02d731dacd7cd13072d0",
+      "file": "StrategyDAICurve.sol",
+      "line": 204,
+      "title": "Fix: add_liquidity reverts with Slippage screwed you",
+      "text": "The strategy now asks Curve for at least 3,320,034 yCRV, 99% of the yDAI's value at the virtual price. The skewed pool would mint 361,386. Curve reverts, the revert unwinds the flash loan, and the vault's depositors keep their DAI."
+    }
+  ]
+}

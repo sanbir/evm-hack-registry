@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vulnerable UnderlyingBurner 0x786b374b5eef874279f4b7b4de16940e57301a58 is verified on Etherscan, but in Vyper 0.2.8: the Playground bundle has no source view for it (contractSources holds only solc contracts; the config anchors the vulnerability to the exploit's execute() call) and build-poc-patch.mjs compiles with solc only, so it cannot build an overlay. The patched Vyper source is compiled with the burner's own compiler (Vyper 0.2.8) by patch/build-runtime.sh, which first checks that the unpatched verified source reproduces the on-chain runtime, and the fix is verified with Foundry only.",
+  "title": "Give execute()'s 3pool deposit a minimum mint: its value at the virtual price, less 0.5%",
+  "summary": "`execute()` called `add_liquidity(amounts, 0)`, so the 3pool could mint any amount of 3CRV for the burner's fees. It now passes `min_mint_amount` = the fees' dollar value (DAI 18 decimals, USDC/USDT 6) divided by the 3pool's `get_virtual_price()`, less 0.5%, the rule Curve's replacement Stable Deposit Burner uses. In the attacker's lopsided pool the burner's 227,079 USDT would mint 139,324.6 3CRV against a new minimum of 220,069.5, so the 3pool's slippage check reverts the deposit and the whole sandwich with it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x1D56495c76d99435d10ecd5b0C3bd6a8EE7cC3bb#code",
+    "note": "Curve did not patch UnderlyingBurner (Vyper contracts are not upgradeable); it replaced it. The 'Stable Deposit Burner' 0x1D56495c76d99435d10ecd5b0C3bd6a8EE7cC3bb (Vyper 0.3.7, verified on Etherscan) was deployed at block 17,824,234 on 2 Aug 2023, 692 blocks after this fork block, and its _burn() deposits DAI/USDC/USDT into the 3pool with min_amount = sum(amount_i * 10**(18 - decimals_i)) * 10**18 / get_virtual_price(), less self.slippage / 10000; the constructor sets slippage = 50 (0.5%) and slippage() still returns 50. The same contract is kept as contracts/deprecated/DepositBurner.vy in https://github.com/curvefi/curve-burners (generalised, 1% default). Curve's governance post 'Admin fees burning update' (https://gov.curve.finance/t/admin-fees-burning-update/9442) proposed sending USDC/USDT/DAI to a new deposit burner with a 0.5% slippage allowance (read from search-result summaries; the forum and Hypernative's post-mortem return 403 to scripted fetches). This patch ports only that minimum-mint rule into the old burner's execute(): a constant 0.5% instead of the replacement's owner-settable slippage (a new state variable would read 0 over the live storage), the coins' decimals as constants (TRIPOOL_COINS is already a constant), and nothing else from the new contract. The write-up's Remediation item 1 (min = calc_token_amount * 0.995) would not stop this attack: calc_token_amount reads the same manipulated balances as add_liquidity."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x786b374b5eef874279f4b7b4de16940e57301a58",
+      "chainId": 1,
+      "contractName": "Vyper_contract (Curve UnderlyingBurner, Vyper 0.2.8)",
+      "files": ["Vyper_contract.vy"],
+      "compiler": "vyper:0.2.8",
+      "buildScript": "patch/build-runtime.sh",
+      "original": "sources/Vyper_contract_786b37/Vyper_contract.sol"
+    }
+  ],
+  "test": "test/CurveBurner_patch.sol"
+}

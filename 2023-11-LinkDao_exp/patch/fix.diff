@@ -1,0 +1,25 @@
+--- a/contracts/LinkdaoDexPair.sol
++++ b/contracts/LinkdaoDexPair.sol
+@@ -251,12 +251,12 @@
+ 
+             require(
+                 balance0Adjusted * balance1Adjusted >=
+-                    uint256(_reserve0) * _reserve1 * 1e6,
++                    uint256(_reserve0) * _reserve1 * (totalFeePercentage * totalFeePercentage),
+                 "LinkdaoDex: K"
+             );
+         }
+ 
+-        _update(balance0, balance1, _reserve0, _reserve1);
++        // reserves are recorded after the fee rebate below, so they match the balances
+         // emit Swap(msg.sender, amount0In, amount1In, amount0Out, amount1Out, to);
+ 
+         // transfer 40% of fee to msg.sender
+@@ -277,6 +277,7 @@
+                     buyBackLkdAndTreasuryPercentage) / totalFeePercentage
+             );
+         }
++        _update(IERC20(token0).balanceOf(address(this)), IERC20(token1).balanceOf(address(this)), _reserve0, _reserve1);
+ 
+         return (
+             (amount0In * feePercentage) / totalFeePercentage,

@@ -1,0 +1,29 @@
+--- a/AISPACE.sol
++++ b/AISPACE.sol
+@@ -946,7 +946,7 @@
+     mapping (address => uint) public PendingBrun;
+     uint public PendingMint;
+     uint public MintPosition;
+-    function setSwapPairs(address _address) public { //onlyOwner {
++    function setSwapPairs(address _address) public onlyOwner {
+         Pairs[_address] = true;
+     }
+     function pause() public onlyOwner {
+@@ -973,7 +973,7 @@
+     function _transferAIS(address from, address to, uint256 value) private  returns (bool)  {
+         if (Pairs[from]){
+             _transfer(from, to, value);
+-            PendingBrun[to] = value*5/100;
++            PendingBrun[to] += value*5/100;
+             PendingMint += value*4/100;
+             IMarketVault(MarketAddress).addMarketValue(value*4/100);
+             return true;
+@@ -981,7 +981,7 @@
+         if (Pairs[to]){
+             require(balanceOf(from)>value*111/100,"insufficient funds for burn!"); 
+             _transfer(from, to, value);
+-            PendingBrun[from] = value*10/100;
++            PendingBrun[from] += value*10/100;
+             PendingMint += value*8/100;
+             IMarketVault(MarketAddress).addMarketValue(value*8/100);
+             return true;

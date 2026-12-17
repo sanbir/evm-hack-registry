@@ -1,0 +1,11 @@
+--- a/contracts/ERC20Indexable.f.sol
++++ b/contracts/ERC20Indexable.f.sol
+@@ -827,7 +827,7 @@
+     // --- Functions ---
+ 
+     function mint(address to, uint256 amount) public virtual override onlyPositionManager {
+-        _mint(to, amount.divUp(storedIndex));
++        _mint(to, amount.divDown(storedIndex));
+     }
+ 
+     function burn(address from, uint256 amount) public virtual override onlyPositionManager {

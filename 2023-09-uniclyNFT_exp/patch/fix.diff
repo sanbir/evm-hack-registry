@@ -1,0 +1,47 @@
+--- a/PointFarm.sol
++++ b/PointFarm.sol
+@@ -1577,18 +1577,19 @@
+         PoolInfo storage pool = poolInfo[_pid];
+         UserInfo storage user = userInfo[_pid][msg.sender];
+         updatePool(_pid);
++        uint256 pending = 0;
+         if (user.amount > 0) {
+-            uint256 pending = user.amount.mul(pool.accPointsPerShare).div(1e18).sub(user.rewardDebt);
+-            if(pending > 0) {
+-                bytes memory data;
+-                _mint(msg.sender, _pid, pending, data);
+-            }
++            pending = user.amount.mul(pool.accPointsPerShare).div(1e18).sub(user.rewardDebt);
+         }
+         if(_amount > 0) {
+             pool.uToken.safeTransferFrom(address(msg.sender), address(this), _amount);
+             user.amount = user.amount.add(_amount);
+         }
+         user.rewardDebt = user.amount.mul(pool.accPointsPerShare).div(1e18);
++        if(pending > 0) {
++            bytes memory data;
++            _mint(msg.sender, _pid, pending, data);
++        }
+         emit Deposit(msg.sender, _pid, _amount);
+     }
+ 
+@@ -1599,15 +1600,15 @@
+         require(user.amount >= _amount, "withdraw: not good");
+         updatePool(_pid);
+         uint256 pending = user.amount.mul(pool.accPointsPerShare).div(1e18).sub(user.rewardDebt);
+-        if(pending > 0) {
+-            bytes memory data;
+-            _mint(msg.sender, _pid, pending, data);
+-        }
+         if(_amount > 0) {
+             user.amount = user.amount.sub(_amount);
+             pool.uToken.safeTransfer(address(msg.sender), _amount);
+         }
+         user.rewardDebt = user.amount.mul(pool.accPointsPerShare).div(1e18);
++        if(pending > 0) {
++            bytes memory data;
++            _mint(msg.sender, _pid, pending, data);
++        }
+         emit Withdraw(msg.sender, _pid, _amount);
+     }
+ 

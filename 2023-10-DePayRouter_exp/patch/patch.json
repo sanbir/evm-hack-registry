@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Check that the router's input-token balance did not drop, not only its output-token balance",
+  "summary": "route() now also snapshots the router's balance of the input token `path[0]` before the payment and requires it not to have decreased afterwards, the same `_ensureBalance` check it already ran on the output token. A plugin run that spends more input token than the caller paid in now reverts instead of paying for itself out of funds the router already held.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/DePayFi/depay-evm-router/blob/72b4bc868e67e51356dfb5d53ab4df5fe795cdbc/contracts/DePayRouterV2.sol#L196-L223",
+    "note": "No DePay post-mortem or V1 fix commit was found (CertiK's alert is the only public analysis). By the time of the exploit DePay had already moved to DePayRouterV2 (deployment addresses published in its repository on 6 Sep 2023). V2's _validatePostConditions() checks the router's tokenIn balance as well as its tokenOut balance against snapshots taken before the payment. The patch applies that post-condition to V1's route() with V1's own _balanceBefore/_ensureBalance helpers. The two snapshots share a uint[2] memory array because a second uint local makes route() fail with 'Stack too deep' under the original 0.7.6 settings. No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xae60ac8e69414c2dc362d0e6a03af643d1d85b92",
+      "chainId": 1,
+      "contractName": "DePayRouterV1",
+      "files": [
+        "DePayRouterV1.sol"
+      ]
+    }
+  ],
+  "test": "test/DePayRouter_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DePay: Insufficient balance after payment!",
+    "label": "Reverts with 'DePay: Insufficient balance after payment!': the router keeps its 877.96 USDC"
+  },
+  "fix": {
+    "contract": "0xae60ac8e69414c2dc362d0e6a03af643d1d85b92",
+    "file": "DePayRouterV1.sol",
+    "line": 765,
+    "title": "Fix: the input token's balance must not drop either",
+    "text": "route() now re-checks the router's balance of path[0] (USDC) against the snapshot taken before the pay-in. The two swaps spent 1,755,923,836 USDC while the caller paid in only 877,961,918, so the router ends with 0 USDC against a snapshot of 877,961,918 and _ensureBalance reverts with 'DePay: Insufficient balance after payment!'. The revert unwinds both swaps, the pay-in and the attacker's flash swap."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "Same setup: a 1e30 : 1 FakeToken/USDC pool",
+      "text": "Inside the flash-swap callback the exploit mints itself 1e30 FakeToken and seeds a new FakeToken/USDC Uniswap V2 pair at 1e30 : 1, exactly as in the vulnerable run. It owns all the LP tokens, so anything swapped into this pool can be pulled back out."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "route() with the swap plugin listed twice",
+      "text": "The same call as before: path=[USDC, FakeToken], amounts[0]=877,961,918 and plugins=[DePayUniV1, DePayUniV1]. The router will pull in 877,961,918 USDC once and run the swap plugin twice."
+    },
+    {
+      "contract": "0xae60ac8e69414c2dc362d0e6a03af643d1d85b92",
+      "file": "DePayRouterV1.sol",
+      "line": 761,
+      "title": "New: the router snapshots its input-token balance",
+      "text": "Before anything is paid in, the patched route() records the router's USDC balance (path[0]): the 877,961,918 USDC left over from earlier payments. The vulnerable route() only recorded the FakeToken (path[last]) balance."
+    },
+    {
+      "contract": "0xae60ac8e69414c2dc362d0e6a03af643d1d85b92",
+      "file": "DePayRouterV1.sol",
+      "line": 763,
+      "title": "Both swaps still run",
+      "text": "The router pulls in 877,961,918 USDC from the exploit (now 1,755,923,836) and _execute() delegatecalls the Uniswap plugin twice. Each run swaps amounts[0] = 877,961,918 USDC into the attacker's pool, so the router's USDC falls to 0, its own idle balance included."
+    },
+    {
+      "contract": "0xae60ac8e69414c2dc362d0e6a03af643d1d85b92",
+      "file": "DePayRouterV1.sol",
+      "line": 764,
+      "title": "The output-token check still passes",
+      "text": "The original post-condition compares the router's FakeToken balance with its snapshot. The swaps sent it about 1e30 FakeToken, so this check passes, as it did in the vulnerable run."
+    },
+    {
+      "contract": "0xae60ac8e69414c2dc362d0e6a03af643d1d85b92",
+      "file": "DePayRouterV1.sol",
+      "line": 765,
+      "title": "Fix: the USDC check reverts the whole attack",
+      "text": "The new check compares the router's USDC balance (0) with its snapshot (877,961,918) and reverts with 'DePay: Insufficient balance after payment!'. route() reverts, so the swaps, the pay-in and the flash swap unwind: the router keeps its 877.96 USDC and the attacker ends with nothing."
+    }
+  ]
+}

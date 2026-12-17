@@ -1,0 +1,19 @@
+--- a/contracts/ETH/PresaleV4.sol
++++ b/contracts/ETH/PresaleV4.sol
+@@ -360,10 +360,16 @@
+     path[0] = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
+     path[1] = 0xE86DF1970055e9CaEe93Dae9B7D5fD71595d0e18;
+     uint256[] memory amounts = router.getAmountsIn(amountOut, path);
++    (, , uint32 reservesUpdatedAt) = IUniswapV2PairReserves(0xd50C5B8f04587D67298915E099E170af3Cd6909A).getReserves();
++    require(reservesUpdatedAt != uint32(block.timestamp), 'price moved this block');
+     return amounts[0] + ((amounts[0] * percent) / 100);
+   }
+ 
+   function setPercent(uint256 _percent) external onlyOwner {
+     percent = _percent;
+   }
++}
++
++interface IUniswapV2PairReserves {
++  function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+ }

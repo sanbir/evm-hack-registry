@@ -1,0 +1,14 @@
+--- a/contracts/ZS.sol
++++ b/contracts/ZS.sol
+@@ -1554,9 +1554,9 @@
+         if (Burnamount > 0){
+             
+             if(_balances[pancakePair]  >= 0){
+-                _burn(pancakePair, Burnamount);
++                // FIX: no _burn(pancakePair, Burnamount): never destroy ZS out of the pool's reserve
+                 Burnamount = 0;
+-                IPancakePair(pancakePair).sync();
++                // FIX: no pancakePair.sync(): the pool's reserves move only through its own swap/mint/burn
+             }
+         }
+         return ;

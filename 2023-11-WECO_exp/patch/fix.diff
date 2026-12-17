@@ -1,0 +1,15 @@
+--- a/WECOStaking.sol
++++ b/WECOStaking.sol
+@@ -598,9 +598,9 @@
+ 
+         // adjust offsetPoints here as well
+         user.offsetPoints =
+-            ((fullAmount + bonusStakingPower) *
+-                accumulatedRewardsPerStakingPower) /
+-            MAGNIFIER;
++            (fullAmount + user.bonusAmount) * // FIX: the bonus now in effect (0 when not locked)
++            accumulatedRewardsPerStakingPower; // FIX: no / MAGNIFIER, the scale _claimAndLock uses
++        // (offsetPoints is a MAGNIFIER-scaled reward debt: _claimAndLock divides the delta by MAGNIFIER)
+         // Transfer in WECOIN
+         WECOIN.transferFrom(msg.sender, address(this), _amount);
+     }

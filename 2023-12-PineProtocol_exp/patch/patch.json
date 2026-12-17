@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pull the flash-loan repayment from the receiver instead of checking the shared vault's balance",
+  "summary": "For token loans, `flashLoan()` no longer accepts \"the `_fundSource` balance is back to where it started\" as repayment. It now pulls `_amount + amountFee` from the receiver into `_fundSource` with `transferFrom`, so WETH that a sibling pool's `repay()` forwards into the shared vault during the callback no longer pays off the flash loan.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://blog.solidityscan.com/?p=130",
+    "note": "No code-level post-mortem from Pine was found. Pine's newer pool implementation (0xd3de1104…, behind the BeaconProxy 0xC3f465…, unverified; the beacon points to it at the fork block and today) starts flashLoan() with a check that the control plane whitelists msg.sender (an eth_call reverts with \"Router not whitelisted\"), which is what SolidityScan describes as the fix. That check cannot be evaluated in this PoC: the control plane (0x19C56c…, a proxy) and the old pool's `_controlPlane` slot are not in the fork snapshot, so the attack would fail on a call to an empty address instead of on the whitelist. The patch therefore removes the root cause named in the write-up (remediation item 1): the receiver must pay the loan back itself. The ETH branch keeps its balance check, since a sibling pool's repay() never sends ETH."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4cb4e3d9e2032e4561ae93ec4815126371bbd0ce",
+      "chainId": 1,
+      "contractName": "ERC721LendingPool02",
+      "files": ["ERC721LendingPool02.sol"]
+    }
+  ],
+  "test": "test/PineProtocol_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts when the old pool pulls 7.3495 WETH back from the exploit: NFT 3324 stays with the new pool and the vault keeps its 7.3495 WETH"
+  },
+  "fix": {
+    "contract": "0x4cb4e3d9e2032e4561ae93ec4815126371bbd0ce",
+    "file": "ERC721LendingPool02.sol",
+    "line": 1651,
+    "title": "Fix: the receiver itself must pay the loan back",
+    "text": "After the callback, flashLoan() pulls the full 7.3495 WETH from the exploit contract into the vault with transferFrom. The 4.2584 WETH that the new pool's repay() forwarded into the same vault no longer counts. The exploit holds only 0.3 WETH (it sent its 3.0911 WETH refund to the vault, which also no longer counts), so WETH's transferFrom reverts and the whole transaction unwinds: the loan, the repay() and the NFT transfer."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "Same attack: read the vault's WETH balance",
+      "text": "The exploit reads the Pine Gnosis Safe's 7.3495 WETH, the whole shared vault, to use as the flash-loan amount, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Flash-borrow the whole vault from the old pool",
+      "text": "flashLoan() on the old pool is still free and permissionless. The patched pool accepts the request like any other."
+    },
+    {
+      "contract": "0x4cb4e3d9e2032e4561ae93ec4815126371bbd0ce",
+      "file": "ERC721LendingPool02.sol",
+      "line": 1635,
+      "title": "The vault is drained into the exploit",
+      "text": "The old pool moves 7.3495 WETH from `_fundSource` to the exploit and then calls its executeOperation() callback."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "repay() on the new pool still refills the vault",
+      "text": "The exploit repays its own loan on NFT 3324 with the borrowed WETH. The new pool (unchanged) refunds 3.0911 WETH, sends NFT 3324 to the attacker EOA and forwards 4.2584 WETH into the same vault, for now."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "The top-up to the vault",
+      "text": "The exploit sends the vault the 3.0911 WETH it still needs to look restored. On the original code this is where the attack was complete; the exploit is left with 0.3 WETH."
+    },
+    {
+      "contract": "0x4cb4e3d9e2032e4561ae93ec4815126371bbd0ce",
+      "file": "ERC721LendingPool02.sol",
+      "line": 1651,
+      "title": "Fix: the pool pulls 7.3495 WETH from the exploit, and it reverts",
+      "text": "The patched flashLoan() does not look at the vault's balance. It takes `_amount + amountFee` from the receiver. The exploit has 0.3 WETH and never approved the old pool, so WETH's transferFrom reverts and everything in the transaction is undone."
+    }
+  ]
+}

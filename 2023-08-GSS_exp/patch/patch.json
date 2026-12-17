@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Process a transfer between the two GSS pairs only once",
+  "summary": "In `GSS._transfer` the `processPair1` branch becomes `else if`. A transfer from the GSS/USDT pair to the GSS/GSSDAO pair used to run both `processPair0` and `processPair1`, and each of them moves `amount`, so `pair0.skim(pair1)` debited pair0 twice and credited pair1 twice. Now it is moved once, the sync no longer crashes pair0's GSS reserve and the attack cannot repay its flash loan.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/bbbb/status/1694571228185723099",
+    "note": "No post-mortem with a code fix and no fixed redeploy of GSS was found (the DeFiHackLabs entry only tags it 'skim token balance' and links the alert above). The trace shows the root cause directly: one GSS.transfer(GSS_GSSDAO_POOL, 671,804 GSS) from pair0's skim emits two Transfer(GSS_USDT_POOL -> GSS_GSSDAO_POOL, 638,214 GSS) events, because _transfer has two independent `if` blocks for the two pairs. The fix makes the second one an `else if`, so every transfer is executed once; no storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x37e42b961ae37883bac2fc29207a5f88efa5db66",
+      "chainId": 56,
+      "contractName": "GSS",
+      "files": ["GSS.sol"]
+    }
+  ],
+  "test": "test/GSS_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts with BEP20: transfer amount exceeds balance: the dump returns only 26,251 USDT, the 30,000 USDT flash loan cannot be repaid and the GSS/USDT pool keeps its 27,720 USDT"
+  },
+  "fix": {
+    "contract": "0x37e42b961ae37883bac2fc29207a5f88efa5db66",
+    "file": "GSS.sol",
+    "line": 800,
+    "occurrence": 5,
+    "title": "Fix: the pair-to-pair skim is processed once",
+    "text": "pair0's skim sends its 671,804 GSS surplus to the GSS/GSSDAO pair. The transfer touches both pairs, so it enters the pair0 branch here. `processPair0` takes its 5% fee and moves the remaining 638,214 GSS from pair0 to pair1. The pair1 branch is now an `else if` and is skipped, so `processPair1` does not move the same amount a second time. pair0 ends at exactly its reserve0 (708,162 GSS) instead of 36,357 GSS, and pair1 gets 638,214 GSS instead of 1,276,428."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/2023-08-GSS.sol",
+      "line": 39,
+      "title": "Same attack: push GSS into the GSS/USDT pair",
+      "text": "With the 30,000 USDT flash loan the attacker has bought GSS and now transfers 707,162 GSS straight into the GSS/USDT pair, as in the vulnerable run. After the 5% sell fee the pair holds a 671,804 GSS surplus over its reserve0. The patch does not change this step."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-08-GSS.sol",
+      "line": 41,
+      "title": "Skim the surplus into the GSS/GSSDAO pair",
+      "text": "`skim(GSS_GSSDAO_POOL)` makes the GSS/USDT pair send its 671,804 GSS surplus to the other GSS pair. On the original token this one transfer was executed twice."
+    },
+    {
+      "contract": "0x37e42b961ae37883bac2fc29207a5f88efa5db66",
+      "file": "GSS.sol",
+      "line": 800,
+      "occurrence": 5,
+      "title": "Fix: the transfer is moved once",
+      "text": "The transfer goes from pair0 to pair1, so it matches both branches of `_transfer`. Only `processPair0` runs now; the `else if` skips `processPair1`. pair0 is debited 671,804 GSS once (back to its 708,162 GSS reserve0) and pair1 is credited 638,214 GSS once."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-08-GSS.sol",
+      "line": 42,
+      "title": "sync() no longer crashes the GSS reserve",
+      "text": "On the original token the double debit left pair0 with 36,357 GSS and `sync()` wrote that as reserve0, making GSS about 19 times more expensive in USDT. Now pair0's balance equals its reserve, so `sync()` keeps reserve0 at 708,162 GSS."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-08-GSS.sol",
+      "line": 43,
+      "title": "The second skim pays only the real surplus",
+      "text": "`GSS_GSSDAO_POOL.skim(attacker)` hands over 638,214 GSS, the amount pair1 actually received, instead of the double-credited 1,276,428 GSS."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-08-GSS.sol",
+      "line": 45,
+      "title": "The dump returns less than the loan",
+      "text": "Selling the GSS into a pair whose GSS reserve was not crashed returns about 26,251 USDT, less than the 30,000 USDT borrowed (the vulnerable run got 54,883 USDT)."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-08-GSS.sol",
+      "line": 48,
+      "title": "Repaying the flash loan reverts",
+      "text": "The 30,000 USDT repayment to DODO fails with BEP20: transfer amount exceeds balance. The whole transaction reverts and the GSS/USDT pool keeps its 27,720 USDT."
+    }
+  ]
+}

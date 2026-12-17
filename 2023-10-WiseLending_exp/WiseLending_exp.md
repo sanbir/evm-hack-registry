@@ -425,6 +425,141 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Round the shares burned by an exact-amount withdraw up, not down.** `withdrawExactAmount`,
+`withdrawExactAmountETH` (both through `_preparationsWithdraw`) and `withdrawOnBehalfExactAmount`
+now burn `ceil(amount * totalDepositShares / pseudoTotalPool)` lending shares through a new
+internal helper, `_calculateLendingSharesRoundUp`. The public `calculateLendingShares` is unchanged,
+so deposits still round the shares they mint down. This is the direction Wise Lending's own fix
+took (see Provenance). Storage layout and external interface are unchanged; `_cleanUp` is not touched.
+
+```diff
+ // contracts/MainHelper.sol — _preparationsWithdraw (used by withdrawExactAmount / withdrawExactAmountETH)
+         WISE_SECURITY.checkOwnerPosition(
+             _nftId,
+             _caller
+         );
+ 
+-        return calculateLendingShares(
++        return _calculateLendingSharesRoundUp(
+             _poolToken,
+             _amount
+         );
+     }
+```
+
+```diff
+ // contracts/MainHelper.sol — new helper, appended at the end of the contract
++    /**
++     * @dev Lending shares to burn for a withdraw of
++     * {_amount}. Same as {calculateLendingShares} but
++     * rounds UP, in favour of the pool, so a withdraw
++     * can never burn zero shares while tokens leave.
++     */
++    function _calculateLendingSharesRoundUp(
++        address _poolToken,
++        uint256 _amount
++    )
++        internal
++        view
++        returns (uint256)
++    {
++        uint256 shares = getTotalDepositShares(
++            _poolToken
++        );
++
++        if (shares <= 1) {
++            return _amount;
++        }
++
++        uint256 pseudo = getPseudoTotalPool(
++            _poolToken
++        );
++
++        if (pseudo == 0) {
++            return _amount;
++        }
++
++        uint256 product = _amount
++            * shares;
++
++        return product % pseudo == 0
++            ? product / pseudo
++            : product / pseudo + 1;
++    }
+```
+
+```diff
+ // contracts/WiseLending.sol — withdrawOnBehalfExactAmount
+-        uint256 withdrawShares = calculateLendingShares(
++        uint256 withdrawShares = _calculateLendingSharesRoundUp(
+             _poolToken,
+             _withdrawAmount
+         );
+```
+
+**Why it stops the exploit.** The donation on its own steals nothing: once `_cleanUp` folds the
+~50 WBTC into `pseudoTotalPool`, that WBTC backs the pool's 3 shares. The attacker holds 2 of
+them (one per position); the third is the seed share that `createPool` sets up
+(`totalDepositShares: 1`, `pseudoTotalPool: 1`) and no position owns, so a third of the
+donation is simply left in the pool. The nine borrows are taken against the borrower's share of
+that real WBTC. The theft is the claw-back, which
+pulled the WBTC out again while burning zero shares, so the borrower's share kept its inflated
+value with nothing behind it. With the fix the first claw-back withdraw (1,666,666,666 wei against
+3 shares and 5,000,000,001 wei) burns 1 share instead of 0, which is all the recover position
+holds. The second withdraw (1,666,666,667 wei against 2 shares and 3,333,333,335 wei) rounds up to
+1 share again, and `userLendingData[31][WBTC].shares -= 1` underflows (panic 0x11). The revert
+unwinds the nine borrows and the Balancer flash loan: the attacker ends with 0 aEthWETH and
+WiseLending keeps its 98.9977 aEthWETH and every other pool balance.
+
+**Provenance.** Wise Lending's own fix in its audit repository. Five days after the incident,
+commit [`f6f6331`](https://github.com/wise-foundation/lending-audit/commit/f6f63319dcdd9779f28f678dcaa19b0bfa741679)
+(18 Oct 2023) made `calculateLendingShares` and `calculateBorrowShares` round up for every caller;
+commit [`1a02311`](https://github.com/wise-foundation/lending-audit/commit/1a02311b36a62bae87f29ccb5efb8377ef430981) (16 Nov 2023)
+narrowed this to a `_maxSharePrice` flag that is `true` for withdrawals and `false` for deposits,
+the form Wise Lending's later code keeps (`_maxSharePrice: true` in `_preparationsWithdraw` in the code audited by Code4rena in February 2024). Rounding up for every caller would also give depositors
+more shares than they pay for, so this patch follows the second form. It adopts only the
+lending-withdraw part, as a separate internal helper rather than a new parameter on the public
+`calculateLendingShares(address,uint256)`, so that function keeps its selector for external
+callers. The protocol's other later hardening (rounding of borrow shares, ghost shares seeded at
+pool creation, a cap on what `_cleanUp` absorbs) is not part of this patch. Of the remediation
+items above, this is item 4 (round in the protocol's favour) applied to the withdraw side. Only
+the exact-amount withdraw paths are changed: the liquidation payout in `WiseCore`, which, when the pool lacks
+cash, pays out what cash there is and prices it in shares with
+`calculateLendingShares(totalPoolToken)`, keeps its round-down.
+At most it loses dust to rounding, the exploit does not use it, and it is outside this patch.
+
+**Verified with Foundry.** The patched sources ([patch/src/contracts/MainHelper.sol](patch/src/contracts/MainHelper.sol),
+[patch/src/contracts/WiseLending.sol](patch/src/contracts/WiseLending.sol)) compile with the
+on-chain contract's exact settings (solc 0.8.21, optimizer 200 runs; the original source
+reproduces the deployed bytecode) and are etched over `WiseLending` at the fork block
+([patch/runtime/](patch/runtime/0x84524baa1951247b3a2617a843e6ece915bb9674.hex)).
+[test/WiseLending_patch.sol](test/WiseLending_patch.sol) runs the Playground's exploit contract
+([test/2023-10-WiseLending.sol](test/2023-10-WiseLending.sol)) against both versions:
+
+```bash
+_shared/run_poc.sh 2023-10-WiseLending_exp -vv
+```
+
+The four patch tests and the original PoC (`test/WiseLending_exp.sol`) pass. The Playground copy
+`test/2023-10-WiseLending.sol` has no `setUp` or fork and fails on its own in this run, with or
+without the patch test; it is only used here as the exploit contract.
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPools` (control, original code) | PASS: attacker holds 98.969695913405122899 aEthWETH, 26,082.605241 aEthUSDT and 16,161.4801 sDAI; WiseLending's aEthWETH falls from 98.9977 to 0.0280 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack reverts with an arithmetic underflow; attacker holds 0 aEthWETH and 0 sDAI; WiseLending's aEthWETH, sDAI and WBTC balances are unchanged |
+| `test_patched_smallWithdrawBurnsAShare` (the fixed step) | PASS: with 2 shares backing 5,000,000,001 wei, a 2,500,000,000-wei withdraw that rounds down to 0 shares now burns 1 |
+| `test_patched_depositAndWithdrawStillWork` (functionality) | PASS: a 1 WBTC deposit mints 100,000,000 shares, a 0.3 WBTC exact withdraw pays exactly 0.3 WBTC and burns `ceil(amount * shares / pseudo)` shares, and exiting by shares returns the full 1 WBTC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" jumps to the first claw-back withdraw,
+where the rounded-up share count is 1 instead of 0; the walkthrough follows the next withdraw to
+the underflow that reverts the whole attack.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

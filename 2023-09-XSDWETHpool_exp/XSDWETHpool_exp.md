@@ -392,6 +392,78 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Send the swap's ETH only after the pool burn.** `swapXSDForETH()` now runs the
+`burnpoolXSD(amountInMax/10)` check and `refreshPID()` first and calls `safeTransferETH` last
+(Checks-Effects-Interactions; remediation item 5 above, without a new guard). Nothing else changes:
+no storage layout change, no interface change, the burn formula and `XSDStablecoin` stay as they are.
+
+```diff
+         IWBNB(WETH).withdraw(amountOut);
+-        TransferHelper.safeTransferETH(msg.sender, amountOut);
++        // FIX: the ETH is sent last (below), after the pool burn
+         //burn xsd here 
+         //value of xsd liquidity pool has to be greater than 20% of the total xsd value
+         if(XSD.totalSupply()-CollateralPool(payable(collateral_pool_address)).collat_XSD()>amountOut/10 && !pid_controller.bucket1()){
+             XSD.burnpoolXSD(amountInMax/10);
+         }
+         refreshPID();
++        TransferHelper.safeTransferETH(msg.sender, amountOut);
+     }
+```
+
+**Why it stops the exploit.** The burn only hurts the pool because the attacker gets control
+between depositing its 39,566 XSD and the burn: its ETH fallback buys 263,932.74 XSD (its own
+deposit included) out of the pool, so the burn of 3,956.62 XSD lands on a pool thinned to
+3,963.9 XSD. With the ETH sent last, the burn decision is made while the whole deposit is still in
+the pool, so it can take back at most a tenth of what the caller just paid in, never the reserve the
+pool held before the call. In the replayed attack `bucket1()` is still set when the check runs (the
+attacker's fallback used to refresh the PID state first), so nothing is burned; the fallback still
+thins the pool, but no burn follows, and the exit swap for 3,856.96 WBNB fails the pool's
+`XSDWETH: K` check. The transaction reverts and the pool keeps its 228,330.43 XSD / 66.91 WBNB.
+With the burn branch forced on (`bucket1()` mocked to false), the burn fires on the full deposit and
+the fallback's buy-out is the step that fails `XSDWETH: K`, so the attack reverts there instead.
+
+**Provenance.** No BankX post-mortem or fix commit was found. The
+[DeFiHackLabs entry](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2023/README.md#20230926-xsdwethpool---reentrancy)
+classifies the incident as reentrancy, and its PoC cites
+[CertiK's alert](https://twitter.com/CertiKAlert/status/1706765042916450781) with the cause
+"invoke function burnpoolXSD() after executing TransferHelper.safeTransferETH()". The patch removes
+exactly that order; the code change is ours. The BankX Router exploited on BSC in February 2025
+([`0xaadae9117df8b5d584378a41a105cc4862a16e99`](https://bscscan.com/address/0xaadae9117df8b5d584378a41a105cc4862a16e99#code))
+has a `swapXSDForETH()` with a deadline and a PID-controller block-delay check, but it still sends the
+ETH before `burnpoolXSD(amountInMax/10)`, and that order is what the 2025 attack re-entered through. Remediation
+items 1-4 (no pool burns, a burn keyed off the real input, proportional reserve moves, reserve-impact
+caps) are design changes beyond this minimal fix; `swapBankXForETH()` has the same
+send-then-burn order and is left unchanged here because this attack does not use it.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/UniswapFork/Router.sol](patch/src/contracts/UniswapFork/Router.sol)) is compiled
+with the on-chain contract's exact compiler settings (solc 0.8.18, optimizer off) and etched over the
+live `Router` at the fork block
+([patch/runtime/](patch/runtime/0xfadda925e10d07430f5d7461689fd90d3d81bb48.hex)).
+[test/XSDWETHpool_patch.sol](test/XSDWETHpool_patch.sol) runs the Playground's exploit contract
+([test/2023-09-XSDWETHpool.sol](test/2023-09-XSDWETHpool.sol), the same attack as the PoC) against
+both versions:
+
+```bash
+_shared/run_poc.sh 2023-09-XSDWETHpool_exp --match-path test/XSDWETHpool_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker ends with 56.964339410199718035 WBNB; pool left with 263,940.05 XSD / 0.107 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `XSDWETH: K`; attacker 0 WBNB, pool unchanged at 228,330.43 XSD / 66.91 WBNB |
+| `test_patched_exploitBlockedWhenBurnFires` (same attack, burn branch forced on) | PASS: reverts with `TransferHelper::safeTransferETH: ETH transfer failed` (the fallback's buy-out fails `XSDWETH: K`); pool unchanged |
+| `test_patched_honestSwapStillWorks` (swap still works) | PASS: a user swaps 3,800 XSD for 1 BNB and receives it; the burn takes 380 XSD of the user's deposit, pool goes to 231,750.43 XSD / 65.91 WBNB |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `swapXSDForETH()`. "Go to the fix" stops on the ETH transfer that now
+comes last; the walkthrough follows the attack to the exit swap that reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

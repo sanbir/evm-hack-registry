@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Tax a transfer between two market addresses once, not twice",
+  "summary": "`_transfer()` now runs the sell-fee branch only when the buy-fee branch did not (`else if (isMarket(to))`). A transfer from the pair to the router is debited once and credited once, so the router no longer receives `amount - fee` twice and no KEST is created out of nothing.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/MetaSec_xyz/status/1736077719849623718",
+    "note": "MetaSec's incident analysis names the cause: the router's balance is added twice when KEST moves from the pair to the router. No KEST fix commit, patched redeploy or project post-mortem was found; the one-word code change that removes that cause (make the buy and sell branches of _transfer() mutually exclusive) is ours. Storage layout, interface and fee rates are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7dda132dd57b773a94e27c5caa97834a73510429",
+      "chainId": 56,
+      "contractName": "KEKESANTA",
+      "files": [
+        "KEKESANTA.sol"
+      ]
+    }
+  ],
+  "test": "test/KEST_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SafeERC20: low-level call failed",
+    "label": "Reverts at the flash-loan repayment: the 9 passes leave 184.50 WBNB of the 200.18 owed, and the pool keeps its 9.461 WBNB"
+  },
+  "fix": {
+    "contract": "0x7dda132dd57b773a94e27c5caa97834a73510429",
+    "file": "KEKESANTA.sol",
+    "line": 975,
+    "occurrence": 10,
+    "title": "Fix: the router is credited once",
+    "text": "This is the pair paying out KEST to the router in the attack's first swapTokensForExactTokens. The buy-fee branch debits the pair `amount` and credits the router `amount - 2%`. Because the sell-fee branch is now an `else if`, it no longer runs a second time for the same transfer, so the router is not credited `amount - 2%` again. Every KEST the router holds was really paid out by the pair."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-KEST.sol",
+      "line": 51,
+      "title": "Same attack: borrow 200 WBNB",
+      "text": "The exploit flash-borrows 200 WBNB from Radiant exactly as in the vulnerable run and must repay 200.18 WBNB at the end."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-KEST.sol",
+      "line": 91,
+      "title": "Buy KEST with the router as the recipient",
+      "text": "Each pass buys back 75% of the KEST it has just pushed into the pair, and has it sent to the PancakeSwap router, not to itself. Pair and router are both `isMarket` addresses: the case the original `_transfer()` handled twice."
+    },
+    {
+      "contract": "0x7dda132dd57b773a94e27c5caa97834a73510429",
+      "file": "KEKESANTA.sol",
+      "line": 975,
+      "occurrence": 10,
+      "title": "Fix: one debit, one credit",
+      "text": "The pair is debited `amount`, the router credited `amount - 2%` and marketWallet the 2% fee, once. On the original code the sell branch then credited the router `amount - 2%` a second time, doubling what it received."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-KEST.sol",
+      "line": 95,
+      "title": "The router forwards only real KEST",
+      "text": "`removeLiquidityETHSupportingFeeOnTransferTokens` sends the router's whole KEST balance to the attacker, who sells it for WBNB. With the fix that balance is only what the pair actually paid out; none of it was created by a double credit."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-12-KEST.sol",
+      "line": 101,
+      "title": "Nine passes later: 184.50 WBNB",
+      "text": "Without the minted KEST the nine passes end with less WBNB than they started with: the attacker approves the 200.18 WBNB repayment but holds only 184.50 WBNB."
+    },
+    {
+      "contract": "0x5deed2361e725ec962c570221916e35a6c0115df",
+      "file": "LendingPool.sol",
+      "line": 4193,
+      "title": "The repayment pull reverts",
+      "text": "Radiant pulls 200.18 WBNB with safeTransferFrom; the WBNB transfer fails and the whole transaction reverts with \"SafeERC20: low-level call failed\". The pool's 9.461 WBNB and its reserves are untouched."
+    }
+  ]
+}

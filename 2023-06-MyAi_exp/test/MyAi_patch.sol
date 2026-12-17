@@ -163,6 +163,8 @@ contract MyAiPatchTest is Test {
         address bob = makeAddr("bob");
         address[] memory toBob = new address[](1);
         toBob[0] = bob;
+        // The fee is paid in BNB by the caller; the victim's address holds none at the fork block.
+        vm.deal(Victim, 1 ether);
         vm.prank(Victim);
         _batch(Victim, toBob, one, amount);
 

@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Run the Balancer reentrancy check in setUserUseReserveAsCollateral",
+  "summary": "`setUserUseReserveAsCollateral()` now starts with `_validateOracle(msg.sender)`, the check `deposit`, `withdraw`, `borrow`, `repay` and `liquidationCall` already ran. For the BPT collateral it calls into the Balancer Vault's `manageUserBalance()`, which reverts (`BAL#400`) while the Vault is mid-`exitPool`, so collateral can no longer be released at the inflated in-callback price.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x55c64a37303e903e373fe021254cda864e0b0b86#code",
+    "note": "Sturdy's post-mortem (https://sturdyfinance.medium.com/exploit-post-mortem-49261493307a) names the cause: `_validateOracle()` had been added to deposit, withdraw, borrow and repay but not to `setUserUseReserveAsCollateral()`. The LendingPool implementation Sturdy later put behind the proxy 0x9f72dc67… (0x55c64a37…, revision 3) adds exactly `_validateOracle(msg.sender);` plus a blank line at the top of that function; this patch takes only that change (the same redeploy also bumps LENDINGPOOL_REVISION and adds an admin `resetReserveRate`, which are unrelated to the bug and left out)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x46bea99d977f269399fb3a4637077bb35f075516",
+      "chainId": 1,
+      "contractName": "LendingPool",
+      "files": [
+        "contracts/protocol/lendingpool/LendingPool.sol"
+      ]
+    }
+  ],
+  "test": "test/Sturdy_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BAL#420",
+    "label": "Reverts: the collateral toggle inside exitPool hits Balancer's lock (BAL#400), the Vault's ETH payout fails (BAL#420) and the whole flash loan unwinds; no WETH leaves Sturdy"
+  },
+  "fix": {
+    "contract": "0x46bea99d977f269399fb3a4637077bb35f075516",
+    "file": "contracts/protocol/lendingpool/LendingPool.sol",
+    "line": 529,
+    "title": "Fix: the collateral toggle checks the Balancer lock first",
+    "text": "setUserUseReserveAsCollateral() now begins with _validateOracle(msg.sender). For each of the caller's collateral assets it calls SturdyOracle.checkOracle(); for the B-stETH-STABLE BPT that ends in the price source's check(), a manageUserBalance() call into the Balancer Vault. Here the call comes from inside the Vault's own exitPool, so the Vault's reentrancy guard reverts with BAL#400 before the health-factor check can read the inflated BPT price."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 211,
+      "title": "Same attack: flash-borrow 50,000 wstETH + 60,000 WETH",
+      "text": "run() takes the same Aave V3 flash loan as in the vulnerable run; executeOperation() mints steCRV on Curve and deploys the Exploiter helper."
+    },
+    {
+      "contract": "0x40120b74850b015e5993bcf6f15e95d9d06e7862",
+      "line": 307,
+      "title": "Join Balancer's B-stETH-STABLE pool, mint ~109,517 BPT",
+      "text": "joinBalancerPool() deposits 50,000 wstETH + 57,000 WETH into the pool, exactly as before. The patched LendingPool is not involved yet."
+    },
+    {
+      "contract": "0x40120b74850b015e5993bcf6f15e95d9d06e7862",
+      "line": 318,
+      "title": "Deposit 1,000 steCRV + ~233 BPT, borrow 513 WETH",
+      "text": "deposit and borrow already ran _validateOracle() on the original code, and they pass here too: nothing is inside a Balancer operation at this point."
+    },
+    {
+      "contract": "0x40120b74850b015e5993bcf6f15e95d9d06e7862",
+      "line": 347,
+      "title": "Redeem ~109,284 BPT: exitPool pays ETH to receive()",
+      "text": "Balancer.exitPool() unwraps WETH and sends native ETH to the Exploiter while the Vault's own nonReentrant lock is still held."
+    },
+    {
+      "contract": "0x40120b74850b015e5993bcf6f15e95d9d06e7862",
+      "line": 357,
+      "occurrence": 9,
+      "title": "Inside the callback the BPT price still reads ~3.008 ETH",
+      "text": "The oracle read itself is unchanged: from inside exitPool the BPT is priced at ~3.008 ETH instead of ~1.035 ETH. The fix does not touch the price; it stops Sturdy from acting on it."
+    },
+    {
+      "contract": "0x46bea99d977f269399fb3a4637077bb35f075516",
+      "file": "contracts/protocol/lendingpool/LendingPool.sol",
+      "line": 529,
+      "title": "Fix: setUserUseReserveAsCollateral runs _validateOracle first",
+      "text": "Before the health-factor check, the patched function probes every collateral's oracle. The steCRV source passes; the BPT source's check() calls the Balancer Vault's manageUserBalance()."
+    },
+    {
+      "contract": "0xba12222222228d8ba445958a75a0704d566bf2c8",
+      "file": "contracts/lib/openzeppelin/ReentrancyGuard.sol",
+      "line": 63,
+      "occurrence": 17,
+      "title": "Balancer's lock refuses: BAL#400",
+      "text": "manageUserBalance() is nonReentrant and the Vault is mid-exitPool, so it reverts with BAL#400. The revert runs back through the Exploiter's receive(), the Vault's ETH payout fails with BAL#420, and the whole flash-loan transaction unwinds: the steCRV is never released and Sturdy keeps its WETH."
+    }
+  ]
+}

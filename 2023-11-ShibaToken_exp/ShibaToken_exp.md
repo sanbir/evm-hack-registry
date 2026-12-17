@@ -293,6 +293,78 @@ flowchart TD
 4. **Do not deliver freshly-sold tokens as transferable.** Even with the lock recorded, the bypass made it moot; with (1) fixed, the presale lock alone would have neutralized the arbitrage by freezing the cheap tokens until vesting.
 5. **Block contracts / same-block buy-then-sell** on the presale (e.g. `tx.origin == msg.sender` or a one-block hold) to remove flash-loan composability.
 
+## Fix
+
+**Check the sender's unlocked balance in the lock-token transfer helpers.** `transferLockToken()`
+and `batchTransferLockToken()` now require `getAvailableBalance(_msgSender()) >= amount` before
+they move anything, the same vesting-lock check the overridden `transfer()` / `transferFrom()`
+already make. Nothing else changes: no storage layout change, no interface change, and the
+`ICO` contract is untouched.
+
+```diff
+     function transferLockToken(address _wallet, uint256 _amount) public {
++        require(getAvailableBalance(_msgSender()) >= _amount, "Not Enough Available Token");
+         users[_wallet].lockedBalance   = users[_wallet].lockedBalance.add(_amount);
+         users[_wallet].unlockPerSecond = users[_wallet].lockedBalance.mul(unlockPercent).div(100).div(duration);
+ 
+@@
+             // don't use this.transferTokenLock because payer modifier
+             address wallet = _airdrops[i].wallet;
+             uint256 amount = _airdrops[i].amount;
++            require(getAvailableBalance(_msgSender()) >= amount, "Not Enough Available Token");
+ 
+             users[wallet].lockedBalance = users[wallet].lockedBalance.add(amount);
+             users[wallet].unlockPerSecond = users[wallet].lockedBalance.mul(unlockPercent).div(100).div(duration);
+```
+
+**Why it stops the exploit.** The presale still sells 507,677,278 SHIBA for the 20 flash-loaned
+BNB, and still delivers them locked: the `ICO` calls `transferLockToken()` from its own unlocked
+inventory, so its check passes. The attack then needs `batchTransferLockToken()` to push those
+tokens into the SHIBA/USDT pair. The attacker contract's available balance is its balance minus
+its locked balance, 507.6M − 507.6M = 0, so the call reverts with `Not Enough Available Token`.
+The revert unwinds the presale buy and the DODO flash loan: no SHIBA reaches the pair, the pool
+keeps its 35,167 USDT and 69,035,602 SHIBA, and the attacker gets no WBNB. Holders can still
+send tokens that vesting has released, through these helpers as well as `transfer()`.
+
+That also removes the arbitrage itself, not only this transaction. Vesting releases 1% of a
+locked balance per 30 days, counted from `unlockTime` (2023-10-01), so a buyer at the fork block
+can `unlock()` about 1.53% at once. Buying with the same 20 BNB, unlocking and selling that part
+through the pool returns 14.04 WBNB: a loss.
+
+**Provenance.** No post-mortem, fix commit or fixed redeploy of the SHIBAINU DAO `Token` was
+found; DeFiHackLabs lists the incident as a business logic flaw without analysis, and Fairyproof's
+weekly security watch only says the ICO contract had a logic issue. The patch is ours: item 1 of
+the Remediation above, applied to both public helpers that call `super.transfer`. The `ICO`'s
+fixed `amountPerStable` rate (item 3) is an owner-set business parameter and is left as it is;
+with the lock enforced, the cheap presale tokens stay locked until they vest, so the price gap
+cannot be cashed out in one transaction. Access control on the helpers (item 2) is not needed for
+this: the check means a caller can only move its own unlocked tokens.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Token.sol](patch/src/contracts/Token.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live SHIBA
+`Token` at the fork block ([patch/runtime/](patch/runtime/0x13b1f2e227ca6f8e08ac80368fd637f5084f10a5.hex)).
+[test/ShibaToken_patch.sol](test/ShibaToken_patch.sol) runs the Playground's exploit contract
+([test/2023-11-ShibaToken.sol](test/2023-11-ShibaToken.sol)) against both versions. The fork
+state never recorded `unlockTime` (the attack does not read it), so the two vesting tests restore
+its real value, 1696118400 (the constructor value, still returned by `unlockTime()` on BSC;
+`setUnLockTime()` only accepts future times).
+
+```bash
+_shared/run_poc.sh 2023-11-ShibaToken_exp --match-path test/ShibaToken_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: the pool loses 30,948.07 USDT, the collector receives 101.696 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack reverts with `Not Enough Available Token`; the pool keeps 35,167.04 USDT and 69,035,602.85 SHIBA, no WBNB profit |
+| `test_patched_presaleTokensStayLocked` (presale still works) | PASS: 1 BNB buys 25,383,863.93 SHIBA, all locked; `batchTransferLockToken`, `transferLockToken` and `transfer` of them revert |
+| `test_patched_unlockedTokensStillTransferable` (helpers still work) | PASS: of 25,383,863.93 SHIBA bought, `unlock()` releases 397,924.48; exactly that amount can be airdropped (and is locked at the recipient), one wei more reverts |
+| `test_patched_unlockAndSellIsUnprofitable` (variant on patched code) | PASS: 20 BNB buys 507,677,278.57 SHIBA, 7,789,263.89 unlock at once, selling them returns 14.04 WBNB |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Token`. "Go to the fix" stops on the new check in
+`batchTransferLockToken()`, where the locked SHIBA cannot leave the attacker's contract.
+
 ---
 
 ## How to reproduce

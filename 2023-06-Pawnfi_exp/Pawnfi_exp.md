@@ -372,6 +372,74 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Only stake the ApeCoin the caller supplied in this call.** `depositAndBorrowApeAndStake()` now
+requires `borrowAmount + cashAmount` (the APE the caller borrows or pays in this call, both sent to
+the P-Token) to equal `nftAmount + nftPairAmount` (the APE it then stakes). This is remediation
+item 4 above, as one `require` on the line that was blank between `_storeUserInfo()` and the
+staking calls: no line shift, no storage layout change, no interface change. `setCollectRate()`
+is left as it is.
+
+```diff
+         (uint256 nftAmount, uint256 nftPairAmount) = _storeUserInfo(userAddr, stakingInfo.nftAsset, _nfts, _nftPairs);
+-
++        require(stakingInfo.borrowAmount + stakingInfo.cashAmount == nftAmount + nftPairAmount, "amount");
+         // 3, deposit bayc or mayc pool
+         if(_nfts.length > 0) {
+             IPTokenApeStaking(ptokenStaking).depositApeCoin(nftAmount, _nfts);
+```
+
+**Why it stops the exploit.** Each loop iteration asks to stake 10,094 APE for BAYC #9829 with
+`cashAmount = 0` and `borrowAmount = 0`. The original code staked it anyway: `ApeCoinStaking.depositBAYC`
+pulled the 10,094 APE from the P-BAYC contract's balance, and `withdrawApeCoin()` then credited it to
+the caller. Now the first such call reverts with `amount` before anything is staked. The revert
+unwinds the whole flash-loan transaction, so P-BAYC keeps its 206,227.68 APE and the 102.3 ETH
+`CEther` borrow is undone. A stake the caller pays for still works, and withdrawing it returns
+exactly that APE. The collect rate is not the cause: below 100% it only decides whether the
+withdrawn APE is paid out as APE or re-deposited into the APE pool on the caller's behalf
+(`mintBehalf`), and in both cases it is credited to the caller.
+
+**Provenance.** Pawnfi published no post-mortem with code. SolidityScan's
+[analysis](https://blog.solidityscan.com/pawnfi-hack-analysis-38ac9160cbb4) describes the cause as
+APE sitting in the P-Token contract being staked by a later `depositAndBorrowApeAndStake()` call and
+recorded as the attacker's own stake. Pawnfi upgraded the `ApeStaking` proxy at block 17,499,456
+([tx](https://etherscan.io/tx/0x3add6981a95fb118ad98235fac0b208f967214208397e75cdda78122ccdb66a9))
+to implementation [`0x23de…6493`](https://etherscan.io/address/0x23ded16faefcb073ccdffe12bccf380327b96493#code),
+which is not verified, so its fix cannot be read. It keeps the same external functions, and
+`setCollectRate(1e18)` from an arbitrary address still succeeds on it, so Pawnfi did not put the
+setter behind access control (remediation item 1 above). The patch here is ours. One correction to
+the sections above: P-BAYC held no APE before the attack transaction. Etherscan's token transfers
+show `ApeStaking` borrowing 206,227.68 APE from the sAPE pool and sending it to P-BAYC inside the
+attack transaction; the PoC replaces that step with `deal()`. The new `require` also rejects that
+step: P-BAYC only ever sent APE to `ApeCoinStaking` in 10,094 APE stakes (and one final 4,347.68),
+so the 206,227.68 APE borrow was not matched by an equal stake in the same call.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/ApeStaking.sol](patch/src/contracts/ApeStaking.sol))
+is compiled with the on-chain contract's exact settings (solc 0.8.17, optimizer 200 runs; the
+original source reproduces the deployed bytecode) and etched over the implementation
+`0x8501…a92C` that the proxy delegatecalls into
+([patch/runtime/](patch/runtime/0x85018cf6f53c8bbd03c3137e71f4fca226cda92c.hex)).
+[test/Pawnfi_patch.sol](test/Pawnfi_patch.sol) runs the PoC's attack, moved into its own contract,
+against both versions at the PoC's fork block, with the PoC's `deal()` of 206,227.68 APE into P-BAYC:
+
+```bash
+_shared/run_poc.sh 2023-06-Pawnfi_exp --match-path test/Pawnfi_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_unfundedStakesDrainPBayc` (control, original code) | PASS: P-BAYC APE 206,227.68 → 0; attacker keeps 5,627.68 APE and 102.31 ETH after repaying the flash loan |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `amount`; P-BAYC keeps 206,227.68 APE, attacker ends with 0 APE and 0 ETH, `CEther` cash unchanged |
+| `test_patched_fundedStakeAndWithdrawStillWork` (functionality) | PASS: a user who pays 10,094 APE stakes it for BAYC #9829 and gets exactly 10,094 APE back on withdraw; P-BAYC's balance is untouched |
+| `test_patched_partlyFundedStakeReverts` (functionality) | PASS: staking 10,094 APE while paying only 1,000 reverts with `amount` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `ApeStaking`. "Go to the fix" jumps to the `require` in the first
+loop iteration's `depositAndBorrowApeAndStake()` call, where the run reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

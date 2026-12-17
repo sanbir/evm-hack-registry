@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Burn in reflection units and shrink _rTotal with _tTotal",
+  "summary": "`_burn()` now converts the burned amount to reflection units at the current rate (`rValue = _value * _getRate()`), debits that from the burner's `_rOwned` and from `_rTotal`, and still debits `_value` from `_tTotal` (and from `_tOwned` for an excluded burner). Both supplies shrink in proportion, so the rate and every other holder's `balanceOf`, including the pair's, stay where they were.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/leovctech/status/1699775506785198499",
+    "note": "No HCT team post-mortem, fix commit or fixed redeploy was found: HCT is a token-generator `CoinToken` (the same template as the SHEEP token of Feb 2023), and the incident references are the analysis thread cited by the PoC (X is not readable without a login) and the DeFiHackLabs entry, which name the unit mismatch in `_burn()` but publish no code. The code change is ours: remediation item 1 of the registry write-up, implemented the way the token's own `deliver()` and `_reflectFee()` already handle reflection amounts (`tAmount * currentRate` taken off both `_rOwned` and `_rTotal`), plus the `_tOwned` debit an excluded holder needs so its `balanceOf` also drops. It is the same change as the registry's SHEEP patch. No storage layout, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x0fdfcfc398ccc90124a0a41d920d6e2d0bd8ccf5",
+      "chainId": 56,
+      "contractName": "CoinToken",
+      "files": [
+        "CoinToken.sol"
+      ]
+    }
+  ],
+  "test": "test/HCT_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pancake: INSUFFICIENT_OUTPUT_AMOUNT",
+    "label": "Reverts with Pancake: INSUFFICIENT_OUTPUT_AMOUNT: the burns never move the pair's HCT balance, the final dust sell is worth 0 WBNB, and the flash loan unwinds; the pair keeps its 65.997 WBNB"
+  },
+  "fix": {
+    "contract": "0x0fdfcfc398ccc90124a0a41d920d6e2d0bd8ccf5",
+    "file": "CoinToken.sol",
+    "line": 684,
+    "title": "Fix: the burn is converted to reflection units",
+    "text": "`_burn()` multiplies the burned amount by the current rate before touching `_rOwned`, then takes the same `rValue` off `_rTotal` and `_value` off `_tTotal`. Both sides of `currentRate = _rTotal / _tTotal` shrink in proportion, so the rate does not move and the pair's `balanceOf` stays at ~1.089e26 HCT however often the attacker burns."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "Same attack: flash-borrow 2,200 WBNB",
+      "text": "run() starts exactly as before with a DODO DPPOracle flash loan of 2,200 WBNB; DODO calls DPPFlashLoanCall() back on the exploit."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Buy a huge HCT stack",
+      "text": "The 2,200 WBNB is swapped for ~3.585e27 HCT, as in the vulnerable run. The pair is left with ~1.089e26 HCT against ~2,266 WBNB."
+    },
+    {
+      "contract": "0x0fdfcfc398ccc90124a0a41d920d6e2d0bd8ccf5",
+      "file": "CoinToken.sol",
+      "line": 684,
+      "title": "Fix: the burn is converted to reflection units",
+      "text": "The first burn(balance*8/10 - 1) reaches the patched _burn(), which computes rValue = _value * _getRate(), the burned amount in the reflection units _rOwned is kept in. The require and the _rOwned debit now use rValue, so the attacker really loses the HCT it burns."
+    },
+    {
+      "contract": "0x0fdfcfc398ccc90124a0a41d920d6e2d0bd8ccf5",
+      "file": "CoinToken.sol",
+      "line": 688,
+      "title": "_rTotal shrinks together with _tTotal",
+      "text": "The same rValue comes off _rTotal while _value comes off _tTotal. The rate stays put, so the pair's balanceOf stays at ~1.089e26 HCT; only the attacker's own balance shrinks, by 80% per burn."
+    },
+    {
+      "contract": "0xdbe783014cb0662c629439fbbba47e84f1b6f2ed",
+      "file": "PancakePair.sol",
+      "line": 492,
+      "title": "sync() has nothing to lock in",
+      "text": "After 37 burns the attacker is down to dust and the loop exits. sync() reads the pair's HCT balance, which is unchanged, so the reserves stay honest: ~1.089e26 HCT against ~2,266 WBNB."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Try to sell the dust",
+      "text": "The attacker sells its last few dozen wei of HCT. Against an honest reserve of ~1.089e26 HCT they are worth less than 1 wei of WBNB, so the router asks the pair for 0 WBNB out."
+    },
+    {
+      "contract": "0xdbe783014cb0662c629439fbbba47e84f1b6f2ed",
+      "file": "PancakePair.sol",
+      "line": 453,
+      "occurrence": 2,
+      "title": "The swap reverts, the flash loan unwinds",
+      "text": "PancakePair.swap() rejects a swap with no output: Pancake: INSUFFICIENT_OUTPUT_AMOUNT. The revert unwinds the burns, the buy and the flash loan; the attacker ends with 0 WBNB and the pair keeps its 65.997 WBNB."
+    }
+  ]
+}

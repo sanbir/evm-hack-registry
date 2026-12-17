@@ -362,6 +362,105 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Price the WETH payout at a 30-minute Uniswap V3 TWAP instead of Camelot's spot rate.** In
+`redeem()`'s fixed-rate WETH path, the redeemed CIT's USD value (`getCITInUSDAllFixedRates`) is now
+converted to WETH at the 30-minute time-weighted average price of the Uniswap V3 WETH/USDC pool
+(its built-in `observe()` oracle), not with `camelotRouter.getAmountsOut()` on Camelot's live
+reserves. The patch adds two private constants, a private `getUSDCInWETHAtTWAP()` helper, a private
+copy of Uniswap's `TickMath.getSqrtRatioAtTick()` and a one-function interface. No storage, constructor
+or external interface changes, and the USDC and variable-rate paths are untouched.
+
+```diff
+             if (underlying == 1) {
+-                address[] memory path = new address[](2);
+-
+-                path[0] = address(USDC); // 1e6
+-                path[1] = address(WETH); // 1e18
+-
+-                uint[] memory a = camelotRouter.getAmountsOut(_amount / 1e12, path); // result in 18 decimal
+-
+-                amountInUnderlying = a[1];
++                // FIX: convert the known USD value to WETH at the Uniswap V3 WETH/USDC pool's 30-minute
++                // TWAP instead of Camelot's spot reserves, which anyone can move inside the same transaction
++                amountInUnderlying = getUSDCInWETHAtTWAP(_amount / 1e12); // result in 18 decimal
+             } else {
+                 amountInUnderlying = _amount / 1e12; // 1e6 is the decimals of USDC, so 18 - 12 = 6
+             }
+ 
+     function getTotalTreasuryBalance() public view returns (uint256) {
+         return USDC.balanceOf(address(treasury)) + getTreasuryBalanceETHinUSDC();
+     }
+ 
++    // FIX: the WETH/USDC Uniswap V3 pool and the window of its built-in price oracle
++    IUniswapV3PoolOracle private constant WETH_USDC_V3 = IUniswapV3PoolOracle(0xC31E54c7a869B9FcBEcc14363CF510d1c41fa443);
++    uint32 private constant TWAP_PERIOD = 1800; // 30 minutes
++
++    // FIX: WETH worth `usdcAmount` USDC at the pool's time-weighted average price (Uniswap OracleLibrary
++    // consult + getQuoteAtTick). A price pushed inside the current block barely moves a 30-minute average.
++    function getUSDCInWETHAtTWAP(uint256 usdcAmount) private view returns (uint256) {
++        uint32[] memory secondsAgos = new uint32[](2);
++        secondsAgos[0] = TWAP_PERIOD;
++        (int56[] memory tickCumulatives, ) = WETH_USDC_V3.observe(secondsAgos);
++        int56 delta = tickCumulatives[1] - tickCumulatives[0];
++        int24 tick = int24(delta / int56(uint56(TWAP_PERIOD)));
++        if (delta < 0 && (delta % int56(uint56(TWAP_PERIOD)) != 0)) tick--; // round towards negative infinity
++
++        // token0 = WETH, token1 = USDC: the ratio is USDC (1e6) per WETH (1e18)
++        uint256 sqrtRatioX96 = getSqrtRatioAtTick(tick);
++        uint256 ratioX128 = (sqrtRatioX96 * sqrtRatioX96) >> 64;
++        return (usdcAmount << 128) / ratioX128;
++    }
+```
+
+`getSqrtRatioAtTick()` (not shown) is the pool's verified `TickMath.getSqrtRatioAtTick` with the same
+constants, and `IUniswapV3PoolOracle` declares only `observe()`; the full diff is
+[patch/fix.diff](patch/fix.diff).
+
+**Why it stops the exploit.** The attack only pays because `redeem()` priced WETH off the Camelot
+pair that the attacker had just pushed to about 4,720.6 WETH / 23,329 USDC (roughly $5 per WETH),
+so 123.81 USD of CIT was paid out as 24.84 WETH. The 30-minute average of the Uniswap V3 pool is not
+moved by a swap on Camelot (and a swap inside the same block barely moves it on Uniswap either), so
+the same `redeem(1, 0, 30.95 CIT, 1)` now pays about $2,256 per WETH: 0.0549 WETH. The unwind returns
+about 4,498.7 WETH, which is short of the 4,502.25 WETH the flash loan wants back, so the repayment
+reverts with `ERC20: transfer amount exceeds balance` and the redeem is rolled back with it. The
+treasury keeps all 72.668 WETH.
+
+**Provenance.** Derived. Citadel published no post-mortem, fix commit or patched redeploy that we
+could find. The fix is item 1 of the Remediation above: a time-weighted price in place of the spot
+quote. We use the Uniswap V3 WETH/USDC.e pool's own oracle, computed the way Uniswap's `OracleLibrary`
+does (`consult` + `getQuoteAtTick`), because it is on-chain and already in this PoC's fork state. A
+Chainlink ETH/USD feed would be an equally valid source, but its contract is not in the fork state. The
+variable-rate path (CIT→WETH→USDC through `getAmountsOut`) also prices off spot reserves; it is
+left as it was, because this exploit does not use it and CIT has no TWAP source in scope.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/CITRedeem.sol](patch/src/contracts/CITRedeem.sol))
+is compiled with the on-chain contract's exact compiler settings (it reproduces the deployed bytecode
+before patching) and etched over the live `CitadelRedeem` at the fork block
+([patch/runtime/](patch/runtime/0x34b666992fcce34669940ab6b017fe11e5750799.hex)).
+The fork snapshot holds only three slots of the Uniswap V3 pool, so the test (and the Playground) also load the
+32 slots of the pool's observation ring that `observe()` reads. These are their real values at block
+174,659,183, read from an Arbitrum archive node.
+[test/CitadelFinance_patch.sol](test/CitadelFinance_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-01-CitadelFinance_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_treasuryDrained` (control, original code) | PASS: treasury loses 24.8447 WETH, attacker keeps 21.3276 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; treasury stays at 72.668 WETH, attacker gets 0 WETH, stake unchanged |
+| `test_patched_manipulatedPoolPaysFairValue` (redeem with Camelot crashed) | PASS: 123.81 USD of CIT pays 0.0549 WETH (about $2,256 per WETH), not 24.84 WETH |
+| `test_patched_honestRedeemStillWorks` (honest fixed-rate WETH redeem) | PASS: pays 0.08233 WETH against the old formula's 0.08202 WETH on the undisturbed pool (0.4% apart); the redeemed CIT leaves the stake |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `redeem()`. "Go to the fix" jumps to the TWAP conversion, and the
+walkthrough follows the attack to the failed flash-loan repayment.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

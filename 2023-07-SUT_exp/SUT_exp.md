@@ -326,6 +326,86 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse sale buys priced below the SUT/WBNB market, and charge for fractional tokens.**
+`buyTokens()` now computes the cost as `_numberOfTokens * tokenPrice / 1e18` (no flooring to whole
+tokens) and reverts with `price below market` when the admin-set `tokenPrice` is cheaper than the
+spot price of the SUT/WBNB PancakeSwap V3 pool. The spot price comes from one new internal view,
+`marketPrice()`, which reads the pool's `slot0()`. Nothing else changes: no storage layout,
+constructor or external-interface change; the admin's existing `settokenPrice()` is how the sale is
+brought back in line with the market.
+
+```diff
+ function buyTokens(uint256 _numberOfTokens) public payable {
+-	uint256 _bnbvalue = (_numberOfTokens/1000000000000000000)*tokenPrice;
++	uint256 _bnbvalue = (_numberOfTokens*tokenPrice)/1000000000000000000; // FIX: charge for fractional tokens too
++	require(tokenPrice >= marketPrice(), "price below market"); // FIX: never sell SUT cheaper than the SUT/WBNB pool
+ 	require(msg.value >= _bnbvalue);
+ 	require(tokenContract.balanceOf(address(this)) >= _numberOfTokens,"Not enough tokens");
+ 	require(tokenContract.transfer(msg.sender, _numberOfTokens),"Transfer failed");
+```
+
+```diff
+ 	emit Sell(msg.sender, _numberOfTokens);
+ }
++
++// FIX: spot price of one whole SUT in wei of BNB, read from the SUT/WBNB PancakeSwap V3 pool
++// (token0 = SUT, token1 = WBNB, both 18 decimals: price = sqrtPriceX96^2 / 2^192).
++function marketPrice() internal view returns (uint256) {
++	(uint160 sqrtPriceX96,,,,,,) = IPancakeV3PoolSlot0(SUT_WBNB_POOL).slot0();
++	uint256 p = sqrtPriceX96;
++	return (((p * p) >> 96) * 1000000000000000000) >> 96;
++}
++}
++
++// FIX: the live SUT/WBNB PancakeSwap V3 pool (fee 2500), used as the market price reference in buyTokens()
++address constant SUT_WBNB_POOL = 0xEBc4B13F574AE8eb68E61B3B21F3457AB2f1F2e4;
++
++interface IPancakeV3PoolSlot0 {
++	function slot0() external view returns (uint160 sqrtPriceX96, int24 tick, uint16 observationIndex, uint16 observationCardinality, uint16 observationCardinalityNext, uint32 feeProtocol, bool unlocked);
+ }
+```
+
+**Why it stops the exploit.** The attack needs the sale to be the cheaper venue: buy the whole
+inventory at the fixed `tokenPrice` of 0.21422 BNB and sell it into the pool. At the fork block the
+pool's spot price is 1.3912 WBNB per SUT, so the attacker's `buyTokens(32.663 SUT)` reverts with
+`price below market`. The revert unwinds the DODO flash-loan callback and the whole transaction:
+the sale keeps its 32.663 SUT, the pool and the DODO pool keep their WBNB, and the attacker ends
+with 0 WBNB instead of 32.99. With the cost no longer floored, the same buy would also cost
+6.997 BNB instead of 6.855 (the 0.663 SUT remainder is charged), and a buy of less than one whole
+SUT is no longer free.
+
+**Provenance.** No SUT post-mortem, fix commit or patched redeploy of `SUTTokenSale` was found; the
+only public analysis is the [bulu4477 post](https://twitter.com/bulu4477/status/1682983956080377857),
+and DeFiHackLabs only labels the incident "Business Logic Flaw". The patch is derived from
+remediation items 2 and 4 above: charge fractional tokens, and refuse a configured price below the
+on-chain market. The reference is the pool's spot price. A holder of enough SUT could still push it
+down for one transaction by selling into the pool first (and would lose on buying it back); a
+production version would use a time-weighted price.
+
+**Verified with Foundry.** The patched source ([patch/src/SUTTokenSale.sol](patch/src/SUTTokenSale.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.14, optimizer off; the
+unpatched source reproduces the on-chain bytecode) and etched over the live `SUTTokenSale` at the
+fork block ([patch/runtime/](patch/runtime/0xf075c5c7ba59208c0b9c41afccd1f60da9ec9c37.hex)).
+[test/SUT_patch.sol](test/SUT_patch.sol) runs the PoC's attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-07-SUT_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: the sale sells all 32.663 SUT at 0.21422 BNB; attacker profit 32.99 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `price below market` (pool spot 1.3912 WBNB/SUT); the sale keeps 32.663 SUT, the pools keep their WBNB, attacker gains 0 |
+| `test_patched_buyAtMarketPriceChargesFractionalTokens` (sale still works) | PASS: after the admin sets the price 10% above the pool (1.5304 BNB/SUT), a 1.5 SUT buy costs 2.2955 BNB and delivers 1.5 SUT; paying 1 wei less reverts, and a 0.9 SUT buy with no BNB reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `buyTokens()`. "Go to the fix" stops on the new market-price check,
+where the buy reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

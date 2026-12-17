@@ -1,0 +1,70 @@
+--- a/Vault.sol
++++ b/Vault.sol
+@@ -2408,14 +2408,6 @@
+     }
+ 
+     /**
+-     * @dev mint uniBTC with native BTC
+-     */
+-    function mint() external payable {
+-        require(!paused[NATIVE_BTC], "SYS002");
+-        _mint(msg.sender, msg.value);
+-    }
+-
+-    /**
+      * @dev mint uniBTC with the given type of wrapped BTC
+      */
+     function mint(address _token, uint256 _amount) external {
+@@ -2468,12 +2460,11 @@
+      * @dev set cap for a specific type of wrapped BTC
+      */
+     function setCap(address _token, uint256 _cap) external onlyRole(DEFAULT_ADMIN_ROLE) {
++        require(_token != NATIVE_BTC, "SYS011");
+         require(_token != address(0x0), "SYS003");
+ 
+-        uint8 decs = NATIVE_BTC_DECIMALS;
++        uint8 decs = ERC20(_token).decimals();
+ 
+-        if (_token != NATIVE_BTC) decs = ERC20(_token).decimals();
+-
+         require(decs == 8 || decs == 18, "SYS004");
+ 
+         caps[_token] = _cap;
+@@ -2493,22 +2484,7 @@
+      *
+      * ======================================================================================
+      */
+-
+-    /**
+-     * @dev mint uniBTC with native BTC tokens
+-     */
+-    function _mint(address _sender, uint256 _amount) internal {
+-        (, uint256 uniBTCAmount) = _amounts(_amount);
+-        require(uniBTCAmount > 0, "USR010");
+ 
+-        uint256 totalSupply = ISupplyFeeder(supplyFeeder).totalSupply(NATIVE_BTC);
+-        require(totalSupply <= caps[NATIVE_BTC], "USR003");
+-
+-        IMintableContract(uniBTC).mint(_sender, uniBTCAmount);
+-
+-        emit Minted(NATIVE_BTC, _amount);
+-    }
+-
+     /**
+      * @dev mint uniBTC with wrapped BTC tokens
+      */
+@@ -2526,14 +2502,6 @@
+     }
+ 
+     /**
+-     * @dev determine the valid native BTC amount and the corresponding uniBTC amount.
+-     */
+-    function _amounts(uint256 _amount) internal returns (uint256, uint256) {
+-        uint256 uniBTCAmt = _amount /EXCHANGE_RATE_BASE;
+-        return (uniBTCAmt * EXCHANGE_RATE_BASE, uniBTCAmt);
+-    }
+-
+-    /**
+      * @dev determine the valid wrapped BTC amount and the corresponding uniBTC amount.
+      */
+     function _amounts(address _token, uint256 _amount) internal returns (uint256, uint256) {

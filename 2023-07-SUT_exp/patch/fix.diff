@@ -1,0 +1,32 @@
+--- a/SUTTokenSale.sol
++++ b/SUTTokenSale.sol
+@@ -154,7 +154,8 @@
+ }
+ 
+ function buyTokens(uint256 _numberOfTokens) public payable {
+-	uint256 _bnbvalue = (_numberOfTokens/1000000000000000000)*tokenPrice;
++	uint256 _bnbvalue = (_numberOfTokens*tokenPrice)/1000000000000000000; // FIX: charge for fractional tokens too
++	require(tokenPrice >= marketPrice(), "price below market"); // FIX: never sell SUT cheaper than the SUT/WBNB pool
+ 	require(msg.value >= _bnbvalue);
+ 	require(tokenContract.balanceOf(address(this)) >= _numberOfTokens,"Not enough tokens");
+ 	require(tokenContract.transfer(msg.sender, _numberOfTokens),"Transfer failed");
+@@ -194,4 +195,19 @@
+ 
+ 	emit Sell(msg.sender, _numberOfTokens);
+ }
++
++// FIX: spot price of one whole SUT in wei of BNB, read from the SUT/WBNB PancakeSwap V3 pool
++// (token0 = SUT, token1 = WBNB, both 18 decimals: price = sqrtPriceX96^2 / 2^192).
++function marketPrice() internal view returns (uint256) {
++	(uint160 sqrtPriceX96,,,,,,) = IPancakeV3PoolSlot0(SUT_WBNB_POOL).slot0();
++	uint256 p = sqrtPriceX96;
++	return (((p * p) >> 96) * 1000000000000000000) >> 96;
++}
++}
++
++// FIX: the live SUT/WBNB PancakeSwap V3 pool (fee 2500), used as the market price reference in buyTokens()
++address constant SUT_WBNB_POOL = 0xEBc4B13F574AE8eb68E61B3B21F3457AB2f1F2e4;
++
++interface IPancakeV3PoolSlot0 {
++	function slot0() external view returns (uint160 sqrtPriceX96, int24 tick, uint16 observationIndex, uint16 observationCardinality, uint16 observationCardinalityNext, uint32 feeProtocol, bool unlocked);
+ }

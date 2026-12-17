@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let a transfer trigger the token's automatic buyback at most once per block",
+  "summary": "`_transfer()` now records the block of the last automatic buyback and skips the buyback when one already ran in this block. The attacker can no longer make the EHX contract spend its BNB on 2,000 buybacks inside one transaction, so the price pump it sells into never happens.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2023/README.md#20231115-ehx---lack-of-slippage-control",
+    "note": "No post-mortem from Eterna and no fixed redeploy were found; MetaSec's alert (x.com/MetaSec_xyz/status/1724691996638618086) and the DeFiHackLabs entry ('Lack of Slippage Control') name the incident only. The trace shows where the money comes from: every EHX transfer from a non-pair address makes the token contract spend 0.001 of its own BNB on an automatic buyback at any price (amountOutMin 0). The 2,000 donate-and-skim cycles are 2,000 such transfers: the contract spends 2.001 BNB pumping EHX in a pool that held only 0.118 WBNB, and the attacker sells into the pump. A slippage bound computed from the pool's own reserves would not stop this (the attacker sets those reserves), so the fix removes the repeatability instead: the buyback runs at most once per block. The only state added is one uint256 appended after the last state variable; no constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe1747a23c44f445062078e3c528c9f4c28c50a51",
+      "chainId": 56,
+      "contractName": "Token",
+      "files": [
+        "Token.sol"
+      ]
+    }
+  ],
+  "test": "test/EHX_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: only one 0.001 BNB buyback runs, the sell returns 5.5006 WBNB, short of the 5.5893 WBNB flash loan; the token contract keeps its 5.288 BNB"
+  },
+  "fix": {
+    "contract": "0xe1747a23c44f445062078e3c528c9f4c28c50a51",
+    "file": "Token.sol",
+    "line": 1130,
+    "occurrence": 22,
+    "title": "Fix: the second transfer in the block skips the buyback",
+    "text": "The attacker's second donation to the pair reaches the buyback check again, but `lastBuyBackBlock` already holds this block number, so `block.number > lastBuyBackBlock` is false and the token contract spends no BNB. The same happens on the other 1,998 loop transfers and on the final sell: 2,000 transfers buy back once, not 2,001 times."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-EHX.sol",
+      "line": 46,
+      "title": "Same attack: flash-borrow 5.589 WBNB",
+      "text": "testExploit() borrows 5.589 WBNB from DODO's DPPOracle exactly as in the vulnerable run; DPPFlashLoanCall() must pay it back before the transaction ends."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-EHX.sol",
+      "line": 55,
+      "title": "Buy EHX with all of it",
+      "text": "The whole loan is swapped for EHX through PancakeRouter. The pair held only 0.118 WBNB before this buy, so the attacker now owns most of the pool's EHX side."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-EHX.sol",
+      "line": 60,
+      "title": "Start the 2,000-transfer loop",
+      "text": "Each iteration transfers a tiny slice of EHX to the pair and skims it back. The point is not the tokens: each transfer from a non-pair address runs EHX's automatic buyback."
+    },
+    {
+      "contract": "0xe1747a23c44f445062078e3c528c9f4c28c50a51",
+      "file": "Token.sol",
+      "line": 1131,
+      "title": "The first buyback of the block still runs",
+      "text": "On the first loop transfer the check passes: the contract records the block number and spends 0.001 BNB buying EHX for 0xdead, as it always did."
+    },
+    {
+      "contract": "0xe1747a23c44f445062078e3c528c9f4c28c50a51",
+      "file": "Token.sol",
+      "line": 1130,
+      "occurrence": 22,
+      "title": "Fix: every later transfer in the block skips it",
+      "text": "From the second transfer on, `block.number > lastBuyBackBlock` is false. On the original code each of these transfers spent another 0.001 BNB (2.001 BNB in total); now the contract's 5.288 BNB stays where it is and the price is not pumped."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-EHX.sol",
+      "line": 65,
+      "title": "Sell back without the pump",
+      "text": "The EHX is sold back to WBNB. Without 2,000 buybacks behind it the sale returns 5.5006 WBNB instead of 7.498 WBNB."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-EHX.sol",
+      "line": 66,
+      "title": "The flash loan cannot be repaid",
+      "text": "Repaying 5.5893 WBNB from a 5.5006 WBNB balance reverts in WBNB.transfer, and the whole attack unwinds."
+    }
+  ]
+}

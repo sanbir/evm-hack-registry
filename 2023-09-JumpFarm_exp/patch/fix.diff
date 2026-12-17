@@ -1,0 +1,10 @@
+--- a/contracts/Staking.sol
++++ b/contracts/Staking.sol
+@@ -354,6 +354,7 @@
+             sTOKEN.rebase(epoch.distribute, epoch.number);
+ 
+             epoch.end = epoch.end + epoch.length;
++            if (epoch.end <= block.timestamp) epoch.end = block.timestamp + epoch.length; // FIX: drop overdue epochs, one reward per rebase
+             epoch.number++;
+ 
+             if (address(distributor) != address(0)) {

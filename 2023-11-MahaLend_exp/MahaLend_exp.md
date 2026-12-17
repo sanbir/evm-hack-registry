@@ -428,6 +428,122 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Round aToken mints down and burns up, so shares are never worth more than was paid.** The
+mUSDC `AToken` now mints `amount.rayDivFloor(index)` shares on supply and burns
+`amount.rayDivCeil(index)` shares on withdraw (capped at the user's scaled balance), instead of
+rounding both half up. The rounding goes through two new virtual hooks in
+`ScaledBalanceTokenBase` whose default keeps the old half-up rounding, so the
+`VariableDebtToken` that shares that base is unchanged. `WadRayMath` gains `rayDivFloor` and
+`rayDivCeil`. No storage, constructor or external interface changes; the index math in the
+Pool's logic libraries is untouched.
+
+```diff
+   ) internal returns (bool) {
+-    uint256 amountScaled = amount.rayDiv(index);
++    uint256 amountScaled = _getMintScaledAmount(amount, index);
+     require(amountScaled != 0, Errors.INVALID_MINT_AMOUNT);
+ ...
+   ) internal {
+-    uint256 amountScaled = amount.rayDiv(index);
++    uint256 amountScaled = _getBurnScaledAmount(user, amount, index);
+     require(amountScaled != 0, Errors.INVALID_BURN_AMOUNT);
+```
+
+```diff
+   // AToken.sol: the AToken's rounding
++  function _getMintScaledAmount(uint256 amount, uint256 index) internal pure override returns (uint256) {
++    return amount.rayDivFloor(index);
+   }
++
++  function _getBurnScaledAmount(
++    address user,
++    uint256 amount,
++    uint256 index
++  ) internal view override returns (uint256) {
++    uint256 amountScaled = amount.rayDivCeil(index);
++    uint256 scaledBalance = super.balanceOf(user);
++    return amountScaled > scaledBalance ? scaledBalance : amountScaled;
++  }
+```
+
+```diff
+   // WadRayMath.sol: copied from Aave v3.5
++  function rayDivFloor(uint256 a, uint256 b) internal pure returns (uint256 c) {
++    assembly {
++      // Overflow check: Ensure a * RAY does not exceed uint256 max
++      if or(iszero(b), iszero(iszero(gt(a, div(not(0), RAY))))) {
++        revert(0, 0)
++      }
++      c := div(mul(a, RAY), b)
++    }
++  }
++
++  function rayDivCeil(uint256 a, uint256 b) internal pure returns (uint256 c) {
++    assembly {
++      // Overflow check: Ensure a * RAY does not exceed uint256 max
++      if or(iszero(b), iszero(iszero(gt(a, div(not(0), RAY))))) {
++        revert(0, 0)
++      }
++      let scaled := mul(a, RAY)
++      c := add(div(scaled, b), iszero(iszero(mod(scaled, b))))
++    }
++  }
+```
+
+**Why it stops the exploit.** Inflating the index is not theft on its own: after the 55 flash
+loans the attacker's single share is worth ~31,894.73 USDC and is still backed by its own
+~1.16M USDC donation, so the ARTH borrow it takes against that share is covered. The theft is
+taking the donation back out while keeping the share: `recoverDonatedFund` pays 15,947.37 USDC
+(half a share) for each whole share that half-up rounding mints. With the floor, that supply is
+worth 0.5 share, mints 0, and `require(amountScaled != 0)` reverts with `24`
+(`INVALID_MINT_AMOUNT`). The revert unwinds the ARTH borrow and both flash loans: mARTH keeps its
+10,001.47 ARTH. Rounding the burn up closes the mirror route, withdrawing more than a share's worth
+while burning one share (here up to 1.49 shares' worth, which half-up rounding burns as 1; the
+route the October 2023 [HopeLend exploit](https://www.certik.com/resources/blog/hopelend-incident-analysis)
+used): at the inflated index a withdrawal of half a share's worth now burns a whole share. Seeding new reserves with a
+permanent minimum supply (Remediation item 4) is still worth doing, but is an operational step,
+not a code fix of this contract.
+
+**Provenance.** No MahaLend post-mortem, fix commit or patched redeploy was found. Upstream Aave
+fixed this rounding class in Aave v3.5, whose aToken mints round down and burns round up
+([`TokenMath.sol`](https://github.com/aave-dao/aave-v3-origin/blob/main/src/contracts/protocol/libraries/helpers/TokenMath.sol),
+[v3.5 proposal](https://governance.aave.com/t/direct-to-aip-bgd-aave-v3-5-v3-4-part-2/22639)).
+`rayDivFloor` and `rayDivCeil` are copied from aave-v3-origin's `WadRayMath`. Two deviations:
+v3.5 computes the scaled amounts in the Pool's logic libraries, which are separate contracts
+here, so this patch does it inside the AToken; and v3.5 burns the whole scaled balance on a
+withdraw-all, while here the Pool passes the balance rounded half up, so the AToken caps the
+rounded-up burn at the scaled balance (the user can get at most half a unit of USDC more than
+its exact balance). aToken transfers keep their rounding: they move shares, they do not create
+them. This is Remediation item 3 above; the other items are not part of the patch.
+
+**Verified with Foundry.** The patched sources
+([AToken.sol](patch/src/@mahalend/core-v3/contracts/protocol/tokenization/AToken.sol),
+[ScaledBalanceTokenBase.sol](patch/src/@mahalend/core-v3/contracts/protocol/tokenization/base/ScaledBalanceTokenBase.sol),
+[WadRayMath.sol](patch/src/@mahalend/core-v3/contracts/protocol/libraries/math/WadRayMath.sol))
+are compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the mUSDC `AToken` implementation `0xac3418ce…` at the fork block
+([patch/runtime/](patch/runtime/0xac3418ce48dbd35fe213dcfdfb70f044a47f9b0f.hex)).
+[test/MahaLend_patch.sol](test/MahaLend_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-11-MahaLend_exp --match-path test/MahaLend_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_borrowsArthAgainstPhantomShare` (control, original code) | PASS: attacker takes 10,001.47 ARTH, mARTH and mUSDC end empty, the attacker keeps 1 mUSDC share backed by nothing |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `24`; attacker 0 ARTH, mARTH keeps 10,001.47 ARTH, no mUSDC shares minted |
+| `test_patched_roundingFavorsTheReserve` (rounding at the inflated index) | PASS: with 1 share worth 32,474.64 USDC, half a share's worth reverts with `24`, a full share's worth mints 1 share, and withdrawing half a share's worth burns 1 share |
+| `test_patched_supplyAndWithdrawStillWork` (honest supplier) | PASS: 1,000 USDC supplied, grows to 1,000.4998 with a flash-loan fee; partial and full withdraw return 1,000.499799 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `AToken`. "Go to the fix" stops on the `INVALID_MINT_AMOUNT` check
+that the first half-share supply now fails.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella

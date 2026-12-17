@@ -1,0 +1,10 @@
+--- a/CurveHandlerV3.sol
++++ b/CurveHandlerV3.sol
+@@ -163,7 +163,6 @@
+     /// @dev Reverts if it is in reentrancy
+     /// @param _curvePool Curve pool to validate
+     function reentrancyCheck(address _curvePool) external override {
+-        if (!_isETH(_curvePool)) return;
+         require(!isReentrantCall(_curvePool), "CurveHandler: reentrant call");
+     }
+ 

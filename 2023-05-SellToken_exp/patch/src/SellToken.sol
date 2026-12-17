@@ -524,7 +524,7 @@ contract SellToken is Ownable {
         require(Short[_msgSender()][token].token != address(0));
         uint tokens=mkt.balanceOf(Short[_msgSender()][token].coin)/10;
         uint getBNB=getMyShort(token,Short[_msgSender()][token].token,Short[_msgSender()][token].bnb,Short[_msgSender()][token].tokenPrice);
-        uint getTokens=getTokenPrice(token,address(Short[_msgSender()][token].token),getBNB);
+        uint getTokens=_twapPerEther(_msgSender(),token,Short[_msgSender()][token].token)*getBNB/1 ether;
         if(getTokens >= tokens){
             mkt.sell(token,Short[_msgSender()][token].token,tokens,_msgSender());
             mkt.setPools(token,tokens,false);
@@ -699,9 +699,10 @@ contract SellToken is Ownable {
     }
     mapping(address=>mapping(address=>uint)) internal obsCum;
     mapping(address=>mapping(address=>uint)) internal obsTs;
+    mapping(address=>mapping(address=>uint)) internal obsCumUsdt;
     function _checkpoint(address user,address token,address quote) internal {
-        uint c=_cum(token,quote);
-        obsCum[user][token]=c;
+        obsCum[user][token]=_cum(token,quote);
+        if(quote==_USDT) obsCumUsdt[user][token]=_cum(_USDT,_WBNB);
         obsTs[user][token]=block.timestamp;
     }
     function _pairFor(address a,address b) internal pure returns(address){
@@ -709,9 +710,8 @@ contract SellToken is Ownable {
         return address(uint160(uint(keccak256(abi.encodePacked(hex"ff",address(0xcA143Ce32Fe78f1f7019d7d551a6402fC5350c73),keccak256(abi.encodePacked(t0,t1)),hex"00fb7f630766e6a796048ea87d01acd3068e8ff67d078148a3fa3f4a84f69bd5")))));
     }
     function _cum(address token,address quote) internal view returns(uint c){
-        address pair=_pairFor(token,quote);
+        IPairOracle p=IPairOracle(_pairFor(token,quote));
         bool t0=token<quote;
-        IPairOracle p=IPairOracle(pair);
         c=t0?p.price1CumulativeLast():p.price0CumulativeLast();
         (uint112 r0,uint112 r1,uint32 tLast)=p.getReserves();
         if(tLast!=uint32(block.timestamp) && (t0?r1:r0)>0){
@@ -720,13 +720,15 @@ contract SellToken is Ownable {
             c+=((rOut<<112)/rIn)*(uint32(block.timestamp)-tLast);
         }
     }
-    function _twapPerEther(address user,address token,address quote) internal view returns(uint){
-        uint nowCum=_cum(token,quote);
+    function _avg(uint fromCum,address token,address quote,uint elapsed) internal view returns(uint){
+        uint avg=(_cum(token,quote)-fromCum)/elapsed;
+        return (avg>>112)*1 ether+((avg&((1<<112)-1))*1 ether>>112);
+    }
+    function _twapPerEther(address user,address token,address quote) internal view returns(uint p){
         uint elapsed=block.timestamp-obsTs[user][token];
         require(elapsed>=30,"oracle window");
-        uint avg=(nowCum-obsCum[user][token])/elapsed;
-        uint lo=avg & ((1<<112)-1);
-        return (avg>>112)*1 ether+(lo*1 ether>>112);
+        p=_avg(obsCum[user][token],token,quote,elapsed);
+        if(quote==_USDT) p=p*_avg(obsCumUsdt[user][token],_USDT,_WBNB,elapsed)/1 ether;
     }
     function _priced(address user,address token,address quote,uint bnbIn) internal view returns(uint){
         uint twap=_twapPerEther(user,token,quote);

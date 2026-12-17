@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "This registry folder has no Playground bundle or PoC config on crypto.training (the incident's Playground page is 2023-07-Conic, built from the 2023-07-Conic_exp folder), so build-poc-patch.mjs has no overlay to build. The patched CurveHandlerV3 runtime in patch/runtime/ was built the builder's way: the verified source recompiled with the settings that reproduce the on-chain bytecode (solc 0.8.17, optimizer 200), patched copy compiled with the same settings, on-chain `controller` immutable carried over. It is byte-identical to the runtime built for 2023-07-Conic_exp.",
+  "title": "Probe every Curve pool's reentrancy lock, not only pools listed with native ETH",
+  "summary": "CurveHandlerV3.reentrancyCheck() returned early unless the Curve registry listed the pool with the 0xEeee native-ETH placeholder, so the WETH-listed rETH/ETH and cbETH/ETH v2 pools were never probed. The fix deletes that early return, so ConicEthPool.withdraw() reverts when it runs inside a Curve pool's remove_liquidity ETH callback.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ConicFinance/protocol/blob/90f905ca29/contracts/CurveHandler.sol#L162-L167",
+    "note": "Conic's post-mortem (https://medium.com/@ConicFinance/post-mortem-eth-and-crvusd-omnipool-exploits-c9c7fa213a3d, summarised by Merkle Science and rekt.news) names the root cause: the reentrancy check assumed Curve v2 ETH pools list native ETH as 0xEeee, but they list WETH, so `_isETH` was false and the rETH/ETH pool's lock was never checked. Conic's relaunched protocol repository (initial commit 90f905ca29, 26 Jul 2023) has the same CurveHandler with reentrancyCheck() reduced to the single require: the `if (!_isETH(_curvePool)) return;` line is gone. This patch applies only that line deletion to the verified CurveHandlerV3 source (0xd775ae26f89bcd89e66485324d8830c0ef1e8b6c); the rest of the relaunch is left out. The forge test also trims the Curve v2 implementation 0xa85461afc2deec01bda23b5cd267d51f765fba10 back to its on-chain length (23,818 bytes; anvil_state.json pads it with zero bytes, which breaks its WETH20 immutable read and makes every offline run of this folder revert with 'pool is not balanced')."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd775ae26f89bcd89e66485324d8830c0ef1e8b6c",
+      "chainId": 1,
+      "contractName": "CurveHandlerV3",
+      "files": ["CurveHandlerV3.sol"]
+    }
+  ],
+  "test": "test/Conic_exp2_patch.sol"
+}

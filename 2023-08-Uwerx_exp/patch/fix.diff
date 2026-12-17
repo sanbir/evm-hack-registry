@@ -1,0 +1,22 @@
+--- a/Uwerx.sol
++++ b/Uwerx.sol
+@@ -486,18 +486,7 @@
+             // decrementing then incrementing.
+             _balances[to] += amount;
+         }
+-        if (to == uniswapPoolAddress) {
+-            uint256 userTransferAmount = (amount * 97) / 100;
+-            uint256 marketingAmount = (amount * 2) / 100;
+-            uint256 burnAmount = amount - userTransferAmount - marketingAmount;
+-
+-            emit Transfer(from, to, userTransferAmount);
+-            emit Transfer(from, marketingWalletAddress, marketingAmount);
+-            _burn(from, burnAmount);
+-
+-        } else {
+-            emit Transfer(from, to, amount);
+-        }
++        emit Transfer(from, to, amount);
+         
+         _afterTokenTransfer(from, to, amount);
+     }

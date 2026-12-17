@@ -342,6 +342,97 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Round the oTokens burned by redeemUnderlying up, not down.** In `redeemFresh()` the patch
+multiplies the truncated `redeemTokens` back by the exchange rate and, if the result is less than
+the underlying the caller asked for, burns one more oToken. Nothing else changes: no storage
+layout change, no interface change; mint, borrow, liquidation and the exchange-rate formula are
+untouched. The patched contract is the shared `OErc20Delegate` implementation
+(`0x9dcb6bc3…abc4`), which oPEPE and the other ERC-20 markets delegatecall.
+
+```diff
+             (vars.mathErr, vars.redeemTokens) = divScalarByExpTruncate(redeemAmountIn, Exp({mantissa: vars.exchangeRateMantissa}));
+             if (vars.mathErr != MathError.NO_ERROR) {
+                 return failOpaque(Error.MATH_ERROR, FailureInfo.REDEEM_EXCHANGE_AMOUNT_CALCULATION_FAILED, uint(vars.mathErr));
+             }
+ 
++            /* Round redeemTokens UP: never burn fewer oTokens than redeemAmountIn is worth */
++            (vars.mathErr, vars.redeemAmount) = mulScalarTruncate(Exp({mantissa: vars.exchangeRateMantissa}), vars.redeemTokens);
++            if (vars.mathErr != MathError.NO_ERROR) {
++                return failOpaque(Error.MATH_ERROR, FailureInfo.REDEEM_EXCHANGE_AMOUNT_CALCULATION_FAILED, uint(vars.mathErr));
++            }
++            if (vars.redeemAmount < redeemAmountIn) {
++                vars.redeemTokens = vars.redeemTokens + 1;
++            }
++
+             vars.redeemAmount = redeemAmountIn;
+         }
+```
+
+**Why it stops the exploit.** The donation still inflates the oPEPE exchange rate to `1.26e48`
+(one oPEPE wei = 1.26e30 PEPE wei), and the borrow of oETHER's whole cash (334.48 ETH) still goes
+through: at that point the 2 dust oPEPE wei really are backed by the ~2.52e30 PEPE wei donation, so
+the loan is over-collateralized. The theft was the next step,
+`redeemUnderlying(2,520,870,348,093,423,681,390,050,791,470)`, which divided to 1.99999… and burned
+only 1 of the 2 wei while paying out the whole donation. With the fix, 1 wei is worth half the
+amount asked for, so the redeem costs both wei; burning both would leave the borrow without
+collateral, so the Comptroller rejects it (`redeemUnderlying` returns error 3,
+`COMPTROLLER_REJECTION`, detail `INSUFFICIENT_LIQUIDITY`) and the PEPE stays in oPEPE. The attacker
+cannot get the PEPE back to repay the Aave flash loan; in this PoC the helper's own seize-amount
+formula, run on the still-inflated rate, gets 0 seize tokens and `0 - 2` underflows first
+(`Panic(0x11)`). Either way the whole transaction reverts, the borrow included, and every market
+keeps its cash (oETHER 334.48 ETH, oUSDC 513,987.93 USDC). The empty-market rate inflation itself
+(Remediation items 1–4) is still possible, but it no longer pays: the inflated oPEPE stays fully
+backed by the attacker's own donation.
+
+**Provenance.** [CertiK's post-mortem](https://www.certik.com/resources/blog/post-mortem-onyx-protocol)
+names the cause: the oPEPE market had no liquidity, a donation inflated its exchange rate, and a
+rounding error let 1 share redeem almost all of the tokens. It also states that Onyx had
+acknowledged this issue in CertiK's audit and chose not to change the contract; we found no fix
+commit or patched `OErc20Delegate` redeploy. CertiK recommended minting fresh shares when a market
+is deployed (Remediation item 1 above), a listing step that cannot be expressed in the deployed
+runtime, so the code fix here is ours. It removes the rounding error the post-mortem names
+(Remediation item 5) and is the round-up Venus, another Compound v2 fork, added to `_redeemFresh` in
+[isolated-pools commit aa96690](https://github.com/VenusProtocol/isolated-pools/commit/aa966900ec5112e2e000ab25c2da851f3803489e),
+ported to Onyx's `OToken` (Solidity 0.5.17, `CarefulMath` style). One deviation: Venus skips the
+round-up when the truncated amount is 0; this patch rounds that case up to 1 oToken as well, so a
+dust redeem can never burn 0 oTokens. `OEther` (oETHER,
+[sources/OEther_714bD9/OEther.sol](sources/OEther_714bD9/OEther.sol)) is a separate contract with
+the same truncating `redeemFresh` (line 1931). It is not patched here because it is not in the
+Playground bundle and the attack never calls its `redeemUnderlying`; a full fix would apply the
+same round-up to it.
+
+**Verified with Foundry.** The patched source ([patch/src/OErc20Delegate.sol](patch/src/OErc20Delegate.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.5.17; the unchanged source
+reproduces the deployed bytecode) and etched over `OErc20Delegate` at the fork block
+([patch/runtime/](patch/runtime/0x9dcb6bc351ab416f35aeab1351776e2ad295abc4.hex)).
+[test/OnyxProtocol_patch.sol](test/OnyxProtocol_patch.sol) runs the Playground's exploit
+([test/2023-11-OnyxProtocol.sol](test/2023-11-OnyxProtocol.sol), the PoC's attack as a standalone
+contract) against both versions:
+
+```bash
+_shared/run_poc.sh 2023-11-OnyxProtocol_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsMarkets` (control, original code) | PASS: attacker nets 1,156.934745663858638915 WETH; oETHER cash 334.48 → 0.000000000000000002 ETH, oUSDC 513,987.93 → 0.000002 USDC; oUSDT, oPAXG, oDAI, oBTC and oLINK each keep under 0.1% of their cash |
+| `test_vulnerable_redeemUnderlyingBurnsOneShare` (control, key step) | PASS: `redeemUnderlying` returns 0, 1 of the 2 oPEPE wei is left, 2.52e30 PEPE wei come back while the 334.48 ETH borrow stays open |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Panic(0x11)`; oETHER and all seven ERC-20 markets (oPEPE included) keep their cash, attacker gets 0 WETH |
+| `test_patched_redeemUnderlyingBurnsBothShares` (key step, patched) | PASS: `redeemUnderlying` returns 3 (`COMPTROLLER_REJECTION`), both oPEPE wei left, 0 PEPE recovered |
+| `test_patched_redeemUnderlyingStillWorks` (functionality) | PASS: oUSDC `redeemUnderlying(4,000 USDC)` pays exactly 4,000 USDC and burns 19,249,420,644,286 oUSDC, the fewest worth at least that; the rest redeems back to 10,000 USDC within 1 unit |
+
+The same command also runs the PoC's own `testExploit`, the only test that fails: it fails on this
+setup with or without the patch test (`CreateCollision`: the fork state already has code where
+`ContractTest` deploys its first helper), so that failure predates the patch. The standalone exploit above reproduces the full 1,156.93 WETH profit.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the round-up line in `redeemFresh()`,
+where the cost of taking the donation back goes from 1 to 2 oPEPE wei.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

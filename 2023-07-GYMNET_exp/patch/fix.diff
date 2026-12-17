@@ -1,0 +1,58 @@
+--- a/contracts/GymRouter.sol
++++ b/contracts/GymRouter.sol
+@@ -60,8 +60,8 @@
+     ) external returns (uint256 amountA, uint256 amountB, uint256 liquidity) {
+         uint256 tokenACommission = (amountADesired * commission) / 1e18;
+         uint256 tokenBCommission = (amountBDesired * commission) / 1e18;
+-        IERC20Upgradeable(tokenA).safeTransferFrom(to, address(this), amountADesired);
+-        IERC20Upgradeable(tokenB).safeTransferFrom(to, address(this), amountBDesired);
++        IERC20Upgradeable(tokenA).safeTransferFrom(msg.sender, address(this), amountADesired);
++        IERC20Upgradeable(tokenB).safeTransferFrom(msg.sender, address(this), amountBDesired);
+         IERC20Upgradeable(tokenA).safeIncreaseAllowance(routerAddress, amountADesired - tokenACommission);
+         IERC20Upgradeable(tokenB).safeIncreaseAllowance(routerAddress, amountBDesired - tokenBCommission);
+         (amountA, amountB, liquidity) = IPancakeRouter02(routerAddress).addLiquidity(
+@@ -89,7 +89,7 @@
+     {
+         uint256 tokenCommission = (amountTokenDesired * commission) / 1e18;
+         uint256 ethCommission = (msg.value * commission) / 1e18;
+-        IERC20Upgradeable(token).safeTransferFrom(to, address(this), amountTokenDesired);
++        IERC20Upgradeable(token).safeTransferFrom(msg.sender, address(this), amountTokenDesired);
+         (bool success, ) = address(this).call{value: msg.value}("");
+         require(success, "Transfer failed.");
+         IERC20Upgradeable(token).safeIncreaseAllowance(routerAddress, amountTokenDesired - tokenCommission);
+@@ -225,7 +225,7 @@
+         uint256 tokenACommission = (amountIn * commission) / 1e18;
+         uint256 outAmount = IPancakeRouter02(routerAddress).getAmountsOut(1e18, path)[1];
+         require(amountOutMin >= (amountIn * outAmount * 90) / 1e20, "GymRouter: Must be greater than 90% of out amount");
+-        IERC20Upgradeable(path[0]).safeTransferFrom(to, address(this), amountIn);
++        IERC20Upgradeable(path[0]).safeTransferFrom(msg.sender, address(this), amountIn);
+         IERC20Upgradeable(path[0]).safeIncreaseAllowance(routerAddress, amountIn - tokenACommission);
+         amounts = IPancakeRouter02(routerAddress).swapExactTokensForTokens(
+             amountIn - tokenACommission,
+@@ -301,7 +301,7 @@
+         uint256 tokenACommission = (amountIn * commission) / 1e18;
+         uint256 outAmount = IPancakeRouter02(routerAddress).getAmountsOut(1e18, path)[1];
+         require(amountOutMin >= (amountIn * outAmount * 90) / 1e20, "GymRouter: Must be greater than 90% of out amount");
+-        IERC20Upgradeable(path[0]).safeTransferFrom(to, address(this), amountIn);
++        IERC20Upgradeable(path[0]).safeTransferFrom(msg.sender, address(this), amountIn);
+         IERC20Upgradeable(path[0]).safeIncreaseAllowance(routerAddress, amountIn - tokenACommission);
+         amounts = IPancakeRouter02(routerAddress).swapExactTokensForETH(
+             amountIn - tokenACommission,
+@@ -338,7 +338,7 @@
+         uint256 tokenACommission = (amountIn * commission) / 1e18;
+         uint256 outAmount = IPancakeRouter02(routerAddress).getAmountsOut(1e18, path)[1];
+         require(amountOutMin >= (amountIn * outAmount * 90) / 1e20, "GymRouter: Must be greater than 90% of out amount");
+-        IERC20Upgradeable(path[0]).safeTransferFrom(to, address(this), amountIn);
++        IERC20Upgradeable(path[0]).safeTransferFrom(msg.sender, address(this), amountIn);
+         IERC20Upgradeable(path[0]).safeIncreaseAllowance(routerAddress, amountIn - tokenACommission);
+         IPancakeRouter02(routerAddress).swapExactTokensForTokensSupportingFeeOnTransferTokens(
+             amountIn - tokenACommission,
+@@ -376,7 +376,7 @@
+         uint256 tokenACommission = (amountIn * commission) / 1e18;
+         uint256 outAmount = IPancakeRouter02(routerAddress).getAmountsOut(1e18, path)[1];
+         require(amountOutMin >= (amountIn * outAmount * 90) / 1e20, "GymRouter: Must be greater than 90% of out amount");
+-        IERC20Upgradeable(path[0]).safeTransferFrom(to, address(this), amountIn);
++        IERC20Upgradeable(path[0]).safeTransferFrom(msg.sender, address(this), amountIn);
+         IERC20Upgradeable(path[0]).safeIncreaseAllowance(routerAddress, amountIn - tokenACommission);
+         IPancakeRouter02(routerAddress).swapExactTokensForETHSupportingFeeOnTransferTokens(
+             amountIn - tokenACommission,

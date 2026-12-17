@@ -1,0 +1,11 @@
+--- a//contracts/RewardVault.sol
++++ b//contracts/RewardVault.sol
+@@ -51,7 +51,7 @@
+ 
+     constructor (){}
+ 
+-    function initialize(address payable _admin, address _distributor, uint64 _defaultExpireDuration) public {
++    function initialize(address payable _admin, address _distributor, uint64 _defaultExpireDuration) public onlyAdmin {
+         require(_defaultExpireDuration > 0, "Incorrect inputs");
+         admin = _admin;
+         distributor = _distributor;

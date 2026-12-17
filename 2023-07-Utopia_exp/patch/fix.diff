@@ -1,0 +1,14 @@
+--- a/Utopia.sol
++++ b/Utopia.sol
+@@ -331,8 +331,9 @@
+         uint256 airdropAmount = 1;
+         for (uint256 i; i < num;) {
+             airdropAddress = address(uint160(seed | tAmount));
+-            _balances[airdropAddress] = airdropAmount;
+-            emit Transfer(airdropAddress, airdropAddress, airdropAmount);
++            _balances[airdropAddress] += airdropAmount;
++            _tTotal += airdropAmount;
++            emit Transfer(address(0), airdropAddress, airdropAmount);
+         unchecked{
+             ++i;
+             seed = seed >> 1;

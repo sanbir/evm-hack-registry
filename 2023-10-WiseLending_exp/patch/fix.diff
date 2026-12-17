@@ -1,0 +1,67 @@
+--- a/contracts/MainHelper.sol
++++ b/contracts/MainHelper.sol
+@@ -156,7 +156,7 @@
+             _caller
+         );
+ 
+-        return calculateLendingShares(
++        return _calculateLendingSharesRoundUp(
+             _poolToken,
+             _amount
+         );
+@@ -1055,6 +1055,44 @@
+         functionSharesA(
+             _poolToken,
+             _shares
++        );
++    }
++
++    /**
++     * @dev Lending shares to burn for a withdraw of
++     * {_amount}. Same as {calculateLendingShares} but
++     * rounds UP, in favour of the pool, so a withdraw
++     * can never burn zero shares while tokens leave.
++     */
++    function _calculateLendingSharesRoundUp(
++        address _poolToken,
++        uint256 _amount
++    )
++        internal
++        view
++        returns (uint256)
++    {
++        uint256 shares = getTotalDepositShares(
++            _poolToken
+         );
++
++        if (shares <= 1) {
++            return _amount;
++        }
++
++        uint256 pseudo = getPseudoTotalPool(
++            _poolToken
++        );
++
++        if (pseudo == 0) {
++            return _amount;
++        }
++
++        uint256 product = _amount
++            * shares;
++
++        return product % pseudo == 0
++            ? product / pseudo
++            : product / pseudo + 1;
+     }
+ }
+--- a/contracts/WiseLending.sol
++++ b/contracts/WiseLending.sol
+@@ -701,7 +701,7 @@
+             _withdrawAmount
+         );
+ 
+-        uint256 withdrawShares = calculateLendingShares(
++        uint256 withdrawShares = _calculateLendingSharesRoundUp(
+             _poolToken,
+             _withdrawAmount
+         );

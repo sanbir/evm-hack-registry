@@ -359,6 +359,73 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Make emergencyWithdraw() remove the caller's whole reward weight, not just the principal.**
+`emergencyWithdraw()` now subtracts the refunded stake from `poolInfo.stakeSupply` and the
+caller's NFT boost from `poolInfo.nftAddition`, and zeroes `userInfo.nftAddition` together with
+`allstake` and `rewardDebt`; the principal is sent last. This is remediation item 1 above, and
+nothing more: no storage layout change, no interface change, pending reward is still forfeited
+as an emergency exit intends.
+
+```diff
+     function emergencyWithdraw() public {
+-
+-        pledgeAddress.safeTransfer(address(msg.sender), userInfo[msg.sender].allstake);
++        uint256 amount = userInfo[msg.sender].allstake;
++        poolInfo.stakeSupply = poolInfo.stakeSupply.sub(amount);
++        poolInfo.nftAddition = poolInfo.nftAddition.sub(userInfo[msg.sender].nftAddition);
+         userInfo[msg.sender].allstake = 0;
++        userInfo[msg.sender].nftAddition = 0;
+         userInfo[msg.sender].rewardDebt = 0;
++        pledgeAddress.safeTransfer(address(msg.sender), amount);
+     }
+```
+
+**Why it stops the exploit.** Each loop's reward comes from the state `emergencyWithdraw()` left
+behind: `rewardDebt` was reset to 0 while the 6% NFT boost (`nftAddition`, two NFTs at weight 3)
+from the pledge stayed in place, so the next `unstakeNft()` computed
+`pendingFit() = nftAddition × accPerShare − 0` and paid it out of the pool's BNO. With the fix,
+`allstake`, `nftAddition` and `rewardDebt` are all 0 after the exit, so `pendingFit()` is 0 and
+`unstakeNft()` returns the NFTs with no BNO. The 100 loops leave the attacker with exactly the
+BNO it borrowed, `pancakeCall` cannot send the 296,077 BNO repayment, and the BNO transfer
+reverts with `SafeMath: subtraction overflow`, rolling back the whole flash swap. The pool keeps
+all 1,563,370 BNO it held at the fork block (on the original code it ends with 782,079 BNO).
+That 1,563,370 BNO is the pool's balance *before* the attack, not after the first pledge as the
+Background section estimates: the pledge's principal is handed straight back by
+`emergencyWithdraw()` before the balance read the trace shows.
+
+**Provenance.** QuillAudits' post-mortem
+(https://quillaudits.com/blog/hack-analysis/ocean-bno-exploit) names the cause:
+`emergencyWithdraw()` set `rewardDebt` to 0 without withdrawing the staked NFT or its reward
+record, so rewards could still be collected when unstaking; CryptoStaker's analysis
+(https://cryptostaker.substack.com/p/bno-withdraw-exploit-technical-analysis) traces the same
+path. The project did not acknowledge the attack and published no fix or redeploy, so the code
+fix is ours: `emergencyWithdraw()` performs the teardown that `rePledge()` and `updatePool()`
+already do for the stake and the NFT boost.
+
+**Verified with Foundry.** The patched source ([patch/src/Pool.sol](patch/src/Pool.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `Pool` at
+the fork block ([patch/runtime/](patch/runtime/0xdca503449899d5649d32175a255a8835a03e4006.hex)).
+[test/BNO_patch.sol](test/BNO_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-07-BNO_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker keeps 763,070.41 BNO; `Pool` falls from 1,563,370.17 to 782,079.24 BNO |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `SafeMath: subtraction overflow`; attacker keeps 0 BNO, `Pool` still holds 1,563,370.17 BNO, `stakeSupply` unchanged |
+| `test_patched_pledgeWithdrawAndEmergencyExit` (staking still works) | PASS: an honest staker pledges, claims rewards with `withdraw()`, then the emergency exit returns exactly the principal and removes it from `stakeSupply` |
+| `test_patched_nftStakerEmergencyExitThenUnstake` (NFT path) | PASS: the exit removes the NFT boost from the pool total; `unstakeNft()` afterwards returns both NFTs and pays no reward |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `emergencyWithdraw()`. "Go to the fix" jumps to the line that now
+removes the caller's NFT boost; the walkthrough follows the loop until the repayment reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

@@ -374,6 +374,70 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop burning BFC out of the liquidity pair and calling `sync()`.** On a sell, `_transfer()`
+still clears a pending `lastTx` and arms the next one, but it no longer moves `lastTx` BFC from
+the BUSDT/BFC pair to the dead address, no longer lowers `_totalSupply` for it and no longer
+calls `pair.sync()`. Nothing else changes: the 0.5% burn fee, the 2.5% tax, the storage layout
+and the external interface are as deployed.
+
+```diff
+                 if (ammPairs[to] || ammPairs[from]) {
+                     if(ammPairs[to]){                
+                         if(lastTx != 0){
+-                            super._transfer(address(uniswapV2PairUSDT), DESTROY, lastTx);
+-                            _totalSupply = _totalSupply - lastTx;
+-                            IUniswapPair(uniswapV2PairUSDT).sync();
++                            // FIX: removed super._transfer(address(uniswapV2PairUSDT), DESTROY, lastTx): BFC held by the pair is never destroyed
++                            // FIX: removed _totalSupply = _totalSupply - lastTx (nothing is burned any more)
++                            // FIX: removed IUniswapPair(uniswapV2PairUSDT).sync(): the token must not rewrite the pool's reserves
+                             lastTx = 0;
+                         }
+                         uint256 subAmount = amount.div(100).mul(2);
+```
+
+**Why it stops the exploit.** The attack only pays because each zero-amount transfer into the
+pair burns the armed `lastTx` (2% of the previous transfer) out of the pair and syncs, so the
+loop drives the BFC reserve from 2,163.28 down to 1 wei while the 440,287.23 BUSDT stays. With the
+fix the first such transfer finds `lastTx` = 181.20 BFC and only resets it; the reserves stay
+440,287.23 BUSDT / 2,163.28 BFC for the whole loop. The loop then only costs the exploit the
+transfer fees on the way into and out of the pair: its 9,059.98 BFC shrink to 20.49, which sell
+for 3,997.80 BUSDT. Repaying the 401,203.61 BUSDT flash swap fails with
+`BEP20: transfer amount exceeds balance`, the whole transaction reverts, and the pair keeps its
+42,342.67 BUSDT.
+
+**Provenance.** CertiK's alert ([@CertiKAlert](https://twitter.com/CertiKAlert/status/1700621314246017133))
+names the cause: the attacker could burn BFC from the pool at no cost through the token's
+transfer logic. No fix commit, patched redeploy or protocol post-mortem for BFCToken was found,
+so the code change is ours: it removes exactly the burn-from-pair, its `_totalSupply` decrement
+and the `sync()` call (remediation items 1 and 2 above). The private `lastTx` counter is kept;
+once nothing spends it on the pool it has no effect on reserves.
+
+**Verified with Foundry.** The patched source ([patch/src/BFCToken.sol](patch/src/BFCToken.sol))
+is compiled with the on-chain contract's exact compiler settings (the builder reproduces the
+deployed bytecode first), immutables carried over, and etched over the live `BFCToken` at the
+fork block ([patch/runtime/](patch/runtime/0x595eac4a0ce9b7175a99094680fbe55a774b5464.hex)).
+[test/BFCToken_patch.sol](test/BFCToken_patch.sol) runs the EVM Playground's attack contract
+against both versions:
+
+```bash
+_shared/run_poc.sh 2023-09-BFCToken_exp --match-path test/BFCToken_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker ends with 179.873143647826145209 BNB; the pair's BUSDT goes from 42,342.67 to 171 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `testExploit()` reverts with `BEP20: transfer amount exceeds balance`; reserves stay 42,342.67 BUSDT / 22,419.09 BFC, attacker has 0 BNB |
+| `test_patched_sellsNoLongerBurnFromPool` (token still trades) | PASS: a buy and two sells through the router work; the second sell (250.25 BFC, with `lastTx` armed) burns only the seller's 0.5% fee (1.25 BFC) and the pair's BFC reserve grows from 22,158.75 to 22,407.76 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `BFCToken`. "Go to the fix" stops on the first zero-amount transfer,
+which now only clears `lastTx`; the walkthrough follows the attack until the flash-swap repayment
+reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

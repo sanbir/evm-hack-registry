@@ -1,0 +1,19 @@
+--- a/ShidoLock.sol
++++ b/ShidoLock.sol
+@@ -95,6 +95,7 @@
+     error ZeroAmount();
+     error AddressZero();
+     error WaitNotOver();
++    error LockPeriodOver();
+ 
+     mapping(address => uint256) public userShidoV1;
+     mapping(address => uint256) public userShidoV2;
+@@ -120,6 +121,8 @@
+     }
+ 
+     function lockTokens() external {
++        if (block.timestamp >= lockTimestamp) revert LockPeriodOver();
++
+         uint256 amount = IERC20(shidoV1).balanceOf(msg.sender);
+ 
+         if (amount == 0) revert ZeroAmount();

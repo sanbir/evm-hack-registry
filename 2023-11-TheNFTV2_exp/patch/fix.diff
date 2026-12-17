@@ -1,0 +1,10 @@
+--- a/TheNFTv2.sol
++++ b/TheNFTv2.sol
+@@ -231,6 +231,7 @@
+     function burn(uint256 id) external {
+         require (msg.sender == ownership[id], "only owner can burn");
+         if (theDAO.transfer(msg.sender, oneDao)) {   // send theDAO token back to sender
++            approval[id] = address(0);               // clear previous approval
+             _transfer(msg.sender, DEAD_ADDRESS, id); // burn the NFT token
+             emit Burn(msg.sender, id);
+         }

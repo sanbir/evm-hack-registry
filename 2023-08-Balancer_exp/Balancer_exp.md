@@ -387,6 +387,85 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Allow the 1:1 bootstrap trade only once.** `LinearPool` gets an `_initialized` flag that the
+first swap sets. Once it is set, a swap that finds zero circulating BPT reverts with `BAL#342`
+(`INVALID_INITIALIZATION`) instead of letting `LinearMath` price BPT 1:1 as if the pool were new.
+`onSwap` loses `view` because it now writes the flag (the Vault already calls it with a normal
+`CALL`). The new `bool` takes a fresh storage slot after all existing state (slot 9); the external
+interface and `LinearMath` are unchanged.
+
+```diff
+     uint256 private constant _MAX_UPPER_TARGET = 2**(96) - 1;
+ 
++    // Set by the first swap. The 1:1 bootstrap trade for a zero circulating supply may only ever happen once.
++    bool private _initialized;
++
+     event TargetsSet(IERC20 indexed token, uint256 lowerTarget, uint256 upperTarget);
+@@
+-    ) public view override onlyVault(request.poolId) whenNotPaused returns (uint256) {
++    ) public override onlyVault(request.poolId) whenNotPaused returns (uint256) {
+@@
+         // Upscale balances by the scaling factors (taking into account the wrapped token rate)
+         uint256[] memory scalingFactors = _scalingFactors();
+         _upscaleArray(balances, scalingFactors);
++
++        // Once the Pool has been bootstrapped, a zero circulating supply does not mean the Pool is new: the rate is
++        // undefined, and LinearMath would reset it to 1. Revert instead of re-running the bootstrap trade.
++        if (_getApproximateVirtualSupply(balances[_bptIndex]) == 0) {
++            _require(!_initialized, Errors.INVALID_INITIALIZATION);
++        }
++        if (!_initialized) _initialized = true;
+```
+
+**Why it stops the exploit.** Pumping `bb-a-USDC`'s rate to 40.24 is only half of the attack: the
+BPT the batch swap borrowed still has to be paid back. Step 5 of the batch pushes the last
+20,000,000,000 wei of circulating `bb-a-USDC` into the pool, so step 6 (150,000 USDC in) meets a
+circulating supply of 0. `LinearMath._calcBptOutPerMainIn` treats that as the pool's very first
+trade and mints BPT 1:1 (149,450 `bb-a-USDC` in the original run), so the rate drops from 40.24
+back to about 1 and the debt is repaid at par. With the fix the pool was already marked
+initialized by the attack's first swap, so step 6 reverts with `BAL#342`. The rounding that
+inflates the rate still happens and `bb-a-USD` still caches the 40.24 rate, but the whole batch
+swap and the Aave flash loan revert: the attacker ends with 0 USDT and 0 DAI, and the Vault keeps
+the 141,127.44 DAI and 222,757.22 USDT the original run drains.
+
+**Provenance.** Balancer's [technical post-mortem](https://medium.com/balancer-protocol/rate-manipulation-in-balancer-boosted-pools-technical-postmortem-53db4b642492)
+names two Linear Pool bugs: the upscaling rounding error and the zero-supply rate reset that let
+the attacker bring an inflated rate back down to 1. Of the four interventions it lists, the fourth,
+an explicit "initialized" flag instead of checking for zero supply, "would absolutely prevent the
+rate reset step"; this patch implements it. Balancer itself shipped no code fix for Linear Pools: it paused the V5
+Composable Stable Pools and put them in Recovery Mode, upgraded the wrapped-token contracts to
+block swaps, and did not relaunch Linear Pools. The code here is ours. On the live,
+long-bootstrapped pool the flag starts unset and is set by its first swap after the patch, so no
+storage value is invented. Corrections to the sections above, from the trace: the zero-output
+swap gives in 775,114,420,171 wei of `bb-a-USDC` (about 0.00000078 BPT, not 775,114 BPT), the
+main balance left after the supply burn is 579.884024 USDC (not 0.58 USDC), and remediation item 1
+is not something Balancer shipped.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/LinearPool.sol](patch/src/contracts/LinearPool.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.7.1, 9,999 runs),
+immutables carried over, and etched over the live `bb-a-USDC` Linear Pool at the fork block
+([patch/runtime/](patch/runtime/0x9210f1204b5a24742eba12f710636d76240df3d0.hex)).
+[test/Balancer_patch.sol](test/Balancer_patch.sol) deploys the unchanged PoC contract from
+[test/Balancer_exp.sol](test/Balancer_exp.sol) and runs its `testExploit()` against both versions:
+
+```bash
+_shared/run_poc.sh 2023-08-Balancer_exp --match-path test/Balancer_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsMetaPool` (control, original code) | PASS: attacker ends with 222,757.216170 USDT and 120,388.649168 DAI; the Vault loses 141,127.441135 DAI and 222,757.216170 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BAL#342`; attacker 0 USDT, 0 DAI; Vault DAI and USDT and the `bb-a-USDC` rate unchanged |
+| `test_patched_joinAndExitStillWork` (honest user) | PASS: 10,000 USDC joins for 9,881.628268 `bb-a-USDC` at rate 1.012181, exiting returns 10,000 USDC; the first swap sets `_initialized` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `onSwap()`. "Go to the fix" jumps to the `_require` that refuses the
+1:1 reset at the last batch step.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

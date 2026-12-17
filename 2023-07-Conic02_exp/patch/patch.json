@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Tighten the Curve-pool imbalance check to 30 bps plus 3x the pool fee",
+  "summary": "`CurvePoolUtils.ensurePoolBalanced()`, which `CurveLPOracleV2` runs before pricing every Curve LP token the Omnipool holds, now allows the pool's spot rate to deviate from the oracle rate by 30 bps plus 3x the pool's swap fee (33 bps for the crvUSD pools) instead of a flat 2%. The attacker's 19M/27M crvUSD dump moves the crvUSD/USDT spot rate by about 1.08%, so the Omnipool deposit that should have been sandwiched reverts and the flash loan unwinds.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ConicFinance/protocol/commit/7a66d26ef8",
+    "note": "Conic's post-mortem (https://medium.com/@ConicFinance/post-mortem-eth-and-crvusd-omnipool-exploits-c9c7fa213a3d, quoted by rekt.news) says the crvUSD Omnipool had a mechanism to avoid interacting with imbalanced Curve pools but that its bounds were not tight enough. That mechanism is CurvePoolUtils.ensurePoolBalanced() inside CurveLPOracleV2 (0x7b528b4f…, the oracle GenericOracleV2 uses for Curve LP tokens): it compares get_dy of one unit with the oracle rate and allowed 2% (the oracle's per-token imbalanceThresholds are all 0 at the fork block, so the 2% default applied). In the relaunched code Conic replaced the 2% default with a 30 bps buffer plus 3x the pool fee (commit 7a66d26ef8, 'Refactor to use curve adapter…', CurvePoolUtils.sol hunk). The patch adopts exactly that CurvePoolUtils hunk and adds fee() to ICurvePoolV1, which the shipped code calls. Not adopted (not needed for this bug): the rename of the oracle's per-token threshold mapping to per-coin buffers in the same commit (the patch keeps imbalanceThresholds[token], now read as the buffer), the all-pairs check of commit 005818b7aa (the crvUSD pools have two coins) and the later cached-price deposit valuation (f9e89b38c4). The patched CurveLPOracleV2 recompiles from the verified source with the on-chain settings; only the library code changes, no storage or interface change of the oracle."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7b528b4fd3e9f6b1701817c83f2ccb16496ba03e",
+      "chainId": 1,
+      "contractName": "CurveLPOracleV2",
+      "files": ["CurvePoolUtils.sol", "ICurvePoolV1.sol"]
+    }
+  ],
+  "test": "test/Conic02_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "pool is not balanced",
+    "label": "Reverts with \"pool is not balanced\" on the first deposit: no crvUSD extracted, the Omnipool keeps its 49.47M crvUSD"
+  },
+  "fix": {
+    "contract": "0x7b528b4fd3e9f6b1701817c83f2ccb16496ba03e",
+    "file": "CurvePoolUtils.sol",
+    "line": 65,
+    "occurrence": 1,
+    "title": "Fix: the skewed crvUSD/USDT pool fails the tightened balance check",
+    "text": "ConicPool.deposit() values its Curve LP holdings through CurveLPOracleV2, which first checks that the pool trades near the oracle rate. One USDT now buys 1.0110 crvUSD in the crvUSD/USDT pool against an oracle rate of 1.0001, a 1.08% gap. The old check allowed 2%, so the deposit went through at a distorted valuation. The patched check allows 30 bps plus 3x the 1 bp pool fee (0.33%), so the require fails and the whole flash-loan transaction reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "Same attack: flash-loan the war chest",
+      "text": "run() borrows 12M USDC, 80,000 WETH and 9M USDT from Balancer exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "Borrow 93M crvUSD against the WETH",
+      "text": "The callback opens a crvUSD loan on the crvUSD Controller, unchanged by the patch."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "Dump crvUSD into both Curve pools",
+      "text": "19M crvUSD go into crvUSD/USDT and 27M into crvUSD/USDC, pushing crvUSD's spot price down in both pools."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "Deposit into the Omnipool",
+      "text": "ConicPool.deposit() starts valuing its Curve LP holdings, which asks CurveLPOracleV2 for each LP token's USD price."
+    },
+    {
+      "contract": "0x7b528b4fd3e9f6b1701817c83f2ccb16496ba03e",
+      "file": "CurvePoolUtils.sol",
+      "line": 62,
+      "title": "The oracle probes the pool's spot rate",
+      "text": "Before pricing the crvUSD/USDT LP token, ensurePoolBalanced() asks the pool how much crvUSD one USDT buys right now: 1.0110 crvUSD, against 1.0001 implied by the oracle prices."
+    },
+    {
+      "contract": "0x7b528b4fd3e9f6b1701817c83f2ccb16496ba03e",
+      "file": "CurvePoolUtils.sol",
+      "line": 79,
+      "title": "The allowed gap is now 33 bps, not 2%",
+      "text": "The threshold is the 30 bps buffer plus 3x the pool's 1 bp swap fee. The original code used a flat 2%, which the attacker's 1.08% skew stayed under."
+    },
+    {
+      "contract": "0x7b528b4fd3e9f6b1701817c83f2ccb16496ba03e",
+      "file": "CurvePoolUtils.sol",
+      "line": 65,
+      "title": "The deposit reverts: nothing to sandwich",
+      "text": "require(..., \"pool is not balanced\") fails. The revert unwinds the deposit, the crvUSD loan and the flash loan; the attacker ends with 0 crvUSD and the Omnipool's depositors lose nothing."
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "Split 0xc98e183d2e975f0567115cb13af893f0e3c0d0bd is verified on BscScan (sources/Split_c98E18/Split.sol, solc 0.8.4, optimizer 200 runs), but the Playground bundle has no contractSources entry for it (the page anchors the vulnerability on the exploit contract), and build-poc-patch.mjs cannot fetch it either (the Etherscan V2 key does not serve BSC and the source cache has no entry), so there is no source view to overlay. patch/build-runtime.py checks that the verified source recompiles to the deployed runtime in anvil_state.json (every byte before the CBOR metadata; Split has no immutables), compiles the patched copy with the same settings and writes patch/runtime/<split>.hex, which the Foundry test etches over the token.",
+  "title": "Apply a split to the price pool before syncing it, so one price reading cannot split twice",
+  "summary": "setSplit() now applies the new split to `LP` and `fistLP` (`_balance(pool, split)`) before `IFactory(LP).sync()`. The pool's Split balance and reserve double with the supply, `getTokenPrice()` halves, and the next transfer no longer splits again; before, the pool's balance stayed stale, the price stayed above 100 USDT and every transfer, even `transfer(self, 0)`, doubled the supply and every touched balance once more.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/CertiKAlert/status/1705966214319612092",
+    "note": "No protocol post-mortem, fix commit or fixed redeploy of Split was found. CertiK's alert only says the attacker gained $78.4k 'via pool manipulation using a fake USDC token'; DeFiHackLabs classifies it as pool manipulation. The trace shows the mechanism: the attacker pushes getTokenPrice() (read from the KUB/Split pool fistLP, which is also LP) just over 100 USDT, and because setSplit() syncs LP without first applying the split to LP's own balance, the price never drops, so 35 transfers in one transaction perform 35 splits. The fix applies the split to the price pool before the sync, which is what the sync is evidently meant to publish. It does not replace the spot-price trigger (a TWAP needs new state) or the doubling design; those stay as they are."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc98e183d2e975f0567115cb13af893f0e3c0d0bd",
+      "chainId": 56,
+      "contractName": "Split",
+      "files": ["Split.sol"],
+      "verifiedSource": "https://bscscan.com/address/0xc98E183D2e975F0567115CB13AF893F0E3c0d0bD#code",
+      "original": "sources/Split_c98E18/Split.sol",
+      "runtimeBuilder": "patch/build-runtime.py",
+      "compiler": "solc 0.8.4, optimizer 200 runs"
+    }
+  ],
+  "test": "test/Kub_Split_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "maxProfitWei": "0",
+    "label": "Reverts when the attacker tries to fund its fakeUSDC/Split pair: one split instead of 35, the skims return nothing, no BUSDT or KUB leaves the pools"
+  }
+}

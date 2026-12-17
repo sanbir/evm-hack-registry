@@ -392,6 +392,73 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Restrict initialize() to the admin.** `RewardVault.initialize()` gets the contract's existing
+`onlyAdmin` modifier (`require(msg.sender == admin, "caller must be admin")` from `Adminable`).
+Only that line of the implementation changes: no storage layout change, no new state, no
+constructor or interface change, and the proxy is untouched.
+
+```diff
+     constructor (){}
+ 
+-    function initialize(address payable _admin, address _distributor, uint64 _defaultExpireDuration) public {
++    function initialize(address payable _admin, address _distributor, uint64 _defaultExpireDuration) public onlyAdmin {
+         require(_defaultExpireDuration > 0, "Incorrect inputs");
+         admin = _admin;
+         distributor = _distributor;
+```
+
+**Why it stops the exploit.** `initialize()` still runs by `delegatecall` in the proxy's storage,
+so `onlyAdmin` compares the caller with the proxy's `admin`, the OpenLeverage Deployer. The
+legitimate call still passes: `RewardVaultDelegator`'s constructor sets `admin = msg.sender`
+("Creator of the contract is admin during initialization") before it delegatecalls `initialize`,
+and only then writes the real admin. The attack's first step, `initialize(attacker, attacker, 1)`
+from the attack contract, now reverts with `caller must be admin` before `admin` is written. With
+`admin` unchanged, `setImplementation()` stays closed and the delegatecalled drain never runs: the
+whole attack reverts, the attacker gets 0 BNB instead of 37.1367 BNB, and the proxy's balances
+(e.g. 9,088,537.10 RACA) and its approvers' tokens stay where they were.
+
+**Provenance.** No OpenLeverage post-mortem, fix commit or fixed `RewardVault` redeploy was found:
+the `RewardVault` source is not in OpenLeverage's public repository, and the other verified
+`RewardVault` deployments we found (e.g. on Arbitrum) carry the same unguarded `initialize`. The fix is ours and
+follows the pattern the delegator was written for. OpenLeverage's other delegate implementations
+open `initialize` with the same admin check
+([`ControllerV1`](https://github.com/OpenLeverageDev/openleverage-contracts/blob/main/contracts/ControllerV1.sol),
+`OpenLevV1`, `XOLE`, `OleLpStakeAutomator`: `require(msg.sender == admin, ...)`), which is what the
+delegator constructor's temporary `admin = msg.sender` exists for. We use `RewardVault`'s own
+`onlyAdmin` modifier (the same check) so that only one line changes. Remediation items 1 and 2
+above describe a run-once latch / `_disableInitializers()`; either would also work, but a latch
+needs a new storage variable, and `_disableInitializers()` is a constructor change that does not
+apply to an already-deployed implementation.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/RewardVault.sol](patch/src/contracts/RewardVault.sol))
+compiles with the on-chain implementation's exact settings (solc 0.8.15, the original source
+reproduces the deployed bytecode) and is etched over the implementation `0x3D11…36F8` that the
+proxy delegatecalls into ([patch/runtime/](patch/runtime/0x3d11015d9044cabbb2504448e37f20d0d56e36f8.hex)).
+[test/OpenLeverage_patch.sol](test/OpenLeverage_patch.sol) runs the Playground's exploit contract
+([test/2023-10-OpenLeverage.sol](test/2023-10-OpenLeverage.sol), a copy of the PoC's inline attack)
+against both versions at the PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2023-10-OpenLeverage_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reinitializeDrainsProxy` (control, original code) | PASS: `admin` and `implementation` become the attack contract; it receives 37.136665551377188920 BNB; the RACA approver loses 28,246,878.43 RACA |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `caller must be admin`; attack contract 0 BNB; `admin` still the OpenLeverage Deployer, `implementation` unchanged; the proxy's RACA/BUSDT/OLE/CSIX/BABY balances and the approvers' balances unchanged; `setImplementation` from the attacker reverts too |
+| `test_patched_deploymentInitializeStillWorks` (functionality) | PASS: a delegator bootstrapped the way the constructor does it initializes `admin`, `distributor` and `defaultExpireDuration`; a stranger's later `initialize` reverts; the live proxy's admin can still call it |
+| `test_patched_rewardTrancheStillWorks` (functionality) | PASS: a provider creates a 1 BNB reward tranche through the live proxy and tops it up to 1.5 BNB with `updateTranche` |
+
+The PoC's own `testExploit()` in the same run also passes (original code, 37.136665551377188920 BNB).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed implementation. "Go to the fix" jumps to the patched `initialize()`
+line, where the delegatecalled call is checked against the proxy's admin and reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

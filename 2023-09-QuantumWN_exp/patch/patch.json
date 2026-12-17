@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let an overdue rebase() skip every missed epoch instead of only one",
+  "summary": "When `rebase()` runs late, it now moves `epoch.end` to the first epoch boundary after `block.timestamp` instead of adding a single `epoch.length`. A backlog of stale epochs is settled by one rebase, so later `stake`/`unstake` calls in the same transaction find `epoch.end` in the future and mint no further rewards.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://autosaida.github.io/DeFiHackAnalysis/2023/230905_HeavensGate_JumpFarm_QuantumWN",
+    "note": "No post-mortem, fix commit or redeploy by Quantum Wealth Network was found (searched the web, the Decurity alert and DeFiHackAnalysis). The DeFiHackAnalysis write-up of this attack (with its siblings HeavensGate and JumpFarm, same day) names the lagging epoch as the cause: rebase() advances epoch.end by one epoch.length per call, so a stale epoch lets every stake/unstake mint another reward. It describes no patch. The code fix is ours: rebase() still pays one epoch's reward when it is due, but advances epoch.end past block.timestamp in one step. One line changes; no storage, constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x69422c7f237d70fcd55c218568a67d00dc4ea068",
+      "chainId": 1,
+      "contractName": "QWAStaking",
+      "files": ["contracts/Staking.sol"]
+    }
+  ],
+  "test": "test/QuantumWN_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: no rewards harvested, the attacker cannot repay the 5 WETH flash loan"
+  },
+  "fix": {
+    "contract": "0x69422c7f237d70fcd55c218568a67d00dc4ea068",
+    "file": "contracts/Staking.sol",
+    "line": 87,
+    "occurrence": 1,
+    "title": "Fix: the overdue rebase settles the whole backlog at once",
+    "text": "The attacker's first stake() runs rebase() while epoch.end is still far in the past. The patched line moves epoch.end to the first epoch boundary after block.timestamp, so this one rebase settles the backlog. It happens before the attacker holds any sQWA, so the reward goes to the existing stakers."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 30,
+      "title": "Same attack: flash-borrow 5 WETH",
+      "text": "testExploit() borrows 5 WETH from Balancer with userData 0x28 (40 stake/unstake round-trips), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 43,
+      "title": "Swap 5 WETH for QWA",
+      "text": "The callback buys QWA with the borrowed WETH. The pool and the token are not patched; this step is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 51,
+      "title": "First stake() triggers the overdue rebase",
+      "text": "stake() calls rebase() before it takes the attacker's QWA, as before."
+    },
+    {
+      "contract": "0x69422c7f237d70fcd55c218568a67d00dc4ea068",
+      "file": "contracts/Staking.sol",
+      "line": 87,
+      "occurrence": 1,
+      "title": "Fix: epoch.end jumps past block.timestamp",
+      "text": "The rebase pays the due epoch to the existing stakers, then moves epoch.end to the next boundary after now instead of one epoch.length forward."
+    },
+    {
+      "contract": "0x69422c7f237d70fcd55c218568a67d00dc4ea068",
+      "file": "contracts/Staking.sol",
+      "line": 84,
+      "occurrence": 2,
+      "title": "unstake()'s rebase is now a no-op",
+      "text": "epoch.end is in the future, so the check fails: no sQWA rebase, no treasury mint. The attacker's sQWA balance equals the QWA it staked, and every later round-trip is a plain 1:1 swap."
+    },
+    {
+      "contract": "exploit",
+      "line": 60,
+      "title": "Sell the QWA back",
+      "text": "With no harvested reward the attacker sells only the QWA it bought, paying the 5% sell tax on top of the 5% buy tax, and gets back less WETH than it borrowed."
+    },
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "Repaying the flash loan reverts",
+      "text": "WETH.transfer(balancer, 5 WETH) fails because the attacker holds less than 5 WETH. The whole transaction reverts: no QWA leaves the staking contract and the treasury mints nothing."
+    }
+  ]
+}

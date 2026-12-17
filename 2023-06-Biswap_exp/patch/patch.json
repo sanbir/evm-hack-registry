@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pull the LP being migrated from the caller, not from params.recipient",
+  "summary": "migrate() now calls `transferFrom(msg.sender, params.pair, params.liquidityToMigrate)` instead of spending `params.recipient`'s LP. A caller can only burn LP it owns and has approved itself, so a victim's standing approval to the migrator can no longer be spent by anyone else.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.certik.com/resources/blog/post-mortem-biswap",
+    "note": "CertiK's post-mortem names the cause: the V3Migrator did not validate the caller-supplied migrate parameters, so the attacker burned a victim's approved V2 LP. Biswap's response was operational (users told to revoke approvals; affected users compensated in July 2023, per revoke.cash/exploits/biswap-migrator); no fixed migrator or fix commit was found. The code fix is ours: it restores the line of Uniswap's V3Migrator, from which this contract is forked, which pulls the LP from msg.sender. One line changes; no storage, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x839b0afd0a0528ea184448e890cbaaffd99c1dbf",
+      "chainId": 56,
+      "contractName": "V3Migrator",
+      "files": [
+        "contracts/periphery/V3Migrator.sol"
+      ]
+    }
+  ],
+  "test": "test/Biswap_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ds-math-sub-underflow",
+    "label": "Reverts with ds-math-sub-underflow: the victim keeps all 1,094.357 LP, the attacker gets 0 of the profit token (0x2170…, Binance-Peg ETH, labelled BTCB here)"
+  },
+  "fix": {
+    "contract": "0x839b0afd0a0528ea184448e890cbaaffd99c1dbf",
+    "file": "contracts/periphery/V3Migrator.sol",
+    "line": 51,
+    "title": "Fix: the LP is pulled from msg.sender",
+    "text": "migrate() now spends the caller's own LP: transferFrom(msg.sender, pair, liquidityToMigrate). The caller here is the attack contract, which holds no LP of the real ETH/BSC-USD pair and never approved the migrator, so the pair's transferFrom underflows the allowance and the whole attack reverts. The victim's standing approval is never touched."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 187,
+      "title": "Same attack: fake tokens, fake pair, a pool for them",
+      "text": "run() deploys two FakeTokens and a FakePair, creates a Biswap V3 pool for the fake tokens and seeds the migrator with 1e27 of each, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 210,
+      "title": "migrate() #1 still names the victim as recipient",
+      "text": "The attacker calls migrate() with pair = the real ETH/BSC-USD pair (token0 0x2170…, labelled BTCB here), token0/token1 = the fake tokens and recipient = the victim, hoping to burn the victim's 1,094.357 LP."
+    },
+    {
+      "contract": "0x839b0afd0a0528ea184448e890cbaaffd99c1dbf",
+      "file": "contracts/periphery/V3Migrator.sol",
+      "line": 51,
+      "title": "Fix: the migrator pulls the LP from the caller",
+      "text": "The patched line asks the pair to move liquidityToMigrate LP from msg.sender (the attack contract), not from params.recipient. The victim's approval plays no part any more."
+    },
+    {
+      "contract": "0x63b30de1a998e9e64fd58a21f68d323b9bcd8f85",
+      "file": "BiswapPair.sol",
+      "line": 161,
+      "title": "The pair finds no allowance from the attacker",
+      "text": "allowance[attack contract][migrator] is 0, so subtracting 1,094.357 LP underflows and SafeMath reverts with ds-math-sub-underflow. The whole run() reverts: the victim keeps its LP and the attacker gets none of the pair's ETH (labelled BTCB here)."
+    }
+  ]
+}

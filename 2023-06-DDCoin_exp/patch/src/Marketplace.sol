@@ -349,6 +349,7 @@ contract Marketplace is Owned {
         buyOrder[listedItem.buyer].push(sellCount); 
         sellOrder[msg.sender].push(sellCount);
         sellAmount[msg.sender] += _amount;
+        // no usdt.approve(msg.sender, _amount): the transfer below is the seller's only payout
         usdt.transfer(msg.sender, _amount * (1000-charge)/1000);
         if(charge>0){
             usdt.transfer(charge_address, _amount * charge/1000);  

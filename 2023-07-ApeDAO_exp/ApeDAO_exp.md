@@ -398,6 +398,68 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Let only an operator call goDead().** `goDead()` gets the contract's existing `onlyOperator`
+modifier (`require(operators[msg.sender], ...)`), the same check APE2 already uses on its other
+operator functions. This follows remediation item 2 above; the `receive()` path is gated too,
+because it calls `goDead()`. Nothing else changes: no storage layout change, no constructor
+change, the burn itself is unchanged.
+
+```diff
+-    function goDead() public{
++    function goDead() public onlyOperator {
+         if (amountToDead > 0){
+             _rawTransfer(address(pair), address(0xdEaD), amountToDead);
+             pair.sync();
+```
+
+**Why it stops the exploit.** The attack only pays because the attacker decides when the pumped
+`amountToDead` is burned out of the pair: in one transaction it buys with flash-loaned BUSDT, pumps
+the counter with 16 `transfer` → `skim` rounds, burns 3,716.10 APEDAO from the pair with `goDead()`,
+and sells into the collapsed reserve. With the fix the attacker's `goDead()` call reverts with
+`Operator: caller is not the operator`, which unwinds the whole transaction, flash loans included.
+The pair keeps its 21,021.40 BUSDT and 4,970.24 APEDAO, and the attacker gets nothing (control run:
++7,522.88 BUSDT, pair BUSDT 21,021.40 → 1,470.58).
+
+What the fix does not change: a direct transfer into the pair still counts as a sell and still adds
+20% of the gross amount to `amountToDead` (`_isLiquidity()` cannot tell a `skim()`-recycled transfer
+from a real sell). After the fix the counter can only be turned into a burn by an operator, so an
+operator should check `amountToDead` against the pair's APEDAO balance before calling `goDead()`.
+Because `receive()` still calls `goDead()`, a plain BNB transfer to the token from a non-operator
+now reverts instead of triggering the burn.
+
+**Provenance.** BeosinAlert's incident analysis
+(https://twitter.com/BeosinAlert/status/1681316257034035201) names the cause: transfers into the pair are
+mistaken for sells and add up `amountToDead`, the attacker recycles them with `skim()`, then calls
+`goDead()` to burn the APEDAO held by the pair. No fix commit, patched redeploy or project
+post-mortem was found (DeFiHackLabs links only that thread), so the code fix is ours: it closes the
+permissionless trigger with the contract's own operator check rather than removing the pool burn
+(remediation item 1), which would delete the token's deflation feature.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/kape/APE2.sol](patch/src/contracts/kape/APE2.sol)) is compiled with the
+on-chain contract's exact compiler settings (v0.8.4, optimizer 200 runs) and etched over the live
+APE2 at the fork block ([patch/runtime/](patch/runtime/0xb47955b5b7eaf49c815ebc389850eb576c460092.hex)).
+[test/ApeDAO_patch.sol](test/ApeDAO_patch.sol) runs the PoC's attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-07-ApeDAO_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsPairBUSDT` (control, original code) | PASS: attacker +7,522.878140 BUSDT; pair BUSDT 21,021.40 → 1,470.58 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `Operator: caller is not the operator`; attacker 0 BUSDT; pair keeps 21,021.40 BUSDT and 4,970.24 APEDAO |
+| `test_patched_buyAndSellStillWork` (trading) | PASS: 100 BUSDT buys 22.30 APEDAO, selling it returns 89.79 BUSDT, and the sell still adds 20% to `amountToDead` |
+| `test_patched_operatorCanStillGoDead` (the burn) | PASS: an outsider's `goDead()` reverts; an operator's burns 17.96 APEDAO from the pair to `0xdEaD`, resets the counter and syncs the reserve |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `goDead()`. "Go to the fix" jumps to the `onlyOperator` check that
+refuses the attacker's call, right after the 16-round pump.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

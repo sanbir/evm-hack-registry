@@ -1,0 +1,112 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Check the pool's spot price against its TWAP before every internal swap",
+  "summary": "`Swap()` now calls `checkPrice(id)` before trading the contract's own tokens: it reads the pool's 30-minute TWAP tick with `observe()` and reverts if the spot tick is more than the project's slippage setting (`point`, 1% = 100 ticks) away from it. A price pushed inside the same transaction is not in the TWAP, so `Invest()` can no longer sell the project's BUSD at the flash-loaned price.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/Phalcon_xyz/status/1680961588323557376",
+    "note": "NewFi published no post-mortem, fix commit or patched redeploy that we could find (web search for the incident and the StakedV3 address; DeFiHackLabs lists it as \"Lack Slippage Protection\" and links only Phalcon's alert). The vulnerable internal swap takes its amountOutMinimum from a QuoterV2 quote (or the caller's quoteAmount) at the current spot price, which the attacker has just moved, so it protects nothing. The fix gives every internal swap an independent reference price: the pool's own TWAP oracle, with the project's existing slippage setting as the allowed deviation. It adds one private view function, one constant and a minimal IPoolObserve interface; no storage, constructor or external-interface change. Storage overrides: the PancakeSwap V3 pool's observation ring (slots 0x9..0x24, observations[0..27]) is read by observe() only in the patched run, so the sparse fork dump holds just two of its 28 slots (0x1f, 0x20). The other 26 are set to their real values at block 30,043,573, read with `cast storage 0x4f3126d5DE26413AbDCF6948943FB9D0847d9818 <slot> --block 30043573` from a BSC archive RPC."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb8dc09eec82cab2e86c7edc8dd5882dd92d22411",
+      "chainId": 56,
+      "contractName": "StakedV3",
+      "files": [
+        "StakedV3.sol"
+      ]
+    }
+  ],
+  "test": "test/NewFi_patch.sol",
+  "storageOverrides": {
+    "0x4f3126d5de26413abdcf6948943fb9d0847d9818": {
+      "0x9": "0x0100000000000000000000d98d929d115a85d3670300000001c4a51464b53ad2",
+      "0xa": "0x0100000000000000000000d98d929d118e8cab106800000001c4a5ce64b53b2f",
+      "0xb": "0x0100000000000000000000d98d929d11ec3a8d42d500000001c4a72a64b53bdd",
+      "0xc": "0x0100000000000000000000d98d929d12655d9beb8100000001c4a8ec64b53cbe",
+      "0xd": "0x0100000000000000000000d98d929d128a83aad01700000001c4a97664b53d03",
+      "0xe": "0x0100000000000000000000d98d929d12f51d66719500000001c4ab0264b53dc9",
+      "0xf": "0x0100000000000000000000d98d929d134f9053559a00000001c4ac5264b53e71",
+      "0x10": "0x0100000000000000000000d98d929d13edd972902500000001c4ae9e64b53f97",
+      "0x11": "0x0100000000000000000000d98d929d15902cfcc6fe00000001c4b4b064b542a0",
+      "0x12": "0x0100000000000000000000d98d929d15d5a0a9fde200000001c4b5b264b54321",
+      "0x13": "0x0100000000000000000000d98d929d17477fc7cef500000001c4bb1064b545d0",
+      "0x14": "0x0100000000000000000000d98d929d1752cdf0dced00000001c4bb3a64b545e5",
+      "0x15": "0x0100000000000000000000d98d929d17731af8b93500000001c4bbb264b54621",
+      "0x16": "0x0100000000000000000000d98d929d1796a2e7d59900000001c4bc3664b54663",
+      "0x17": "0x0100000000000000000000d98d929d17ba2ad71dd300000001c4bcba64b546a5",
+      "0x18": "0x0100000000000000000000d98d929d17d8da6ba63100000001c4bd2c64b546de",
+      "0x19": "0x0100000000000000000000d98d929d17e7637c2c7600000001c4bd6264b546f9",
+      "0x1a": "0x0100000000000000000000d98d929d180342bcd76a00000001c4bdce64b5472f",
+      "0x1b": "0x0100000000000000000000d98d929d1811325d32e000000001c4be0464b5474a",
+      "0x1c": "0x0100000000000000000000d98d929d18a65d2e1cc400000001c4c04664b5486b",
+      "0x1d": "0x0100000000000000000000d98d929d18c9fa72aa4800000001c4c0d064b548b0",
+      "0x1e": "0x0100000000000000000000d98d929d18d344dd502500000001c4c0f464b548c2",
+      "0x21": "0x0100000000000000000000d98d929d1072eb86c6ad00000001c4a1d864b53934",
+      "0x22": "0x0100000000000000000000d98d929d10fc89fcdddf00000001c4a3c464b53a2a",
+      "0x23": "0x0100000000000000000000d98d929d1117643966ed00000001c4a42464b53a5a",
+      "0x24": "0x0100000000000000000000d98d929d111fc86c524600000001c4a44264b53a69"
+    }
+  },
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Staked::price deviates from TWAP",
+    "label": "Reverts with Staked::price deviates from TWAP: the flash loans unwind, StakedV3 keeps its LP and no BUSD is gained"
+  },
+  "fix": {
+    "contract": "0xb8dc09eec82cab2e86c7edc8dd5882dd92d22411",
+    "file": "StakedV3.sol",
+    "line": 845,
+    "title": "Fix: the internal swap refuses a spot price ~29,800 ticks off the TWAP",
+    "text": "Before Swap() hands the project's BUSD to the router, checkPrice() compares the pool's spot tick (29,796 after the attacker's 12M BUSD swap) with its 30-minute TWAP tick (2, the honest 1:1 price: a swap made in this block is not yet in the pool's oracle). The allowed gap is the project's slippage setting, 1% = 100 ticks, so the require fails and Invest() reverts, taking the whole flash-loan callback with it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Same attack: flash-borrow BUSD from Pair1",
+      "text": "run() starts exactly as in the vulnerable run: Pair1.flash() lends nearly its whole BUSD balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "Chain into Pair2 and Pair3",
+      "text": "Each flash callback borrows from the next pair before repaying the previous one, stacking about 13.25M BUSD."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Manipulate the pool: 12M BUSD -> USDT",
+      "text": "BUSDToUSDT() pushes the USDT/BUSD pool's tick from 2 to 29,796. PancakeSwap is not patched; this still succeeds."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Trigger Invest() at the manipulated price",
+      "text": "Invest(2, 1e18, 2, 1, 7, deadline) runs the farmed-project path as before."
+    },
+    {
+      "contract": "0xb8dc09eec82cab2e86c7edc8dd5882dd92d22411",
+      "file": "StakedV3.sol",
+      "line": 726,
+      "title": "Challenge() still reads the moved spot price",
+      "text": "slot0() returns the manipulated price, the [-17, 17] position reads as single-sided, and Invest() harvests, removes the liquidity and withdraws the NFT, as in the vulnerable run. Removing liquidity loses nothing by itself: the position simply holds BUSD."
+    },
+    {
+      "contract": "0xb8dc09eec82cab2e86c7edc8dd5882dd92d22411",
+      "file": "StakedV3.sol",
+      "line": 490,
+      "title": "The swap is quoted at the manipulated price",
+      "text": "QuoterV2 prices the ~36,128 BUSD to be swapped at ~1,627 USDT, about 4.5% of its value. In the vulnerable run this quote (minus 1%) was the swap's only minimum, so the trade went through."
+    },
+    {
+      "contract": "0xb8dc09eec82cab2e86c7edc8dd5882dd92d22411",
+      "file": "StakedV3.sol",
+      "line": 845,
+      "title": "Fix: the swap is refused",
+      "text": "checkPrice() finds the spot tick at 29,796 against a TWAP tick of 2, far beyond the 100-tick (1%) allowance, and reverts with Staked::price deviates from TWAP. The revert unwinds Invest(), the manipulation swap and all three flash loans: StakedV3 keeps its liquidity and the attacker gains nothing."
+    }
+  ]
+}

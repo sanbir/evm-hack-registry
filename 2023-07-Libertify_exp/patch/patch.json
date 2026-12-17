@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Guard deposit, redeem and exit with a reentrancy lock",
+  "summary": "`deposit()`, `depositEth()`, `redeem()`, `redeemEth()`, `exit()` and `rebalance()` now take a `nonReentrant` lock, as in the LibertiVault Libertify redeployed after the hack. The 1inch swap callback can no longer re-enter `deposit()`, so the outer deposit never reads a `totalSupply()` inflated by a nested mint against its stale `nav`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://polygonscan.com/address/0x137138a0906a1b361f463b38c5ded979e3d7cfb2#code",
+    "note": "Libertify's post-incident LibertiVault implementation (Polygon 0x137138a0906a1b361f463b38c5ded979e3d7cfb2, deployed 17 Jul 2023 by the same deployer 0x484f6cec..., block 45,184,463; new vault clones point to it) inherits OpenZeppelin ReentrancyGuardUpgradeable and adds `nonReentrant` to rebalance, deposit, redeem, exit, depositEth and redeemEth. The patch adopts exactly those six modifiers. Deviation: the redeploy inserts ReentrancyGuardUpgradeable as a base contract, which shifts every LibertiVault state variable by 50 slots; that is fine for a fresh implementation with fresh clones but would corrupt the existing clone's storage, so the patch declares the same OpenZeppelin-style lock (same revert string) as one new slot after `exitFee`. The redeploy's other change (a 1inch `swap` selector check in LibertiAggregationRouterV4) does not affect this attack, which already uses the `swap` selector, and is left out."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x089d9868b58ef37d5804281e106d9b7e71a4d05f",
+      "chainId": 137,
+      "contractName": "LibertiVault",
+      "files": ["contracts/LibertiVault.sol"]
+    }
+  ],
+  "test": "test/Libertify_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "callBytes failed: Error(ReentrancyGuard: reentrant call)",
+    "label": "Reverts with ReentrancyGuard: reentrant call (wrapped by 1inch as callBytes failed): no shares minted, the vault keeps its 129.41 WETH and 81,476 USDT"
+  },
+  "fix": {
+    "contract": "0x089d9868b58ef37d5804281e106d9b7e71a4d05f",
+    "file": "contracts/LibertiVault.sol",
+    "line": 466,
+    "occurrence": 2,
+    "title": "Fix: the re-entrant deposit() hits the lock",
+    "text": "The outer deposit() set the lock before it snapshotted `nav` and handed control to 1inch. When the swap callback calls deposit() again, the lock is still held, so the nested call reverts with \"ReentrancyGuard: reentrant call\" (1inch passes it on as \"callBytes failed: ...\"). The revert travels back through the callback, the 1inch swap and the outer deposit, so no shares are minted at all."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Same attack: flash-loan 5,000,000 USDT",
+      "text": "run() borrows 5,000,000 USDT from Aave to feed the 1inch swap, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x089d9868b58ef37d5804281e106d9b7e71a4d05f",
+      "file": "contracts/LibertiVault.sol",
+      "line": 466,
+      "occurrence": 1,
+      "title": "Outer deposit() takes the lock",
+      "text": "The new nonReentrant modifier runs first: the lock is free, so the outer deposit() proceeds and marks the vault as entered."
+    },
+    {
+      "contract": "0x089d9868b58ef37d5804281e106d9b7e71a4d05f",
+      "file": "contracts/LibertiVault.sol",
+      "line": 149,
+      "title": "nav is snapshotted, as before",
+      "text": "deposit() still reads getNavInNumeraire() before pulling the 0.001 WETH. The code is unchanged; what changes is that nothing can mint shares between this read and the supply read."
+    },
+    {
+      "contract": "0x089d9868b58ef37d5804281e106d9b7e71a4d05f",
+      "file": "contracts/LibertiVault.sol",
+      "line": 379,
+      "title": "userSwap() hands control to 1inch",
+      "text": "_deposit() swaps part of the deposit through 1inch, whose swap() calls the executor the attacker named: its own contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "The callback tries to re-enter deposit()",
+      "text": "The attacker's fallback() calls LibertiVault.deposit() again, the step that inflated totalSupply() in the vulnerable run."
+    },
+    {
+      "contract": "0x089d9868b58ef37d5804281e106d9b7e71a4d05f",
+      "file": "contracts/LibertiVault.sol",
+      "line": 466,
+      "occurrence": 2,
+      "title": "Fix: the nested deposit() reverts",
+      "text": "The lock is still held by the outer call, so require() fails with \"ReentrancyGuard: reentrant call\". The revert unwinds the swap, the outer deposit and the flash loan: no shares are minted and the vault keeps all of its WETH and USDT."
+    }
+  ]
+}

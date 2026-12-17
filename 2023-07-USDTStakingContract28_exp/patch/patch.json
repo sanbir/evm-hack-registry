@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restrict tokenAllowAll() to the owner",
+  "summary": "`tokenAllowAll(asset, allowee)` gets the contract's existing `onlyOwner` modifier. A stranger can no longer make the staking contract approve a spender of their choice over its own USDT, so the attacker's call reverts with `Not the contract owner.` and the pooled deposits stay put.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/DecurityHQ/status/1680117291013267456",
+    "note": "The incident alert cited by DeFiHackLabs (DecurityHQ) and later summaries (Verichains weekly digest, CUBE3.AI) name the cause: tokenAllowAll() has no access control, so anyone can have the contract approve an address they control. No post-mortem from the deployer, fix commit or fixed redeploy was found (searched the web, DeFiHackLabs and Etherscan). The code fix is ours: the contract already defines onlyOwner and uses it on blacklist, unblacklist and transferAllFunds, so the patch adds that same modifier to tokenAllowAll. No storage, interface or line-number change. The forge test stores the constructor's values into slot 0 (_owner = the Etherscan contract creator 0xdcbeefb14ba39092711d62cf3ea19af643f2c155, the constructor's msg.sender) and slot 1 (_token = USDT, the constructor's constant) because the offline fork state holds neither; the Playground run does not need them."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x800cfd4a2ba8ce93ea2cc814fce26c3635169017",
+      "chainId": 1,
+      "contractName": "USDTStakingContract28",
+      "files": [
+        "BUSD staking.sol"
+      ]
+    }
+  ],
+  "test": "test/USDTStakingContract28_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Not the contract owner.",
+    "label": "tokenAllowAll reverts with \"Not the contract owner.\": no approval is granted, the attacker gets 0 USDT and the staking contract keeps its 20,999.916289 USDT"
+  },
+  "fix": {
+    "contract": "0x800cfd4a2ba8ce93ea2cc814fce26c3635169017",
+    "file": "BUSD staking.sol",
+    "line": 36,
+    "title": "Fix: onlyOwner rejects the caller",
+    "text": "tokenAllowAll now carries onlyOwner, the modifier the contract already uses on transferAllFunds and the blacklist functions. Before the body can call safeApprove, the modifier compares msg.sender with _owner. The caller is the attacker's Money contract, not the owner, so the call reverts with \"Not the contract owner.\" and no allowance is created."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 56,
+      "title": "Same attack: call tokenAllowAll(USDT, Money)",
+      "text": "Money asks the staking contract to approve Money itself for unlimited USDT, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x800cfd4a2ba8ce93ea2cc814fce26c3635169017",
+      "file": "BUSD staking.sol",
+      "line": 149,
+      "title": "tokenAllowAll now carries onlyOwner",
+      "text": "The function is unchanged apart from its modifier. onlyOwner runs before the body, so nothing has been read or approved yet."
+    },
+    {
+      "contract": "0x800cfd4a2ba8ce93ea2cc814fce26c3635169017",
+      "file": "BUSD staking.sol",
+      "line": 36,
+      "title": "Fix: the caller is not the owner",
+      "text": "require(msg.sender == _owner) fails for Money, so the call reverts with \"Not the contract owner.\" The safeApprove on line 153 never runs. Money's typed call bubbles the revert up, so attack() reverts before its transferFrom is sent: the attacker gets 0 USDT and the staking contract keeps all 20,999.916289 USDT."
+    }
+  ]
+}

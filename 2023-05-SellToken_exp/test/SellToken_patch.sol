@@ -6,9 +6,10 @@ import "./../interface.sol";
 
 // Patch verification for the SellToken (May 2023) spot-price short.
 //
-// The fix (patch/fix.diff): setTokenPrice checkpoints the Pancake pair's cumulative
-// price; ShortStart and withdraw settle on a 30-second TWAP, and ShortStart reverts
-// if the spot quote is more than 5% off that TWAP. The patched runtime in
+// The fix (patch/fix.diff): setTokenPrice and ShortStart checkpoint the Pancake pair's
+// cumulative price; ShortStart prices the entry, and withdraw prices the exit and the
+// tokens the vault sells, on a TWAP of at least 30 seconds since that checkpoint.
+// ShortStart also reverts if the spot quote is more than 5% off the TWAP. The patched runtime in
 // patch/runtime/<address>.hex is built by crypto-training's scripts/build-poc-patch.mjs
 // and is the same code the EVM Playground runs in "Patched" mode.
 //
@@ -163,5 +164,42 @@ contract SellTokenPatchTest is Test {
         assertEq(bnbAfter, 0, "position closed");
         assertGt(alice.balance, before + 0.05 ether, "close returns most of the stake");
         assertLt(alice.balance, before + 0.1 ether, "flat TWAP does not pay a profit");
+    }
+
+    /// A real, held price drop still pays the short: the exit TWAP sees the lower price.
+    function test_patched_heldPriceDropPaysShort() public {
+        _applyPatch();
+        address alice = makeAddr("alice");
+        vm.deal(alice, 1 ether);
+        vm.startPrank(alice);
+        SELL.setTokenPrice(address(SELLC));
+        vm.warp(block.timestamp + 31);
+        SELL.ShortStart{value: 0.1 ether}(address(SELLC), alice, 1);
+        vm.stopPrank();
+        (,, uint256 stake,,) = SELL.Short(alice, address(SELLC));
+
+        // A seller dumps 2M SELLC right after the open and the price stays down.
+        address seller = makeAddr("seller");
+        deal(address(SELLC), seller, 2_000_000 ether);
+        vm.startPrank(seller);
+        SELLC.approve(0x10ED43C718714eb63d5aA57B78B54704E256024E, type(uint256).max);
+        address[] memory path = new address[](2);
+        path[0] = address(SELLC);
+        path[1] = address(WBNB);
+        IPancakeRouter(payable(0x10ED43C718714eb63d5aA57B78B54704E256024E))
+            .swapExactTokensForTokensSupportingFeeOnTransferTokens(
+                SELLC.balanceOf(seller), 0, path, seller, block.timestamp + 1000
+            );
+        vm.stopPrank();
+
+        vm.warp(block.timestamp + 600);
+        uint256 before = alice.balance;
+        vm.prank(alice);
+        SELL.withdraw(address(SELLC));
+        uint256 got = alice.balance - before;
+        emit log_named_decimal_uint("held drop: stake", stake, 18);
+        emit log_named_decimal_uint("held drop: BNB received on close", got, 18);
+        assertGt(got, stake, "a short whose token really fell closes in profit");
+        assertLt(got, stake * 2, "payout follows the held TWAP move (about 1.4x), not a manipulated spot");
     }
 }

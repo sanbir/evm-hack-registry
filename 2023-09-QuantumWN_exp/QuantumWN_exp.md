@@ -413,6 +413,72 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Let an overdue `rebase()` skip every missed epoch instead of only one.** When `rebase()` runs
+late, it now moves `epoch.end` to the first epoch boundary after `block.timestamp` instead of adding
+a single `epoch.length`. It still pays one epoch's reward when an epoch is due. That one line is
+the whole patch: no storage layout change, no new state, no constructor or immutable change, and
+`stake` / `unstake` / `rebase` keep their signatures.
+
+```diff
+         if (epoch.end <= block.timestamp) {
+             sQWA.rebase(epoch.distribute, epoch.number);
+ 
+-            epoch.end = epoch.end + epoch.length;
++            epoch.end = epoch.end + epoch.length * ((block.timestamp - epoch.end) / epoch.length + 1); // skip every missed epoch
+             epoch.number++;
+ 
+             if (address(distributor) != address(0)) {
+```
+
+**Why it stops the exploit.** At the fork block `epoch.end` is 35 epochs in the past, and on the
+original code every `stake` / `unstake` call releases one more of them: the attacker's loop runs 35
+rebases in one transaction and grows its QWA from 4,292.715 to 6,071.103. With the fix, the first
+`stake()` of the loop settles the whole backlog in one rebase, and that rebase runs before the
+attacker holds any sQWA, so the epoch's reward goes to the existing stakers. `epoch.end` is then in
+the future, every later `rebase()` in the transaction is a no-op, and 40 round-trips return exactly
+the 4,292.715 QWA that went in. Selling that back, after the 5% buy and 5% sell tax, gives less than
+the 5 WETH borrowed, so repaying the flash loan reverts and the whole transaction rolls back. No
+QWA leaves the staking contract (it keeps 10,731.764 QWA) and the treasury mints nothing.
+
+**Provenance.** No post-mortem, fix commit or redeploy by Quantum Wealth Network was found. The
+[DeFiHackAnalysis write-up](https://autosaida.github.io/DeFiHackAnalysis/2023/230905_HeavensGate_JumpFarm_QuantumWN)
+of this attack and its same-day siblings (HeavensGate, JumpFarm) names the lagging epoch as the
+cause, but describes no patch. The code fix is ours and targets that cause: it is the catch-up
+part of remediation item 1 above (advance `epoch.end` over all elapsed intervals in one call), with
+two deviations. It pays one epoch's reward instead of the accumulated backlog, because a bulk payout
+would still go to whoever holds sQWA at that moment (the distributor mints 1% of QWA supply per
+rebase). And it needs no per-block guard: once `epoch.end` is in the future, a repeated call does
+nothing. A warm-up period
+(item 2) would also limit just-in-time staking in general, but it needs new state and a claim
+flow.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Staking.sol](patch/src/contracts/Staking.sol))
+is compiled with the on-chain contract's exact compiler settings (Solidity 0.8.19, optimizer off),
+immutables carried over, and etched over the live `QWAStaking` at the fork block
+([patch/runtime/](patch/runtime/0x69422c7f237d70fcd55c218568a67d00dc4ea068.hex)).
+[test/QuantumWN_patch.sol](test/QuantumWN_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-09-QuantumWN_exp --match-path test/QuantumWN_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_harvestsRebaseRewards` (control, original code) | PASS: attacker nets 0.578272417 WETH; 35 rebases in one tx; staking QWA 10,731.764 → 23,854.932 |
+| `test_vulnerable_loopHarvestsBacklog` (control, loop with own 5 WETH) | PASS: QWA 4,292.715 → 6,071.103 over 35 rebases |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the flash-loan attack reverts; attacker holds 0 WETH; staking keeps 10,731.764 QWA; no epoch committed |
+| `test_patched_loopHarvestsNothing` (same loop, own 5 WETH) | PASS: one rebase only; QWA 4,292.715 → 4,292.715 |
+| `test_patched_stakeRebaseUnstakeStillWork` (functionality) | PASS: the 35-epoch-old `epoch.end` catches up in one rebase to the next boundary; a second rebase in the same block is a no-op; 1,000 QWA staked through one real epoch unstakes as 1,030.489 QWA |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `rebase()`. "Go to the fix" jumps to the new `epoch.end` line in the
+first rebase of the loop, and the walkthrough follows the attack until the flash-loan repayment
+reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has

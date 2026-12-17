@@ -1,0 +1,22 @@
+--- a/Token.sol
++++ b/Token.sol
+@@ -855,6 +855,9 @@
+     // exclude from fees and swapAndLiquify
+     // Useful for bridges, or when we need to have a clean transfer
+     mapping (address => bool) private _isExcludedFromFeesAndSwapLiquify;
++
++    // block of the last automatic buyback: at most one buyback per block
++    uint256 private lastBuyBackBlock;
+ 
+     // events
+     event UpdateUniswapV2Router(address indexed newAddress, address indexed oldAddress);
+@@ -1124,7 +1127,8 @@
+             swapping = false;
+         }
+ 
+-        if(canBuyBack && address(this).balance > buyBackAmount * 10 && !automatedMarketMakerPairs[from] && !swapping){
++        if(canBuyBack && address(this).balance > buyBackAmount * 10 && !automatedMarketMakerPairs[from] && !swapping && block.number > lastBuyBackBlock){
++                lastBuyBackBlock = block.number;
+                 buyBackTokens(buyBackAmount);
+         }
+ 

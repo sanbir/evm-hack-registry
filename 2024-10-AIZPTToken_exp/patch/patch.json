@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay a seller only for the tokens that enter the reserve",
+  "summary": "`sell()` now prices the trade on `swap_amount`, the half of the tokens that actually goes back into the reserve, instead of on the whole `sell_amount` (half of which is burned). Every sell then keeps the reserve product `BNB × AIZPT` from falling, so splitting a dump into 199 sells no longer pulls out more BNB than the buy put in.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://blog.verichains.io/p/aizpt-token-hack-analysis",
+    "note": "No fix commit, patched redeploy or team response for AIZPT314 was found; the token was abandoned after the drain. Verichains' post-mortem says the sell side uses Uniswap V2's getAmountOut while the buy side uses quote(). In this code the buy side is already getAmountOut: receive() runs after msg.value is credited, so `address(this).balance` equals reserveBNB + msg.value, and buy() leaves the reserve product exactly unchanged (the 50% buy fee only splits the output between buyer and feeReceiver). The asymmetry that breaks the pool is in sell(): it pays `sell_amount * B / (R + sell_amount)` as if all of `sell_amount` entered the reserve, but only half does and the other half is burned, so every sell lowers B × R. The patch prices the sell on the half that enters the reserve (the burned half becomes the seller's fee, as the buy fee already is for buyers) and makes the getAmountOut() sell quote match. No storage, interface, constructor or immutable change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xbe779d420b7d573c08eee226b9958737b6218888",
+      "chainId": 56,
+      "contractName": "AIZPT314",
+      "files": [
+        "AIZPT314.sol"
+      ]
+    }
+  ],
+  "test": "test/AIZPTToken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the 199 sells return less BNB than the 8000 BNB buy cost, so the 8,004.1 WBNB flash-loan repayment fails and the pool keeps its 43.99 BNB"
+  },
+  "fix": {
+    "contract": "0xbe779d420b7d573c08eee226b9958737b6218888",
+    "file": "AIZPT314.sol",
+    "line": 191,
+    "title": "Fix: a sell is priced on the half that enters the reserve",
+    "text": "sell() now computes `ethAmount = swap_amount * B / (R + swap_amount)`, where `swap_amount` is the half of the tokens that goes back into the reserve. The burned half is the seller's fee. The reserve product `B × R` can no longer fall on a sell, so the collapsed token reserve after the cornering buy only gives back BNB at the fair constant-product rate."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 40,
+      "title": "Same attack: flash-loan 8000 WBNB",
+      "text": "AttackerC.attack() flash-borrows 8000 WBNB from the PancakeSwap V3 USDT/WBNB pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 48,
+      "title": "The cornering buy, unchanged",
+      "text": "The 8000 BNB goes into AIZPT314's receive() and buy(). The fix does not touch buy(): its price already includes msg.value in the BNB reserve, so it keeps the reserve product constant."
+    },
+    {
+      "contract": "0xbe779d420b7d573c08eee226b9958737b6218888",
+      "file": "AIZPT314.sol",
+      "line": 180,
+      "title": "Buy fee: half of the output goes to feeReceiver",
+      "text": "The buyer gets 805,227,658 AIZPT and feeReceiver an equal amount. The token reserve drops to 8,855,441 AIZPT against 8,043.99 BNB, as before. This is a 50% fee on the buyer, not a break in the pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 51,
+      "title": "199 sells of 3,837,275 AIZPT",
+      "text": "The attacker dumps its tokens in 199 equal sells, the same calls as in the vulnerable run."
+    },
+    {
+      "contract": "0xbe779d420b7d573c08eee226b9958737b6218888",
+      "file": "AIZPT314.sol",
+      "line": 191,
+      "title": "Fix: each sell is priced on what enters the reserve",
+      "text": "Only `swap_amount` (half) returns to the reserve, so only that half is priced. The first sell now pays a fair constant-product amount instead of 2,431.87 BNB, and splitting the dump into many sells no longer helps."
+    },
+    {
+      "contract": "exploit",
+      "line": 56,
+      "title": "The flash loan cannot be repaid",
+      "text": "The 199 sells return less BNB than the 8000 BNB the buy cost. The 8,004.1 WBNB repayment transfer fails in WBNB, the whole transaction reverts and AIZPT314 keeps its 43.99 BNB."
+    }
+  ]
+}

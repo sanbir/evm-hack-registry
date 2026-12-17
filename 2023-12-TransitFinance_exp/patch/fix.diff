@@ -1,0 +1,10 @@
+--- a/UniswapV3Router.sol
++++ b/UniswapV3Router.sol
+@@ -176,6 +176,7 @@
+             nextTokenIn = token0;
+             tokenInAndPoolSalt = abi.encode(token1, poolSalt);
+         }
++        _verifyCallback(pool, poolSalt, address(uint160(pool)));
+     }
+ 
+     function _verifyCallback(uint256 pool, bytes32 poolSalt, address caller) internal view {

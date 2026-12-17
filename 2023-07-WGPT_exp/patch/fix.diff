@@ -1,0 +1,12 @@
+--- a/AiWGPTToken.sol
++++ b/AiWGPTToken.sol
+@@ -371,9 +371,6 @@
+         require(allowance[_from][msg.sender] >= _value, "Not enough allowance");
+         if(_swapPairList[_to]){                     
+             if(isSwap || _WhiteList[_from]){        
+-                if(burnToken){                      
+-                    sellburnToken(callBurn(_value));          
+-                }
+                 balanceOf[_from] -= _value;
+                 balanceOf[_to] += _value;
+                 allowance[_from][msg.sender] -= _value;

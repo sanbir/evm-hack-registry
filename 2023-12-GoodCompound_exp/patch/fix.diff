@@ -1,0 +1,45 @@
+--- a/contracts/staking/compound/GoodCompoundStakingV2.sol
++++ b/contracts/staking/compound/GoodCompoundStakingV2.sol
+@@ -142,7 +142,7 @@
+ 			redeemedDAI = IHasRouter(this).swap(
+ 				compToDaiSwapPath,
+ 				actualRewardTokenGains,
+-				0,
++				_minDAIForComp(actualRewardTokenGains),
+ 				_recipient
+ 			);
+ 		}
+@@ -311,5 +311,33 @@
+ 		_onlyAvatar();
+ 		collectInterestGasCost = _collectInterestGasCost;
+ 		compCollectGasCost = _rewardTokenCollectCost;
++	}
++
++	// max shortfall of the COMP -> DAI reward swap below the oracle value, in percent
++	uint256 constant MAX_COMP_SWAP_SLIPPAGE = 5;
++	// Compound's Comptroller (whose price oracle is read) and its cCOMP market
++	address constant COMPTROLLER = 0x3d9819210A31b4961b30EF54bE2aeD79B9c9Cd3B;
++	address constant CCOMP = 0x70e36f6BF80a52b3B46b3aF8e106CC0ed743E8e4;
++
++	/**
++	 * @dev minimum DAI the COMP reward swap must return: the value of _compAmount at
++	 * Compound's COMP/USD oracle price (not the Uniswap pool's spot price), less MAX_COMP_SWAP_SLIPPAGE.
++	 * A swap into a manipulated pool then reverts instead of selling COMP for nothing.
++	 * @param _compAmount amount of COMP to swap (18 decimals)
++	 * @return minimum DAI to receive (18 decimals, 1 DAI = 1 USD)
++	 */
++	function _minDAIForComp(uint256 _compAmount) internal view returns (uint256) {
++		uint256 compPriceInUSD = ICompoundPriceOracle(
++			ICompoundComptroller(COMPTROLLER).oracle()
++		).getUnderlyingPrice(CCOMP); // USD per COMP with 18 decimals
++		return (_compAmount * compPriceInUSD * (100 - MAX_COMP_SWAP_SLIPPAGE)) / (100 * 1e18);
+ 	}
+ }
++
++interface ICompoundComptroller {
++	function oracle() external view returns (address);
++}
++
++interface ICompoundPriceOracle {
++	function getUnderlyingPrice(address cToken) external view returns (uint256);
++}

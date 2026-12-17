@@ -376,6 +376,104 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Settle the parent's rewards before a child's balance counts.** The body of the
+`updateReward` modifier moves into an internal `_updateReward(account)` (the modifier now just
+calls it). `bindParent` calls it on the parent before `inv.invite` links the child, and `stake`
+and `exit` call it on the caller's direct parent (`_settleParent`) before the child's balance
+changes. `dynamicEarned` itself is unchanged. No storage variable is added, moved or retyped,
+and the external interface is the same.
+
+```diff
+-    modifier updateReward(address account) {
++    // Same checkpoint updateReward used to inline. Called on the direct parent
++    // before that parent's child-balance sum changes.
++    function _updateReward(address account) internal {
+         if (block.timestamp > starttime) {
+             rewardPerTokenStored = rewardPerToken();
+ ...
+                 nodeUserRewardPerTokenPaid4[account] = nodeRewardPerTokenStored4;
+             }
+         }
++    }
++
++    function _settleParent(address user) internal {
++        address parent = inv.getInviter(user);
++        if (parent != address(0)) _updateReward(parent);
++    }
++
++    modifier updateReward(address account) {
++        _updateReward(account);
+         _;
+     }
+ 
+     function stake(uint256 amount) public updateReward(msg.sender) checkStop {
+         require(amount > 0, "The number must be greater than 0");
++        _settleParent(msg.sender);
+ 
+     function exit() public updateReward(msg.sender) {
+         uint256 amount = balanceOf(msg.sender);
+         require(amount > 0, "Cannot withdraw 0");
++        _settleParent(msg.sender);
+ 
+     function bindParent(address parent) public {
+         address inviter = inv.getInviter(msg.sender);
+         if (inviter == address(0) && parent != address(0)) {
++            _updateReward(parent);
+             inv.invite(msg.sender, parent);
+         }
+     }
+```
+
+**Why it stops the exploit.** `dynamicEarned(parent)` still multiplies the live child sum by
+`rewardPerToken() - userRewardPerTokenPaid[parent]`, but that delta now only covers time during
+which the sum was constant. When the attacker binds a fresh child, `bindParent` first stores
+the parent's dynamic reward (zero: no children) and moves `userRewardPerTokenPaid[parent]` to
+the current `rewardPerToken`, closing the 20-day window. The 76,000 SNK staked next earns the
+parent only rate that accrues afterwards, which is nothing in the same block. Each parent is
+paid just its own private reward on 100 SNK (1.6478 SNK in the Foundry run), not ~1,612 to
+1,967 SNK. After the 10 cycles the attacker holds about 77,016 SNK and cannot send the 85,000
+SNK repayment: the SNK transfer reverts with `SafeMath: subtraction overflow`, the flash swap
+reverts, and the miner's reserve is unchanged. A child that really stays staked still earns its
+parent the 45% stream, and keeps it when the child exits (the exit checkpoints the parent first).
+
+**Provenance.** Phalcon's alert (https://twitter.com/Phalcon_xyz/status/1656176776425644032)
+names the cause: the parent's stale `rewardPerToken` delta times all children's live balance.
+`SNKMiner` is not a proxy, and no fix commit, fixed redeploy or official post-mortem was found,
+so the code change is ours. It is item 2 of the Remediation section above (checkpoint the
+parent before a child's balance changes), applied to the direct parent only, because
+`dynamicEarned` sums direct children (`getInviterSuns`). The same-block guard of item 3 is not
+needed once the window is closed. The node reward is a separate formula this attack does not
+draw on and is not changed.
+
+**Verified with Foundry.** The patched source ([patch/src/SNKMiner.sol](patch/src/SNKMiner.sol))
+is compiled with the on-chain compiler settings (v0.5.17, optimizer 200 runs) and etched over
+the live `SNKMiner` at the fork block
+([patch/runtime/](patch/runtime/0xa3f5ea945c4970f48e322f1e70f4cc08e70039ee.hex)).
+[test/SNK_patch.sol](test/SNK_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-05-SNK_exp --match-path test/SNK_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_jitChildInflatesReferral` (control, original code) | PASS: attacker keeps 9,845.81 SNK, sold for 24,007.99 BUSD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `SafeMath: subtraction overflow`; miner reserve, attacker SNK and BUSD unchanged |
+| `test_patched_jitChildAddsNoReferralReward` (one cycle, no flash swap) | PASS: with a 76,000 SNK child staked in the same block the parent is paid 1.6478 SNK, exactly its private reward |
+| `test_patched_dynamicRewardTracksStakeTime` (functionality) | PASS: a child staked for 20 days earns its parent 2.1166 SNK dynamic vs 1.6463 SNK private (45:35); the reward survives the child's exit and is paid by `getReward` |
+
+The original `test/SNK_exp.sol` fails in `setUp()` on the local fork state with or without the
+patch test, so the control above repeats its attack (helpers deployed with CREATE2).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `SNKMiner`. "Go to the fix" lands on the new `_updateReward(parent)`
+call in `bindParent`, which settles the parent before the child is linked; the walkthrough
+follows the attack to the failed repayment.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

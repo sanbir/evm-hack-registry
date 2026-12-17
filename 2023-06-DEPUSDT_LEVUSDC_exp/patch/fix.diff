@@ -1,0 +1,22 @@
+--- a/contracts/CurveSwap.sol
++++ b/contracts/CurveSwap.sol
+@@ -57,7 +57,7 @@
+         return receToken;
+     }
+ 
+-    function approveToken(address token, address spender, uint _amount) public returns (bool) {
++    function approveToken(address token, address spender, uint _amount) internal returns (bool) {
+         IERC20(token).safeApprove(spender, _amount);
+         return true;
+     }
+--- a/contracts/CurveSwap.sol
++++ b/contracts/CurveSwap.sol
+@@ -57,7 +57,7 @@
+         return receToken;
+     }
+ 
+-    function approveToken(address token, address spender, uint _amount) public returns (bool) {
++    function approveToken(address token, address spender, uint _amount) internal returns (bool) {
+         IERC20(token).safeApprove(spender, _amount);
+         return true;
+     }

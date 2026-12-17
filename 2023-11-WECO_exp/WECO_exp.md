@@ -349,6 +349,69 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Store the deposit's reward debt at the same MAGNIFIER scale the claim uses.** `deposit()`
+now writes `offsetPoints = (fullAmount + user.bonusAmount) * accumulatedRewardsPerStakingPower`,
+without the stray `/ MAGNIFIER`. That is the unit `_claimAndLock()` already writes and subtracts,
+so both writers of the reward debt now agree. This is Remediation item 1 above, plus one detail
+(below). Nothing else changes: no storage layout, constructor, immutable or interface change.
+
+```diff
+         // adjust offsetPoints here as well
+         user.offsetPoints =
+-            ((fullAmount + bonusStakingPower) *
+-                accumulatedRewardsPerStakingPower) /
+-            MAGNIFIER;
++            (fullAmount + user.bonusAmount) * // FIX: the bonus now in effect (0 when not locked)
++            accumulatedRewardsPerStakingPower; // FIX: no / MAGNIFIER, the scale _claimAndLock uses
++        // (offsetPoints is a MAGNIFIER-scaled reward debt: _claimAndLock divides the delta by MAGNIFIER)
+         // Transfer in WECOIN
+         WECOIN.transferFrom(msg.sender, address(this), _amount);
+```
+
+**Why it stops the exploit.** The attack relies on `deposit()` leaving a reward debt about
+`1e20` times too small, so the next `deposit()` pays the whole entitlement again. With the fix,
+the 25,000,000 WECOIN deposit records a debt equal to `stake × accumulatedRewardsPerStakingPower`.
+The second deposit, in the same block, computes entitlement minus debt = 0 and transfers no
+reward. The exploit's own `balAfterSecondDeposit - balBeforeSecondDeposit` (1 WECOIN → 0)
+then underflows (Panic 0x11) and the whole run reverts before the drain loop starts. The pool
+keeps all 888,437,874.49 WECOIN, where the original code loses 888,001,185.82 WECOIN to the same
+attack.
+
+**Provenance.** No published fix or patched redeploy of `WECOStaking` was found (searched the
+MetaSec alert, the DeFiHackLabs entry and the web; the DeFiHackLabs PoC only points at the two
+`offsetPoints` writes). The patch is ours. It drops the `/ MAGNIFIER` as Remediation item 1
+says, and takes the bonus from `user.bonusAmount` (the value `deposit()` has just set, 0 for an
+unlocked deposit) instead of the cached `bonusStakingPower`. On the unlocked path that local
+variable still holds an expired lock's old bonus; once the debt is at full scale, that stale
+bonus would push the debt above the unlocked entitlement, and `_claimAndLock()`'s
+`accumulatedRewards - offsetPoints` (so `claimOrLock`, `deposit` and `withdraw`) would underflow.
+
+**Verified with Foundry.** The patched source ([patch/src/WECOStaking.sol](patch/src/WECOStaking.sol))
+is compiled with the on-chain contract's exact compiler settings, the `stakingStartTime`
+immutable carried over, and etched over the live `WECOStaking` at the fork block
+([patch/runtime/](patch/runtime/0xd672b766d66662f5c6fd798a999e1193a7945451.hex)).
+[test/WECO_patch.sol](test/WECO_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-11-WECO_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsRewardPool` (control, original code) | PASS: attacker profit 888,001,185.82 WECOIN; pool 888,437,874.49 → 436,688.66 WECOIN |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with an arithmetic underflow; pool stays at 888,437,874.49 WECOIN, attacker keeps exactly its 25,000,001 WECOIN |
+| `test_patched_sameBlockDepositPaysNothing` | PASS: the same-block 1-WECOIN deposit moves only the stake; debt equals `stake × accumulator` |
+| `test_patched_rewardsStillAccrueAndWithdrawWorks` | PASS: a 1,000,000 WECOIN stake earns 184.14 WECOIN in a day, exactly `stake × accumulator growth / 1e20`; `withdraw()` returns the stake |
+| `test_patched_depositAfterExpiredLockStillWorks` | PASS: after a 4-week lock expires, an unlocked deposit gets bonus 0 and a matching debt; claim and withdraw still work |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `deposit()`. "Go to the fix" stops on the reward-debt write of the
+first deposit; the walkthrough follows the second deposit's zero claim to the exploit's revert.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

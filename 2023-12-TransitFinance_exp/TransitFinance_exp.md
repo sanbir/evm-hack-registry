@@ -375,6 +375,67 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Check every pool's CREATE2 address before swapping through it.** `_verifyPool()` now ends by
+running the router's existing CREATE2 check, `_verifyCallback()`, on the pool address itself: the
+pool's top byte must select an allowed V3 factory, and the address must equal
+`keccak256(0xff, factory, keccak256(token0, token1, fee), initCodeHash)`. Nothing else changes:
+same storage layout, same interface, no new state. This is the fix Transit Finance shipped five
+days after the incident ([transit-core-v5 commit `97742b9`](https://github.com/Transit-Finance/transit-core-v5/commit/97742b971fb7c0ec0582ae22310c21f8faf21510),
+"Fixed v3 verify pool"), applied verbatim to the verified `UniswapV3Router.sol`.
+
+```diff
+             nextTokenIn = token0;
+             tokenInAndPoolSalt = abi.encode(token1, poolSalt);
+         }
++        _verifyCallback(pool, poolSalt, address(uint160(pool)));
+     }
+ 
+     function _verifyCallback(uint256 pool, bytes32 poolSalt, address caller) internal view {
+```
+
+**Why it stops the exploit.** The attack needs the router to call the fake pool's `swap()` and
+carry its forged `amountOut` into the real second hop. With the fix, `_verifyPool()` rejects the
+fake pool before `_swap()` runs. The exploit's `pools[0]` is its bare address, so its factory
+index is 0, which has no allowed factory: the call reverts with `Callback bad pool indexed`. Tagging
+the fake pool with the real Pancake V3 factory index does not help either: the CREATE2 address for
+`(WBNB, USDT, 0)` is not the exploit's address, and the call reverts with `Callback bad pool`. In
+the replay the router keeps its 43,841.867959 USDT, the real pool is never called, and the attacker
+ends with the 1 wei it started with instead of 173.907 BNB.
+
+**Provenance.** Transit Finance's own fix commit (above), merged on 25 December 2023 as
+`fix/2312` in the public `transit-core-v5` repository. It is remediation item 1 above; Transit did
+not switch to measuring each hop's output as a balance delta (item 2). The token reads
+(`token0`/`token1`/`fee`) still happen before the check, but their values only feed the salt that
+the check verifies. (The Key info table's "optimizer 1 run" is the explorer's optimizer flag: the
+contract is compiled with the optimizer enabled at 200 runs.)
+
+**Verified with Foundry.** The patched source ([patch/src/UniswapV3Router.sol](patch/src/UniswapV3Router.sol))
+compiles with the on-chain contract's exact settings (solc 0.8.18, optimizer 200 runs; the
+original source reproduces the deployed bytecode) and is etched over `TransitSwapRouterV5` at the
+fork block ([patch/runtime/](patch/runtime/0x00000047bb99ea4d791bb749d970de71ee0b1a34.hex)).
+[test/TransitFinance_patch.sol](test/TransitFinance_patch.sol) runs the PoC's own `ContractTest`
+attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-12-TransitFinance_exp --match-path test/TransitFinance_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_forgedPoolDrainsRouter` (control, original code) | PASS: router USDT 43,841.867959 → 0; attacker 1 wei → 173.907186477338745776 BNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Callback bad pool indexed`; router keeps 43,841.867959 USDT, real pool's WBNB unchanged, attacker keeps 1 wei |
+| `test_patched_fakePoolWithRealFactoryIndexRejected` (variant) | PASS: the fake pool tagged with factory index 1 reverts with `Callback bad pool`; router USDT unchanged |
+| `test_patched_honestSwapBnbToUsdt` (functionality) | PASS: 1 BNB buys 250.990226 USDT through the real Pancake V3 pool; router's balance untouched |
+| `test_patched_honestSwapUsdtToBnb` (functionality) | PASS: 1,000 USDT sells for 3.956344 BNB (paid out natively); the router's stranded USDT is not spent |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" jumps to the new check at the end of
+`_verifyPool()` on the first hop, where the fake pool is rejected before its `swap()` is called.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

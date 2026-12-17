@@ -281,7 +281,6 @@ interface IUniswapV2Router02 is IUniswapV2Router01 {
 }
 
 
-
 interface IUniswapV2PairPrice {
     function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
 }
@@ -522,8 +521,9 @@ contract  GGGTOKEN is IERC20, Ownable {
         require(amount > 0, "Transfer amount must be greater than zero");
                        
         if(to==_uniswapV2Pair && !_isExcludedFromFee[from] && !_isExcludedFromFee[to] && getSellFee() > 0){
-            uint256 price = (amount*getTokenPrice() )/1e18;
-            if(2500e18<price && _startTimeForSwap +72*60*60 <block.timestamp   ){
+            (bool settled, uint256 tokenPrice) = _settledPrice();
+            uint256 price = (amount*tokenPrice )/1e18;
+            if(settled && 2500e18<price && _startTimeForSwap +72*60*60 <block.timestamp   ){
                 thanPrice +=1; 
                 pr[from] = price;
             }
@@ -791,10 +791,17 @@ contract  GGGTOKEN is IERC20, Ownable {
     uint public thanPrice;
 
     function getTokenPrice() public view returns(uint256){
+        (bool settled, uint256 price) = _settledPrice();
+        require(settled, "price updated this block");
+        return price;
+    }
+
+    // reserve0/reserve1 (USDT per LW) as the pair stood before this block's first swap, mint, burn or sync.
+    function _settledPrice() private view returns(bool settled, uint256 price){
         (uint112 reserve0, uint112 reserve1, uint32 timestampLast) = IUniswapV2PairPrice(_uniswapV2Pair).getReserves();
-        require(timestampLast != uint32(block.timestamp), "price updated this block");
+        if(timestampLast == uint32(block.timestamp)) return (false, 0);
         require(reserve1 != 0, "no reserves");
-        return uint256(reserve0) * 1e18 / uint256(reserve1);
+        return (true, uint256(reserve0) * 1e18 / uint256(reserve1));
     }
 
     function swapTokensForDead(uint256 tokenAmount) private {
@@ -822,7 +829,6 @@ contract  GGGTOKEN is IERC20, Ownable {
 
     //to recieve ETH from uniswapV2Router when swaping
     receive() external payable {
-        if(msg.sender != owner()) return;
         if(thanPrice==0)return;
         if(IERC20(_token).balanceOf(_marketAddr ) >=3000e18 ){
             IERC20(_token).transferFrom(_marketAddr,address(this),3000e18);

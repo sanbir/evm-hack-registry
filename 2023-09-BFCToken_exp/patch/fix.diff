@@ -1,0 +1,15 @@
+--- a/BFCToken.sol
++++ b/BFCToken.sol
+@@ -1715,9 +1715,9 @@
+                 if (ammPairs[to] || ammPairs[from]) {
+                     if(ammPairs[to]){                
+                         if(lastTx != 0){
+-                            super._transfer(address(uniswapV2PairUSDT), DESTROY, lastTx);
+-                            _totalSupply = _totalSupply - lastTx;
+-                            IUniswapPair(uniswapV2PairUSDT).sync();
++                            // FIX: removed super._transfer(address(uniswapV2PairUSDT), DESTROY, lastTx): BFC held by the pair is never destroyed
++                            // FIX: removed _totalSupply = _totalSupply - lastTx (nothing is burned any more)
++                            // FIX: removed IUniswapPair(uniswapV2PairUSDT).sync(): the token must not rewrite the pool's reserves
+                             lastTx = 0;
+                         }
+                         uint256 subAmount = amount.div(100).mul(2);

@@ -1,0 +1,27 @@
+--- a/CoinToken.sol
++++ b/CoinToken.sol
+@@ -1026,7 +1026,7 @@
+             overMinTokenBalance &&
+             !inSwapAndLiquify &&
+             from != uniswapV2Pair &&
+-            swapAndLiquifyEnabled
++            swapAndLiquifyEnabled && !_pairTradedThisBlock()
+         ) {
+             contractTokenBalance = numTokensSellToAddToLiquidity;
+             //add liquidity
+@@ -1101,6 +1101,15 @@
+         );
+     }
+ 
++    // True when the pair's reserves were already written in this block, so its
++    // price may be the one an earlier trade in the same block (or transaction)
++    // just set. The swap then waits for a later block, where the reserves carry
++    // the price the market left at the end of the previous block.
++    function _pairTradedThisBlock() private view returns (bool) {
++        (, , uint32 lastUpdate) = IUniswapV2Pair(uniswapV2Pair).getReserves();
++        return lastUpdate == uint32(block.timestamp);
++    }
++
+     //this method is responsible for taking all fee, if takeFee is true
+     function _tokenTransfer(address sender, address recipient, uint256 amount,bool takeFee) private {
+         if(!takeFee)

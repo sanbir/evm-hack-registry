@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop burning BFC out of the liquidity pair and calling sync()",
+  "summary": "On a sell, `_transfer()` still clears the pending `lastTx` and arms the next one, but no longer moves `lastTx` BFC from the BUSDT/BFC pair to the dead address, no longer lowers `_totalSupply` for it and no longer calls `pair.sync()`. A transfer into the pair can no longer delete the pool's BFC reserve while its BUSDT stays, so the constant product holds.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/CertiKAlert/status/1700621314246017133",
+    "note": "CertiK's alert names the cause: the attacker could burn BFC from the pool at no cost through the token's transfer logic. No fix commit, patched redeploy or protocol post-mortem for BFCToken was found, so the code change is ours: it removes exactly the burn-from-pair, the matching `_totalSupply` decrement and the `sync()` call (remediation items 1 and 2 of the write-up). The `lastTx` counter is kept (it is private and has no other use), the 0.5% burn fee and 2.5% tax are unchanged, and there is no storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x595eac4a0ce9b7175a99094680fbe55a774b5464",
+      "chainId": 56,
+      "contractName": "BFCToken",
+      "files": ["BFCToken.sol"]
+    }
+  ],
+  "test": "test/BFCToken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts repaying the flash swap: the final sell returns only 3,997.80 of the 401,203.61 BUSDT owed; the pair keeps its 42,342.67 BUSDT"
+  },
+  "fix": {
+    "contract": "0x595eac4a0ce9b7175a99094680fbe55a774b5464",
+    "file": "BFCToken.sol",
+    "line": 1721,
+    "occurrence": 2,
+    "title": "Fix: the pending burn is dropped, the pool is not touched",
+    "text": "The first zero-amount transfer into the pair finds `lastTx` = 181.20 BFC (2% of the 9,059.98 BFC the exploit just pushed in). The original code burned that BFC out of the pair and called `sync()`, cutting the BFC reserve from 2,163.28 to 1,982.08. The patched branch only resets `lastTx` to 0: no BFC leaves the pair and its reserves stay 440,287.23 BUSDT / 2,163.28 BFC."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 36,
+      "title": "Same attack: flash-swap 400,000 BUSDT",
+      "text": "testExploit() borrows 400,000 BUSDT from the BUSDT/WBNB pair with a flash swap, exactly as in the vulnerable run, and the pair calls back into pancakeCall()."
+    },
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "The BUSDT side is pumped as before",
+      "text": "Two buys move the BUSDT/BFC pair to 440,287.23 BUSDT / 2,163.28 BFC and leave the exploit with 9,059.98 BFC. Nothing here depends on the bug, so it runs unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "The loop pushes BFC into the pair",
+      "text": "Each iteration transfers the exploit's whole BFC balance to the pair. The transfer still arms `lastTx` with 2% of the amount and still pays the 0.5% burn fee and 2.5% tax."
+    },
+    {
+      "contract": "0x595eac4a0ce9b7175a99094680fbe55a774b5464",
+      "file": "BFCToken.sol",
+      "line": 1721,
+      "occurrence": 2,
+      "title": "Fix: lastTx is cleared, nothing is burned from the pair",
+      "text": "The zero-amount transfer after skim() finds `lastTx` = 181.20 BFC. The patched code only resets it: no BFC is moved from the pair to the dead address and `sync()` is not called, so the BFC reserve stays 2,163.28 instead of dropping to 1,982.08."
+    },
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "100 rounds of fees, no reserve cut",
+      "text": "After 100 iterations the pair still holds 440,287.23 BUSDT / 2,163.28 BFC, while the transfer fees on the way in and out of the pair have shrunk the exploit's BFC to 20.49. Selling it returns 3,997.80 BUSDT, not the whole BUSDT side."
+    },
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Repaying the flash swap reverts",
+      "text": "The exploit owes 401,203.61 BUSDT but holds 3,997.80, so the transfer fails with `BEP20: transfer amount exceeds balance`. The revert unwinds the whole transaction: the BUSDT/BFC pair keeps its 42,342.67 BUSDT and the attacker gets nothing."
+    }
+  ]
+}

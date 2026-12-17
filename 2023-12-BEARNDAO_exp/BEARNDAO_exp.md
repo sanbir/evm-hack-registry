@@ -365,6 +365,63 @@ many Bvaults/BEARN-fork strategies; every fork should be patched, not just this 
 
 ---
 
+## Fix
+
+**Restrict convertDustToEarned() to the strategy's operator and strategist.** The function gets
+the contract's existing `onlyStrategist` modifier (strategist or operator), the same kind of check
+its other operational functions already use. That is the only change: one modifier on one line,
+no storage layout, constructor or interface change.
+
+```diff
+-    function convertDustToEarned() public whenNotPaused {
++    function convertDustToEarned() public onlyStrategist whenNotPaused {
+         require(isAutoComp, "!isAutoComp");
+         // Converts dust tokens into earned tokens, which will be reinvested on the next earn().
+```
+
+**Why it stops the exploit.** The attack needs the strategy to sell its BUSD at a moment the
+attacker chooses: inside its own flash loan, right after it has drained the ALPACA/WBNB pool. With
+the fix, the call from the attacker's contract fails the `onlyStrategist` check with
+`BvaultsStrategy: caller is not the strategist` before the strategy reads its balance or approves
+the router. The revert unwinds the whole flash swap, so the strategy keeps all 768,358.95 BUSD and
+the attacker gets nothing. The operator can still run the routine: at the fork block's real prices
+the same 768,358.95 BUSD converts to 199,612.42 ALPACA, against 513.35 ALPACA in the attack.
+
+**Provenance.** No BEARN/Bvaults post-mortem, fix commit or patched redeploy for this incident was
+found (the incident analysis is [AnciliaInc's alert](https://twitter.com/AnciliaInc/status/1732159377749180646)).
+The patch is item 1 of the Remediation above, built from the contract's own modifier. It leaves
+the `amountOutMin = 0` swap as it is: an oracle-bounded minimum (item 2) would need new state and a
+price source, and the swap is no longer reachable by an outsider. One detail the sections above
+do not mention: at the fork block the strategy was stopped (`strategyStopped` is `true`, and only
+`emergencyWithraw()` sets it), so the 768K BUSD it held had been pulled out of the Alpaca farm and
+was depositors' principal, not leftover dust. The real `operator` and `strategist` (both
+`0x4c48…4c36`, read from slots 9 and 10 at block 34,099,688) are set in the test and the
+Playground, because the vulnerable run never read those slots.
+
+**Verified with Foundry.** The patched source ([patch/src/BvaultsStrategy.sol](patch/src/BvaultsStrategy.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`BvaultsStrategy` at the fork block
+([patch/runtime/](patch/runtime/0x21125d94cfe886e7179c8d2fe8c1ea8d57c73e0e.hex)).
+[test/BEARNDAO_patch.sol](test/BEARNDAO_patch.sol) runs the Playground's copy of the attack
+(`Exploit` from [test/2023-12-BEARNDAO.sol](test/2023-12-BEARNDAO.sol)) against both versions:
+
+```bash
+_shared/run_poc.sh 2023-12-BEARNDAO_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsStrategy` (control, original code) | PASS: strategy BUSD 768,358.95 → 0; attacker profit 761,101.18 BUSD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `caller is not the strategist`; strategy keeps 768,358.95 BUSD, attacker 0 |
+| `test_patched_outsiderCannotConvertDust` (direct call by an outsider) | PASS: reverts with `caller is not the strategist` |
+| `test_patched_operatorCanStillConvertDust` (routine still works) | PASS: operator converts 768,358.95 BUSD into 199,612.42 ALPACA, exactly the router's quote |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed strategy. "Go to the fix" stops on the `onlyStrategist` check that
+rejects the attacker's call.
+
+---
+
 ## How to reproduce
 
 ```bash

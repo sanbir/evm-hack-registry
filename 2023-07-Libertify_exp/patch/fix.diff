@@ -1,0 +1,73 @@
+--- a/contracts/LibertiVault.sol
++++ b/contracts/LibertiVault.sol
+@@ -131,7 +131,7 @@
+     function rebalance(
+         bytes calldata data,
+         uint256 newInvariant
+-    ) external onlyOwner returns (uint256 returnAmount) {
++    ) external onlyOwner nonReentrant returns (uint256 returnAmount) {
+         if (BASIS_POINT_MAX < newInvariant) {
+             revert InvariantError();
+         }
+@@ -145,7 +145,7 @@
+         uint256 assets,
+         address receiver,
+         bytes calldata data
+-    ) external returns (uint256 shares) {
++    ) external nonReentrant returns (uint256 shares) {
+         uint256 nav = getNavInNumeraire(MathUpgradeable.Rounding.Up);
+         SafeERC20Upgradeable.safeTransferFrom(asset, _msgSender(), address(this), assets);
+         shares = _deposit(assets, receiver, data, nav);
+@@ -157,7 +157,7 @@
+         address receiver,
+         address owner_,
+         bytes calldata data
+-    ) external returns (uint256 assets) {
++    ) external nonReentrant returns (uint256 assets) {
+         assets = _redeem(shares, receiver, owner_, data, false);
+         emit Withdraw(_msgSender(), receiver, owner_, assets, shares);
+     }
+@@ -167,7 +167,7 @@
+     /// @notice in the form of shares, and remaining shares are burned. The purpose of this function
+     /// @notice is to let a shareholder to redeem their shares without relying on any external
+     /// @notice service like 1inch.
+-    function exit() external returns (uint256 amountToken0, uint256 amountToken1) {
++    function exit() external nonReentrant returns (uint256 amountToken0, uint256 amountToken1) {
+         uint256 shares = balanceOf(_msgSender());
+         if (0 < shares) {
+             if (_msgSender() != owner()) {
+@@ -269,7 +269,7 @@
+     function depositEth(
+         address receiver,
+         bytes calldata data
+-    ) external payable returns (uint256 shares) {
++    ) external payable nonReentrant returns (uint256 shares) {
+         if (address(asset) != address(weth)) {
+             revert NonWrappedNativeError();
+         }
+@@ -290,7 +290,7 @@
+         address receiver,
+         address _owner,
+         bytes calldata data
+-    ) external returns (uint256 assets) {
++    ) external nonReentrant returns (uint256 assets) {
+         if (address(asset) != address(weth)) {
+             revert NonWrappedNativeError();
+         }
+@@ -456,4 +456,16 @@
+         uint256 tokenPrice = priceFeed.getPrice(address(token));
+         return tokenPrice.mulDiv(amount, tokenDecimals, rounding);
+     }
++
++    // FIX: reentrancy guard on every entry point that moves assets or shares (the guard
++    // Libertify added in its post-incident LibertiVault). Its status takes a new slot
++    // after `exitFee`, so the existing storage layout is unchanged.
++    uint256 private _reentrancyStatus;
++
++    modifier nonReentrant() {
++        require(_reentrancyStatus != 2, "ReentrancyGuard: reentrant call");
++        _reentrancyStatus = 2;
++        _;
++        _reentrancyStatus = 1;
++    }
+ }

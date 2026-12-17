@@ -396,6 +396,109 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Accept only Auditor-listed markets in every DebtManager operation.** A new internal
+`checkMarket()` asks the `Auditor` whether a market is listed and reverts with `MarketNotListed`
+if it is not. `noTransferLeverage()`, `deleverage()`, the cross-asset leverage/deleverage paths,
+the three roll functions, the Balancer flash-loan callback and the Uniswap V3 swap callback all
+call it before they touch a position, and `approve()` now uses the same helper. This is the fix
+Exactly shipped the day of the attack ([commit `e73bfb2`](https://github.com/exactly/protocol/commit/e73bfb21284074adc3d82b322fe8eccdbde6922d),
+"debt-manager: validate markets"), applied verbatim to the verified source. The commit also moves
+`marketIn`, `marketOut` and the pool key into the in-memory `LeverageVars` struct (room on the
+stack for the extra checks); there are no storage, immutable or interface changes. The `permit`
+modifier and `safePermit` are unchanged.
+
+```diff
+   function noTransferLeverage(Market market, uint256 deposit, uint256 ratio) internal {
++    checkMarket(market);
+     uint256[] memory amounts = new uint256[](1);
+     ERC20[] memory tokens = new ERC20[](1);
+     tokens[0] = market.asset();
+@@
+   function deleverage(Market market, uint256 withdraw, uint256 ratio) public msgSender {
++    checkMarket(market);
+     RollVars memory r;
+@@
+     uint160 sqrtPriceLimitX96
+   ) public msgSender {
++    checkMarket(marketIn);
++    checkMarket(marketOut);
+     LeverageVars memory v;
+     v.assetIn = address(marketIn.asset());
+     v.assetOut = address(marketOut.asset());
+@@
+   function uniswapV3SwapCallback(int256 amount0Delta, int256 amount1Delta, bytes calldata data) external {
+     SwapCallbackData memory s = abi.decode(data, (SwapCallbackData));
++    checkMarket(s.marketIn);
++    checkMarket(s.marketOut);
++
+     PoolKey memory poolKey = PoolAddress.getPoolKey(s.assetIn, s.assetOut, s.fee);
+@@
++  function checkMarket(Market market) internal view {
++    (, , , bool listed, ) = auditor.markets(market);
++    if (!listed) revert MarketNotListed();
++  }
++
+@@
+   function approve(Market market) public {
+-    (, , , bool isListed, ) = auditor.markets(market);
+-    if (!isListed) revert MarketNotListed();
+-
++    checkMarket(market);
+     market.asset().safeApprove(address(market), type(uint256).max);
+   }
+```
+
+(Shown: the checks in `noTransferLeverage`, `deleverage`, `crossDeleverage` and the swap callback,
+the helper and `approve`. The same check is added to `noTransferCrossLeverage` (the cross-asset
+leverage body), `rollFixed`, `rollFixedToFloating`, `rollFloatingToFixed` and `receiveFlashLoan`;
+the `v.marketIn`/`v.marketOut`/`v.poolKey` plumbing is in [patch/fix.diff](patch/fix.diff).)
+
+**Why it stops the exploit.** A fake market can still answer `permit()` by bumping a nonce, so
+`_msgSender` is still set to the victim for a moment. But `leverage()` then reaches
+`noTransferLeverage()`, whose first statement is `checkMarket(market)`: the attacker's clone is
+not listed, so the call reverts with `MarketNotListed()` before `market.deposit()` would hand
+control to the fake market. There is no re-entry into `crossDeleverage()` on the victim's
+exaUSDC position, and `crossDeleverage()` itself now rejects the fake `marketOut` as well. In
+the replay the attack transaction reverts at its first `leverage()` call; the eight victims keep
+all 22,737,707.93 exaUSDC shares and the attacker gets no USDC, instead of 3,103,537.98 USDC with
+the victims left holding 7,319,878.64 shares.
+
+**Provenance.** Exactly's own hotfix commit (above). The result is byte-identical to the verified
+DebtManager implementation [`0x910e91d2…adb3`](https://optimistic.etherscan.io/address/0x910e91d24a948c3e36b71b505fb45fe80e95adb3#code)
+that the DebtManager proxy points to afterwards. It matches item 1 of the Remediation above
+(Auditor-listed markets only); Exactly did not change `safePermit` or add a reentrancy lock in
+this hotfix.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/periphery/DebtManager.sol](patch/src/contracts/periphery/DebtManager.sol))
+compiles with the on-chain contract's exact settings (solc 0.8.17, optimizer 200 runs; the
+original source reproduces the deployed bytecode) and is etched over the DebtManager
+implementation `0x1674…bF41` that the proxy delegatecalls into
+([patch/runtime/](patch/runtime/0x16748cb753a68329ca2117a7647aa590317ebf41.hex)).
+[test/Exactly_patch.sol](test/Exactly_patch.sol) runs the PoC's attack (moved into its own
+contract, with the PoC's `FakeMarket` unchanged) against both versions at the PoC's fork block.
+The attack needs ~100M gas, more than the forked block's 30M gas limit, hence the flag; the test
+also starts its contract at a later nonce because the fork state has placeholder code at the
+first CREATE addresses:
+
+```bash
+_shared/run_poc.sh 2023-08-Exactly_exp --match-path test/Exactly_patch.sol --disable-block-gas-limit -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_victimsCollateralSeized` (control, original code) | PASS: attacker USDC 0 → 3,103,537.979484; the 8 victims' exaUSDC shares 22,737,707.930599 → 7,319,878.641797 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `MarketNotListed()`; attacker USDC stays 0, every victim's exaUSDC balance unchanged (22,737,707.930599 in total); a direct `crossDeleverage(exaUSDC, fakeMarket, …)` also reverts with `MarketNotListed()` |
+| `test_patched_leverageWithListedMarketStillWorks` (functionality) | PASS: `approve(exaUSDC)` passes the check; a user's `leverage(exaUSDC, 1,000 USDC, 1x)` deposits and mints 989.275809 exaUSDC worth 999.999999 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to `checkMarket(market)` in
+`noTransferLeverage()` during the first `leverage()` call, right after the fake permit has set
+`_msgSender` to the victim; the next step is the `MarketNotListed()` revert.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated PoCs

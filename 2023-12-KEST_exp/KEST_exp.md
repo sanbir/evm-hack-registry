@@ -337,6 +337,84 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Tax a transfer between two market addresses once, not twice.** In `_transfer()` the sell-fee
+branch becomes `else if (isMarket(to))`, so it runs only when the buy-fee branch did not. A
+transfer from the pair to the router is now debited once and credited once. Ordinary buys and
+sells are unchanged (2% to `marketWallet`), and so are the storage layout, the interface and the
+fee rates.
+
+```diff
+             if (isMarket(from)){
+                 uint fee = takeAFee(amount, buyFee);
+                 _balances[from] = fromBalance - amount;
+                 _balances[to] += amount - fee;
+                 _balances[marketWallet] += fee;
+             }
+-            if (isMarket(to)){
++            else if (isMarket(to)){
+                 uint fee = takeAFee(amount, sellFee);
+                 _balances[from] = fromBalance - amount;
+                 _balances[to] += amount - fee;
+                 _balances[marketWallet] += fee;
+             }
+```
+
+**Why it stops the exploit.** `isMarket()` is true for both the pair and the router, so on the
+original code a pair → router transfer ran both branches: the pair was debited `amount` once
+(the second branch rewrites the same `fromBalance - amount`), but the router was credited
+`amount - 2%` twice. Each pass of the attack loop has KEST sent from the pair to the router
+(`swapTokensForExactTokens(..., to = router)` and `removeLiquidityETHSupportingFeeOnTransferTokens`),
+then collects the router's whole, doubled balance and sells it into the pool. With the fix the
+router holds only the KEST the pair really paid out: for a 1 WBNB buy routed to the router, the
+pair pays out 45,523,055,151.6 KEST and the router is credited 44,612,594,048.6 KEST (patched)
+instead of 89,225,188,097.2 KEST (original). Without the minted KEST the same nine passes turn
+200 WBNB into 184.50 WBNB, so Radiant's pull of the 200.18 WBNB repayment fails and the whole
+transaction reverts with `SafeERC20: low-level call failed`. The pool keeps its 9.461 WBNB and
+its reserves.
+
+**Provenance.** MetaSec's incident analysis
+([X thread](https://x.com/MetaSec_xyz/status/1736077719849623718)) names the cause: the router's
+balance is added twice when KEST is transferred from the pair to the router. No KEST fix commit,
+patched redeploy or project post-mortem was found; the code change that removes that cause is
+ours. Note that the double credit, not the 2% fee de-syncing the pair's reserves, is what creates
+KEST out of nothing: the pair's KEST reserve ends the attack at 2.96e31 wei, about 30 times the
+1e30 total supply. Excluding the pair from fees (Remediation item 1) would also remove it,
+because excluded transfers take a single code path; the patch keeps the taxes and fixes the
+double branch directly. The separate `else`-block bug noted in Remediation item 5 (a transfer
+between two non-market, non-excluded addresses moves no balance) is left as it is: the attack
+does not use it.
+
+**Verified with Foundry.** The patched source
+([patch/src/KEKESANTA.sol](patch/src/KEKESANTA.sol)) is compiled with the on-chain contract's
+exact compiler settings and etched over the live KEST token at the fork block
+([patch/runtime/](patch/runtime/0x7dda132dd57b773a94e27c5caa97834a73510429.hex)).
+[test/KEST_patch.sol](test/KEST_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-12-KEST_exp --match-path test/KEST_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker profit 9.115077346949637803 WBNB; pool WBNB 9.461 → 0.166 |
+| `test_vulnerable_pairToRouterCreditedTwice` (control, original code) | PASS: 45,523,055,151.6 KEST leave the pair, the router is credited 89,225,188,097.2 KEST |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `SafeERC20: low-level call failed`; attacker profit 0; pool WBNB and both reserves unchanged |
+| `test_patched_loopLosesMoney` (same 9 passes, no flash loan) | PASS: 200 WBNB in, 184.496794579556287420 WBNB out (< 200.18 owed) |
+| `test_patched_pairToRouterCreditedOnce` (the fixed transfer) | PASS: router credited 44,612,594,048.6 KEST (amount − 2%), pair + router + `marketWallet` KEST conserved |
+| `test_patched_buyAndSellTaxedOnce` (honest trading) | PASS: a router buy and sell each credit `amount − 2%` and send 2% to `marketWallet` once |
+
+The two pair → router tests first make the pair a moderator of KEST's anti-bot `Controller` (an
+owner call): its sell check is unrelated to the fix and otherwise blocks a fresh pair → router
+transfer on both versions.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_transfer()`. "Go to the fix" stops on the first pair → router
+transfer of the loop, where the router is now credited once.
+
+---
+
 ## How to reproduce
 
 ```bash

@@ -339,6 +339,95 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse to price the sale from a pair whose reserves moved in this block.** `fetchPrice()`
+still quotes `getAmountsIn` from the BTC20/WETH Uniswap V2 pair, but now reads the pair's
+`blockTimestampLast` and reverts with `price moved this block` when the reserves were written in
+the current block. Every buy path (`buyWithEth`, `buyWithEthDynamic`, `buyWithUSDT`,
+`buyWithUSDTDynamic`) prices through `fetchPrice()`, so all of them get the check. Nothing else
+changes: same storage layout, no constructor or immutable change, same external interface. A
+one-function `IUniswapV2PairReserves` interface is appended at the end of the file; the pair
+address is a literal, like the WETH and BTC20 addresses `fetchPrice()` already hardcodes.
+
+```diff
+   function fetchPrice(uint256 amountOut) public view returns (uint256) {
+     address[] memory path = new address[](2);
+     path[0] = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
+     path[1] = 0xE86DF1970055e9CaEe93Dae9B7D5fD71595d0e18;
+     uint256[] memory amounts = router.getAmountsIn(amountOut, path);
++    (, , uint32 reservesUpdatedAt) = IUniswapV2PairReserves(0xd50C5B8f04587D67298915E099E170af3Cd6909A).getReserves();
++    require(reservesUpdatedAt != uint32(block.timestamp), 'price moved this block');
+     return amounts[0] + ((amounts[0] * percent) / 100);
+   }
+ 
+   function setPercent(uint256 _percent) external onlyOwner {
+     percent = _percent;
+   }
++}
++
++interface IUniswapV2PairReserves {
++  function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+ }
+```
+
+**Why it stops the exploit.** The attack only works because the BTC20 it dumps into the V2 pair
+and the presale buy happen in the same transaction, inside flash loans that must be repaid
+before it ends. The dump writes the pair's reserves (66.57 WETH / 86,892 BTC20 → 27.48 WETH /
+210,869 BTC20) and stamps them with the current block's timestamp. When `buyWithEthDynamic()`
+then asks for the price of the remaining 62,516 BTC20, the router still quotes the crashed
+11.61 WETH, but `fetchPrice()` sees reserves written in this block and reverts. The revert
+unwinds the buy and every flash loan: the presale keeps its 62,516 BTC20, `directTotalTokensSold`
+stays at 37,484 and the attacker ends with 0 WETH instead of 5.68. To move the price now, a
+seller has to hold the dumped BTC20 (no flash loan) across a block boundary while arbitrageurs
+can trade the pair back. An honest buy in a block where someone already traded the pair reverts
+and succeeds in the next block.
+
+**Provenance.** Derived. No 24Pixels/BTC20 post-mortem or fix commit was found; Decurity's thread
+(linked below) names the spot `getAmountsIn` price. On-chain, the owner switched the dynamic sale
+off (`setDynamicSaleState(false)`, block 18,114,399) and upgraded the proxy to `PresaleV5`
+([`0xe69be7d6…`](https://etherscan.io/address/0xe69be7d6b306b4fbce516e3f07c8f438a6860084#code),
+verified, block 18,114,438). `PresaleV5` drops the AMM quote altogether: `fetchPrice()` returns an
+owner-set USD price (`staticTokenPrice`, a new storage slot, set to 2 USD one block later) and the
+buy converts it to ETH with the Chainlink ETH/USD feed. That fix cannot be replayed at the fork
+block: `staticTokenPrice` did not exist yet, so an etched `PresaleV5` would quote 0 ETH until the
+owner sets it, and the recorded state holds no Chainlink feed. The patch here is the smallest
+change that removes the cause named in the root-cause section, a price read in the same
+transaction that moved it; a cumulative-price TWAP would also cover a price held across blocks
+but needs stored price observations that cannot be seeded when the patched code is placed over
+the deployed contract. Two corrections to the sections above: the implementation the proxy
+delegated to at the attack block is `PresaleV4` at `0xdb0618e0b850cab3f756d030398be22929226d5c`,
+whose source is verified (`0xe69be7d6…` is the later `PresaleV5`), and its markup is `percent` = 5
+(11.61 WETH × 1.05 = 12.19 ETH), not the ~1% of the reconstructed snippet.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/ETH/PresaleV4.sol](patch/src/contracts/ETH/PresaleV4.sol)) compiles with the
+on-chain implementation's exact settings (solc 0.8.9; the original source reproduces the deployed
+bytecode) and is etched over the implementation `0xdb0618e0…` that the presale proxy
+delegatecalls ([patch/runtime/](patch/runtime/0xdb0618e0b850cab3f756d030398be22929226d5c.hex)).
+[test/BTC20_patch.sol](test/BTC20_patch.sol) runs the Playground's exploit contract
+([test/2023-08-BTC20.sol](test/2023-08-BTC20.sol), the same calls as the PoC) against both versions
+at the PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2023-08-BTC20_exp --match-path test/BTC20_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_presaleSoldAtCrashedPrice` (control, original code) | PASS: the presale sells 62,516 BTC20, `directTotalTokensSold` reaches 100,000, attacker nets 5.684731200402649461 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `price moved this block`; the presale keeps all 510,661.30 BTC20, nothing is sold, attacker holds 0 WETH and 0 BTC20 |
+| `test_patched_sameBlockSwapThenBuyReverts` | PASS: dumping 120,000 BTC20 the seller already holds (no flash loan) and buying in the same block reverts with `price moved this block` |
+| `test_patched_honestBuyAtSettledPrice` (functionality) | PASS: `fetchPrice()` equals the router quote plus the 5% markup; 1,000 BTC20 cost 0.816207 ETH, the payment wallet receives it and the excess is refunded |
+| `test_patched_buyAfterSwapInEarlierBlock` (functionality) | PASS: after a 5 WETH buy on the pair, `fetchPrice()` reverts in that block; one block later 1,000 BTC20 sell at the new price, 0.944052 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the new check in `fetchPrice()`: the
+router has just quoted the crashed price, and the call reverts there with `price moved this block`
+before any BTC20 leaves the presale.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

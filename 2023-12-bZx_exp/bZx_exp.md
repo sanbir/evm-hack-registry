@@ -422,6 +422,147 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Price iTokens from a tracked deposit balance, not balanceOf(this).** The iToken logic keeps
+the pool's underlying in a new `internalBalanceOf` variable, which reuses the old
+`baseRate_UNUSED` storage slot, so the layout does not move. The iToken updates it only when it
+moves the loan token itself (`_safeTransfer` / `_safeTransferFrom` call `_modifyBalances`), and
+`_totalAssetSupply`, `_burnToken`, `_borrowOrTrade` and `flashBorrow` read it instead of
+`balanceOf(this)`. Tokens that arrive any other way are ignored until an authorized caller (the
+bZx core, the guardian or the owner) calls `consume()`. This is the fix bZx/Ooki shipped after
+the incident ([contractsV2 commit `243894e`](https://github.com/OokiTrade/contractsV2/commit/243894e6cf6cbe1561a11a5034e9f6aa5aff7154),
+"Disallow donation (#335)"), its iToken part applied verbatim to the verified `LoanTokenLogicStandard` source
+that `iYFI` and `iWBTC` delegatecall into. The external interface only gains
+`internalBalanceOf()` and `consume()`.
+
+`LoanTokenBase.sol`:
+
+```diff
+-    uint256 internal baseRate_UNUSED;
++    uint256 public internalBalanceOf;
+```
+
+`LoanTokenLogicStandard.sol`:
+
+```diff
+         uint256 loanAmountOwed = burnAmount
+             .mul(currentPrice)
+             .div(WEI_PRECISION);
+-        uint256 loanAmountAvailableInContract = _underlyingBalance();
++        uint256 loanAmountAvailableInContract = internalBalanceOf;
+ ...
+-        require (sentAmounts[1] <= _underlyingBalance() && // newPrincipal
++        require (sentAmounts[1] <= internalBalanceOf && // newPrincipal
+ ...
+     {
++        _modifyBalances(token, address(this), to, amount);
++
+         _callOptionalReturn(
+             token,
+             abi.encodeWithSelector(IERC20(token).transfer.selector, to, amount),
+ ...
+     {
++        _modifyBalances(token, from, to, amount);
++
+         _callOptionalReturn(
+             token,
+             abi.encodeWithSelector(IERC20(token).transferFrom.selector, from, to, amount),
+ ...
++    function _modifyBalances(address token, address from, address to, uint256 amount) internal {
++        if (token == loanTokenAddress) {
++            if (from == address(this) && to != address(this)) {
++                internalBalanceOf = internalBalanceOf.sub(amount);
++            } else if (from != address(this) && to == address(this)) {
++                internalBalanceOf = internalBalanceOf.add(amount);
++            }
++        }
++    }
+ ...
+         totalSupply = _flTotalAssetSupply; // temporary locked totalAssetSupply during a flash loan transaction
+         if (totalSupply == 0) {
+-            totalSupply = _underlyingBalance()
+-                .add(totalBorrow);
++            totalSupply = internalBalanceOf.add(totalBorrow);
+         }
+     }
+ 
++    modifier onlyAuthorized {
++        require(msg.sender == bZxContract || msg.sender == getGuardian() || msg.sender == owner(), "unauthorized");
++        _;
++    }
++
++    function consume(uint256 consumeAmount) public onlyAuthorized {
++        _consume(consumeAmount);
++    }
++
++    function _consume(uint256 consumeAmount) internal {
++        uint256 currentBalanceOf = IERC20(loanTokenAddress).balanceOf(address(this));
++        uint256 newBalanceOf = consumeAmount.add(internalBalanceOf);
++        if (newBalanceOf >= currentBalanceOf) {
++            // consume everything
++            internalBalanceOf = currentBalanceOf;
++        } else {
++            // consume only specific amount 
++            internalBalanceOf = newBalanceOf;
++        }
++    }
+```
+
+The commit also makes `flashBorrow` track the balance (it consumes the repaid amount) and records
+WETH deposits in the ETH branch of `_mintToken`; those hunks are in
+[patch/fix.diff](patch/fix.diff).
+
+**Why it stops the exploit.** The attack needs the ~19.36 YFI donation to count as pool assets,
+so that 5 wei of iYFI is priced at 3.87e18 YFI per iYFI. With the fix the mint records its 5 wei
+of YFI (`internalBalanceOf` 0 → 5), but the donation is a plain `YFI.transfer` that never runs
+iToken code, so `internalBalanceOf` stays at 5. When bZx's price feed values the collateral
+for the iETH borrow, `tokenPrice()` returns 5 × 1e18 / 5 = 1.0. LoanOpenings then rejects a
+38.09 WETH loan backed by 5 wei of YFI with `collateral insufficient`, and the whole flash swap
+reverts: iETH keeps its 38.089742649328258427 WETH, iWBTC its 0.22651422 WBTC, and the exploit
+ends with 0 WETH instead of 42.03.
+
+**Provenance.** bZx/Ooki's own commit (above), deployed by governance proposal OOIP-21: each
+iToken's `setTarget` to the new logic, followed by `consume(2**256-1)` to seed
+`internalBalanceOf` with the pool's balance. This is item 4 of the Remediation list above. Only
+the iToken part is applied here (`LoanTokenBase.sol`, `LoanTokenLogicStandard.sol`). Left out:
+whitespace-only lines, an unrelated approval reset in `initialize()`, and the commit's changes to
+other contracts (`LoanTokenLogicWeth`, `PriceFeeds.getMaxDrawdown`, `LoanClosings`,
+`LoanOpenings`). The fork-block state has slot 5 at zero (the governance `consume(2**256-1)`
+would overflow otherwise), and the Playground replays that state without the `consume` step;
+the forge test runs the attack both without and with it. One correction to the sections above:
+`iYFI` (and `iWBTC`) delegatecall into `LoanTokenLogicStandard` at
+[`0x624f7f…`](https://etherscan.io/address/0x624f7f89414011b276c60ea2337bfba936d1cbbe#code),
+not into `0x9712dC…`, which is `iETH`'s `LoanTokenLogicWeth`. The two share
+`LoanTokenLogicStandard`'s pricing code.
+
+**Verified with Foundry.** The patched sources
+([patch/src/LoanTokenLogicStandard.sol](patch/src/LoanTokenLogicStandard.sol),
+[patch/src/LoanTokenBase.sol](patch/src/LoanTokenBase.sol)) compile with the on-chain contract's
+exact settings (solc 0.5.17, optimizer 200 runs; the original source reproduces the deployed
+bytecode) and are etched over the logic contract
+([patch/runtime/](patch/runtime/0x624f7f89414011b276c60ea2337bfba936d1cbbe.hex)).
+[test/bZx_patch.sol](test/bZx_patch.sol) runs the Playground's exploit contract, after the same
+setup burn, against both versions at the PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2023-12-bZx_exp --match-path test/bZx_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_donationDrainsPools` (control, original code) | PASS: exploit ends with 42.027208518991148756 WETH; iETH loses 38.089742649328258427 WETH and iWBTC 0.22651422 WBTC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `collateral insufficient`; iETH still holds 38.089742649328258427 WETH and iWBTC 0.22651422 WBTC; iYFI `tokenPrice()` 1.0; exploit WETH 0 |
+| `test_patched_exploitBlockedAfterMigration` (patched code + OOIP-21 `consume`) | PASS: same revert, pools unchanged, no profit |
+| `test_patched_mintBurnAndDonationIgnored` (functionality) | PASS: a 1 YFI deposit mints at `tokenPrice()`; a 10 YFI donation leaves `internalBalanceOf` and the price (1.0) unchanged; the depositor redeems exactly 1 YFI |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed logic. "Go to the fix" jumps to `_totalAssetSupply` inside the
+`tokenPrice()` call that bZx's price feed makes during the iETH borrow, where it returns the
+tracked 5 wei instead of the donated ~19.36 YFI.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella

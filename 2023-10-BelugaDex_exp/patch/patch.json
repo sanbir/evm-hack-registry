@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Revert a withdrawal the asset's cash cannot cover",
+  "summary": "`_withdraw()` now keeps the `enoughCash` flag that `_withdrawFrom()` already computes and reverts with `NOT_ENOUGH_CASH` when it is false, as `withdrawFromOtherAsset()` already does. Before, a withdrawal from an under-covered asset paid out only the remaining `cash` but still burned the full `liabilityToBurn`, so the attacker could empty an asset's cash while wiping most of its liability.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://arbiscan.io/address/0x22d909abe10cc2f9fffa4770d8adca0a89493eb0#code",
+    "note": "No BelugaDex post-mortem with code details was found (searches turned up only loss reports). After the incident BelugaDex pointed the Pool proxy at a new implementation, 0xa403ed95cf10efeffa8128b47b6da8d5e6a27261, which is not verified on Arbiscan (Etherscan V2 getsourcecode returns no source), so its change cannot be adopted. The fix here is ours: it applies to `_withdraw()` the check the same verified Pool already enforces in `withdrawFromOtherAsset()` (`require(enoughCash, 'NOT_ENOUGH_CASH')`), using the `enoughCash` flag `_withdrawFrom()` already returns. The Pool is a Platypus V1 fork and Platypus was drained the same day through the same deposit / swap / withdraw sequence on manipulated cash and liability (BlockSec, Halborn); no code fix from Platypus was found either."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x22d909abe10cc2f9fffa4770d8adca0a89493eb0",
+      "chainId": 42161,
+      "contractName": "Pool",
+      "files": [
+        "/Users/build/.repo/evm-contract-jerry.git/bela/contracts/pool/Pool.sol"
+      ]
+    }
+  ],
+  "test": "test/BelugaDex_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NOT_ENOUGH_CASH",
+    "label": "Reverts with NOT_ENOUGH_CASH on the first withdraw: the flash loan unwinds, the attacker ends with 0 ETH and the two assets keep their 82,381.18 USDT and 149,533.87 USDC.e"
+  },
+  "fix": {
+    "contract": "0x22d909abe10cc2f9fffa4770d8adca0a89493eb0",
+    "file": "/Users/build/.repo/evm-contract-jerry.git/bela/contracts/pool/Pool.sol",
+    "line": 620,
+    "title": "Fix: a withdrawal must be fully paid from cash",
+    "text": "`_withdraw()` now keeps the `enoughCash` flag from `_withdrawFrom()` and reverts when it is false. The attacker's 262,774.94 USDT-LP is owed about 262,774.94 USDT of liability, but after its own swap only 217,171.79 USDT of cash is left, so `enoughCash` is false. The old code paid out those 217,171.79 USDT and still burned all 262,774.94 of liability, leaving the USDT asset with 0 cash against 122,092.89 liability; the next swap into that empty asset paid a 45,602.71 USDC.e slippage bonus. That withdrawal now reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Same attack: flash-loan the capital from Balancer",
+      "text": "testExploit() borrows 299,067.75 USDT and 247,143.54 USDC.e from the Balancer Vault at 0% fee, exactly as in the vulnerable run. The loop runs inside receiveFlashLoan()."
+    },
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "Deposit 299,067.75 USDT",
+      "text": "The first deposit mints 299,067.75 USDT-LP and lifts the USDT asset to 381,448.93 cash against 384,867.83 liability. Deposits are not changed by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Swap 164,762.36 USDC.e into USDT",
+      "text": "After a 82,381.18 USDC.e deposit, the swap takes 164,277.14 USDT out of the USDT asset. Its cash drops to 217,171.79 while its liability stays at 384,867.83."
+    },
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "Withdraw 262,774.94 USDT-LP",
+      "text": "withdraw(USDT, 262,774.94 LP), the call that emptied the asset before: on the old code it paid out all 217,171.79 USDT of cash and burned 262,774.94 of liability."
+    },
+    {
+      "contract": "0x22d909abe10cc2f9fffa4770d8adca0a89493eb0",
+      "file": "/Users/build/.repo/evm-contract-jerry.git/bela/contracts/pool/Pool.sol",
+      "line": 553,
+      "title": "The LP is owed 262,774.94 USDT of liability",
+      "text": "`liabilityToBurn = liability * liquidity / totalSupply` = 384,867.83 * 262,774.94 / 384,867.83 = 262,774.94 USDT."
+    },
+    {
+      "contract": "0x22d909abe10cc2f9fffa4770d8adca0a89493eb0",
+      "file": "/Users/build/.repo/evm-contract-jerry.git/bela/contracts/pool/Pool.sol",
+      "line": 587,
+      "title": "There is not enough cash: amount is cut to the cash left",
+      "text": "The amount owed exceeds the 217,171.79 USDT of cash, so `_withdrawFrom()` caps `amount` at the cash and returns `enoughCash = false`. Unchanged: the old `_withdraw()` ignored this flag."
+    },
+    {
+      "contract": "0x22d909abe10cc2f9fffa4770d8adca0a89493eb0",
+      "file": "/Users/build/.repo/evm-contract-jerry.git/bela/contracts/pool/Pool.sol",
+      "line": 620,
+      "title": "Fix: revert instead of emptying the asset",
+      "text": "`require(enoughCash, 'NOT_ENOUGH_CASH')` reverts. No cash leaves and no liability is burned, so the USDT asset is never left at 0 cash for the bonus swap; the revert unwinds the flash loan and the attacker ends with 0 ETH."
+    }
+  ]
+}

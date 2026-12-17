@@ -372,6 +372,52 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Stop initialize() from wiping the Initializable flag in slot 0.** `L1StandardBridge.initialize()` loses its `clearLegacySlot` modifier, whose `sstore(0, 0)` ran before `reinitializer(2)` and reset `_initialized` on every call. Nothing else changes: same storage layout, same external interface, still `reinitializer(2)`. This is the change Optimism made in commit [`f4a234c`](https://github.com/ethereum-optimism/optimism/commit/f4a234c29b90f2a86e61fc897db343bda651202c), after Hypr had deployed from the develop branch.
+
+```diff
+-    /// @notice Storage slot 0 holds a legacy value on upgraded networks. It is an empty
+-    //          placeholder slot on new networks. Manually set it to 0 so that `Initializable`
+-    //          can use the first storage slot. This few lines of code helps to prevent a large
+-    //          diff in the source code to preserve the storage layout. This should be removed
+-    //          during the next contract upgrade.
+-    modifier clearLegacySlot() {
+-        assembly {
+-            sstore(0, 0)
+-        }
+-        _;
+-    }
+-
+     /// @notice Initializer
+-    ///         The fix modifier should be removed during the next contract upgrade.
+-    function initialize(CrossDomainMessenger _messenger) public clearLegacySlot reinitializer(2) {
++    function initialize(CrossDomainMessenger _messenger) public reinitializer(2) {
+         __StandardBridge_init({ _messenger: _messenger });
+     }
+```
+
+**Why it stops the exploit.** The bridge proxy *had* been initialized: at the fork block its slot 0 holds `_initialized = 2` and slot 3 holds the real `CrossDomainMessenger` `0xf0e9…2a11`. The attack worked because `clearLegacySlot` zeroed slot 0 right before `reinitializer(2)` checked it, so the version check always passed. Without the modifier the attacker's `initialize(attacker)` reverts with "Initializable: contract is already initialized", `messenger` stays the real one, and the forged `finalizeERC20Withdrawal` is rejected by `onlyOtherBridge`. The bridge keeps all 2,570,012 HYPR (the vulnerable run leaves it 12).
+
+**Provenance.** The OP Stack fix commit `f4a234c` ("contracts-bedrock: update reinitialize value", 4 Oct 2023) deletes `clearLegacySlot` from `L1StandardBridge` and the other L1 contracts; [rekt.news](https://rekt.news/hypr-network-rekt) names this modifier as what made the re-initialization possible and links the commit as the OP team's patch, and [Verichains](https://blog.verichains.io/p/hypers-op-stack-bridge-exploit-analysis) shows its `sstore(0, 0)` resetting the `Initializable` slot. The patch applies the commit's `L1StandardBridge` change to the verified v1.2.1 source. One deviation: the commit also raised the reinitializer version from 2 to `Constants.INITIALIZER` (3) for Optimism's own upgrade path; this patch keeps `reinitializer(2)`, because on this deployment slot 0 already holds 2 and version 3 would allow one more permissionless `initialize()`. This also corrects the root cause stated above: the proxy was not left uninitialized; it was initialized, and `clearLegacySlot` erased the flag on each `initialize()` call.
+
+**Verified with Foundry.** Patched source: [patch/src/src/L1/L1StandardBridge.sol](patch/src/src/L1/L1StandardBridge.sol). Test: [test/HYPR_patch.sol](test/HYPR_patch.sol). The test etches the builder's patched runtime over the implementation `0xE468…c99C` behind the proxy.
+
+```bash
+_shared/run_poc.sh 2023-12-HYPR_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsBridge` (control, original code) | PASS: messenger becomes the attacker; bridge HYPR 2,570,012 → 12, attacker +2,570,000 HYPR |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with "Initializable: contract is already initialized"; bridge keeps 2,570,012 HYPR, messenger stays `0xf0e9…2a11`, a direct forged finalization is rejected by `onlyOtherBridge` |
+| `test_patched_initializeRunsOnceOnFreshProxy` (functionality) | PASS: a fresh proxy (slot 0 cleared) is initialized once with the messenger; a second `initialize()` reverts and cannot re-point it |
+| `test_patched_relayedWithdrawalStillPays` (functionality) | PASS: a withdrawal relayed from the messenger address (a stand-in relayer etched there; the real messenger's code is not in the fork state) with the L2 bridge as sender pays the user 1,000 HYPR from escrow; the same message from another L2 sender is rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" jumps to `initialize()` with only `reinitializer(2)`, the call that now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

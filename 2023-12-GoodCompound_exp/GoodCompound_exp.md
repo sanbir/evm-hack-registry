@@ -404,6 +404,92 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Price the COMP reward swap's minimum output from an oracle instead of accepting 0.**
+`redeemUnderlyingToDAI()` no longer passes `0` as `_minTokenReturn` when it sells the staking
+contract's COMP for DAI. It passes `_minDAIForComp(amount)`: the COMP's value at Compound's COMP/USD
+oracle price, less 5% slippage. This is remediation item 1 above. The patch adds an internal function
+and three constants. Storage layout, the external interface and the `maxSafeTokenAmount` cap stay as
+they were.
+
+```diff
+ 			redeemedDAI = IHasRouter(this).swap(
+ 				compToDaiSwapPath,
+ 				actualRewardTokenGains,
+-				0,
++				_minDAIForComp(actualRewardTokenGains),
+ 				_recipient
+ 			);
+ 		}
+@@
++	// max shortfall of the COMP -> DAI reward swap below the oracle value, in percent
++	uint256 constant MAX_COMP_SWAP_SLIPPAGE = 5;
++	// Compound's Comptroller (whose price oracle is read) and its cCOMP market
++	address constant COMPTROLLER = 0x3d9819210A31b4961b30EF54bE2aeD79B9c9Cd3B;
++	address constant CCOMP = 0x70e36f6BF80a52b3B46b3aF8e106CC0ed743E8e4;
++
++	function _minDAIForComp(uint256 _compAmount) internal view returns (uint256) {
++		uint256 compPriceInUSD = ICompoundPriceOracle(
++			ICompoundComptroller(COMPTROLLER).oracle()
++		).getUnderlyingPrice(CCOMP); // USD per COMP with 18 decimals
++		return (_compAmount * compPriceInUSD * (100 - MAX_COMP_SWAP_SLIPPAGE)) / (100 * 1e18);
++	}
+```
+
+(plus two small interfaces, `ICompoundComptroller.oracle()` and
+`ICompoundPriceOracle.getUnderlyingPrice()`, at the end of the file.)
+
+**Why it stops the exploit.** The attack needs the staking contract to sell COMP into a pool the
+attacker has just crashed. The first harvest still tries to sell 65.58 COMP (0.3% of the inflated
+21,861 COMP reserve). Compound's oracle prices COMP at $55.19, so the swap must now return at least
+3,438.33 DAI. The crashed pool pays about 23.6 DAI, and the router reverts with
+`UniswapV2Router: INSUFFICIENT_OUTPUT_AMOUNT`. `collectInterest()`, both flash loans and the Compound
+positions revert with it. The staking contract keeps its COMP, the pool reserves do not change, and
+the attacker gains nothing. A sale at the honest pool price still goes through: 5.29 COMP returns
+291.42 DAI, above the 277.52 DAI minimum.
+
+**Provenance.** No GoodDollar post-mortem for this incident was found, and
+[`GoodCompoundStakingV2.sol`](https://github.com/GoodDollar/GoodProtocol/blob/master/contracts/staking/compound/GoodCompoundStakingV2.sol)
+has not changed since February 2022, so the patch is ours. GoodDollar's later `GoodFundManager`
+change ([GoodProtocol PR #272](https://github.com/GoodDollar/GoodProtocol/pull/272), Dec 2024)
+makes `collectInterest()` require `isActiveContract()` for each staking address (remediation item 3
+in part). It would not stop this attack: the target is a registered staking contract
+(`isActiveContract(0x7b7246…)` returns `true`), and the change does not reject repeated addresses.
+The contract also stores a Chainlink COMP/USD feed (`compUsdOracle`), which item 1 suggests. The patch
+uses Compound's own COMP price instead (`UniswapAnchoredView`, read through
+`Comptroller.oracle()`; Chainlink-reported and checked against a Uniswap V3 TWAP). The reason is
+practical: the recorded fork state has no code or storage for the Chainlink feed, because the
+vulnerable run never reads it, while the attack's Compound borrow already reads Compound's oracle.
+Only the COMP leg changes. The swap of the underlying token (line 179, used for non-DAI staking
+tokens) keeps its `0` minimum; this PoC stakes cDAI and never reaches it. With the original
+compiler settings (0.8.8, optimizer runs 0) the patched runtime is 24,674 bytes, about 100 bytes
+over the 24,576-byte deployment limit. Etching is not affected, but a real redeploy would need
+other settings or a smaller contract.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/staking/compound/GoodCompoundStakingV2.sol](patch/src/contracts/staking/compound/GoodCompoundStakingV2.sol))
+is compiled with the on-chain implementation's exact compiler settings and etched over the
+implementation `0x15759A…` behind the staking proxy at the fork block
+([patch/runtime/](patch/runtime/0x15759ab2fa2195135bd9d9bfd85e39a8f8f8423c.hex)).
+[test/GoodCompound_patch.sol](test/GoodCompound_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-12-GoodCompound_exp --match-path test/GoodCompound_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitStealsComp` (control, original code) | PASS: attacker nets 250.63 COMP |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `UniswapV2Router: INSUFFICIENT_OUTPUT_AMOUNT`; attacker COMP stays at 7.42, staking COMP and pool reserves unchanged |
+| `test_patched_honestHarvestStillSellsComp` (harvest still works) | PASS: a keeper's `collectInterest()` sells 5.29 COMP for 291.42 DAI (oracle minimum 277.52 DAI) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" jumps to the swap's new minimum output in the
+first harvest, just before the router rejects the sale.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only call allow-listed router and selector pairs",
+  "summary": "Every aggregator call in `FiberRouter` (`swapAndCrossOneInch`, `nonEvmSwapAndCrossOneInch`, `withdrawSignedAndSwapOneInch`) now goes through `_callAllowListedRouter`, which requires the owner to have allow-listed the exact `swapRouter` + function selector pair. `USDC.transferFrom` is not a swap the owner would ever allow, so the router can no longer be steered into spending its users' approvals.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ferrumnet/MultiSwap/blob/6bbd20f2c6ba431102e69d548547c3ebc40df107/contracts/multiswap-contracts/FiberRouter.sol",
+    "note": "Ferrum's FiberRouter (ferrumnet/MultiSwap). Two weeks after the incident (commit 614ca46, 12 Dec 2023) Ferrum removed the caller-supplied swapRouter, called only an owner-set oneInchAggregatorRouter and accepted only three 1inch selectors; from April 2024 (commit eb691b0) every router call requires an owner-managed router + selector allow-list (routerAllowList, addRouterAndSelectors, isAllowListed, _getKey), which is the design adopted here verbatim. The check and the call are wrapped in one private helper so the three vulnerable call lines are edited in place and the external interface is unchanged; the new mapping is declared after the last state variable. The later amountIn != 0 and balance-delta slippage checks are not part of this patch: the allow-list alone removes the arbitrary call."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4826e896e39dc96a8504588d21e9d44750435e2d",
+      "chainId": 56,
+      "contractName": "FiberRouter",
+      "files": ["FiberRouter.sol"]
+    }
+  ],
+  "test": "test/FiberRouter_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "FR: Router and selector not whitelisted",
+    "label": "Reverts with \"FR: Router and selector not whitelisted\": the victim keeps all 59.01 USDC"
+  },
+  "fix": {
+    "contract": "0x4826e896e39dc96a8504588d21e9d44750435e2d",
+    "file": "FiberRouter.sol",
+    "line": 2850,
+    "title": "Fix: USDC.transferFrom is not an allow-listed swap",
+    "text": "Before making the call, `_callAllowListedRouter` looks up the pair (swapRouter = USDC, selector = `transferFrom`) in the owner's allow-list. Only real aggregator routers and their swap selectors are ever added, so the lookup is false and the call reverts with \"FR: Router and selector not whitelisted\". `USDC.transferFrom(victim, attacker, ...)` never runs and the whole transaction, dust seed included, is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 63,
+      "title": "Same attack: read the victim's balance",
+      "text": "The attacker reads the victim's 59.01 USDC balance, exactly as in the vulnerable run. It is the amount the crafted transferFrom will ask for."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Seed dust USDC into FiberRouter",
+      "text": "The 0.0000001 BNB -> USDC dust swap still lands in FiberRouter, so the trailing swapToAddress(amountCrossMin = 1) would have a balance to move."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "Call swapAndCrossOneInch with swapRouter = USDC",
+      "text": "The attacker passes swapRouter = USDC, amountIn = 0 and _calldata = transferFrom(victim, attacker, 59.01 USDC). The patched router keeps the same interface, so the call is accepted."
+    },
+    {
+      "contract": "0x4826e896e39dc96a8504588d21e9d44750435e2d",
+      "file": "FiberRouter.sol",
+      "line": 2356,
+      "title": "The router still approves the supplied swapRouter",
+      "text": "`IERC20(fromToken).approve(swapRouter, amountIn)` runs as before, approving 0 USDC to USDC. Nothing has been checked yet; everything up to here is rolled back by the revert below."
+    },
+    {
+      "contract": "0x4826e896e39dc96a8504588d21e9d44750435e2d",
+      "file": "FiberRouter.sol",
+      "line": 2721,
+      "title": "The aggregator call now goes through the allow-list",
+      "text": "Where the vulnerable code did `address(swapRouter).call(_calldata)`, the patched line hands the target and calldata to `_callAllowListedRouter`."
+    },
+    {
+      "contract": "0x4826e896e39dc96a8504588d21e9d44750435e2d",
+      "file": "FiberRouter.sol",
+      "line": 2850,
+      "title": "Fix: the (USDC, transferFrom) pair is not allow-listed",
+      "text": "isAllowListed(USDC, transferFrom) is false, so the call reverts with \"FR: Router and selector not whitelisted\". The victim keeps all 59.01 USDC and the attacker gains nothing."
+    }
+  ]
+}

@@ -6,10 +6,10 @@ import "./../interface.sol";
 
 // Patch verification for the LW (GGGTOKEN) spot-price buyback, May 2023.
 //
-// The fix (patch/fix.diff): getTokenPrice() reads the LW/USDT pair's reserves and
-// reverts if they were synced in this block; _transfer reads that price before the
-// token's own fee swap; receive() spends the 3,000 USDT treasury buyback only for
-// the owner. The runtime in patch/runtime/<address>.hex is built by
+// The fix (patch/fix.diff): the sell gate that arms the treasury buyback reads the
+// LW/USDT pair's reserves, before the token's own fee swap, and skips arming if the
+// pair was already updated in this block; the public getTokenPrice() reverts in that
+// case instead of returning the moved price. receive() is unchanged. The runtime in patch/runtime/<address>.hex is built by
 // crypto-training's scripts/build-poc-patch.mjs and is the code the Playground runs.
 //
 // Run: _shared/run_poc.sh 2023-05-LW_exp --match-path test/LW_patch.sol -vv
@@ -17,7 +17,6 @@ import "./../interface.sol";
 interface ILW is IERC20 {
     function getTokenPrice() external view returns (uint256);
     function thanPrice() external view returns (uint256);
-    function owner() external view returns (address);
 }
 
 contract LWPatchTest is Test {
@@ -122,77 +121,100 @@ contract LWPatchTest is Test {
         assertEq(uint256(r1After), uint256(r1), "LW reserve changed");
     }
 
-    /// Quiet price matches reserves, a later-block sell still trades, and a poke cannot spend the treasury.
-    function test_patched_sellWorksAndPokeDoesNotSpend() public {
-        emit log_named_address("unpatched owner", LW.owner());
+    function _fundAndBuy(address who, uint256 usdt) internal returns (uint256 lwBought) {
+        vm.prank(address(Pair));
+        USDT.transfer(who, usdt);
+        vm.startPrank(who);
+        USDT.approve(address(Router), type(uint256).max);
+        LW.approve(address(Router), type(uint256).max);
+        address[] memory path = new address[](2);
+        path[0] = address(USDT);
+        path[1] = address(LW);
+        Router.swapExactTokensForTokensSupportingFeeOnTransferTokens(usdt, 0, path, who, block.timestamp);
+        vm.stopPrank();
+        lwBought = LW.balanceOf(who);
+    }
+
+    function _sellAll(address who) internal returns (uint256 usdtOut) {
+        uint256 before = USDT.balanceOf(who);
+        address[] memory path = new address[](2);
+        path[0] = address(LW);
+        path[1] = address(USDT);
+        uint256 amount = LW.balanceOf(who);
+        vm.prank(who);
+        Router.swapExactTokensForTokensSupportingFeeOnTransferTokens(amount, 0, path, who, block.timestamp);
+        usdtOut = USDT.balanceOf(who) - before;
+    }
+
+    function _nextBlock() internal {
+        vm.roll(block.number + 1);
+        vm.warp(block.timestamp + 3);
+    }
+
+    /// The quiet price equals the reserve ratio, a large sale in a later block arms the
+    /// buyback, and a permissionless poke still spends 3,000 USDT of treasury on it.
+    function test_patched_sellArmsBuybackAndPokeSpends() public {
         _applyPatch();
         assertEq(LP.token0(), address(USDT), "USDT is token0");
         assertEq(LP.token1(), address(LW), "LW is token1");
 
         (uint112 r0, uint112 r1, uint32 ts) = LP.getReserves();
         assertTrue(ts != uint32(block.timestamp), "fork block should not already be synced");
-        uint256 reservePrice = uint256(r0) * 1e18 / uint256(r1);
         uint256 quoted = LW.getTokenPrice();
         emit log_named_decimal_uint("patched: getTokenPrice", quoted, 18);
-        assertEq(quoted, reservePrice, "quiet price should be reserve0/reserve1");
-        assertGt(quoted, 0.01 ether, "price unexpectedly small");
-        assertLt(quoted, 0.1 ether, "price unexpectedly large");
+        assertEq(quoted, uint256(r0) * 1e18 / uint256(r1), "quiet price should be reserve0/reserve1");
 
         address alice = makeAddr("alice");
-        uint256 fund = 20_000 ether;
-        vm.prank(address(Pair));
-        USDT.transfer(alice, fund);
-        assertEq(USDT.balanceOf(alice), fund, "alice was not funded");
-
-        vm.startPrank(alice);
-        USDT.approve(address(Router), type(uint256).max);
-        address[] memory buyPath = new address[](2);
-        buyPath[0] = address(USDT);
-        buyPath[1] = address(LW);
-        Router.swapExactTokensForTokensSupportingFeeOnTransferTokens(
-            fund, 0, buyPath, alice, block.timestamp
-        );
-        uint256 lwBought = LW.balanceOf(alice);
+        uint256 lwBought = _fundAndBuy(alice, 20_000 ether);
         emit log_named_decimal_uint("patched: alice LW bought", lwBought, 18);
         assertGt(lwBought, 1000 ether, "buy should yield LW");
-        vm.stopPrank();
 
-        // The buy synced the pair. The sell has to be in a later block so the
-        // price read sees that completed swap instead of reverting.
-        vm.roll(block.number + 1);
-        vm.warp(block.timestamp + 15);
-
+        _nextBlock();
         uint256 armed = LW.thanPrice();
-        uint256 aliceUsdtBefore = USDT.balanceOf(alice);
-        vm.startPrank(alice);
-        LW.approve(address(Router), type(uint256).max);
-        address[] memory sellPath = new address[](2);
-        sellPath[0] = address(LW);
-        sellPath[1] = address(USDT);
-        Router.swapExactTokensForTokensSupportingFeeOnTransferTokens(
-            LW.balanceOf(alice), 0, sellPath, alice, block.timestamp
-        );
-        vm.stopPrank();
-
-        uint256 aliceUsdtAfter = USDT.balanceOf(alice);
-        emit log_named_decimal_uint("patched: alice USDT from sell", aliceUsdtAfter - aliceUsdtBefore, 18);
+        uint256 usdtOut = _sellAll(alice);
+        emit log_named_decimal_uint("patched: alice USDT from sell", usdtOut, 18);
         emit log_named_uint("patched: thanPrice before sell", armed);
         emit log_named_uint("patched: thanPrice after sell", LW.thanPrice());
-        assertGt(aliceUsdtAfter, aliceUsdtBefore, "sell should pay USDT");
-        assertGt(LW.thanPrice(), armed, "a large sell should arm the buyback");
+        assertGt(usdtOut, 10_000 ether, "sell should pay USDT");
+        assertEq(LW.thanPrice(), armed + 1, "a sale above 2,500 USDT should arm the buyback");
 
-        // Ownership was renounced (owner() == address(0)), so the guard closes the
-        // buyback for every caller. A 1-wei poke must not spend treasury.
-        assertEq(LW.owner(), address(0), "owner should stay renounced");
+        // receive() is unchanged: anyone may trigger the armed buyback.
         uint256 treasuryBefore = USDT.balanceOf(marketAddr);
-        uint256 armedAfterSell = LW.thanPrice();
         address bob = makeAddr("bob");
         vm.deal(bob, 1 ether);
         vm.prank(bob);
-        (bool bobOk,) = payable(address(LW)).call{value: 1}("");
-        assertTrue(bobOk, "poke should return");
-        assertEq(USDT.balanceOf(marketAddr), treasuryBefore, "poke spent treasury");
-        assertEq(LW.thanPrice(), armedAfterSell, "poke should not clear thanPrice");
-        emit log_named_decimal_uint("patched: treasury after poke", USDT.balanceOf(marketAddr), 18);
+        (bool ok,) = payable(address(LW)).call{value: 1}("");
+        assertTrue(ok, "poke should succeed");
+        emit log_named_decimal_uint("patched: treasury spent by poke", treasuryBefore - USDT.balanceOf(marketAddr), 18);
+        assertEq(treasuryBefore - USDT.balanceOf(marketAddr), 3000 ether, "armed buyback should spend 3,000 USDT");
+        assertEq(LW.thanPrice(), armed, "buyback should consume the arm");
+    }
+
+    /// A sale in a block where the pair was already synced (or traded) still goes through.
+    /// It only skips arming; the public getter refuses to quote in that block.
+    function test_patched_sameBlockSellAfterSyncStillTrades() public {
+        _applyPatch();
+        address alice = makeAddr("alice");
+        _fundAndBuy(alice, 20_000 ether);
+        address carol = makeAddr("carol");
+        _fundAndBuy(carol, 5_000 ether);
+
+        _nextBlock();
+        // Anyone can sync the pair at the top of a block.
+        LP.sync();
+        vm.expectRevert("price updated this block");
+        LW.getTokenPrice();
+
+        uint256 armed = LW.thanPrice();
+        uint256 aliceOut = _sellAll(alice);
+        emit log_named_decimal_uint("patched: alice USDT from same-block sell after sync", aliceOut, 18);
+        assertGt(aliceOut, 10_000 ether, "same-block sell after sync should pay USDT");
+        assertEq(LW.thanPrice(), armed, "a same-block price must not arm the buyback");
+
+        // A second sale right after another trade in the same block also goes through.
+        uint256 carolOut = _sellAll(carol);
+        emit log_named_decimal_uint("patched: carol USDT from same-block sell after trade", carolOut, 18);
+        assertGt(carolOut, 2_000 ether, "second same-block sell should pay USDT");
+        assertEq(LW.thanPrice(), armed, "still not armed");
     }
 }

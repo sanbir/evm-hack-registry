@@ -365,6 +365,99 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Check the pool's spot price against its TWAP before every internal swap.** `Swap()` now calls
+a new private view, `checkPrice(id)`, before it hands any of the contract's tokens to the
+router. `checkPrice` reads the pool's 30-minute TWAP tick with `observe()` and reverts with
+`Staked::price deviates from TWAP` when the spot tick is further from it than the project's own
+slippage setting allows (`point / pointMax`, 1% = 100 ticks for this project). Nothing else
+changes: no storage, no constructor, no external function; the only other additions are the
+`TWAP_PERIOD` constant and a one-function `IPoolObserve` interface.
+
+```diff
+ 		if(inAmount > 0 && outAmount > 0) {
++			checkPrice(id); // FIX: never trade protocol funds at a spot price moved away from the TWAP
+ 			_swap(tokenIn,inAmount,outAmount,path,side);
+ 		}
+ 		return (inAmount,outAmount);
+ 	}
++
++	// FIX: window of the pool's own price oracle used as the reference price
++	uint32 private constant TWAP_PERIOD = 1800;
++
++	// FIX: revert if the pool's spot tick is further from its TWAP tick than the project's
++	// slippage setting allows (point / pointMax, 1 tick = 0.01%). A price pushed inside the
++	// current block (flash loan) is not in the TWAP, so protocol funds can no longer be swapped
++	// at a price (and a quote-based minimum) the caller has just moved.
++	function checkPrice(
++		uint id
++	) private view {
++		(,int24 tick,,,,,) = IUniswapV3Pool(pools[id].pool).slot0();
++		uint32[] memory secondsAgos = new uint32[](2);
++		secondsAgos[0] = TWAP_PERIOD;
++		(int56[] memory tickCumulatives,) = IPoolObserve(pools[id].pool).observe(secondsAgos);
++		int twapTick = int(tickCumulatives[1] - tickCumulatives[0]) / int(uint(TWAP_PERIOD));
++		int maxDeviation = (pools[id].point * 10000 / pointMax).toInt256();
++		require(abs(int(tick) - twapTick) <= maxDeviation,"Staked::price deviates from TWAP");
++	}
+```
+
+```diff
++
++// FIX: the pool's TWAP oracle (not part of the IUniswapV3Pool interface imported above)
++interface IPoolObserve {
++	function observe(uint32[] calldata secondsAgos) external view returns (int56[] memory tickCumulatives, uint160[] memory secondsPerLiquidityCumulativeX128s);
++}
+```
+
+**Why it stops the exploit.** The value leaves StakedV3 in the internal swap of `Invest()`:
+with the pool pushed from tick 2 to 29,796, the contract sells ~36,128 BUSD for ~1,627 USDT, and
+the swap's `amountOutMinimum` is a QuoterV2 quote taken at that same manipulated price, so it
+accepts the trade. With the fix the swap first compares the spot tick (29,796) with the pool's
+30-minute TWAP tick (2: a swap made earlier in the same block is not yet in the oracle). The
+gap is far beyond 100 ticks, so `Invest()` reverts and takes the attacker's flash-loan callback,
+the manipulation swap and all three flash loans with it. StakedV3 keeps its position
+(tokenId 138703, liquidity 22,267,725,135,386,876,207,004,445) and the attacker gains nothing.
+The check sits in `Swap()`, so it also covers the same rebalance-and-swap paths reachable
+through `Extract()` and the owner's `Reboot()`. Honest deposits at normal prices still swap:
+the spot tick stays within 100 ticks of the TWAP.
+
+**Provenance.** NewFi published no post-mortem, fix commit or patched redeploy that we could
+find; DeFiHackLabs files the incident as "Lack Slippage Protection" and links only Phalcon's
+alert. This fix is ours: it gives every internal swap an independent reference price (the pool's
+own TWAP oracle) and reuses the project's existing slippage setting as the allowed deviation,
+which is the intent of Remediation items 1 to 3 above. For the record, the trace shows some
+details differently from the walkthrough above: `Challenge()` reads tick 29,796 (32,209 is the
+tick after StakedV3's own swap), the liquidity removed comes out as 37,853 **BUSD** (the pool's
+token1), and the losing internal swap is BUSD → USDT (36,128 BUSD in, 1,627 USDT out).
+
+**Verified with Foundry.** The patched source ([patch/src/StakedV3.sol](patch/src/StakedV3.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`StakedV3` at the fork block ([patch/runtime/](patch/runtime/0xb8dc09eec82cab2e86c7edc8dd5882dd92d22411.hex)).
+[test/NewFi_patch.sol](test/NewFi_patch.sol) runs the same attack against both versions. The
+fork snapshot lacks the pool's TWAP observation slots (the original run never reads them), so
+the test and the Playground set those 26 slots to their real values at block 30,043,573, read
+from a BSC archive node; the functionality test likewise restores MasterChefV3's real token
+approvals to the position manager.
+
+```bash
+_shared/run_poc.sh 2023-07-NewFi_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: attacker nets 30,473.18 BUSD; StakedV3's position 138703 is removed and re-minted as 182823 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Staked::price deviates from TWAP` (TWAP tick 2); attacker 0 BUSD; position 138703 and its liquidity unchanged; StakedV3's BUSD and USDT balances unchanged |
+| `test_patched_investAtFairPriceStillWorks` (deposits still work) | PASS: at tick 2 a 1,000 BUSD `Invest()` swaps 638.57 BUSD through the TWAP check, books 1,000 BUSD for the user and raises the position's liquidity |
+| `testExploit` (the original PoC, unchanged) | PASS: 30,473.19 BUSD |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the `require` in `checkPrice()`
+that refuses the internal swap.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

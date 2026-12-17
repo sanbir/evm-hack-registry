@@ -357,6 +357,97 @@ live in the *middle* of the `multicall` calldata, not at the end of the `burn` s
 
 ---
 
+## Fix
+
+**Re-append the real sender to every multicall sub-call made through a trusted forwarder.**
+`multicall` now reads `_msgSender()` once; when the call came through a trusted forwarder
+(`msg.sender != _msgSender()`), it delegatecalls each sub-call with that verified sender appended
+(`abi.encodePacked(data[i], sender)`), so inside the sub-call the trailing 20 bytes are the signer
+again, not bytes the caller chose. `MulticallUpgradeable` gets a `_msgSender()` hook that
+`TokenERC20._msgSender()` now also overrides. Nothing else changes: same storage layout, same
+external interface. This is the fix thirdweb shipped for its prebuilt contracts
+([thirdweb-dev/contracts `efd2218`](https://github.com/thirdweb-dev/contracts/commit/efd2218ff9cbbfe326c33ce661042d7c19c17317),
+"Patch extension/Multicall", #588), applied to the `MulticallUpgradeable` this implementation inherits.
+
+```diff
+     function multicall(bytes[] calldata data) external virtual returns (bytes[] memory results) {
+         results = new bytes[](data.length);
++        address sender = _msgSender();
++        bool isForwarder = msg.sender != sender;
+         for (uint256 i = 0; i < data.length; i++) {
+-            results[i] = _functionDelegateCall(address(this), data[i]);
++            if (isForwarder) {
++                results[i] = _functionDelegateCall(address(this), abi.encodePacked(data[i], sender));
++            } else {
++                results[i] = _functionDelegateCall(address(this), data[i]);
++            }
+         }
+         return results;
+     }
+ 
++    /// @notice Returns the sender in the given execution context.
++    function _msgSender() internal view virtual returns (address) {
++        return msg.sender;
++    }
++
+```
+
+```diff
+         internal
+         view
+         virtual
+-        override(ContextUpgradeable, ERC2771ContextUpgradeable)
++        override(ContextUpgradeable, ERC2771ContextUpgradeable, MulticallUpgradeable)
+         returns (address sender)
+     {
+         return ERC2771ContextUpgradeable._msgSender();
+```
+
+**Why it stops the exploit.** The attack relies on the inner `burn` frame ending in bytes the
+attacker wrote (the pool's address) while `msg.sender` is still the trusted Forwarder. With the
+fix, the Forwarder still appends the signer (`recoverAddr`) to the outer `multicall` calldata,
+`multicall` reads it as `sender`, and the `burn` sub-call becomes
+`burn(62,227,259,510 TIME) ++ poolAddress ++ recoverAddr`. `_msgSender()` inside `burn` returns
+`recoverAddr`, which holds 0 TIME, so `_burn` reverts with `ERC20: burn amount exceeds balance`;
+the Forwarder re-raises it and the whole attack transaction unwinds. The pool keeps its
+65,692,658,856.16 TIME and 89.7878 WETH, no TIME is burned, and the attacker ends with only its own
+5 ETH (instead of 94.51 ETH out of 5 ETH in). Direct `multicall` calls, and forwarded ones that only
+act for the signer, behave as before.
+
+**Provenance.** thirdweb's own fix commit (above), released after thirdweb disclosed the issue in
+its prebuilt contracts in early December 2023; OpenZeppelin published the same class of bug in
+December 2023 (the disclosure linked in Root cause) and fixed its `Multicall` in 4.9.4 / 5.0.1.
+The commit patches thirdweb's own `extension/Multicall`; the deployed TIME implementation still
+inherits OpenZeppelin's `MulticallUpgradeable` (v4.5.0), so the commit's `multicall` body and
+`_msgSender()` hook go into that file (using its private `_functionDelegateCall` in place of
+thirdweb's `Address.functionDelegateCall`).
+
+**Verified with Foundry.** The patched sources
+([MulticallUpgradeable.sol](patch/src/node_modules/@openzeppelin/contracts-upgradeable/utils/MulticallUpgradeable.sol),
+[TokenERC20.sol](patch/src/contracts/token/TokenERC20.sol)) compile with the on-chain
+implementation's exact settings (solc 0.8.12; the original source reproduces the deployed bytecode)
+and are etched over the `TokenERC20` implementation `0x303A…066a` that TIME delegatecalls
+([patch/runtime/](patch/runtime/0x303a41300baeb37a1028af017b17b8a6edc3066a.hex)).
+[test/TIME_patch.sol](test/TIME_patch.sol) runs the PoC's attack (same request, same reused
+signature, same 5 ETH) against both versions at the PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2023-12-TIME_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_spoofedBurnDrainsPool` (control, original code) | PASS: 62,227,259,510 TIME burned from the pool, pool loses 89.5135 WETH, 5 ETH in → 94.5135 ETH out |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `ERC20: burn amount exceeds balance`; pool keeps 65,692,658,856.16 TIME and 89.7878 WETH, total supply unchanged, attacker keeps only its 5 ETH |
+| `test_patched_forwardedMulticallActsForSigner` (functionality) | PASS: a signed forwarded `multicall([transfer 100 TIME, burn 50 TIME ++ poolAddress])` takes both from the signer; the pool is untouched |
+| `test_patched_directMulticallStillWorks` (functionality) | PASS: a direct `multicall([transfer, approve])` works as before |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops at the `multicall` line that appends the
+verified sender to the `burn` sub-call.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

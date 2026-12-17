@@ -1,0 +1,38 @@
+--- a/lib/openzeppelin-contracts-upgradeable/contracts/utils/MulticallUpgradeable.sol
++++ b/lib/openzeppelin-contracts-upgradeable/contracts/utils/MulticallUpgradeable.sol
+@@ -22,12 +22,23 @@
+      */
+     function multicall(bytes[] calldata data) external virtual returns (bytes[] memory results) {
+         results = new bytes[](data.length);
++        address sender = _msgSender();
++        bool isForwarder = msg.sender != sender;
+         for (uint256 i = 0; i < data.length; i++) {
+-            results[i] = _functionDelegateCall(address(this), data[i]);
++            if (isForwarder) {
++                results[i] = _functionDelegateCall(address(this), abi.encodePacked(data[i], sender));
++            } else {
++                results[i] = _functionDelegateCall(address(this), data[i]);
++            }
+         }
+         return results;
+     }
+ 
++    /// @notice Returns the sender in the given execution context.
++    function _msgSender() internal view virtual returns (address) {
++        return msg.sender;
++    }
++
+     /**
+      * @dev Same as {xref-Address-functionCall-address-bytes-string-}[`functionCall`],
+      * but performing a delegate call.
+--- a/contracts/token/TokenERC20.sol
++++ b/contracts/token/TokenERC20.sol
+@@ -285,7 +285,7 @@
+         internal
+         view
+         virtual
+-        override(ContextUpgradeable, ERC2771ContextUpgradeable)
++        override(ContextUpgradeable, ERC2771ContextUpgradeable, MulticallUpgradeable)
+         returns (address sender)
+     {
+         return ERC2771ContextUpgradeable._msgSender();

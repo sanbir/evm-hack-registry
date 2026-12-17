@@ -1,0 +1,55 @@
+--- a/Main.sol
++++ b/Main.sol
+@@ -216,6 +216,7 @@
+ 
+     function cafuxpm(uint256 amount) external {
+         require(swapOn == true, "c n s");
++        _requireSpotNearTwap();
+         IBEP20(tokenD).transferFrom(msg.sender, address(this), amount);
+         IBEP20(tokenD).transfer(address(0), amount);
+         uint256 liq = amount.mul(amount).mul(IBEP20(tokenC).balanceOf(pair)).div(IBEP20(tokenD).balanceOf(pair));
+@@ -458,5 +459,44 @@
+             x = (y / x + x) / 2;
+         }
+         return z;
++    }
++
++    // Declared last: new slots after dividendcontract. priceAverage = TWAP of tokenD in tokenC (UQ112x112).
++    uint256 private constant TWAP_PERIOD = 30 minutes;
++    uint256 public priceCumulativeLast;
++    uint256 public priceTimestampLast;
++    uint256 public priceAverage;
++
++    function updatePrice() public {
++        (uint256 cumulative, uint256 timestamp) = _currentCumulativePrice();
++        if (timestamp - priceTimestampLast < TWAP_PERIOD) return;
++        unchecked { if (priceTimestampLast != 0) priceAverage = (cumulative - priceCumulativeLast) / (timestamp - priceTimestampLast); }
++        (priceCumulativeLast, priceTimestampLast) = (cumulative, timestamp);
++    }
++
++    // Uniswap V2 oracle math (wraps by design). A swap earlier in this block adds nothing, so a flash-loan move cannot shift it.
++    function _currentCumulativePrice() private view returns (uint256 cumulative, uint256 timestamp) {
++        IPancakePair p = IPancakePair(pair);
++        bool cIsToken0 = p.token0() == tokenC;
++        cumulative = cIsToken0 ? p.price1CumulativeLast() : p.price0CumulativeLast();
++        (uint112 r0, uint112 r1, uint32 last) = p.getReserves();
++        (uint256 rC, uint256 rD) = cIsToken0 ? (uint256(r0), uint256(r1)) : (uint256(r1), uint256(r0));
++        timestamp = block.timestamp;
++        unchecked { cumulative += ((rC << 112) / rD) * (uint32(timestamp) - last); }
+     }
++
++    // cafuxpm prices its payout from the pair's live balances: refuse it when they are more than 5% off the TWAP.
++    function _requireSpotNearTwap() private {
++        updatePrice();
++        require(priceAverage != 0, "twap not ready");
++        uint256 spot = (IBEP20(tokenC).balanceOf(pair) << 112) / IBEP20(tokenD).balanceOf(pair);
++        require(spot * 100 <= priceAverage * 105 && spot * 100 >= priceAverage * 95, "spot price off twap");
++    }
+ }
++
++interface IPancakePair {
++    function token0() external view returns (address);
++    function price0CumulativeLast() external view returns (uint256);
++    function price1CumulativeLast() external view returns (uint256);
++    function getReserves() external view returns (uint112, uint112, uint32);
++}

@@ -79,9 +79,12 @@ contract LpMigration{
 
     function migrate(uint amountLP) external  {
 
+        // Same-block reserves are a flash-loan spot. Check the old pool before removeLiquidity updates it.
+        (, , uint32 oldUpdatedAt) = IUniswapV2Router01(LP_OLD).getReserves();
+        require(oldUpdatedAt < block.timestamp, "reserves updated this block");
         (uint token0,uint token1) = migrateLP(amountLP);
         (uint eth,uint cell, uint32 updatedAt) = IUniswapV2Router01(LP_NEW).getReserves();
-        // A same-block update is a flash-loan spot; do not price the deposit off it.
+        // The new pool must not have traded in this block either; its ratio sizes the deposit.
         require(updatedAt < block.timestamp, "reserves updated this block");
 
         uint resoult = cell/eth;              

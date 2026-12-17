@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only let the swap step call the 0x and 1inch aggregators",
+  "summary": "_primitiveToBMI() now requires `_aggregator` to be the 0x Exchange Proxy or the 1inch v3 router (the two aggregators BasketDAO's own RebalancingV6 allows) before it forwards `_aggregatorData`. The zapper can no longer be pointed at a token contract, so the standing allowances users gave it cannot be spent with `transferFrom`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://etherscan.io/address/0x639d1447182e7c33c1f8bbb9466d5523a933da2a#code",
+    "note": "No post-mortem or fixed BMIZapper was published, and the contract was never replaced: Blockscout's transaction list shows the same _aggregator call still being used in August 2024 (to make the zapper transfer() its own leftover BUSD to the caller). The check is BasketDAO's own: its BDI RebalancingV6 module (verified source at the URL, listed in github.com/basketdao/contracts) runs the same _aggregator.call(_data) swap step behind `assert(_aggregator == ZERO_X || _aggregator == ONE_INCH)`, with ZERO_X = 0xDef1C0ded9bec7F1a1670819833240f027b25EfF and ONE_INCH = 0x11111112542D85B3EF69AE05771c2dCCff4fAa26. The patch adds the same two constants and the same condition as a require with a reason string (in Solidity 0.7.3 a failing assert burns all gas and returns no reason). The check sits inside the branch that makes the call, so zaps from DAI/USDC/USDT, which skip that branch with _aggregator = address(0), are unaffected; every one of the zapper's honest zapToBMI and socialZap transactions listed by Blockscout took that path. The constants go at the end of the contract to keep the line numbers stable. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4622aff8e521a444c9301da0efd05f6b482221b8",
+      "chainId": 1,
+      "contractName": "BMIZapper",
+      "files": [
+        "BMIZapper.sol"
+      ]
+    }
+  ],
+  "test": "test/Bmizapper_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "!aggregator",
+    "label": "Reverts with !aggregator: no USDC moves, the victim keeps all 114,146.247097 USDC"
+  },
+  "fix": {
+    "contract": "0x4622aff8e521a444c9301da0efd05f6b482221b8",
+    "file": "BMIZapper.sol",
+    "line": 415,
+    "title": "Fix: the call target must be a vetted aggregator",
+    "text": "Before forwarding `_aggregatorData`, _primitiveToBMI() now requires `_aggregator` to be the 0x Exchange Proxy or the 1inch v3 router. The attacker passed USDC as the 'aggregator', so the require fails with `!aggregator` and the forged `transferFrom(victim, attacker, 114146.247097)` is never sent. The revert also undoes the two zero-amount BUSD approvals above it."
+  },
+  "story": [
+    {
+      "contract": "0x4622aff8e521a444c9301da0efd05f6b482221b8",
+      "file": "BMIZapper.sol",
+      "line": 262,
+      "title": "Same attack: zapToBMI() with a 0 BUSD deposit",
+      "text": "The attacker calls zapToBMI() exactly as before: `_from = BUSD`, `_amount = 0`, `_aggregator = USDC` and `_aggregatorData = transferFrom(victim, attacker, 114146.247097)`. The 0-amount safeTransferFrom is still a no-op."
+    },
+    {
+      "contract": "0x4622aff8e521a444c9301da0efd05f6b482221b8",
+      "file": "BMIZapper.sol",
+      "line": 412,
+      "title": "BUSD still takes the swap branch",
+      "text": "BUSD is not DAI, USDC or USDT, so _primitiveToBMI() enters the branch that swaps through an aggregator, as in the vulnerable run."
+    },
+    {
+      "contract": "0x4622aff8e521a444c9301da0efd05f6b482221b8",
+      "file": "BMIZapper.sol",
+      "line": 414,
+      "title": "The zero-amount approvals run unchanged",
+      "text": "The zapper approves `_aggregator` (here USDC) for 0 BUSD. Nothing of value is approved, and the revert below rolls these approvals back anyway."
+    },
+    {
+      "contract": "0x4622aff8e521a444c9301da0efd05f6b482221b8",
+      "file": "BMIZapper.sol",
+      "line": 415,
+      "title": "Fix: USDC is not an aggregator",
+      "text": "require(_aggregator == ZERO_X || _aggregator == ONE_INCH) fails: the target is the USDC token. zapToBMI() reverts with `!aggregator` before the forged transferFrom is sent, so the victim's 114,146.247097 USDC and its allowance to the zapper stay where they were."
+    }
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Drop the stray BUSDT allowance sellItem() grants the seller",
+  "summary": "sellItem() no longer calls `usdt.approve(msg.sender, _amount)` before paying the seller. The `usdt.transfer` of 99.5% on the next line is the seller's only payout, so no allowance is left for a second `transferFrom` out of the shared escrow.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/ImmuneBytes/status/1664239580210495489",
+    "note": "No post-mortem, fix commit or redeployed Marketplace was found: the incident analyses are two tweets (ImmuneBytes, ChainAegis) and the DeFiHackLabs entry, none with a fix. The patch removes the cause the write-up names, the `usdt.approve(msg.sender, _amount)` in sellItem() (Marketplace.sol:352), and replaces it with a comment so later line numbers stay put. The same approve-then-transfer pattern in the owner-only pay()/payCoin() is left alone: there the recipient is the owner, who can already withdraw everything. Nothing else changes: no storage, no interface."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb3a636ac4c271e6cd962cad98eae9cf71f5a49c8",
+      "chainId": 56,
+      "contractName": "Marketplace",
+      "files": ["Marketplace.sol"]
+    }
+  ],
+  "test": "test/DDCoin_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "60409238724569852974088",
+    "label": "Each order is paid once: the second 66,000 BUSDT never leaves the escrow (Marketplace keeps 242,800 BUSDT, was 176,800). The 60,409.24 BUSDT left is the 99.5% seller share of the 66,000 BUSDT of buy-orders the attacker filled with 3,300 DD, minus its 1,000 BUSDT deposits and the DD cost"
+  },
+  "fix": {
+    "contract": "0xb3a636ac4c271e6cd962cad98eae9cf71f5a49c8",
+    "file": "Marketplace.sol",
+    "line": 353,
+    "title": "Fix: the transfer is the seller's only payout",
+    "text": "sellItem() no longer approves the seller for `_amount` before paying it. It transfers 99.5% of the order to the seller and 0.5% to the fee address, and the escrow's allowance to the seller stays 0. When the attack loop then calls `BUSDT.transferFrom(Marketplace, attacker, allowance)`, the allowance it reads is 0 and the call moves nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Same attack: borrow ~2.55M BUSDT from five DODO pools",
+      "text": "run() opens the same five nested DODO flash loans as in the vulnerable run. This is only working capital."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Same set-up: two 500 BUSDT buy-orders",
+      "text": "The attacker lists a 500 BUSDT buy-order and has a fresh helper contract list another one with the attacker as its inviter. That gives the attacker the selling credit sellItem() checks; both deposits stay in the escrow."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "Buy 5 DD for the first 100 BUSDT order",
+      "text": "As before, each loop iteration buys on PancakeSwap the DD the next buy-order asks for: 5 DD for the first 100 BUSDT order, about 6.41 BUSDT."
+    },
+    {
+      "contract": "0xb3a636ac4c271e6cd962cad98eae9cf71f5a49c8",
+      "file": "Marketplace.sol",
+      "line": 353,
+      "title": "Fix: one payout, no allowance",
+      "text": "The approve on the line above is gone. sellItem() pays the seller 99.5 BUSDT and the fee address 0.5 BUSDT for the 100 BUSDT order, then moves the 5 DD to the buyer. The escrow's allowance to the seller stays 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "The second payout finds nothing to pull",
+      "text": "The loop still calls `BUSDT.transferFrom(Marketplace, attacker, allowance)`, but the allowance is 0, so it moves 0 BUSDT. In the vulnerable run this line pulled another 100 BUSDT per order: 66,000 BUSDT over the 100 orders."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Unwind: each order paid once",
+      "text": "The loans are repaid and the attacker keeps 60,409.24 BUSDT instead of 126,409.24: the seller share of the 66,000 BUSDT of buy-orders it filled with 3,300 DD. The escrow pays those orders once and keeps 242,800 BUSDT of other users' deposits (176,800 in the vulnerable run)."
+    }
+  ]
+}

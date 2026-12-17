@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay the invite bonus only on buys the pair was paid for",
+  "summary": "_transfer() now calls _inviteBonus() for a transfer out of a pair only if the pair already holds at least the spot value of the tokens in its other token (`_isPaidBuy`). A `skim()` of tokens the attacker donated pays nothing, so it earns no 6% bonus from `_smartVault_invite`.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy of the 3913 token was found (web search; the PoC cites only the defimon.xyz trace). The fix is derived from the write-up's root cause and Remediation item 2: the bonus is restricted to genuine, paid buys. It adds one private view function and one condition; no storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd74f28c6e0e2c09881ef2d9445f158833c174775",
+      "chainId": 56,
+      "contractName": "T3913",
+      "files": [
+        "T3913.sol"
+      ]
+    }
+  ],
+  "test": "test/3913_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SafeMath: subtraction overflow",
+    "label": "Reverts: no invite bonus, so ten skim cycles shrink 650.5e27 3913 to 465.3e27 and the sell step underflows; nothing leaves the pools or the invite vault"
+  },
+  "fix": {
+    "contract": "0xd74f28c6e0e2c09881ef2d9445f158833c174775",
+    "file": "T3913.sol",
+    "line": 1015,
+    "occurrence": 9,
+    "title": "Fix: skim() is not a paid buy, so no invite bonus",
+    "text": "_isPaidBuy() runs before _inviteBonus() on every transfer out of a pair. During pair.skim(x) the pair has already sent its 1-wei BUSD surplus away, so its BUSD balance equals the reserve: nothing was paid for the 630.99e27 3913 going to x. The check returns false and _smartVault_invite pays nothing. x still receives the tokens minus the 3% buy fee."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "Same attack: five nested DODO flash loans",
+      "text": "run() borrows BUSD from dodo1, whose callback borrows from dodo2, and so on up to dodo5, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xd74f28c6e0e2c09881ef2d9445f158833c174775",
+      "file": "T3913.sol",
+      "line": 1015,
+      "occurrence": 5,
+      "title": "A real buy still passes the check",
+      "text": "The attacker swaps 358,631.96 BUSD for 3913 through the router. The pair received that BUSD before sending the 3913, so _isPaidBuy() is true here, as it is for every genuine buy (this buyer has no inviter, so no bonus is due anyway)."
+    },
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "Donate the whole 3913 balance into the pair",
+      "text": "After a 1-wei BUSD donation, the attacker sends its 650.5e27 3913 to the pair. The token reads the BUSD surplus as an add-liquidity, so no sell fee is taken. The fix does not change this step."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "skim() the surplus to the helper",
+      "text": "pair.skim(x) sends the 1 wei of BUSD and then the surplus 3913 to the helper x, whose inviter is the attacker. On the vulnerable token this transfer paid the attacker 6% from _smartVault_invite."
+    },
+    {
+      "contract": "0xd74f28c6e0e2c09881ef2d9445f158833c174775",
+      "file": "T3913.sol",
+      "line": 1015,
+      "occurrence": 9,
+      "title": "Fix: the skim earns no bonus",
+      "text": "The pair's BUSD balance equals its reserve, so the transfer was not paid for. No bonus is paid; x gets 630.99e27 3913, the donation minus the 3% buy fee."
+    },
+    {
+      "contract": "exploit",
+      "line": 170,
+      "title": "Each cycle now loses 3%",
+      "text": "The loop repeats donate -> skim -> reclaim. With no bonus to offset the buy fee, the 3913 shrinks every cycle: after ten more skims x holds 465.3e27, down from 650.5e27, and the invite vault still holds all of its tokens."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "The cash-out fails and everything reverts",
+      "text": "The loop left the tokens in x, so the attacker holds only 0.001 3913 (0.00002 after the BUSD-pair sale). 3913's _transfer() keeps 0.001 3913 back on a whole-balance transfer, so sending that dust to the 9419 pair underflows and the transaction reverts with SafeMath: subtraction overflow. Even if the attacker had reclaimed the 465.3e27 3913 from x, it would sell for far less than the 358,631.96 BUSD the flash loans need back."
+    }
+  ]
+}

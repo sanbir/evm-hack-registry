@@ -430,6 +430,110 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Lock the Vault against reentry during an action, a liquidation or an upgrade.** The Vault
+logic gets a `nonReentrant` modifier on `vaultManagementAction()`, `liquidateVault()` and
+`upgradeVault()`, backed by a `locked` flag appended after the last state variable. This is the
+guard Arcadia added to its Account after the hack
+([accounts-v2 commit c403ce7](https://github.com/arcadia-finance/accounts-v2/commit/c403ce7b640a6ac4d0b7d862c1ad898f9f2f7a6d)).
+No existing storage slot moves and the external interface is unchanged.
+
+```diff
+     mapping(address => mapping(address => bool)) public isAssetManager;
++    // Flag indicating if a function is locked to protect against reentrancy.
++    uint256 internal locked;
+ 
+             msg.sender == owner || msg.sender == trustedCreditor || isAssetManager[owner][msg.sender],
+             "V: Only Asset Manager"
+         );
++        _;
++    }
++
++    /**
++     * @dev Throws if function is reentered.
++     */
++    modifier nonReentrant() {
++        require(locked == 0, "V: REENTRANCY");
++
++        locked = 1;
++
+         _;
++
++        locked = 0;
+     }
+ 
+     function upgradeVault(address newImplementation, address newRegistry, uint16 newVersion, bytes calldata data)
+         external
++        nonReentrant
+         onlyFactory
+ 
+     function liquidateVault(uint256 openDebt)
+         external
++        nonReentrant
+         returns (address originalOwner, address baseCurrency_, address trustedCreditor_)
+ 
+     function vaultManagementAction(address actionHandler, bytes calldata actionData)
+         external
++        nonReentrant
+         onlyAssetManager
+         returns (address, uint256)
+```
+
+**Why it stops the exploit.** The drain is the attacker's second `vaultManagementAction()` call:
+the vault withdraws all 178.09 WETH to `ActionMultiCall`, and the handler calls `rekt()`, which
+sweeps the WETH out and calls `darcWETH.liquidateVault()`. The pool's Liquidator then calls
+`Vault.liquidateVault()` on the same vault. With the fix the vault still holds the lock it took
+when the action started, so that call reverts with `V: REENTRANCY`. The revert unwinds the
+liquidation, the sweep, the action and the flash loan: the attacker ends with 0 WETH and 0 USDC,
+`darcWETH` keeps its 149.239 WETH and `darcUSDC` its 59,583.38 USDC. The leveraged borrow before
+it still works; the lock is taken and released around each action. A vault whose collateral has
+left can now only finish the action by passing the final health check, which it fails.
+
+**Provenance.** Arcadia's [post-mortem](https://arcadiafinance.medium.com/post-mortem-72e9d24a79b0)
+names a missing reentrancy check on liquidation as the root cause and announced "a reentrancy
+guard on the Vault (especially the `liquidateVault()` function)".
+The v1 Vault was never redeployed; the guard shipped in the v2 Account (accounts-v2
+[PR #10](https://github.com/arcadia-finance/accounts-v2/pull/10), commit c403ce7) on
+`accountManagementAction`, `liquidateAccount` and `upgradeAccount`, the renamed counterparts of
+the three functions patched here. Two adaptations for patching the live v1 logic contract: the
+`locked` slot is appended after the last state variable (the v2 commit put it at the top of a new
+storage layout), and the lock is free at `0` rather than `1`, so it needs no `initialize()` change
+and vaults created before the patch are not locked out. The revert string keeps the Vault's `V:`
+prefix (`A: REENTRANCY` in v2). The guard lives on the Vault, not on the LendingPool as
+Remediation item 1 above suggests. Note also that in this PoC the draining
+`vaultManagementAction()` is called directly by the vault owner after `doActionWithLeverage()`
+has returned, not from inside it; what lets it pass is that `liquidateVault()` closes the margin
+account, so `getUsedMargin()` is 0 and the action's final health check is skipped.
+
+**Verified with Foundry.** The patched source ([patch/src/src/Vault.sol](patch/src/src/Vault.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the Vault logic
+at the fork block ([patch/runtime/](patch/runtime/0x3ae354d7e49039ccd582f1f3c9e65034ffd17bad.hex));
+every vault proxy delegatecalls it. [test/ArcadiaFi_patch.sol](test/ArcadiaFi_patch.sol) runs the
+same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-07-ArcadiaFi_exp --match-path test/ArcadiaFi_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_selfLiquidationDrainsPools` (control, original code) | PASS: attacker keeps 148.224 WETH + 59,527.43 USDC; `darcWETH` loses 148.239 WETH, `darcUSDC` 59,533.38 USDC; the vault's debt is 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `V: REENTRANCY`; attacker 0 WETH / 0 USDC, both pools unchanged |
+| `test_patched_leveragedActionsStillWork` (actions still work) | PASS: a 5 WETH leveraged borrow and a second direct action succeed; an action that would leave the vault unhealthy still reverts with `V_VMA: Vault Unhealthy` |
+| `test_patched_liquidationStillWorks` (liquidations still work) | PASS: a vault that borrowed 140.165 WETH is underwater after a year (debt 169.30 > liquidation value 156.40) and a keeper liquidates it |
+
+The attack runs with the historical attacker EOA as `tx.origin` (as in the Playground): under
+forge's default sender, the vault addresses `Factory.createVault()` derives are already occupied
+in `anvil_state.json`, which is also why the original `testExploit` currently fails offline with
+a `CreateCollision`.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Vault. "Go to the fix" stops on the lock check that rejects the
+re-entrant `liquidateVault()`.
+
+---
+
 ## How to reproduce
 
 ```bash

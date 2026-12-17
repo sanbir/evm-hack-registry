@@ -1,0 +1,29 @@
+--- a/PestoTheBabyKingPenguin.sol
++++ b/PestoTheBabyKingPenguin.sol
+@@ -241,7 +241,7 @@
+             }
+ 
+             uint256 contractTokenBalance = balanceOf(address(this));
+-            if (!inSwap && to == uniswapV2Pair && swapEnabled && contractTokenBalance > _taxSwapThreshold && _buyCount > _preventSwapBefore) {
++            if (!inSwap && to == uniswapV2Pair && swapEnabled && contractTokenBalance > _taxSwapThreshold && _buyCount > _preventSwapBefore && !_pairTradedThisBlock()) {
+                 if (block.number > lastSellBlock) {
+                     sellCount = 0;
+                 }
+@@ -351,5 +351,17 @@
+         if(ethBalance>0){
+           sendETHToFee(ethBalance);
+         }
++    }
++
++    // The tax swap sells into uniswapV2Pair with no minimum output. If the pair's reserves already
++    // moved in this block, the price may have been set by the caller in the same transaction:
++    // skip the swap and leave the tax for a sell in a later block.
++    function _pairTradedThisBlock() private view returns (bool) {
++        (, , uint32 lastUpdate) = IUniswapV2Pair(uniswapV2Pair).getReserves();
++        return lastUpdate == uint32(block.timestamp);
+     }
++}
++
++interface IUniswapV2Pair {
++    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+ }

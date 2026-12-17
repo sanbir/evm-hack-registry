@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The attacked LKD/USDT pair 0x6524…B6de is not verified on BscScan (getsourcecode returns 'Contract source code not verified'), so the Playground bundle has no source view for it and build-poc-patch.mjs cannot fetch or compile it. Its code is the LinkdaoDexPair contract of the verified LinkdaoDexFactory 0x717D…1b7A, which deploys every pair from type(LinkdaoDexPair).creationCode: that verified source set (copied verbatim into patch/verified/) compiles with the verified settings (solc 0.8.20, optimizer 200 runs, paris) to the pair's on-chain runtime byte for byte, metadata hash included. patch/build-runtime.py checks that match and compiles the patched copy for the Foundry test.",
+  "title": "Scale the swap's K check by totalFeePercentage² and record reserves after the fee rebate",
+  "summary": "The right-hand side of the `LinkdaoDex: K` check now multiplies the old reserve product by `totalFeePercentage * totalFeePercentage` (1e8) instead of the hard-coded `1e6`, matching the 1e4-per-side scaling on the left, so a swap can no longer shrink the pool's constant product to 1% of its value. `swap()` also records its reserves after paying the fee rebate to `msg.sender`, so `getReserves()` matches the balances and the now-exact check does not reject the next reserve-quoted swap.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/phalcon_xyz/status/1725058908144746992",
+    "note": "BlockSec Phalcon's analysis names the cause (bad 'K' value verification). No LinkDao post-mortem, fix commit or patched redeploy was found: the other verified LinkdaoDexFactory that BscScan lists as a similar match (0xa8F4b55A8634C057A19dc27827dAf9ca6236c35A) has the same `* 1e6` check, and web searches found no fixed LinkdaoDexPair. The code fix is ours. The K-check change is the canonical Uniswap V2 relation (fee denominator on each side of the left, its square on the right) with LinkDao's own denominator, as the write-up's Remediation proposes. The second change (moving `_update` after the 40%-of-fee rebate and reading the balances there) is needed because the original records the pre-rebate balances as reserves, so reserves overstate the balance by every rebate; the 100x-loose check hid that, but with the exact check a reserve-quoted 1,000 USDT swap right after another one reverts with K (checked with forge on the one-line variant: reserve0 exceeded the balance by 1 USDT). The rebate (0.1% of the input at the fork's 25/10000 fee and 4000/10000 rebate share) is smaller than the 0.25% fee the K check deducts, so the reserves recorded after it still satisfy the constant product. Storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x6524a5fd3fec179db3b3c1d21f700da7abe6b0de",
+      "chainId": 56,
+      "contractName": "LinkdaoDexPair",
+      "files": ["contracts/LinkdaoDexPair.sol"]
+    }
+  ],
+  "test": "test/LinkDao_patch.sol"
+}

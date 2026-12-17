@@ -1,0 +1,11 @@
+--- a/contracts/kape/APE2.sol
++++ b/contracts/kape/APE2.sol
+@@ -611,7 +611,7 @@
+         }
+     }
+ 
+-    function goDead() public{
++    function goDead() public onlyOperator {
+         if (amountToDead > 0){
+             _rawTransfer(address(pair), address(0xdEaD), amountToDead);
+             pair.sync();

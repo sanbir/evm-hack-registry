@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Clamp each new TWAP sample and refuse samples that disagree with their average",
+  "summary": "`OracleTWAP.update()` now clamps each new sample to within 5% of the previous one, so a sandwiched update can move the TWAP by at most 5%, and `latestAnswer()` reverts with `price deviation` when any of its 4 samples is more than 10% from their average. The read-time check refuses the samples that were already poisoned before this block ($2,639 to $4,995, averaging $4,219).",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://medium.com/@Rodeo_Finance/rodeo-post-mortem-overview-f35635c14101",
+    "note": "Rodeo's post-mortem names the cause: a TWAP that averages the last 4 price updates, poisoned by multi-block sandwiches of the thin Camelot unshETH pool and then used to price LP collateral. The response was operational (protocol paused, only a few strategies re-enabled, future farms to require a tamper-proof oracle or dual price feeds) and shipped no fix for OracleTWAP; in Rodeo's later source tree OracleTWAP and the reserve-ratio OracleUniswapV2Eth sit in contracts/graveyard and were replaced by Chainlink, Uniswap V3 cumulative-TWAP and off-chain oracles. This patch is our code fix of the named cause inside OracleTWAP itself, in two parts. On the write path, update() clamps each new sample to within 5% of the previous sample, so sandwiching an update no longer writes the pumped spot price into the TWAP. On the read path, latestAnswer() refuses samples that disagree with their average by more than 10%; this is what neutralises the samples that were already poisoned before the fork block (a fix in update() cannot undo writes made in earlier transactions). It adds two constants and changes no storage, constructor or interface. The underlying spot oracle is not part of the fork state, so a check against the live spot price could not be replayed. Residual risk: an attacker who holds the pool pumped at every update still moves the TWAP, but by at most 5% per 30-minute update (about 12 consecutive manipulated updates, 6 hours, to reach the 1.6x price used here); and after a genuine move of more than 5% per 30 minutes the TWAP lags the market."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf3721d8a2c051643e06bf2646762522fa66100da",
+      "chainId": 42161,
+      "contractName": "OracleTWAP",
+      "files": [
+        "src/oracles/OracleTWAP.sol"
+      ]
+    }
+  ],
+  "test": "test/RodeoFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "price deviation",
+    "label": "Reverts with price deviation: nothing is borrowed (the 400,000 USDC loan never happens), the USDC pool keeps its 1,741,376 USDC and the attacker gets no WETH"
+  },
+  "fix": {
+    "contract": "0xf3721d8a2c051643e06bf2646762522fa66100da",
+    "file": "src/oracles/OracleTWAP.sol",
+    "line": 49,
+    "title": "Fix: a poisoned sample makes the oracle refuse to answer",
+    "text": "The average of the 4 stored samples is $4,219.27, but sample prices[0] is $2,639.24, in line with the pool's spot at this block ($2,642), and 37% below the average; the other three were written by update() while the pool was pumped ($4,973.35, $4,994.77, $4,269.73), before this block and before the patch's 5% per-update clamp. Samples of an honest TWAP stay within a few percent of each other over two hours (with the clamp, at most about 7.5% from their average); these are far outside the 10% band, so latestAnswer() reverts with price deviation instead of returning a manipulated price."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "Same attack: approve the routers",
+      "text": "The exploit holds the same 47.29 unshETH stash and approves the Camelot router and Uniswap V3 SwapRouter, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Borrow 400,000 USDC with zero own collateral",
+      "text": "Investor.earn(self, usdcPool, 41, amt=0, bor=400,000 USDC) is called as before. The pool lends the USDC and the unshETH strategy starts swapping it into unshETH."
+    },
+    {
+      "contract": "0x72f7101371201cefd43af026eef1403652f115ee",
+      "file": "src/StrategyHelper.sol",
+      "line": 76,
+      "title": "The swap's slippage floor asks the oracle for the unshETH price",
+      "text": "Before buying unshETH, StrategyHelper.swap() prices the trade with the unshETH oracle, the patched OracleTWAP. In the vulnerable run this returned $4,219.27 and set a minimum of only 90.06 unshETH for 400,000 USDC."
+    },
+    {
+      "contract": "0xf3721d8a2c051643e06bf2646762522fa66100da",
+      "file": "src/oracles/OracleTWAP.sol",
+      "line": 46,
+      "title": "The average is still the poisoned one",
+      "text": "The 4 samples were poisoned before this block, so their mean is still $4,219.27 per unshETH. The patched oracle does not return it yet: it first checks each sample against it."
+    },
+    {
+      "contract": "0xf3721d8a2c051643e06bf2646762522fa66100da",
+      "file": "src/oracles/OracleTWAP.sol",
+      "line": 49,
+      "title": "Fix: the samples disagree, the oracle reverts",
+      "text": "Sample prices[0], $2,639.24, is 37% below the average, far outside the 10% band. latestAnswer() reverts with price deviation, earn() reverts with it, and the whole attack transaction unwinds: no USDC is borrowed and no unshETH is dumped."
+    }
+  ]
+}

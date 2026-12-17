@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Rebase before pulling the stake deposit, so the deposit is never booked as reward",
+  "summary": "`stake()` now calls `rebase()` first and only then transfers the staker's FLOOR in. `rebase()` sets the next `epoch.distribute` from `FLOOR.balanceOf(staking) - circulatingSupply`, so measuring it before the deposit arrives keeps the staker's own principal out of the reward that inflates the gFLOOR `index`.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://medium.com/floordao/floor-post-mortem-incident-summary-september-5-2023-e054a2d5afa4",
+    "note": "FloorDAO's incident notice attributed the exploit to a backlog of FLOOR rebases (the staking epoch was months behind, so every stake/unstake could fire a rebase); the response described in public analyses was operational (distributor set to zero, liquidity pulled) and no fixed FloorStaking redeploy was found. The code fix is ours: it is the ordering fix named in the DeFiHackAnalysis breakdown (https://autosaida.github.io/DeFiHackAnalysis/2023/230905_FloorDAO): `stake` transfers the deposit before `rebase()` measures `balance - staked`, so the deposit is booked as next epoch's reward; calling `rebase()` first removes that. No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x759c6de5bca9ade8a1a2719a31553c4b7de02539",
+      "chainId": 1,
+      "contractName": "FloorStaking",
+      "files": [
+        "contracts/Staking.sol"
+      ]
+    }
+  ],
+  "test": "test/FloorDAO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts: the round trips return only the deposit, so the flash loan + fee cannot be repaid; the pool keeps its 535 WETH"
+  },
+  "fix": {
+    "contract": "0x759c6de5bca9ade8a1a2719a31553c4b7de02539",
+    "file": "contracts/Staking.sol",
+    "line": 94,
+    "title": "Fix: rebase runs before the deposit arrives",
+    "text": "stake() now calls rebase() before it pulls the staker's FLOOR. rebase() sets next epoch's reward as FLOOR.balanceOf(staking) - circulatingSupply; measured here, the balance holds no attacker principal, so the reward stays 0 (the contract holds less FLOOR than the staked supply)."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/2023-09-FloorDAO.sol",
+      "line": 47,
+      "title": "Same attack: flash-borrow almost all FLOOR",
+      "text": "testExploit() borrows 152,089.8 FLOOR (the pool's whole balance minus 1) from the FLOOR/WETH pool, exactly as in the vulnerable run. The 17-round stake/unstake loop runs inside the flash callback."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-09-FloorDAO.sol",
+      "line": 65,
+      "title": "Stake it for gFLOOR",
+      "text": "stake(this, 152,089.8 FLOOR, rebasing=false, claim=true): the same call that, on the original code, pulled the FLOOR in and then let rebase() count it as reward."
+    },
+    {
+      "contract": "0x759c6de5bca9ade8a1a2719a31553c4b7de02539",
+      "file": "contracts/Staking.sol",
+      "line": 94,
+      "title": "Fix: rebase runs before the deposit arrives",
+      "text": "The patched stake() calls rebase() first. The epoch is months behind, so a rebase does run here, but the attacker's FLOOR is still in the attacker's wallet while rebase() measures the contract's balance."
+    },
+    {
+      "contract": "0x759c6de5bca9ade8a1a2719a31553c4b7de02539",
+      "file": "contracts/Staking.sol",
+      "line": 237,
+      "title": "No phantom reward: distribute stays 0",
+      "text": "Without the deposit, the contract holds about 1.357M FLOOR against a staked supply of about 1.376M, so balance <= staked and next epoch's reward is set to 0. On the original code this line was skipped and about 133,319 FLOOR of the attacker's own deposit was booked as reward."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-09-FloorDAO.sol",
+      "line": 67,
+      "title": "Unstake with trigger = true",
+      "text": "unstake(this, all gFLOOR, trigger=true, rebasing=false) fires the next backlogged rebase as before. It now applies a reward of 0, so the gFLOOR index stays at 3.509."
+    },
+    {
+      "contract": "0x759c6de5bca9ade8a1a2719a31553c4b7de02539",
+      "file": "contracts/Staking.sol",
+      "line": 187,
+      "title": "Redeemed at the same index",
+      "text": "balanceFrom(gFLOOR) uses the unchanged index, so the attacker gets back its deposit less at most 0.000000001 FLOOR of rounding, not the 165,360 FLOOR of the vulnerable run. Every one of the 17 rounds ends the same way."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-09-FloorDAO.sol",
+      "line": 72,
+      "title": "The flash loan cannot be repaid",
+      "text": "The callback must return the 152,089.8 FLOOR plus a 1,520.9 FLOOR fee, but the attacker holds no more than it borrowed. FLOOR's transfer reverts with \"ERC20: transfer amount exceeds balance\", the whole flash loan unwinds, and the pool keeps its 535.25 WETH."
+    }
+  ]
+}

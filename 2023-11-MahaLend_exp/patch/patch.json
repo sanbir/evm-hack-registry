@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Round aToken mints down and burns up, so shares are never worth more than was paid",
+  "summary": "The aToken's `_mintScaled` now rounds the minted shares down (`rayDivFloor`) and `_burnScaled` rounds the burned shares up (`rayDivCeil`, capped at the balance), as Aave v3.5 does. Supplying half a share's worth at the inflated index mints 0 shares and reverts, so the attacker cannot claw back its donation and leave a phantom collateral share behind.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/aave-dao/aave-v3-origin/blob/main/src/contracts/protocol/libraries/helpers/TokenMath.sol",
+    "note": "No MahaLend post-mortem, fix commit or patched redeploy was found (searched the web, the MahaDAO blog and the Phalcon thread the PoC cites). Upstream Aave fixed this rounding class in Aave v3.5: aToken mints round down (rayDivFloor), aToken burns round up (rayDivCeil). The patch copies rayDivFloor/rayDivCeil verbatim from aave-v3-origin's WadRayMath and applies those two rules to the MahaLend AToken through two virtual hooks in ScaledBalanceTokenBase (the base default keeps half-up rounding, so the VariableDebtToken that shares it is unchanged). v3.5 burns the whole scaled balance on a withdraw-all inside the Pool's logic library; that library is a separate contract, so the AToken caps the rounded-up burn at the user's scaled balance instead. aToken transfers keep their rounding (they move shares, they do not create them)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xac3418ce48dbd35fe213dcfdfb70f044a47f9b0f",
+      "chainId": 1,
+      "contractName": "AToken",
+      "files": [
+        "@mahalend/core-v3/contracts/protocol/tokenization/AToken.sol",
+        "@mahalend/core-v3/contracts/protocol/tokenization/base/ScaledBalanceTokenBase.sol",
+        "@mahalend/core-v3/contracts/protocol/libraries/math/WadRayMath.sol"
+      ]
+    }
+  ],
+  "test": "test/MahaLend_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "24",
+    "label": "Reverts with 24 (INVALID_MINT_AMOUNT): no ARTH borrowed, mARTH keeps its 10,001.47 ARTH"
+  },
+  "fix": {
+    "contract": "0xac3418ce48dbd35fe213dcfdfb70f044a47f9b0f",
+    "file": "@mahalend/core-v3/contracts/protocol/tokenization/base/ScaledBalanceTokenBase.sol",
+    "line": 76,
+    "occurrence": 3,
+    "title": "Fix: half a share's worth now mints 0 shares",
+    "text": "`_mintScaled` now gets the share count from the AToken's `_getMintScaledAmount`, which rounds down (`rayDivFloor`). At the inflated index one share is worth ~31,894.73 USDC, so the attacker's 15,947.37 USDC supply is worth 0.5 shares and mints 0. The existing `require(amountScaled != 0)` reverts with `24` (INVALID_MINT_AMOUNT), which unwinds the ARTH borrow, the 55 flash loans and the Balancer flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "Same attack: become the only USDC supplier",
+      "text": "Inside the Balancer flash loan the attacker supplies 1,160,272.59 USDC to the empty USDC reserve, exactly as in the vulnerable run. At index 1.0 the floor and the old half-up rounding agree, so it gets the same shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Collapse the supply to 1 share",
+      "text": "In the first MahaLend flash-loan callback it donates the loaned USDC to mUSDC and withdraws all but 1 unit. The burn is exact at index 1.0, so 1 share is left, backed by the whole donation. The patch does not change this step."
+    },
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "The index still inflates",
+      "text": "54 more self-paid flash loans fold their fees onto that single share. The index reaches ~3.19e37: one share is worth ~31,894.73 USDC. The patch leaves the index math alone; it fixes what a share costs."
+    },
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "The ARTH borrow still goes through",
+      "text": "`borrow` takes all 10,001.47 ARTH against the 1 share. At this point that share is still really backed: mUSDC holds the attacker's donated ~1.16M USDC. The theft needs the next step, which takes the donation back out."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Supply half a share's worth",
+      "text": "`recoverDonatedFund` supplies 15,947.37 USDC, half of one share's value plus 1 unit. On the original code half-up rounding turned that into a whole share 75 times in a row."
+    },
+    {
+      "contract": "0xac3418ce48dbd35fe213dcfdfb70f044a47f9b0f",
+      "file": "@mahalend/core-v3/contracts/protocol/tokenization/AToken.sol",
+      "line": 277,
+      "occurrence": 5,
+      "title": "The AToken rounds the mint down",
+      "text": "The patched `_getMintScaledAmount` divides with `rayDivFloor`: 15,947.37 / 31,894.73 = 0.5 share, rounded down to 0."
+    },
+    {
+      "contract": "0xac3418ce48dbd35fe213dcfdfb70f044a47f9b0f",
+      "file": "@mahalend/core-v3/contracts/protocol/tokenization/base/ScaledBalanceTokenBase.sol",
+      "line": 76,
+      "occurrence": 3,
+      "title": "Fix: 0 shares, the supply reverts",
+      "text": "`require(amountScaled != 0, Errors.INVALID_MINT_AMOUNT)` reverts with `24`. The whole transaction unwinds: no ARTH leaves mARTH and the attacker's 1 share never becomes a phantom."
+    }
+  ]
+}

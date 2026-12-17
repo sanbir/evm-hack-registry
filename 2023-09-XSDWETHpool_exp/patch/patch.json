@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Send the swap's ETH only after the pool burn",
+  "summary": "swapXSDForETH() now burns amountInMax/10 from the pool (and refreshes the PID) before it calls safeTransferETH, instead of after. The caller gets control back only once the swap is settled, so it can no longer pull its own XSD deposit back out of the pool before the burn lands on the pool's reserve.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2023/README.md#20230926-xsdwethpool---reentrancy",
+    "note": "DeFiHackLabs classifies the incident as reentrancy and its PoC cites CertiK's alert (https://twitter.com/CertiKAlert/status/1706765042916450781) with the cause 'invoke function burnpoolXSD() after executing TransferHelper.safeTransferETH()'. No BankX post-mortem or fix commit was found. The BankX Router exploited on BSC in February 2025 (0xaadae9117df8b5d584378a41a105cc4862a16e99) adds a deadline and a PID-controller block-delay check to swapXSDForETH() but still sends the ETH before burnpoolXSD(amountInMax/10). The code change here is ours: a Checks-Effects-Interactions reorder that removes the named cause. No storage, interface or other function changes; swapBankXForETH() has the same send-then-burn order and is left as is because this attack does not use it."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xfadda925e10d07430f5d7461689fd90d3d81bb48",
+      "chainId": 56,
+      "contractName": "Router",
+      "files": [
+        "contracts/UniswapFork/Router.sol"
+      ]
+    }
+  ],
+  "test": "test/XSDWETHpool_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "XSDWETH: K",
+    "label": "Reverts with XSDWETH: K: the exit swap finds no burned reserve, nothing is drained and the pool keeps its 66.91 WBNB"
+  },
+  "fix": {
+    "contract": "0xfadda925e10d07430f5d7461689fd90d3d81bb48",
+    "file": "contracts/UniswapFork/Router.sol",
+    "line": 203,
+    "title": "Fix: the ETH is sent only after the burn",
+    "text": "safeTransferETH is now the last statement of swapXSDForETH(), after the burn check and refreshPID(). The attacker's fallback, which used to thin the pool between the deposit and the burn, now runs only once the router is done. In this run the burn check sees bucket1 still set and burns nothing; if it fires, it can only take a tenth of the 39,566 XSD the attacker has just deposited. Either way no burn lands on the thinned pool, so the attacker's exit swap fails the pool's K check and the whole flash-loan transaction unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "Same attack: borrow 3,000 WBNB from DPPOracle",
+      "text": "run() takes the same two DODO flash loans (3,000 + 1,000 WBNB) as in the vulnerable run. Nothing about the attack changes."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "Call swapXSDForETH with the huge slippage ceiling",
+      "text": "Inside the inner flash-loan callback the attacker calls swapXSDForETH(9.84 WBNB out, ~39,566 XSD max), exactly as before."
+    },
+    {
+      "contract": "0xfadda925e10d07430f5d7461689fd90d3d81bb48",
+      "file": "contracts/UniswapFork/Router.sol",
+      "line": 189,
+      "title": "The full ceiling is still pulled into the pool",
+      "text": "The router still transfers the whole amountInMax (~39,566 XSD) into the pool and swaps 9.84 WBNB out. The pool now holds ~267,896 XSD, including all of the attacker's deposit."
+    },
+    {
+      "contract": "0xfadda925e10d07430f5d7461689fd90d3d81bb48",
+      "file": "contracts/UniswapFork/Router.sol",
+      "line": 199,
+      "title": "The burn check now runs before control leaves the router",
+      "text": "The burn decision is made while the attacker's deposit is still in the pool. Here pid_controller.bucket1() is still set (the PID state has not been refreshed yet), so no XSD is burned. Had it fired, burnpoolXSD(amountInMax/10) would only take back a tenth of what the caller just paid in."
+    },
+    {
+      "contract": "0xfadda925e10d07430f5d7461689fd90d3d81bb48",
+      "file": "contracts/UniswapFork/Router.sol",
+      "line": 203,
+      "title": "Fix: the ETH goes out last",
+      "text": "Only after the burn check and refreshPID() does safeTransferETH send the 9.84 BNB and hand control to the attacker's fallback. swapXSDForETH has nothing left to do when the fallback returns."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "The fallback thins the pool, but no burn follows",
+      "text": "The fallback donates 3,800 WBNB and buys 263,932.74 XSD out of the pool as before, leaving ~3,963.9 XSD / 3,857.07 WBNB. In the vulnerable run the router's burn came next and wiped that XSD; now the router is already done."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "The exit swap fails the K check",
+      "text": "The attacker dumps its 263,932.74 XSD back and asks for 3,856.96 WBNB. Without the burned reserve the pool is back near ~267,896 XSD, so that withdrawal would leave ~0.1 WBNB and break x*y >= k: the swap reverts with XSDWETH: K and the whole transaction unwinds."
+    }
+  ]
+}

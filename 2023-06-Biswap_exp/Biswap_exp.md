@@ -325,6 +325,75 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Pull the LP being migrated from the caller, not from `params.recipient`.** `migrate()` now
+burns LP taken from `msg.sender`, so a caller can only migrate LP it owns and has approved
+itself. `params.recipient` still receives the V3 position and the dust refund. One line
+changes: no storage layout change, no new immutable, no interface change.
+
+```diff
+     function migrate(MigrateParams calldata params) external override returns(uint refund0, uint refund1){
+ 
+         // burn v2 liquidity to this address
+-        IBiswapPair(params.pair).transferFrom(params.recipient, params.pair, params.liquidityToMigrate);
++        IBiswapPair(params.pair).transferFrom(msg.sender, params.pair, params.liquidityToMigrate);
+         (uint256 amount0V2, uint256 amount1V2) = IBiswapPair(params.pair).burn(address(this));
+```
+
+**Why it stops the exploit.** The theft starts with `migrate()` #1, which names the victim as
+`recipient` so the migrator spends the victim's standing LP approval. With the fix, the migrator
+asks the pair to move 1,094.357 LP from the caller, the attack contract. That contract holds no LP
+and never approved the migrator, so the pair's `transferFrom` underflows the allowance and the
+whole attack reverts with `ds-math-sub-underflow`. The victim keeps all its LP and the attacker
+gets 0 of either token. The fake-pair second `migrate()` only redirects real tokens already
+sitting in the migrator. With the fix, nobody can make the migrator burn someone else's LP, so
+the victim's tokens never reach the migrator for that second call to redirect.
+
+**Provenance.** CertiK's post-mortem
+([post-mortem](https://www.certik.com/resources/blog/post-mortem-biswap)) gives the cause: the
+migrator did not validate the caller-supplied migrate parameters, which let the attacker burn a
+victim's approved V2 LP. Biswap's response was operational. Users were told to revoke migrator
+approvals, and affected users were compensated in July 2023
+([revoke.cash](https://revoke.cash/exploits/biswap-migrator)). No fixed migrator or fix commit
+was found, so the code change is ours. It is remediation item 1 above, and it puts back the
+`transferFrom(msg.sender, …)` line of Uniswap's `V3Migrator`, from which this contract is forked.
+Items 2–4 (separate refund destination, factory-validated pair, balance-delta refunds) are
+defence in depth and are not part of this minimal patch. One correction to the write-up above:
+the pair's `token0`, `0x2170…F8`, is Binance-Peg **ETH** (`BEP20Ethereum`), not BTCB. The 28.149
+tokens refunded to the attacker are ETH.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/periphery/V3Migrator.sol](patch/src/contracts/periphery/V3Migrator.sol)) is
+compiled with the on-chain contract's exact compiler settings (the builder reproduced the deployed
+bytecode), immutables carried over, and etched over the live migrator at the fork block
+([patch/runtime/](patch/runtime/0x839b0afd0a0528ea184448e890cbaaffd99c1dbf.hex)).
+[test/Biswap_patch.sol](test/Biswap_patch.sol) runs the attack from `testExploit()` against both
+versions:
+
+```bash
+_shared/run_poc.sh 2023-06-Biswap_exp --match-path test/Biswap_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_victimLpDrained` (control, original code) | PASS: victim LP 1,094.357092264218434277 → 0; attacker receives 28.149267765302306856 of `token0` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ds-math-sub-underflow`; victim keeps 1,094.357092264218434277 LP and its approval; attacker gets 0 of both tokens; pair balances unchanged |
+| `test_patched_ownerMigratesOwnLp` (migration still works) | PASS: the LP owner migrates its 1,094.357 LP into the real fee-800 pool, receives the V3 position NFT and the refunds (28.149267765302306856 `token0`, 8,780 wei BSC-USD); the migrator keeps nothing |
+| `test_patched_callerPaysWithOwnLp` | PASS: a caller migrating 10 LP with `recipient` = the victim spends its own LP; the victim's LP is untouched |
+
+The attack contract is deployed with CREATE2 because the fork state already has code at the
+test contract's first CREATE address. The test picks the first salt for which the two fake tokens
+come out in the original run's address order, which `newPool()` requires. The same collision
+makes the original `testExploit()` fail offline (`CreateCollision`), with or without the patch
+test.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed migrator. "Go to the fix" jumps to the patched `transferFrom` line,
+and the walkthrough ends at the pair's allowance check that reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vulnerable crv/ETH pool 0x8301ae4fc9c624d1d396cbdaa1ed877821d7c511 is verified on Etherscan, but in Vyper 0.3.0: the Playground bundle has no source view for it (contractSources holds only solc contracts) and build-poc-patch.mjs compiles with solc only, so it cannot build an overlay. The patched Vyper source is compiled with the pool's own compiler (Vyper 0.3.0) by patch/build-runtime.sh, which first checks that the unpatched verified source reproduces the on-chain runtime, and the fix is verified with Foundry only.",
+  "title": "Give every @nonreentrant('lock') function of the pool one shared lock",
+  "summary": "A `reentrancy_lock` flag is appended after the last state variable (slot 43); `add_liquidity`, `remove_liquidity`, `remove_liquidity_one_coin`, `exchange`, `exchange_underlying`, `claim_admin_fees` and `apply_new_parameters` check and set it on entry and clear it before returning. Vyper 0.3.0 gave each `@nonreentrant('lock')` its own slot, so the attacker's `receive()` could call `add_liquidity()`/`exchange()` while `remove_liquidity()` was paying out ETH; with one shared flag that nested call reverts, the ETH payout fails and the whole drain reverts.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://hackmd.io/@vyperlang/HJUgNMhs2",
+    "note": "Vyper's post-mortem names the cause: in 0.2.15-0.3.0 (PR #2391) every @nonreentrant decorator received its own storage slot regardless of its key; 0.3.1 (PR #2439, completed by PR #2514) made every occurrence of a key reuse one slot. LlamaRisk's Curve post-mortem (https://hackmd.io/@LlamaRisk/BJzSKHNjn) describes the response for this pool as operational (funds partly returned by a whitehat, gauge emissions to be frozen, a new crvUSD/ETH/CRV pool for CRV liquidity); the crv/ETH pool was not redeployed. Recompiling the source with Vyper >= 0.3.1 (only its # @version line raised) is the real fix, but it moves every state variable (vyper 0.3.1 -f layout: the lock takes slot 0, price_scale moves from slot 7 to 1) and cannot be placed over the live pool's storage. The code fix here is ours: it gives the seven functions the semantics 0.3.1 would compile (one lock for the key 'lock') with an explicit flag, compiled with the same Vyper 0.3.0 so every original slot keeps its place (checked with vyper -f layout). The decorators stay; they still lock each function against itself. The flag is private, so the external interface is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8301ae4fc9c624d1d396cbdaa1ed877821d7c511",
+      "chainId": 1,
+      "contractName": "Vyper_contract (Curve crv/ETH CurveCryptoSwap2ETH, Vyper 0.3.0)",
+      "files": ["Vyper_contract.vy"],
+      "compiler": "vyper:0.3.0",
+      "buildScript": "patch/build-runtime.sh",
+      "original": "sources/Vyper_contract_8301AE/Vyper_contract.sol"
+    }
+  ],
+  "test": "test/Curve_exp02_patch.sol"
+}

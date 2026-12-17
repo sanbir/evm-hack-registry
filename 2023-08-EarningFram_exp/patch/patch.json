@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Burn the caller's shares before the controller pays out",
+  "summary": "`withdraw()` now clamps and burns the caller's `shares` before `IController(controller).withdraw(assets, receiver)` sends ETH to `receiver` (Checks-Effects-Interactions). A `receive()` callback can no longer move the shares away before the burn, so the same position cannot be redeemed twice.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/Phalcon_xyz/status/1689182459269644288",
+    "note": "EarningFarm published no post-mortem or fix, and the ENF_ETHLEV proxy (0x5655…675d) was never upgraded after the hack: its implementation slot still points to the vulnerable EFVault 0x863e…ea5e. Phalcon's and QuillAudits' (https://www.quillaudits.com/blog/hack-analysis/earning-farm-exploit) analyses name the cause: ETH is paid to the caller-chosen receiver before the shares are burned, and the burn is clamped to the post-callback balance. The patch is the minimal Checks-Effects-Interactions reorder of withdraw(), remediation item 1 of the write-up: the existing clamp and _burn lines move above the controller call. No storage, interface or other function changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x863e572b215fd67c855d973f870266cf827aea5e",
+      "chainId": 1,
+      "contractName": "EFVault",
+      "files": ["contracts/core/Vault.sol"]
+    }
+  ],
+  "test": "test/EarningFram_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TransferHelper: ETH_TRANSFER_FAILED",
+    "label": "Reverts with TransferHelper: ETH_TRANSFER_FAILED in the first withdraw: the shares are burned before the ETH arrives, so receive() has nothing to move; the strategy keeps its 320.6 ETH"
+  },
+  "fix": {
+    "contract": "0x863e572b215fd67c855d973f870266cf827aea5e",
+    "file": "contracts/core/Vault.sol",
+    "line": 137,
+    "title": "Fix: the shares are burned before any ETH leaves",
+    "text": "withdraw() computes `shares`, clamps them to the caller's balance and burns them, and only then asks the Controller to pay `assets` to `receiver`. When the ETH arrives in the attacker's receive(), its share balance is already zero, so there is nothing left to move to Exploiter and nothing to redeem a second time."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 53,
+      "title": "Same attack: flash-borrow 10,000 WETH",
+      "text": "exploit() takes the same Uniswap V3 flash loan of 10,000 WETH as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Honest deposit mints a share position",
+      "text": "The borrowed ETH is deposited exactly as before; the patched vault mints shares worth the deposit, as the original did."
+    },
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "Call withdraw() for the full position",
+      "text": "The exploit asks to withdraw the full value of its shares, with itself as receiver, as in the vulnerable run."
+    },
+    {
+      "contract": "0x863e572b215fd67c855d973f870266cf827aea5e",
+      "file": "contracts/core/Vault.sol",
+      "line": 137,
+      "title": "Fix: shares burned first",
+      "text": "_burn(msg.sender, shares) now runs before the payout. The exploit's whole share balance is destroyed before any external call."
+    },
+    {
+      "contract": "0x863e572b215fd67c855d973f870266cf827aea5e",
+      "file": "contracts/core/Vault.sol",
+      "line": 140,
+      "title": "Only now does the Controller pay out",
+      "text": "IController(controller).withdraw(assets, receiver) redeems the strategy and pushes ETH to the exploit, which triggers its receive()."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "receive() has no shares left to move",
+      "text": "receive() tries to transfer balanceOf(this) - 1 shares to Exploiter, but the balance is already 0, so the subtraction underflows and the callback reverts. The Controller's ETH push fails with TransferHelper: ETH_TRANSFER_FAILED, the withdraw and the flash loan revert, and the strategy keeps its 320.6 ETH."
+    }
+  ]
+}

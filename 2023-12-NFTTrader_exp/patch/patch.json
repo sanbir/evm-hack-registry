@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only let the creator change the counterpart while the swap is still open",
+  "summary": "editCounterPart() now requires the swap to be `Opened`. closeSwapIntent() marks the swap `Closed` before it moves any token, so the counterpart can no longer be re-pointed from a transfer callback in the middle of settlement, and the second leg keeps pulling from the address that actually closed the swap.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/0xCygaar/status/1736056050816876626",
+    "note": "No official NFT Trader post-mortem or code fix was published. cygaar's analysis names the cause (the transfer callback re-enters editCounterPart and swaps the counterpart to a victim mid-close) and suggests guarding editCounterPart. NFT Trader's actual response was operational: on foobar's advice the owner pointed VAULT at a contract that reverts on receiving ETH (tx 0xdb015dfa907dc245185bcf29c63345182d8ed5aa838e49e91f3f69d5b4b5f77e), which makes every fee-paying closeSwapIntent revert. The code fix is ours: a status check in editCounterPart. closeSwapIntent already sets status = Closed before any transfer, so that status works as the guard without a new storage slot; no layout or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc310e760778ecbca4c65b6c559874757a4c4ece0",
+      "chainId": 1,
+      "contractName": "BatchSwap",
+      "files": [
+        "./contracts/BatchSwap.sol"
+      ]
+    }
+  ],
+  "test": "test/NFTTrader_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Swap Status is not opened",
+    "label": "Reverts with \"Swap Status is not opened\": the victim keeps all 5 CloneX NFTs"
+  },
+  "fix": {
+    "contract": "0xc310e760778ecbca4c65b6c559874757a4c4ece0",
+    "file": "./contracts/BatchSwap.sol",
+    "line": 348,
+    "title": "Fix: a closed swap's counterpart can no longer be changed",
+    "text": "editCounterPart() now checks that the swap is still Opened. closeSwapIntent() set it to Closed before the first transfer, so the call the attacker makes from onERC721Received fails here. The revert unwinds the callback, the bait transfer and closeSwapIntent itself, so the victim's CloneX is never pulled."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Same attack: mint the bait NFT",
+      "text": "testExploit() mints a cheap UniV3 position NFT exactly as before. Its only job is to trigger onERC721Received during the swap."
+    },
+    {
+      "contract": "exploit",
+      "line": 209,
+      "title": "A self-swap that asks for the victim's CloneX",
+      "text": "createSwapIntent() names the attacker as both sides and lists two items to receive: the bait NFT and the victim's CloneX 6670. The patched contract accepts this like any other swap."
+    },
+    {
+      "contract": "0xc310e760778ecbca4c65b6c559874757a4c4ece0",
+      "file": "./contracts/BatchSwap.sol",
+      "line": 218,
+      "title": "closeSwapIntent marks the swap Closed first",
+      "text": "The attacker closes its own swap. Before any token moves, the status is set to Closed. That write was already there; the fix relies on it."
+    },
+    {
+      "contract": "0xc310e760778ecbca4c65b6c559874757a4c4ece0",
+      "file": "./contracts/BatchSwap.sol",
+      "line": 252,
+      "title": "The bait transfer still hands control to the attacker",
+      "text": "The first item of nftsTwo is the bait NFT, moved from the attacker to the attacker. safeTransferFrom calls onERC721Received on the attacker's contract, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 225,
+      "title": "The callback tries to re-point the swap to the victim",
+      "text": "onERC721Received calls editCounterPart(swapId, victim), the same call that made the next transfer pull from the victim."
+    },
+    {
+      "contract": "0xc310e760778ecbca4c65b6c559874757a4c4ece0",
+      "file": "./contracts/BatchSwap.sol",
+      "line": 348,
+      "title": "Fix: the edit reverts on a closed swap",
+      "text": "The swap is already Closed, so the new require fails with \"Swap Status is not opened\". The revert propagates through the callback, the bait transfer and closeSwapIntent: nothing moves, and the victim still holds all 5 CloneX NFTs."
+    }
+  ]
+}

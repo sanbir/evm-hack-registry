@@ -1,0 +1,56 @@
+--- a/src/Vault.sol
++++ b/src/Vault.sol
+@@ -76,6 +76,8 @@
+     mapping(address => mapping(uint256 => uint256)) public erc1155Balances;
+     // Map owner => assetManager => flag.
+     mapping(address => mapping(address => bool)) public isAssetManager;
++    // Flag indicating if a function is locked to protect against reentrancy.
++    uint256 internal locked;
+ 
+     // Storage slot for the Vault logic, a struct to avoid storage conflict when dealing with upgradeable contracts.
+     struct AddressSlot {
+@@ -118,7 +120,20 @@
+             msg.sender == owner || msg.sender == trustedCreditor || isAssetManager[owner][msg.sender],
+             "V: Only Asset Manager"
+         );
++        _;
++    }
++
++    /**
++     * @dev Throws if function is reentered.
++     */
++    modifier nonReentrant() {
++        require(locked == 0, "V: REENTRANCY");
++
++        locked = 1;
++
+         _;
++
++        locked = 0;
+     }
+ 
+     /* //////////////////////////////////////////////////////////////
+@@ -165,6 +180,7 @@
+      */
+     function upgradeVault(address newImplementation, address newRegistry, uint16 newVersion, bytes calldata data)
+         external
++        nonReentrant
+         onlyFactory
+     {
+         if (isTrustedCreditorSet) {
+@@ -460,6 +476,7 @@
+      */
+     function liquidateVault(uint256 openDebt)
+         external
++        nonReentrant
+         returns (address originalOwner, address baseCurrency_, address trustedCreditor_)
+     {
+         require(msg.sender == liquidator, "V_LV: Only Liquidator");
+@@ -528,6 +545,7 @@
+      */
+     function vaultManagementAction(address actionHandler, bytes calldata actionData)
+         external
++        nonReentrant
+         onlyAssetManager
+         returns (address, uint256)
+     {

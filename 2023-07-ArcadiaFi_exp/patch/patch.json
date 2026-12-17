@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Lock the Vault against reentry during an action, a liquidation or an upgrade",
+  "summary": "The Vault logic gets a `nonReentrant` lock on `vaultManagementAction()`, `liquidateVault()` and `upgradeVault()`, as Arcadia added to its Account after the hack. While an action handler is running, nothing it calls can get the same vault liquidated, so the debt can no longer be erased in the middle of the action.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/arcadia-finance/accounts-v2/commit/c403ce7b640a6ac4d0b7d862c1ad898f9f2f7a6d",
+    "note": "Arcadia's post-mortem (https://arcadiafinance.medium.com/post-mortem-72e9d24a79b0) names the root cause as a missing reentrancy check on liquidation and announces 'a reentrancy guard on the Vault (especially the liquidateVault() function) when vaultManagementAction() is added'. The v1 Vault was never upgraded (arcadia-vaults has no commits after the hack); the guard shipped in accounts-v2 commit c403ce7 (PR #10, 'Fix/reentrancy account'): a `nonReentrant` modifier on accountManagementAction, liquidateAccount and upgradeAccount. Applied here to the same three functions of the v1 Vault. Two adaptations for patching a live logic contract: the `locked` slot is appended after the last state variable instead of at the top of storage (keeps every existing slot), and the lock is free at 0 instead of 1, so it needs no initialize() call and vaults that already exist are not bricked. The revert string uses the Vault's `V:` prefix ('V: REENTRANCY' instead of 'A: REENTRANCY')."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x3ae354d7e49039ccd582f1f3c9e65034ffd17bad",
+      "chainId": 10,
+      "contractName": "Vault",
+      "files": [
+        "src/Vault.sol"
+      ]
+    }
+  ],
+  "test": "test/ArcadiaFi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "V: REENTRANCY",
+    "label": "Reverts with V: REENTRANCY: nothing is drained, darcWETH keeps its 149.24 WETH"
+  },
+  "fix": {
+    "contract": "0x3ae354d7e49039ccd582f1f3c9e65034ffd17bad",
+    "file": "src/Vault.sol",
+    "line": 130,
+    "occurrence": 3,
+    "title": "Fix: the re-entrant liquidation hits the Vault's lock",
+    "text": "`liquidateVault()` now runs behind `nonReentrant`. The vault's own `vaultManagementAction()` set `locked = 1` before it handed the collateral to the action handler, and it is still running, so `require(locked == 0)` fails with \"V: REENTRANCY\". The revert unwinds the liquidation, the sweep in `rekt()`, the action, and the whole flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "Same attack: flash-loan the collateral",
+      "text": "run() flash-borrows 29.85 WETH and 11,916.68 USDC from Aave V3, exactly as in the vulnerable run, and starts the WETH leg."
+    },
+    {
+      "contract": "exploit",
+      "line": 158,
+      "occurrence": 1,
+      "title": "Leveraged borrow still works",
+      "text": "doActionWithLeverage() lends 148.24 WETH into the new vault through ActionMultiCall. Its vaultManagementAction() takes the new lock, runs the harmless approve action, passes the health check and releases the lock again."
+    },
+    {
+      "contract": "exploit",
+      "line": 184,
+      "occurrence": 1,
+      "title": "The drain action starts",
+      "text": "The attacker calls vaultManagementAction() directly with callData that approves the helper and calls Helper1.rekt()."
+    },
+    {
+      "contract": "0x3ae354d7e49039ccd582f1f3c9e65034ffd17bad",
+      "file": "src/Vault.sol",
+      "line": 130,
+      "occurrence": 2,
+      "title": "The vault takes its lock",
+      "text": "nonReentrant finds `locked == 0` and sets it to 1. It stays set until this action has passed its final health check."
+    },
+    {
+      "contract": "0x3ae354d7e49039ccd582f1f3c9e65034ffd17bad",
+      "file": "src/Vault.sol",
+      "line": 560,
+      "occurrence": 8,
+      "title": "Collateral goes to the handler, the handler runs attacker code",
+      "text": "All 178.09 WETH has been withdrawn to ActionMultiCall, which now calls rekt(): it sweeps the WETH to the attacker and calls darcWETH.liquidateVault() on this vault, as before."
+    },
+    {
+      "contract": "0xd417c28af20884088f600e724441a3bab38b22cc",
+      "file": "lib/arcadia-lending/src/LendingPool.sol",
+      "line": 776,
+      "occurrence": 1,
+      "title": "The pool starts the liquidation",
+      "text": "LendingPool.liquidateVault() asks the Liquidator to start an auction, which calls back into Vault.liquidateVault() on the vault that is still mid-action."
+    },
+    {
+      "contract": "0x3ae354d7e49039ccd582f1f3c9e65034ffd17bad",
+      "file": "src/Vault.sol",
+      "line": 130,
+      "occurrence": 3,
+      "title": "Fix: the liquidation reverts",
+      "text": "The lock is still held, so the re-entrant liquidateVault() reverts with \"V: REENTRANCY\". The debt can no longer be erased while the collateral is out, the whole transaction reverts and both pools keep their liquidity."
+    }
+  ]
+}

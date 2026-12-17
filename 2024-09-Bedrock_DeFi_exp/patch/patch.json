@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove the native-coin mint path from the Ethereum Vault",
+  "summary": "The payable `mint()` and its native helpers `_mint(address,uint256)` / `_amounts(uint256)` are deleted, and `setCap()` refuses the `NATIVE_BTC` key. On Ethereum the native coin is ETH, not BTC, so uniBTC can now only be minted against wrapped BTC that the Vault actually receives; a `mint{value: ...}()` call has no function to land in and reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Bedrock-Technology/uniBTC/commit/800513b4a7045f445bbc602e28e95e9d81290a20",
+    "note": "Bedrock's 'add VaultWithoutNative contract' commit of 29 Sep 2024: a copy of Vault without the native mint path (no payable mint(), no native _mint/_amounts) whose setCap() rejects NATIVE_BTC with SYS011. The Ethereum Vault proxy 0x047D41F2544B7F63A8e991aF2068a363d210d6Da now points at a verified VaultWithoutNative implementation (0x01e9161d1621466eb086651fd514d3efb8c3752e). The patch applies those removals and the setCap() guard to the verified Vault source; it keeps NATIVE_BTC and NATIVE_BTC_DECIMALS public (the commit made them private and renamed the decimals constant) so the rest of the external interface is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x702696b2aa47fd1d4feaaf03ce273009dc47d901",
+      "chainId": 1,
+      "contractName": "Vault",
+      "files": [
+        "Vault.sol"
+      ]
+    }
+  ],
+  "test": "test/Bedrock_DeFi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts with empty data at mint{value: 30.8 ETH}(): no uniBTC minted, the flash loan unwinds, no WETH profit"
+  },
+  "fix": {
+    "contract": "0x702696b2aa47fd1d4feaaf03ce273009dc47d901",
+    "file": "Vault.sol",
+    "line": 2382,
+    "title": "Fix: no native mint for the call to land in",
+    "text": "The proxy delegatecalls the same `mint()` selector into the patched Vault, which no longer has a payable `mint()`: only `mint(address,uint256)` for wrapped BTC remains, and `receive()` only takes calls with empty calldata. The function dispatcher finds no match and reverts with empty data. The revert bubbles up through Balancer's `flashLoan`, so not a single uniBTC is minted."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Same attack: flash-loan 30.8 WETH",
+      "text": "The attacker contract borrows 30.8 WETH from the Balancer Vault at zero fee, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "Unwrap to native ETH",
+      "text": "The WETH is unwrapped to 30.8 ETH so it can be sent as `msg.value` into the Vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "The native mint call goes out",
+      "text": "`Vault.mint{value: 30.8 ETH}()` is sent to the proxy, which delegatecalls the implementation, the same selector as before."
+    },
+    {
+      "contract": "0x702696b2aa47fd1d4feaaf03ce273009dc47d901",
+      "file": "Vault.sol",
+      "line": 2382,
+      "title": "Fix: the call reverts in the Vault's dispatcher",
+      "text": "The native-coin path that priced 1 ETH as 1 BTC is gone, so the Vault has no function for this call and reverts. The whole transaction, flash loan included, is rolled back; the uniBTC/WBTC and WBTC/WETH pools are never touched and the attacker ends with 0 WETH."
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+--- a/StakedV3.sol
++++ b/StakedV3.sol
+@@ -820,10 +820,30 @@
+ 			inAmount = pointHandle(pools[id].point,inAmount,true);
+ 		}
+ 		if(inAmount > 0 && outAmount > 0) {
++			checkPrice(id); // FIX: never trade protocol funds at a spot price moved away from the TWAP
+ 			_swap(tokenIn,inAmount,outAmount,path,side);
+ 		}
+ 		return (inAmount,outAmount);
+ 	}
++
++	// FIX: window of the pool's own price oracle used as the reference price
++	uint32 private constant TWAP_PERIOD = 1800;
++
++	// FIX: revert if the pool's spot tick is further from its TWAP tick than the project's
++	// slippage setting allows (point / pointMax, 1 tick = 0.01%). A price pushed inside the
++	// current block (flash loan) is not in the TWAP, so protocol funds can no longer be swapped
++	// at a price (and a quote-based minimum) the caller has just moved.
++	function checkPrice(
++		uint id
++	) private view {
++		(,int24 tick,,,,,) = IUniswapV3Pool(pools[id].pool).slot0();
++		uint32[] memory secondsAgos = new uint32[](2);
++		secondsAgos[0] = TWAP_PERIOD;
++		(int56[] memory tickCumulatives,) = IPoolObserve(pools[id].pool).observe(secondsAgos);
++		int twapTick = int(tickCumulatives[1] - tickCumulatives[0]) / int(uint(TWAP_PERIOD));
++		int maxDeviation = (pools[id].point * 10000 / pointMax).toInt256();
++		require(abs(int(tick) - twapTick) <= maxDeviation,"Staked::price deviates from TWAP");
++	}
+ 	
+ 	function _swap(
+ 		address tokenIn,
+@@ -1012,3 +1032,8 @@
+ 	}
+ 
+ }
++
++// FIX: the pool's TWAP oracle (not part of the IUniswapV3Pool interface imported above)
++interface IPoolObserve {
++	function observe(uint32[] calldata secondsAgos) external view returns (int56[] memory tickCumulatives, uint160[] memory secondsPerLiquidityCumulativeX128s);
++}

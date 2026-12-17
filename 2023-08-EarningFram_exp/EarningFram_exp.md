@@ -359,6 +359,81 @@ function withdraw(uint256 assets, address receiver) public nonReentrant unPaused
 
 ---
 
+## Fix
+
+**Burn the caller's shares before the controller pays out.** `withdraw()` keeps its existing
+share computation, balance clamp and `_burn`, but runs them before
+`IController(controller).withdraw(assets, receiver)` sends ETH to `receiver`
+(Checks-Effects-Interactions). This is remediation item 1 above and nothing more: the moved lines
+are unchanged, and there is no storage layout, interface or other function change.
+
+```diff
+         // Calculate share amount to be burnt
+         shares = (totalSupply() * assets) / totalAssets();
+ 
+-        // Calls Withdraw function on controller
+-        (uint256 withdrawn, uint256 fee) = IController(controller).withdraw(assets, receiver);
+-
+-        require(withdrawn > 0, "INVALID_WITHDRAWN_SHARES");
+-
+         // Shares could exceed balance of caller
+         if (balanceOf(msg.sender) < shares) shares = balanceOf(msg.sender);
+ 
+         _burn(msg.sender, shares);
+ 
++        // Calls Withdraw function on controller
++        (uint256 withdrawn, uint256 fee) = IController(controller).withdraw(assets, receiver);
++
++        require(withdrawn > 0, "INVALID_WITHDRAWN_SHARES");
++
+         emit Withdraw(address(asset), msg.sender, receiver, assets, shares, fee);
+     }
+```
+
+**Why it stops the exploit.** The attack needs the shares to still be on the caller's books when
+the Controller's ETH reaches `receive()`, so it can move all but 1 wei of them to `Exploiter`
+before the burn. With the fix, the full 295,761,225,721,251,919,241 shares are burned before any
+ETH leaves. When the ETH arrives the exploit's balance is 0, its `balanceOf(this) - 1` underflows,
+the Controller's ETH push fails with `TransferHelper: ETH_TRANSFER_FAILED`, and the withdraw and the
+flash loan revert. The strategy keeps its 320.6 ETH and no shares reach `Exploiter`. A contract
+`receiver` can still run code on the payout, but it can no longer redeem the same shares twice.
+
+**Provenance.** EarningFarm published no post-mortem or fix, and the `ENF_ETHLEV` proxy was never
+upgraded after the hack: its implementation slot still points to the vulnerable `EFVault`
+`0x863e…ea5e`. The analyses by [Phalcon](https://twitter.com/Phalcon_xyz/status/1689182459269644288)
+and [QuillAudits](https://www.quillaudits.com/blog/hack-analysis/earning-farm-exploit) name the cause
+(ETH paid out before the shares are burned, burn clamped to the post-callback balance). The patch
+is our minimal Checks-Effects-Interactions reorder of `withdraw()`. It keeps the clamp, which can
+no longer be abused once it runs before the external call.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/core/Vault.sol](patch/src/contracts/core/Vault.sol))
+is compiled with the on-chain contract's exact compiler settings (the unpatched source reproduces
+the deployed bytecode) and etched over the `EFVault` implementation behind `ENF_ETHLEV` at the
+fork block ([patch/runtime/](patch/runtime/0x863e572b215fd67c855d973f870266cf827aea5e.hex)).
+[test/EarningFram_patch.sol](test/EarningFram_patch.sol) runs the Playground's standalone exploit
+([test/2023-08-EarningFram.sol](test/2023-08-EarningFram.sol), the same calls as the PoC) against
+both versions:
+
+```bash
+_shared/run_poc.sh 2023-08-EarningFram_exp --match-path test/EarningFram_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsStrategy` (control, original code) | PASS: strategy `totalAssets` 320.5997 → 0.6177 ETH, attacker profit 273.1845 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `TransferHelper: ETH_TRANSFER_FAILED`; `totalAssets` stays 320.5997 ETH, share supply unchanged, attacker WETH 0 |
+| `test_patched_depositAndWithdrawStillWork` (functionality) | PASS: a 10 ETH deposit mints 9,225,251,032,894,657,996 shares; withdrawing its 10 ETH value burns all but 1 wei of them and returns 9.9934 ETH |
+
+The control runs with gas metering paused: the 9-iteration loop needs about 31M gas, more than the
+fork block's 30M limit. The PoC's own `testExploit` fails in `setUp()` with `CreateCollision` (the
+state dump already has code at its `Exploiter` address), with or without the patch test.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `withdraw()`. "Go to the fix" jumps to the `_burn` that now runs
+before the Controller pays out.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Round hToken mints down and burns up so a deposit/withdraw cycle cannot create WBTC",
+  "summary": "`_mintScaled`/`_burnScaled` now get their scaled amount from two hooks. The base keeps the old half-up `rayDiv`, so other tokens built on it are unchanged. `HToken` overrides them: a supply mints `floor(amount / index)` shares and a withdrawal burns `ceil(amount / index)` shares, or exactly the whole balance when it withdraws the whole balance. At the inflated index of ~7.56e36, 15,120,000,002 WBTC wei now buys 1 share instead of 2. Withdrawing 11,340,000,000 wei burns 2 shares instead of 1. Rounding can no longer pay out more WBTC than the shares burned are worth.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.certik.com/blog/hopelend-incident-analysis",
+    "note": "CertiK's analysis names the cause: the hEthWBTC burn on withdrawal computes the shares with `rayDiv`, which rounds to 1 when the exact result is 1.9999999998, and the empty WBTC pool let the attacker inflate `liquidityIndex` to amplify that rounding. HopeLend shipped no code fix. Its repository (Light-Ecosystem/lend-core) has no commit after 8 Aug 2023, and the response was compensation. The code fix is ours. It uses the directional rounding Aave later adopted in v3.5 (aave-dao/aave-v3-origin PR #133: aToken mint rounds down, aToken burn rounds up), applied only to the HToken. The patched sources recompile to the on-chain runtime byte for byte before the change (solc 0.8.17, 100,000 runs). The hooks keep half-up `rayDiv` as the default, so the VariableDebtToken, which shares ScaledBalanceTokenBase, keeps its rounding. A whole-balance withdrawal burns exactly the balance, because the Pool (not patched) computes that amount with half-up `rayMul`, and a rounded-up burn could otherwise exceed the balance by one share. Transfers and the index-inflation path (`cumulateToLiquidityIndex` over a 1-wei supply, in the separately linked FlashLoanLogic library) are left unchanged: with no rounding profit, the inflated index only reprices the attacker's own deposit. The patched contract is the HToken implementation 0x1c2220437b…, which every HopeLend hToken proxy (hEthWBTC, WETH, USDT, USDC, HOPE, stHOPE) delegates to at the fork block, so the fix covers all six markets. The VariableDebtToken implementations are separate contracts and are not touched."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1c2220437b068a8c124ac1d158f7f786fbea701e",
+      "chainId": 1,
+      "contractName": "HToken",
+      "files": [
+        "lend-core/contracts/protocol/tokenization/HToken.sol",
+        "lend-core/contracts/protocol/tokenization/base/ScaledBalanceTokenBase.sol"
+      ]
+    }
+  ],
+  "test": "test/Hopelend_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "35",
+    "maxProfitWei": "0",
+    "label": "Reverts with HopeLend error 35 (health factor below the liquidation threshold): the 11,340,000,000-wei withdrawal burns both of the attacker's hEthWBTC shares, leaving the borrows uncollateralised, so nothing is drained"
+  },
+  "fix": {
+    "contract": "0x1c2220437b068a8c124ac1d158f7f786fbea701e",
+    "file": "lend-core/contracts/protocol/tokenization/HToken.sol",
+    "line": 300,
+    "occurrence": 6,
+    "title": "Fix: the withdrawal burns its shares rounded up",
+    "text": "`withdraw(WBTC, 11,340,000,000)` at the inflated index of ~7.56e36 now burns `ceil(11,340,000,000 / 7,560,000,001) = 2` scaled shares, the attacker's whole hEthWBTC balance, instead of the 1 share that half-up `rayDiv` gave. The withdrawal is now paid for at full value, and the Pool's health-factor check reverts because no collateral is left for the borrows."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "Same attack: flash-loan 2300 WBTC from Aave V3",
+      "text": "`attack()` borrows 2300 WBTC from Aave V3 exactly as in the vulnerable run. Everything that follows happens inside the reentrant `executeOperation` callback."
+    },
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "The 60 self-issued HopeLend flash loans start",
+      "text": "The loop of `HopeLend.flashLoan(WBTC, 2000e8)` is unchanged. Inflating the WBTC `liquidityIndex` does not mint or burn hTokens, so the patch does not touch it."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "The WBTC reserve is still drained to 1 share",
+      "text": "Inside the first loan's callback the attacker donates 2000 WBTC to hEthWBTC and withdraws `2000e8 - 1`. At an index of exactly 1e27 the rounded-up burn is the same 199,999,999,999 shares, so 1 scaled share is left and the 60 loans push the index to ~7.56e36 as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "The borrows still go through",
+      "text": "The attacker's single share is now worth 7,560,000,001 WBTC wei (~75.6 WBTC). That value is the LP premiums the attacker itself paid on the 60 loans, so borrowing the WETH, USDT, USDC, HOPE and stHOPE reserves against it is an ordinary loan. The theft depended on getting that WBTC back out through rounding."
+    },
+    {
+      "contract": "0x1c2220437b068a8c124ac1d158f7f786fbea701e",
+      "file": "lend-core/contracts/protocol/tokenization/HToken.sol",
+      "line": 292,
+      "occurrence": 4,
+      "title": "The deposit mints its shares rounded down",
+      "text": "`WithdrawAllWBTC()` deposits 15,120,000,002 wei at the ~7.56e36 index. The exact share count is just under 2. Half-up `rayDiv` minted 2 shares; `_toScaledMint` mints `floor` = 1, so the attacker's scaled balance goes from 1 to 2 instead of 3."
+    },
+    {
+      "contract": "0x1c2220437b068a8c124ac1d158f7f786fbea701e",
+      "file": "lend-core/contracts/protocol/tokenization/HToken.sol",
+      "line": 300,
+      "occurrence": 6,
+      "title": "Fix: the withdrawal burns its shares rounded up",
+      "text": "`withdraw(WBTC, 11,340,000,000)` asks for 1.5 shares' worth. `_toScaledBurn` burns `ceil` = 2 shares, the attacker's whole balance, instead of 1. With no hEthWBTC collateral left behind the borrows, the Pool's health-factor check reverts with error 35 and the whole transaction unwinds."
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+--- a/FiberRouter.sol
++++ b/FiberRouter.sol
+@@ -2644,7 +2644,7 @@
+         );
+         amountIn = IERC20(foundryToken).balanceOf(address(this)); // Actual amount received
+         IERC20(foundryToken).approve(swapRouter, amountIn);
+-        (bool success, ) = address(swapRouter).call(_calldata);
++        bool success = _callAllowListedRouter(swapRouter, _calldata); // FIX: allow-listed router + selector only
+ 
+         if (!success) {
+             revert("SWAP_FAILED");
+@@ -2718,7 +2718,7 @@
+         bytes memory _calldata,
+         address foundryToken
+     ) internal {
+-        (bool success, ) = address(swapRouter).call(_calldata);
++        bool success = _callAllowListedRouter(swapRouter, _calldata); // FIX: allow-listed router + selector only
+ 
+         if (!success) {
+             revert("SWAP_FAILED");
+@@ -2797,7 +2797,7 @@
+         bytes memory _calldata,
+         address foundryToken
+     ) internal {
+-        (bool success, ) = address(swapRouter).call(_calldata);
++        bool success = _callAllowListedRouter(swapRouter, _calldata); // FIX: allow-listed router + selector only
+ 
+         if (!success) {
+             revert("SWAP_FAILED");
+@@ -2810,5 +2810,44 @@
+             crossTargetToken,
+             to
+         );
++    }
++
++    // FIX: the router and the function selector of every aggregator call must be
++    // allow-listed by the owner (Ferrum's FiberRouter router/selector allow-list).
++    mapping(bytes32 => bool) private routerAllowList; // appended after the last state variable
++
++    event RouterAndSelectorWhitelisted(address router, bytes4 selector);
++    event RouterAndSelectorRemoved(address router, bytes selector);
++
++    function addRouterAndSelectors(address router, bytes4[] memory selectors) external onlyOwner {
++        for (uint256 i = 0; i < selectors.length; i++) {
++            routerAllowList[_getKey(router, abi.encodePacked(selectors[i]))] = true;
++            emit RouterAndSelectorWhitelisted(router, selectors[i]);
++        }
+     }
++
++    function removeRouterAndSelector(address router, bytes calldata selector) external onlyOwner {
++        routerAllowList[_getKey(router, selector)] = false;
++        emit RouterAndSelectorRemoved(router, selector);
++    }
++
++    function isAllowListed(address router, bytes memory selector) public view returns (bool) {
++        return routerAllowList[_getKey(router, selector)];
++    }
++
++    function _getKey(address router, bytes memory data) private pure returns (bytes32) {
++        bytes32 key; // Takes the shape of 0x{4byteFuncSelector}00..00{20byteRouterAddress}
++        assembly {
++            key := or(
++                and(mload(add(data, 0x20)), 0xffffffff00000000000000000000000000000000000000000000000000000000),
++                router
++            )
++        }
++        return key;
++    }
++
++    function _callAllowListedRouter(address router, bytes memory data) private returns (bool success) {
++        require(isAllowListed(router, data), "FR: Router and selector not whitelisted");
++        (success, ) = router.call(data);
++    }
+ }

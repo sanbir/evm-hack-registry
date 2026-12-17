@@ -1,0 +1,27 @@
+--- a/contracts/pool/PoolSAvax.sol
++++ b/contracts/pool/PoolSAvax.sol
+@@ -612,10 +612,23 @@
+     ) private returns (uint256 amount) {
+         // calculate liabilityToBurn and Fee
+         uint256 liabilityToBurn;
+-        (amount, liabilityToBurn, , ) = _withdrawFrom(asset, liquidity);
++        bool enoughCash;
++        (amount, liabilityToBurn, , enoughCash) = _withdrawFrom(asset, liquidity);
+ 
++        // If not enough cash, revert (same check as withdrawFromOtherAsset)
++        require(enoughCash, 'N_ENOUGH_CASH');
++
+         require(minimumAmount <= amount, 'AM_TOO_LOW');
+ 
++        // The withdrawal fee stays in cash while the full liabilityToBurn is removed. Do not let a withdrawal push
++        // the asset below xThreshold coverage, into the slippage curve's linear tail, where a swap back into the
++        // asset pays a bonus big enough to drain the other asset (withdrawFromOtherAsset also checks coverage after)
++        uint256 liabilityAfter = asset.liability() - liabilityToBurn;
++        require(
++            liabilityAfter == 0 || (asset.cash() - amount).wdiv(liabilityAfter) >= _xThreshold,
++            'COV_RATIO_LOW'
++        );
++
+         asset.burn(msg.sender, liquidity);
+         asset.removeCash(amount);
+         asset.removeLiability(liabilityToBurn);

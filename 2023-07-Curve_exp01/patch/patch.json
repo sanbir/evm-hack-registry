@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vulnerable contract is the Vyper 0.2.15 StableSwap logic 0x6326debbaa15bcfe603d831e7d75f4fc10d9b43e. The bug is in the compiler, not the source, and build-poc-patch.mjs compiles Solidity only: the Playground bundle has no source view for this contract, so no overlay can be built. The fix is applied to the deployed runtime by patch/bytecode-patch.py (12 one-byte storage-slot operands) and verified with Foundry only.",
+  "title": "Make all five @nonreentrant('lock') functions share one lock slot",
+  "summary": "Vyper 0.2.15 gave each `@nonreentrant('lock')` function its own lock slot (add_liquidity 0, exchange 1, remove_liquidity 2, remove_liquidity_imbalance 3, remove_liquidity_one_coin 4), so a function re-entered from another one never saw the lock. The patched runtime checks, sets and clears slot 0 in all five, as Vyper 0.3.1 does (one slot per key), so the `add_liquidity` re-entered from `remove_liquidity`'s ETH `raw_call` reverts and the whole attack reverts with it.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://hackmd.io/@vyperlang/HJUgNMhs2",
+    "note": "Vyper's post-mortem names the cause: PR #2391 (in 0.2.15, kept in 0.2.16 and 0.3.0) allocated a new storage slot for every @nonreentrant function instead of one per key; PR #2514 (https://github.com/vyperlang/vyper/pull/2514, completing PR #2439, released in 0.3.1) reuses the slot of a key that was already allocated. Curve's response was operational: its pools cannot be paused or upgraded, so the eDAO planned to kill gauge emissions and create new plain pools for pETH, alETH and msETH (LlamaRisk post-mortem, https://hackmd.io/@LlamaRisk/BJzSKHNjn). This patch applies the compiler fix's effect to the deployed runtime ourselves: the lock operands of exchange, remove_liquidity, remove_liquidity_imbalance and remove_liquidity_one_coin are changed from slots 1-4 to slot 0, the slot the compiler gave the first 'lock' function. The Vyper source is unchanged. Recompiling it with Vyper >= 0.3.1 would give the same lock but allocate one lock slot instead of five ahead of the state variables, shifting each of them by four slots, and cannot be placed over the live pool's storage; the byte patch keeps factory at slot 5 and balances at slots 8-9, and slots 1-4 (cleared at the end of every call, 0 at the fork block) go unused. No byte moves, so every jump target is unchanged. The write-up's Remediation also suggests strict checks-effects-interactions in remove_liquidity; that hardening is not needed once the lock works and is not part of this patch."
+  },
+  "targets": [
+    {
+      "kind": "bytecode",
+      "address": "0x6326debbaa15bcfe603d831e7d75f4fc10d9b43e",
+      "chainId": 1,
+      "contractName": "Vyper_contract (Curve StableSwap logic, Vyper 0.2.15)",
+      "files": [],
+      "verifiedSource": "https://etherscan.io/address/0x6326debbaa15bcfe603d831e7d75f4fc10d9b43e#code",
+      "original": "sources/Vyper_contract_6326DE/Vyper_contract.sol",
+      "bytecodePatch": "patch/bytecode-patch.py",
+      "runtime": "patch/runtime/0x6326debbaa15bcfe603d831e7d75f4fc10d9b43e.hex"
+    }
+  ],
+  "test": "test/Curve_exp01_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "maxProfitWei": "0",
+    "label": "The re-entrant add_liquidity hits the shared lock and reverts with empty data; remove_liquidity's raw_call fails, the flash loan reverts, and the pool keeps its 6,185.56 ETH and 5,036.23 pETH"
+  }
+}

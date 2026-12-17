@@ -1,0 +1,18 @@
+--- a/Pool.sol
++++ b/Pool.sol
+@@ -618,10 +618,13 @@
+     }
+     
+     function emergencyWithdraw() public {
+-
+-        pledgeAddress.safeTransfer(address(msg.sender), userInfo[msg.sender].allstake);
++        uint256 amount = userInfo[msg.sender].allstake;
++        poolInfo.stakeSupply = poolInfo.stakeSupply.sub(amount);
++        poolInfo.nftAddition = poolInfo.nftAddition.sub(userInfo[msg.sender].nftAddition);
+         userInfo[msg.sender].allstake = 0;
++        userInfo[msg.sender].nftAddition = 0;
+         userInfo[msg.sender].rewardDebt = 0;
++        pledgeAddress.safeTransfer(address(msg.sender), amount);
+     }
+     
+ 	

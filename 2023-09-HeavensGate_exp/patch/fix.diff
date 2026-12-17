@@ -1,0 +1,21 @@
+--- a/contracts/Staking.sol
++++ b/contracts/Staking.sol
+@@ -55,8 +55,8 @@
+      * @param _amount uint
+      */
+     function stake(address _to, uint256 _amount) external {
++        rebase(); // FIX: rebase before the deposit, so epoch.distribute excludes it
+         HATE.transferFrom(msg.sender, address(this), _amount);
+-        rebase();
+         sHATE.transfer(_to, _amount);
+     }
+ 
+@@ -79,7 +79,7 @@
+         if (epoch.end <= block.timestamp) {
+             sHATE.rebase(epoch.distribute, epoch.number);
+ 
+-            epoch.end = epoch.end + epoch.length;
++            epoch.end = epoch.end + ((block.timestamp - epoch.end) / epoch.length + 1) * epoch.length; // FIX: skip missed epochs
+             epoch.number++;
+ 
+             if (address(distributor) != address(0)) {

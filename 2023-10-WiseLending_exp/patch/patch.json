@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Round the shares burned by an exact-amount withdraw up, not down",
+  "summary": "Exact-amount withdrawals (`withdrawExactAmount`, `withdrawExactAmountETH`, `withdrawOnBehalfExactAmount`) now burn `ceil(amount * totalDepositShares / pseudoTotalPool)` shares instead of the truncated value. A withdrawal that moves tokens can no longer burn zero shares, so donated WBTC cannot be pulled back out while the borrower's share keeps its inflated value.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/wise-foundation/lending-audit/commit/1a02311b36a62bae87f29ccb5efb8377ef430981",
+    "note": "Wise Lending's own fix. Five days after the incident (commit f6f63319dc, 18 Oct 2023, https://github.com/wise-foundation/lending-audit/commit/f6f63319dcdd9779f28f678dcaa19b0bfa741679) the team made calculateLendingShares round up for every caller; commit 1a02311b36 (16 Nov 2023, the provenance URL) narrowed that to withdrawals with a `_maxSharePrice` flag (true for withdraw, false for deposit), the form Wise Lending's later code keeps (Code4rena audit, Feb 2024). We adopt only the lending-withdraw part: an internal round-up helper used by the exact-amount withdraw paths (withdrawExactAmount, withdrawExactAmountETH, withdrawOnBehalfExactAmount), so the public calculateLendingShares(address,uint256) keeps its selector and its round-down result for deposits. The protocol's later round-up of borrow shares, ghost-share pool seeding and capped _cleanUp are not part of this patch."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x84524baa1951247b3a2617a843e6ece915bb9674",
+      "chainId": 1,
+      "contractName": "WiseLending",
+      "files": [
+        "contracts/MainHelper.sol",
+        "contracts/WiseLending.sol"
+      ]
+    }
+  ],
+  "test": "test/WiseLending_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts (arithmetic underflow): the first claw-back withdraw burns the recover position's only share, the second has none left to burn, so the nine borrows unwind and every pool keeps its funds"
+  },
+  "fix": {
+    "contract": "0x84524baa1951247b3a2617a843e6ece915bb9674",
+    "file": "contracts/MainHelper.sol",
+    "line": 1094,
+    "occurrence": 1,
+    "title": "Fix: the withdraw burns at least one share",
+    "text": "The first claw-back withdraw asks for 1,666,666,666 wei of WBTC with 3 shares backing 5,000,000,001 wei. `1,666,666,666 * 3 / 5,000,000,001` is 0.99999…: the original code truncated it to 0 shares and paid out anyway. `_calculateLendingSharesRoundUp` sees the remainder and returns 1, so the recover position pays its only share for this third of the pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "Same attack: seed two positions with 1 wei",
+      "text": "The recover and borrower positions each deposit 1 wei of WBTC, as in the vulnerable run. Deposits still use the round-down `calculateLendingShares`, so the pool again ends at 3 shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "The donation is still absorbed",
+      "text": "~50 WBTC is transferred straight to WiseLending and the next `syncPool` folds it into `pseudoTotalPool` (5,000,000,001 wei behind 3 shares). The patch does not touch `_cleanUp`: the donated WBTC now backs the 3 shares: 2 are the attacker's, the third is the seed share `createPool` set up, which no position owns."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "The nine borrows still go through",
+      "text": "`borrowAll()` borrows the same nine pools against the borrower's share. At this point the collateral is real: the attacker's own donated WBTC sits in the pool, two thirds of it behind the attacker's shares. The theft needed the next step, getting that WBTC back without giving up the share."
+    },
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "Claw back the donation",
+      "text": "`recover.recover()` loops `withdrawExactAmount` for (pseudoTotalPool - 1) / totalDepositShares each time, the amount that used to burn 0 shares."
+    },
+    {
+      "contract": "0x84524baa1951247b3a2617a843e6ece915bb9674",
+      "file": "contracts/MainHelper.sol",
+      "line": 1094,
+      "occurrence": 1,
+      "title": "Fix: the first withdraw costs a share",
+      "text": "1,666,666,666 * 3 / 5,000,000,001 leaves a remainder, so the patched helper rounds up and burns 1 share. The recover position, which held exactly 1 share, is now empty; the pool is down to 2 shares and 3,333,333,335 wei."
+    },
+    {
+      "contract": "0x84524baa1951247b3a2617a843e6ece915bb9674",
+      "file": "contracts/MainHelper.sol",
+      "line": 1094,
+      "occurrence": 6,
+      "title": "The second withdraw needs a share too",
+      "text": "The loop asks for 1,666,666,667 wei next. 1,666,666,667 * 2 / 3,333,333,335 rounds up to 1 share again, but the recover position has none left."
+    },
+    {
+      "contract": "0x84524baa1951247b3a2617a843e6ece915bb9674",
+      "file": "contracts/MainHelper.sol",
+      "line": 480,
+      "occurrence": 12,
+      "title": "Underflow: the whole attack reverts",
+      "text": "`_decreaseLendingShares` loads the recover position's WBTC shares, which are now 0, and `shares -= 1` underflows (panic 0x11). The revert unwinds the nine borrows and the flash loan: the attacker keeps nothing and every WiseLending pool keeps its funds."
+    }
+  ]
+}

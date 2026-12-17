@@ -416,6 +416,114 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Round hToken mints down and burns up so a deposit/withdraw cycle cannot create WBTC.**
+`ScaledBalanceTokenBase` now gets the scaled amount of a mint and of a burn from two internal
+hooks. Their default is the old half-up `rayDiv`, so other tokens built on the base keep their
+rounding. `HToken` overrides both: a supply mints `floor(amount / index)` shares, and a withdrawal
+burns `ceil(amount / index)` shares. A withdrawal of the whole balance, as the Pool computes it,
+burns exactly the balance. Nothing else changes: no storage, no interface, no constructor.
+
+```diff
+   ) internal returns (bool) {
+-    uint256 amountScaled = amount.rayDiv(index);
++    uint256 amountScaled = _toScaledMint(amount, index);
+     require(amountScaled != 0, Errors.INVALID_MINT_AMOUNT);
+ ...
+   ) internal {
+-    uint256 amountScaled = amount.rayDiv(index);
++    uint256 amountScaled = _toScaledBurn(user, amount, index);
+     require(amountScaled != 0, Errors.INVALID_BURN_AMOUNT);
+ ...
++  /// @dev Scaled amount minted for `amount` (half-up by default; HToken rounds it down)
++  function _toScaledMint(uint256 amount, uint256 index) internal view virtual returns (uint256) {
++    return amount.rayDiv(index);
++  }
++
++  /// @dev Scaled amount burned for `amount` (half-up by default; HToken rounds it up)
++  function _toScaledBurn(address, uint256 amount, uint256 index) internal view virtual returns (uint256) {
++    return amount.rayDiv(index);
++  }
+```
+
+```diff
+// HToken.sol
++  /// @dev Supply rounds the minted shares down, so a deposit never gets more shares than it pays for
++  function _toScaledMint(uint256 amount, uint256 index) internal pure override returns (uint256) {
++    return (amount * WadRayMath.RAY) / index;
++  }
++
++  /// @dev Withdrawal rounds the burned shares up, so it never takes more than the shares it burns;
++  /// withdrawing the whole balance (as the pool computes it) burns exactly the whole balance
++  function _toScaledBurn(address user, uint256 amount, uint256 index) internal view override returns (uint256) {
++    uint256 scaledBalance = super.balanceOf(user);
++    if (amount == scaledBalance.rayMul(index)) return scaledBalance;
++    return (amount * WadRayMath.RAY + index - 1) / index;
++  }
+```
+
+**Why it stops the exploit.** The index inflation still happens. The 60 self-issued flash loans
+take the WBTC `liquidityIndex` to `7,560,000,001,000,000,000,000,000,009,655,610,336`, and the
+borrows against the attacker's one remaining share still go through. That share is worth
+7,560,000,001 wei (~75.6 WBTC), which is the LP premiums the attacker itself paid. The profit came
+from getting WBTC back out through rounding, and that step no longer works. In the patched run the
+first deposit of 15,120,000,002 wei mints 1 share, not 2, so the scaled balance goes from 1 to 2.
+The withdrawal of 11,340,000,000 wei then burns `ceil(1.4999…) = 2` shares, the whole balance,
+instead of 1. With no hEthWBTC collateral left behind the borrows, the Pool's health-factor check
+reverts with HopeLend error `35` (`HEALTH_FACTOR_LOWER_THAN_LIQUIDATION_THRESHOLD`). The
+transaction unwinds: the exploit ends with 0 ETH, and the WETH market keeps its
+175.415982995564885130 WETH.
+
+**Provenance.** CertiK's analysis
+(<https://www.certik.com/blog/hopelend-incident-analysis>) names the cause. The hEthWBTC burn
+computes the shares with `rayDiv`, which rounded an exact 1.9999999998 to 1, and the empty WBTC pool
+let the attacker inflate `liquidityIndex` to amplify that error. HopeLend shipped no code fix: its
+`lend-core` repository has no commit after 8 Aug 2023, and the response was compensation. The code
+change is ours. It applies the directional rounding Aave later adopted in v3.5
+(aave-dao/aave-v3-origin PR #133: aToken mint rounds down, aToken burn rounds up) to the HToken only.
+Rounding the burn up alone is not enough, because a half-up mint would still sell a full share for
+just over half its price. The whole-balance case is needed because the unpatched Pool computes a
+"withdraw all" amount with half-up `rayMul`, and a rounded-up burn of that amount can exceed the
+balance by one share. Transfers and `cumulateToLiquidityIndex` (in the separately linked
+`FlashLoanLogic` library) are unchanged. The patched contract is the HToken implementation
+`0x1c2220437b068a8c124ac1d158f7f786fbea701e`. At the fork block all six HopeLend hToken proxies
+delegate to it (hEthWBTC, WETH, USDT, USDC, HOPE, stHOPE). The VariableDebtToken implementations
+are separate and untouched. Correction to the sections above: `0xf1cd4193…a621` and
+[sources/Pool_f1cd41/](sources/Pool_f1cd41/) are Aave V3's own Pool implementation, behind the Aave
+pool the attack borrows its 2300 WBTC from. HopeLend's Pool proxy `0x53Fb…9030` delegates to
+`0x3a6d9bf8286a4ada77c15ecf82d4c0c0af95be74` (solc 0.8.17, 100,000 runs). The vulnerable rounding
+is in the hToken implementation above.
+
+**Verified with Foundry.** The patched sources
+([patch/src/lend-core/contracts/protocol/tokenization/HToken.sol](patch/src/lend-core/contracts/protocol/tokenization/HToken.sol),
+[patch/src/lend-core/contracts/protocol/tokenization/base/ScaledBalanceTokenBase.sol](patch/src/lend-core/contracts/protocol/tokenization/base/ScaledBalanceTokenBase.sol))
+are compiled with the Etherscan-verified settings, which reproduce the on-chain runtime byte for
+byte before the change. Immutables are carried over, and the result is etched over the HToken
+implementation at the fork block
+([patch/runtime/](patch/runtime/0x1c2220437b068a8c124ac1d158f7f786fbea701e.hex)).
+[test/Hopelend_patch.sol](test/Hopelend_patch.sol) runs the Playground's exploit contract against
+both versions:
+
+```bash
+_shared/run_poc.sh 2023-10-Hopelend_exp --match-path test/Hopelend_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsHopeLendMarkets` (control, original code) | PASS: exploit ends with 252.470724033106960922 ETH; 175.415982995564885130 WETH taken from the WETH hToken; hEthWBTC left with 0 WBTC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `35`; exploit 0 ETH; hEthWBTC, WETH, USDT and USDC markets keep their balances |
+| `test_patched_supplyAndWithdrawStillWork` (functionality) | PASS: on the USDC market (index 1.00243e27), supply 1,000,000,007, withdraw 400,000,000 exactly, then withdraw-all burns every share; 1,000,000,006 returned (1 wei of rounding, never more than supplied) |
+
+The original `testAttack()` in [test/Hopelend_exp.sol](test/Hopelend_exp.sol) still passes on the
+unpatched code (252.470724033106960922 ETH).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed hToken. "Go to the fix" jumps to the rounded-up burn in
+`HToken._toScaledBurn`, where the attacker's withdrawal takes both of its shares.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

@@ -382,6 +382,77 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Only let the swap step call the 0x and 1inch aggregators.** Before `_primitiveToBMI()` forwards
+`_aggregatorData`, it now requires `_aggregator` to be the 0x Exchange Proxy or the 1inch v3 router,
+the two aggregators BasketDAO's own `RebalancingV6` module allows. The two addresses are new
+constants at the end of the contract; nothing else changes (no storage, constructor or interface
+change, and no line numbers move).
+
+```diff
+         if (_token != DAI && _token != USDC && _token != USDT) {
+             IERC20(_token).safeApprove(_aggregator, 0);
+             IERC20(_token).safeApprove(_aggregator, _amount);
+-
++            require(_aggregator == ZERO_X || _aggregator == ONE_INCH, "!aggregator"); // FIX: vetted aggregators only
+             (bool success, ) = _aggregator.call(_aggregatorData);
+             require(success, "!swap");
+ ...
+     function _isAave(address _token) internal pure returns (bool) {
+         return (_token == aDAI || _token == aUSDC || _token == aUSDT || _token == aTUSD || _token == aSUSD);
+     }
++
++    // FIX: the only aggregators the swap step may call (the list BasketDAO's RebalancingV6 uses)
++    address constant ZERO_X = 0xDef1C0ded9bec7F1a1670819833240f027b25EfF; // 0x Exchange Proxy
++    address constant ONE_INCH = 0x11111112542D85B3EF69AE05771c2dCCff4fAa26; // 1inch v3 router
+ }
+```
+
+**Why it stops the exploit.** The attack names the USDC token as the "aggregator" so that the
+zapper, the spender its users approved, sends `transferFrom(victim, attacker, 114146.247097)`.
+USDC is not one of the two allowed aggregators, so `zapToBMI()` now reverts with `!aggregator`
+before that call is made (the revert also undoes the two 0-amount BUSD approvals above it). The
+victim keeps all 114,146.247097 USDC and its allowance to the zapper is untouched. The routers
+that remain callable pull tokens only from their caller, the zapper, and the zapper only approves
+them for the `_amount` of the token being swapped, so they cannot reach users' allowances. Zaps
+from DAI, USDC and USDT skip the branch (with `_aggregator = address(0)`) and are unaffected.
+
+**Provenance.** BasketDAO published no post-mortem and never replaced this zapper; the fix is
+ours, built from the protocol's own check. Its BDI rebalancing module
+([`RebalancingV6`](https://etherscan.io/address/0x639d1447182e7c33c1f8bbb9466d5523a933da2a#code),
+listed in [basketdao/contracts](https://github.com/basketdao/contracts)) runs the same
+`_aggregator.call(_data)` swap step behind
+`assert(_aggregator == ZERO_X || _aggregator == ONE_INCH)` with these two addresses. The patch uses
+`require` with a reason instead of `assert`, because a failing `assert` in Solidity 0.7.3 burns all
+gas and returns no reason. Every honest `zapToBMI` and `socialZap` transaction Blockscout lists for
+the zapper passed `_aggregator = address(0)` from a DAI/USDC/USDT path, so the allowlist removes
+no flow real users relied on. The vulnerable contract belongs to BasketDAO (its BMI stablecoin
+index), not Bridge Mutual as the title and opening of this write-up say.
+
+**Verified with Foundry.** The patched source ([patch/src/BMIZapper.sol](patch/src/BMIZapper.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`BMIZapper` at the fork block
+([patch/runtime/](patch/runtime/0x4622aff8e521a444c9301da0efd05f6b482221b8.hex)).
+[test/Bmizapper_patch.sol](test/Bmizapper_patch.sol) runs the same call against both versions:
+
+```bash
+_shared/run_poc.sh 2024-01-Bmizapper_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsApprovedVictim` (control, original code) | PASS: victim 114,146.247097 → 0 USDC, attacker +114,146.247097 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `!aggregator`; victim keeps 114,146.247097 USDC, allowance unchanged, attacker 0 |
+| `test_patched_allowlistedAggregatorSwapStillWorks` (swap path) | PASS: a 1,000 BUSD zap through a mock router at the 1inch address returns 999 USDC to the user |
+| `test_patched_bareUsdcZapUnaffected` (no-aggregator path) | PASS: a 500 USDC zap with `_aggregator = address(0)` runs and refunds the 500 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed zapper. "Go to the fix" stops on the new `require` in
+`_primitiveToBMI()`, where the call to USDC is refused.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

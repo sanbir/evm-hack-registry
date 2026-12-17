@@ -1,0 +1,11 @@
+--- a/Main.sol
++++ b/Main.sol
+@@ -202,7 +202,7 @@
+           if( leftAmount <=  amount){
+             _transferOrigin(recipient,_deadHoleAddress,amount - leftAmount);
+           }else{
+-            _balances[recipient] = _balances[recipient].add( leftAmount -  amount );
++            leftAmount = amount; // FIX: never credit more CUT than the pool returned (no mint)
+           }
+           uint256 feeDealAmount = SafeMath.div(leftAmount * _removeLPToBlackWholeRate,_baseRateAmount,"SafeMath: division by zero");
+           if(  _balances[recipient] >= feeDealAmount ){

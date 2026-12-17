@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price the mining reward at a Pancake TWAP since the last claim, not the spot quote",
+  "summary": "`setBNB()` checkpoints the Pancake V2 cumulative prices for each new position. `sendMiner()` and `Resupply()` price the reward at the time-weighted average price since that checkpoint (at least `DAYSTIME` old) instead of `getbnb()`'s live `getAmountsOut` quote, and a paid claim moves the checkpoint. Liquidity stuffed into the SELLC/USDT pool inside the claim transaction gets no weight, so the reward stays at the honest price and the miner keeps its SELLC.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/verichains-weekly-security-digest-57a",
+    "note": "Verichains' weekly digest (Trust The Trident / $SELLC, BSC, ~$115K) names the cause: the contract prices user rewards from the on-chain Pancake pair price, which the attacker moved with a flash loan. Eocene's alert (https://twitter.com/EoceneSecurity/status/1668468933723328513) only lists the attack transactions. No fix commit, patched redeploy or post-mortem with a code fix was found (searched the DeFiHackLabs 20230611 entry, Eocene, Verichains, web search for the miner address). The code fix is ours: the Pancake V2 cumulative-price TWAP (pair addresses from the factory's CREATE2 init hash) used by the patch for the same team's SellToken contract (2023-05-SellToken), here checkpointed per position and spanning the whole accrual period. For USDT-priced positions the TWAP is SELLC/USDT times USDT/WBNB, keeping getbnb()'s SELLC-per-WBNB units. Positions opened before the patch have no checkpoint: their first claim records one and pays nothing, and the accrued days are paid at the next claim at least a day later (time is not advanced, so no reward is lost). Resupply() had the same spot-priced reward and gets the same change; its remaining getToken2Price quote is taken right before the contract's own swap of that amount, and the view helpers getMiner1s/getF still quote spot but move no funds. New state is three mappings appended after the last variable; no constructor, immutable or external-interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x84be9475051a08ee5364fba44de7fe83a5ecc4f1",
+      "chainId": 56,
+      "contractName": "miner",
+      "files": ["miner.sol"]
+    }
+  ],
+  "test": "test/SELLC03_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: no reward from the stuffed pool, the attacker cannot repay the 600 WBNB flash loan and the miner keeps its SELLC"
+  },
+  "fix": {
+    "contract": "0x84be9475051a08ee5364fba44de7fe83a5ecc4f1",
+    "file": "miner.sol",
+    "line": 317,
+    "title": "Fix: the reward is only priced on a TWAP at least a day long",
+    "text": "sendMiner() now prices a position only when `_oracleReady` holds and then uses `_twapAmount`, the pools' average price since the position's checkpoint, instead of `getbnb()`'s spot quote. The Playground registers and attacks at one timestamp, so the checkpoint is 0 s old: nothing is priced and nothing is paid. With the real one-day wait (the Foundry test) the claim is priced at the day's average: 0.00000014 SELLC instead of 1,453,067.92."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Same attack: flash-borrow 600 WBNB",
+      "text": "run() takes the same DODO flash loan as in the vulnerable run. The miner position was registered with 0.01 BNB in setup; the patched setBNB also stored the position's cumulative-price checkpoint."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "The SELLC/USDT pool is still stuffed",
+      "text": "addLiquidity pairs about 1.44M SELLC with about 2 USDT, so the pool's spot quote again says 0.0001 BNB buys 1,453,067.92 SELLC."
+    },
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "sendMiner is called on the junk-priced pool",
+      "text": "The attacker claims while holding a 1.5M SELLC bag, exactly as before."
+    },
+    {
+      "contract": "0x84be9475051a08ee5364fba44de7fe83a5ecc4f1",
+      "file": "miner.sol",
+      "line": 317,
+      "title": "Fix: the claim asks the TWAP, not getAmountsOut",
+      "text": "The daily gate still passes (setup backdated `time`), but the reward is priced only through `_oracleReady` and `_twapAmount`. `getbnb()` and its live quote are no longer used for the payout."
+    },
+    {
+      "contract": "0x84be9475051a08ee5364fba44de7fe83a5ecc4f1",
+      "file": "miner.sol",
+      "line": 506,
+      "title": "No price history, no payout",
+      "text": "The checkpoint was taken at this same timestamp, so the average would cover 0 s, less than DAYSTIME. The position is skipped: no SELLC leaves the miner and `ds`/`time` are unchanged, so an honest holder can claim the day later."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "The dump returns less than was borrowed",
+      "text": "Without the 1.45M SELLC reward, removing the liquidity and selling every SELLC back into the SELLC/WBNB pool only buys back the attacker's own bag, minus swap fees: less than 600 WBNB."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "The flash loan cannot be repaid",
+      "text": "WBNB.transfer of 600 WBNB to DODO reverts for lack of balance, and the whole transaction unwinds. The miner keeps its 14M SELLC."
+    }
+  ]
+}

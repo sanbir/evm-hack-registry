@@ -1,0 +1,12 @@
+--- a/WXETA.sol
++++ b/WXETA.sol
+@@ -55,7 +55,8 @@
+ 
+     function initialize(uint256 max) public {
+         WXETASTORAGE storage s = getWXETAStorage();
+-        require(!s.initialized, "WXETA: already initialized");
++        require(!s.initialized && s.owner == address(0), "WXETA: already initialized");
++        s.initialized = true;
+         s._maxSupply = max;
+         s.owner = msg.sender;
+         s.authorized[msg.sender] = true;

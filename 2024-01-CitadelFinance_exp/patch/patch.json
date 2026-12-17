@@ -1,0 +1,117 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price the WETH payout at a 30-minute Uniswap V3 TWAP instead of Camelot's spot rate",
+  "summary": "redeem()'s fixed-rate WETH path converts the redeemed CIT's known USD value to WETH at the 30-minute time-weighted average price of the Uniswap V3 WETH/USDC pool (its built-in `observe()` oracle) instead of `camelotRouter.getAmountsOut()` on Camelot's live reserves. Dumping WETH into Camelot in the same transaction no longer changes the payout, so the attacker gets ~0.055 WETH, not 24.84, and cannot repay the flash loan.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://medium.com/neptune-mutual/how-was-citadel-finance-exploited-a5f9acd0b408",
+    "note": "Citadel published no post-mortem, fix commit or patched redeploy that we could find (web search for the incident and the CitadelRedeem address; the URL is the third-party analysis the DeFiHackLabs PoC cites, which returned 403 to us). The cause is taken from the verified CitadelRedeem source and the PoC trace: redeem() sizes the fixed-rate WETH payout from the Camelot WETH/USDC pair's spot reserves via getAmountsOut, which a flash loan moves in-transaction. The code fix is ours. It replaces only that conversion with a 30-minute TWAP from the Uniswap V3 WETH/USDC.e pool's own oracle (the pool the attacker borrows from; it is not traded in the attack), computed as Uniswap's OracleLibrary does (mean tick from observe(), TickMath.getSqrtRatioAtTick copied from the pool's verified TickMath, quote via the ratio). A Chainlink ETH/USD feed would be equally valid but its aggregator is not in this PoC's fork state. One private constant pair, two private functions and a one-function interface are added; no storage, constructor, immutable or external-interface change. The variable-rate path (CIT->WETH->USDC via getAmountsOut) and the getTotalTreasuryBalance() view are left as they were: this exploit does not use them, and CIT has no TWAP source in scope. storageOverrides: the sparse fork dump holds only slots 0, 1 and 4 of the V3 pool; observe([1800, 0]) at the attack timestamp also reads 32 slots of its observations ring (slot 8 + index). Their values are the real ones at block 174,659,183, read from an Arbitrum archive RPC (anvil forked at that block, prestate trace of observe() at the attack timestamp; spot-checked with `cast storage 0xC31E54c7a869B9FcBEcc14363CF510d1c41fa443 <slot> --block 174659183`)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x34b666992fcce34669940ab6b017fe11e5750799",
+      "chainId": 42161,
+      "contractName": "CitadelRedeem",
+      "files": [
+        "contracts/CITRedeem.sol"
+      ]
+    }
+  ],
+  "test": "test/CitadelFinance_patch.sol",
+  "storageOverrides": {
+    "0xc31e54c7a869b9fcbecc14363cf510d1c41fa443": {
+      "0x31f7": "0x1000000000000141643c1c9d80e3c4e28f6d8a128fff17541334f2965af8bad",
+      "0x31f8": "0x1000000000000141643c1ca1aef2567e419d00d74fff175410bcca765af8bba",
+      "0x51f7": "0x1000000000000141643caafef909051a51162e89cfff16faa5d4de665b16245",
+      "0x51f8": "0x1000000000000141643caaff8c9ec03d29009b7dffff16faa57390065b16247",
+      "0x61f7": "0x1000000000000141643d1280ceaf1da17c0162e52fff16b63fcbe5065b2ca26",
+      "0x61f8": "0x1000000000000141643d12815e23aa7757bfaa41dfff16b63f6a95065b2ca28",
+      "0x69f7": "0x1000000000000141643d5513771818783625a8e08fff168903459b365b3b834",
+      "0x69f8": "0x1000000000000141643d551486eec66ceef61b52efff168902831bf65b3b838",
+      "0x6df7": "0x1000000000000141643d6625e070d69e8f65e0ae0fff167cb2581b765b3f912",
+      "0x6df8": "0x1000000000000141643d6626ae6a848846e9efa71fff167cb1c651365b3f915",
+      "0x6ff7": "0x1000000000000141643d7b73d7c04242ef3999460fff166d4fde3ce65b44a1a",
+      "0x6ff8": "0x1000000000000141643d7b768586e811586c9c5f5fff166d4df848865b44a24",
+      "0x70f7": "0x1000000000000141643d8d9e17f3e9b0caff90d72fff165ffa5676665b4905a",
+      "0x70f8": "0x1000000000000141643d8dac54a8dcca0a427d757fff165fefe5c7865b49091",
+      "0x7177": "0x1000000000000141643d9598e9b1991fb541f8f0dfff165a14ae9d165b4af6a",
+      "0x7178": "0x1000000000000141643d959a76caf295f96aa9b42fff165a138af2d65b4af70",
+      "0x71b7": "0x1000000000000141643d9a49073c102c31b1dbfe1fff1656a33dab865b4c18c",
+      "0x71b8": "0x1000000000000141643d9a6cfa010d3c290166a92fff165688d8b2065b4c217",
+      "0x71c7": "0x1000000000000141643d9aa9bc80f36bf8668861ffff16565c3938265b4c302",
+      "0x71c8": "0x1000000000000141643d9af8a942ab1095493d247fff1656221f46065b4c434",
+      "0x71cb": "0x1000000000000141643d9b1fdd9c33766e178ce45fff16560542f9565b4c4cc",
+      "0x71cc": "0x1000000000000141643d9b2a342885193ec19f37dfff1655fdaa9e565b4c4f4",
+      "0x71cd": "0x1000000000000141643d9b2e149d23b64d0166172fff1655fad17b465b4c503",
+      "0x71ce": "0x1000000000000141643d9b2e98f0f4980aa3809b4fff1655fa7043265b4c505",
+      "0x71cf": "0x1000000000000141643d9b2fa198965b85e7b5a39fff1655f9add2a65b4c509",
+      "0x71d0": "0x1000000000000141643d9b3025ec673d4389d027bfff1655f94c9a265b4c50b",
+      "0x71d7": "0x1000000000000141643d9b48f8e870dece264775bfff1655e711cf665b4c56b",
+      "0x71d8": "0x1000000000000141643d9b4b0a7e2ba58bfc7aa08fff1655e58ce8665b4c573",
+      "0x71f6": "0x1000000000000141643d9c073f9ee821eb75f9ef2fff16555b4f7da65b4c84b",
+      "0x71f7": "0x1000000000000141643727cad2e601c1b92ae6120fff1a3bd16bdf865a02a22",
+      "0xf1f6": "0x1000000000000141643a36ac1480780e4c8309930fff18810ae610a65a9546b",
+      "0xf1f7": "0x1000000000000141643a36ad0e1daaf17ed034bc3fff18810a54f5865a9546e"
+    }
+  },
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts at the flash-loan repayment: redeem() paid only ~0.055 WETH, so nothing leaves the treasury"
+  },
+  "fix": {
+    "contract": "0x34b666992fcce34669940ab6b017fe11e5750799",
+    "file": "contracts/CITRedeem.sol",
+    "line": 124,
+    "title": "Fix: the payout is priced at a 30-minute TWAP",
+    "text": "redeem() still knows the redeemed CIT is worth 123.81 USD. It now converts that to WETH with getUSDCInWETHAtTWAP(), which reads the Uniswap V3 WETH/USDC pool's 30-minute average price (~$2,256 per WETH) instead of Camelot's just-crashed spot price (~$5). The payout is ~0.055 WETH instead of 24.84 WETH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "Same attack: flash-borrow 4,500 WETH",
+      "text": "run() opens the same Uniswap-V3 flash loan for 4,500 WETH as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Dump WETH to crash its Camelot price",
+      "text": "The 4,500 WETH is swapped into the Camelot WETH/USDC pair exactly as before. Camelot's spot price of WETH falls to a few dollars."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Redeem the vested CIT slice for WETH",
+      "text": "The exploit calls redeem(underlying=1, token=0, 30.95 CIT, rate=1), the same call that paid out 24.84 WETH on the original code."
+    },
+    {
+      "contract": "0x34b666992fcce34669940ab6b017fe11e5750799",
+      "file": "contracts/CITRedeem.sol",
+      "line": 124,
+      "title": "Fix: priced at the 30-minute TWAP",
+      "text": "The fixed-rate WETH path no longer asks Camelot. getUSDCInWETHAtTWAP() averages the Uniswap V3 pool's tick over the last 30 minutes, which the Camelot dump does not touch, and converts the 123.81 USD at about $2,256 per WETH."
+    },
+    {
+      "contract": "0x34b666992fcce34669940ab6b017fe11e5750799",
+      "file": "contracts/CITRedeem.sol",
+      "line": 139,
+      "title": "The treasury pays the fair amount",
+      "text": "distributeRedeem() sends ~0.0549 WETH, the real value of the CIT, instead of 24.84 WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "Swap back: the dump costs money",
+      "text": "Swapping the USDC back returns ~4,498.7 WETH. Without the inflated payout the attacker is now short of the 4,502.25 WETH it owes."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "Repayment fails, everything rolls back",
+      "text": "WETH.transfer(4,502.25 WETH) reverts with 'ERC20: transfer amount exceeds balance'. The flash loan, the swaps and the redeem are all undone; the treasury keeps its 72.67 WETH."
+    }
+  ]
+}

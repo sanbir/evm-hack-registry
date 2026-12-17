@@ -1,0 +1,11 @@
+--- a/KEKESANTA.sol
++++ b/KEKESANTA.sol
+@@ -978,7 +978,7 @@
+ 
+             }
+ 
+-            if (isMarket(to)){
++            else if (isMarket(to)){
+ 
+                 uint fee = takeAFee(amount, sellFee);
+ 

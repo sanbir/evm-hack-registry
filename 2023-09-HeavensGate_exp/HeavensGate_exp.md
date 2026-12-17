@@ -343,6 +343,79 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Rebase before taking the deposit, and catch a lagging epoch up in one step.** Two lines of
+`HATEStaking` change. `stake()` calls `rebase()` before `HATE.transferFrom`, and `rebase()`
+moves `epoch.end` past `block.timestamp` in one step instead of one epoch per call. Storage
+layout, constructor and external interface are unchanged.
+
+```diff
+     function stake(address _to, uint256 _amount) external {
++        rebase(); // FIX: rebase before the deposit, so epoch.distribute excludes it
+         HATE.transferFrom(msg.sender, address(this), _amount);
+-        rebase();
+         sHATE.transfer(_to, _amount);
+     }
+@@
+         if (epoch.end <= block.timestamp) {
+             sHATE.rebase(epoch.distribute, epoch.number);
+ 
+-            epoch.end = epoch.end + epoch.length;
++            epoch.end = epoch.end + ((block.timestamp - epoch.end) / epoch.length + 1) * epoch.length; // FIX: skip missed epochs
+             epoch.number++;
+```
+
+**Why it stops the exploit.** `rebase()` sets the next reward to
+`epoch.distribute = HATE.balanceOf(staking) - sHATE.circulatingSupply()`. In the original
+`stake()` the attacker's 907,615 HATE is already in that balance but its sHATE is not yet
+circulating, so the deposit itself is booked as reward and the next rebase pays it out to
+circulating sHATE, which the attacker now dominates. The epoch was 253 epochs (8 hours each)
+behind, so every `stake` and `unstake` call could force another rebase. With the fix the deposit
+arrives after the reward is computed, and the first `rebase()` of the transaction jumps
+`epoch.end` to the next 8-hour boundary after now, so the `unstake` rebases do nothing. Each
+loop returns exactly the 907,615 HATE staked; the callback owes the pair 910,346 HATE (loan plus
+0.3% fee), so the repayment reverts with `ERC20: transfer amount exceeds balance` and the whole
+attack unwinds. The pair keeps its 17.91 WETH and the staking contract its 577,577 HATE.
+
+**Provenance.** No Heavens Gate post-mortem or fixed redeploy was found. The
+[DeFiHackAnalysis write-up of this incident](https://autosaida.github.io/DeFiHackAnalysis/2023/230905_HeavensGate_JumpFarm_QuantumWN)
+(and of the [same-day FloorDAO exploit](https://autosaida.github.io/DeFiHackAnalysis/2023/230905_FloorDAO))
+names both causes: the transfer-before-rebase order in `stake()` (the OlympusDAO V2 accounting
+bug reported in [olympus-contracts#172](https://github.com/OlympusDAO/olympus-contracts/issues/172))
+and the lagging epoch. It recommends rebasing before the transfer and keeping epochs current;
+FloorDAO's own response was operational (its distributor was set to zero). The reorder is that
+recommendation; the epoch catch-up on line 82 is our code form of "keep epochs current". The
+reorder alone is not enough here: in the Playground replay it cut the attacker's profit from
+6.4512 to 0.1766 WETH, the rest coming from the repeated rebases. The Remediation section above
+does not mention the transfer-before-rebase order. Its fork-block table is also off: the staking
+contract held 577,577 HATE against 567,327 circulating sHATE (read at the fork block by the
+patch test), not ~1.495M HATE against 577,577 sHATE.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Staking.sol](patch/src/contracts/Staking.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `HATEStaking` at the fork block
+([patch/runtime/](patch/runtime/0x8ebd6c7d2b79ca4dc5fbdec239a8bb0f214212b8.hex)).
+[test/HeavensGate_patch.sol](test/HeavensGate_patch.sol) runs the same exploit contract against
+both versions:
+
+```bash
+_shared/run_poc.sh 2023-09-HeavensGate_exp --match-path test/HeavensGate_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker ends with 6.4512 WETH; pair WETH 17.91 → 11.46; staking HATE 577,577 → 66,528 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `ERC20: transfer amount exceeds balance`; pair, staking and sHATE supply unchanged |
+| `test_patched_roundTripGainsNothing` (why it reverts) | PASS: 3 stake/unstake loops of 907,615.399181304 HATE return exactly 907,615.399181304 HATE |
+| `test_patched_stakeEarnsRebaseAndUnstakes` (staking still works) | PASS: one rebase catches the epoch up, a second is a no-op; a 10,000 HATE stake earns the next epoch's rebase and unstakes 10,175.31 HATE; sHATE stays fully backed |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `HATEStaking`. "Go to the fix" stops on the `rebase()` call that
+now runs before the deposit; the walkthrough follows the attack to the failed repayment.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

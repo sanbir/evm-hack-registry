@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let only the PlpManager call buyUSDP() and sellUSDP()",
+  "summary": "`_validateManager()` no longer depends on the `inManagerMode` switch, which was off: `buyUSDP()`/`sellUSDP()` now require the caller to be the PlpManager (or a governance-registered manager). PLP purchases and redemptions still go through, but a direct `buyUSDP()` can no longer raise `poolAmount`, and so the PLP price, without minting PLP.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://slowmist.medium.com/analysis-of-palmswap-incident-c6b5e3eb2815",
+    "note": "SlowMist's analysis names the cause: the Vault was not in manager mode, so anyone could call buyUSDP() directly and raise the USDT backing PLP without changing the PLP supply. Palmswap's response was operational: the post-incident Vault implementation (0xe905..., verified, in sources/Vault_e90571) starts buyUSDP() and increasePosition() with revert(\"paused\") and adds a governance withdrawTokens() to drain the vault, i.e. it winds the pool down and stops honest PLP minting too. The code fix here is ours: it makes manager mode unconditional, as in GMX's deployed configuration (its Arbitrum Vault 0x489e... has inManagerMode on, with its GlpManager contracts registered via isManager). At the fork block inManagerMode is false (slot 0x43 = 0x1000001) and isManager[PlpManager] is false (read with cast call isManager(0x6876...) --block 30248636 on bsc-mainnet.public.blastapi.io), so the registered-manager mapping alone would also block honest purchases. The patch therefore names the deployment's own PlpManager proxy as a constant (an etch patch cannot add state or constructor arguments) and keeps isManager for any manager governance adds later. The revert string is the on-chain errors[45] text, \"Vault: forbidden\" (same RPC, same block), written as a literal because the sparse fork dump does not hold the errors mapping."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xea625e24a40b07f5094b390257f772580e757055",
+      "chainId": 56,
+      "contractName": "Vault",
+      "files": [
+        "contracts/core/Vault.sol"
+      ]
+    }
+  ],
+  "test": "test/Palmswap_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Vault: forbidden",
+    "label": "Reverts with Vault: forbidden on the direct buyUSDP(): the flash loan unwinds, the PLP pool loses nothing"
+  },
+  "fix": {
+    "contract": "0xea625e24a40b07f5094b390257f772580e757055",
+    "file": "contracts/core/Vault.sol",
+    "line": 1755,
+    "occurrence": 3,
+    "title": "Fix: a direct buyUSDP() is refused",
+    "text": "`_validateManager()` now always checks the caller. The exploit contract is neither the PlpManager nor a registered manager, so its own `buyUSDP()` reverts with `Vault: forbidden` before any BUSDT is counted into `poolAmount`. The revert unwinds the PLP purchase and the Radiant flash loan with it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "Same attack: flash-loan 3,000,000 BUSDT",
+      "text": "run() takes the same Radiant flash loan of 3,000,000 BUSDT as in the vulnerable run. The callback, executeOperation, does the work."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "The PLP purchase still works",
+      "text": "LiquidityEvent.purchasePlp(1,000,000 BUSDT) goes through the PlpManager, which calls Vault.buyUSDP() itself, exactly as an honest LP's deposit does."
+    },
+    {
+      "contract": "0xea625e24a40b07f5094b390257f772580e757055",
+      "file": "contracts/core/Vault.sol",
+      "line": 1755,
+      "occurrence": 1,
+      "title": "The PlpManager passes the new check",
+      "text": "Here msg.sender is the PlpManager, so `_validateManager()` lets the call through. This is the one path that raises poolAmount and mints PLP against it."
+    },
+    {
+      "contract": "0xea625e24a40b07f5094b390257f772580e757055",
+      "file": "contracts/core/Vault.sol",
+      "line": 565,
+      "title": "poolAmount rises, with PLP minted for it",
+      "text": "`_increasePoolAmount(tokenAmount)` adds the 1,000,000 BUSDT, and the PlpManager mints the matching PLP to the attacker at the current AUM. The PLP price does not move."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "The attacker calls buyUSDP() directly",
+      "text": "The exploit sends 2,000,000 BUSDT to the Vault and calls buyUSDP() itself, the call that doubled the AUM without minting PLP in the vulnerable run."
+    },
+    {
+      "contract": "0xea625e24a40b07f5094b390257f772580e757055",
+      "file": "contracts/core/Vault.sol",
+      "line": 1755,
+      "occurrence": 3,
+      "title": "Fix: the direct call reverts",
+      "text": "The caller is the exploit contract, not the PlpManager, so the require fails with `Vault: forbidden`. The revert unwinds the purchase and the flash loan; no PLP is redeemed at an inflated price."
+    }
+  ]
+}

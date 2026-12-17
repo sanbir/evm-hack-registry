@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "kind": "etch",
-  "title": "Refuse a new-pool ratio that a same-block swap just moved",
-  "summary": "`migrate()` still sizes the new-CELL deposit from the new pool's reserves, but it now reverts when `blockTimestampLast` is the current block. A flash-loan swap can no longer set `cell/eth` in the same transaction that `migrate()` trusts.",
+  "title": "Refuse pool reserves that a same-block swap just moved",
+  "summary": "`migrate()` still prices from both pools, but it now reverts when the old pool's or the new pool's `blockTimestampLast` is the current block. A flash-loan swap can no longer inflate the WBNB an old-LP slice redeems or set the `cell/eth` ratio that sizes the protocol's new-CELL deposit.",
   "provenance": {
     "type": "postmortem",
     "url": "https://cellframe.net/blog/ama-with-ceo-dmitry-gerasimov-june-15-2023/",
-    "note": "Cellframe's CEO (AMA, 15 June 2023) names the cause: LP migration did not account for the liquidity spread, and a flash loan moved the thin CELL pools. The incident response was operational — they disabled LP-pair migration, withdrew the migration contract's old-token liquidity, and later re-enabled only single-token migration. No patched LpMigration was published (Numen: https://twitter.com/numencyber/status/1664132985883615235, SolidityScan: https://blog.solidityscan.com/cellframe-network-hack-analysis-5366d6c6e3c5/). This patch is the code form of that cause: `migrate()` will not price the protocol's new-CELL deposit off reserves a swap already updated in this block. The deployed contract stores no oracle observation, so a historical TWAP cannot be checked on the first call without new zeroed storage. Layout and the external interface are unchanged."
+    "note": "Cellframe's CEO (AMA, 15 June 2023) names the cause: LP migration did not account for the liquidity spread, and a flash loan moved the thin CELL pools. The incident response was operational — they disabled LP-pair migration, withdrew the migration contract's old-token liquidity, and later re-enabled only single-token migration. No patched LpMigration was published (Numen: https://twitter.com/numencyber/status/1664132985883615235, SolidityScan: https://blog.solidityscan.com/cellframe-network-hack-analysis-5366d6c6e3c5/). The code fix is ours: a same-block freshness check on both price sources migrate() reads — the old pool (checked before removeLiquidity updates it), whose reserves set the WBNB an old-LP slice redeems, and the new pool, whose ratio sizes the new-CELL deposit. It is in the spirit of the write-up's Remediation item 4 (guard against single-transaction manipulation), not a TWAP check: the deployed contract stores no oracle observation, so a TWAP could not be checked on the first call without new storage. Layout and the external interface are unchanged."
   },
   "targets": [
     {
@@ -14,28 +14,30 @@
       "address": "0xb4e47c13db187d54839cd1e08422af57e5348fc1",
       "chainId": 56,
       "contractName": "LpMigration",
-      "files": ["LpMigration.sol"]
+      "files": [
+        "LpMigration.sol"
+      ]
     }
   ],
   "test": "test/Cellframe_patch.sol",
   "outcome": {
     "type": "revert",
     "revertReason": "reserves updated this block",
-    "label": "Reverts with reserves updated this block: migrate() refuses the skewed pool, LpMigration keeps its new CELL, profit is 0"
+    "label": "Reverts with reserves updated this block: migrate() refuses the pools the attack moved, LpMigration keeps its new CELL, profit is 0"
   },
   "fix": {
     "contract": "0xb4e47c13db187d54839cd1e08422af57e5348fc1",
     "file": "LpMigration.sol",
-    "line": 85,
-    "title": "Fix: migrate() reverts if the new pool traded this block",
-    "text": "getReserves() now also returns blockTimestampLast. If that timestamp is the current block, a swap has already rewritten the reserves in this transaction, and migrate() reverts with \"reserves updated this block\" before it computes resoult = cell/eth or spends any of the contract's new CELL."
+    "line": 84,
+    "title": "Fix: migrate() reverts if a pool it prices from traded this block",
+    "text": "migrate() first reads the old pool's blockTimestampLast. The attack has already traded the old pool in this transaction, so require reverts with \"reserves updated this block\" before removeLiquidity runs, before resoult = cell/eth is computed and before any of the contract's new CELL is spent. The same check on the new pool (line 88) would catch the 500,000 new-CELL skew as well."
   },
   "story": [
     {
       "contract": "exploit",
       "line": 111,
       "title": "Same attack: mint old CELL/WBNB LP",
-      "text": "run() swaps its 0.1 WBNB into old CELL and addLiquidity on the old pool. That LP is what migrate() will try to unwind. This step does not touch the new pool."
+      "text": "run() swaps its 0.1 WBNB into old CELL and calls addLiquidity on the old pool. That LP is what migrate() will unwind. On-chain this was a separate pre-attack transaction; in this replay it runs in the same transaction."
     },
     {
       "contract": "exploit",
@@ -47,26 +49,32 @@
       "contract": "exploit",
       "line": 131,
       "title": "Borrow 500,000 new CELL from PancakeSwap V3",
-      "text": "Inside the DODO callback the exploit flashes 500,000 new CELL. pancakeV3FlashCallback is where the pool is skewed and migrate() is called."
+      "text": "Inside the DODO callback the exploit flashes 500,000 new CELL. pancakeV3FlashCallback is where both pools are skewed and migrate() is called."
     },
     {
       "contract": "exploit",
       "line": 155,
-      "title": "The skew swap updates the new pool this block",
-      "text": "500,000 new CELL is sold into the new CELL/WBNB pair. That swap writes the pair's reserves and sets blockTimestampLast to this block. The CELL-per-WBNB ratio is now the manipulated one (~66,966)."
+      "title": "Skew the new pool",
+      "text": "500,000 new CELL is sold into the new CELL/WBNB pair. The swap rewrites its reserves (cell/eth ~66,966 instead of ~1,324) and sets its blockTimestampLast to this block."
+    },
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "Pump the old pool",
+      "text": "900 WBNB is swapped into the old CELL/WBNB pair, which goes from 2.28 WBNB / 2,886 old CELL to 902.28 WBNB / 7.32 old CELL. Each old-LP slice now redeems 1.60 WBNB instead of about 0.004. The old pair's blockTimestampLast is this block too."
     },
     {
       "contract": "exploit",
       "line": 169,
-      "title": "migrate() is called on the skewed pool",
-      "text": "The loop calls LpMigration.migrate with a slice of the old LP. On the unpatched contract this mints over-sized LP from the manipulated ratio. The call still enters migrate()."
+      "title": "migrate() is called on the skewed pools",
+      "text": "The loop calls LpMigration.migrate with a slice of the old LP. On the unpatched contract this mints over-sized LP from both skews. The call still enters migrate()."
     },
     {
       "contract": "0xb4e47c13db187d54839cd1e08422af57e5348fc1",
       "file": "LpMigration.sol",
-      "line": 85,
-      "title": "Fix: the same-block reserve is refused",
-      "text": "blockTimestampLast equals block.timestamp because of the skew swap, so require reverts with \"reserves updated this block\". resoult is never computed, no new CELL is approved or deposited, and the revert unwinds both flash loans. LpMigration's new CELL and the pool's reserves stay put. Profit is 0."
+      "line": 84,
+      "title": "Fix: the same-block reserves are refused",
+      "text": "The old pool's blockTimestampLast equals block.timestamp, so the first require reverts with \"reserves updated this block\". Nothing is redeemed or deposited, and the revert unwinds both flash loans. LpMigration's 998,946.70 new CELL and both pools stay put. Profit is 0."
     }
   ]
 }

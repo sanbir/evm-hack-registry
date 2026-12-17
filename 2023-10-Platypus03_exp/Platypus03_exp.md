@@ -443,6 +443,111 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Refuse a withdrawal the asset cannot fully pay or that pushes its coverage below xThreshold.**
+`_withdraw()` now keeps the `enoughCash` flag that `_withdrawFrom()` already returns and requires
+it, with the same check and message (`N_ENOUGH_CASH`) that `withdrawFromOtherAsset()` uses. It
+also refuses (`COV_RATIO_LOW`) a withdrawal that would leave the asset's coverage below the pool's
+own `_xThreshold` (about 0.33), the point where the slippage curve switches to its steep linear
+tail. Nothing else changes: `_withdrawFrom()`, the fee and slippage math, the storage layout and
+the external interface are untouched. `withdraw()` and `withdrawETH()` both go through `_withdraw()`.
+
+```diff
+     ) private returns (uint256 amount) {
+         // calculate liabilityToBurn and Fee
+         uint256 liabilityToBurn;
+-        (amount, liabilityToBurn, , ) = _withdrawFrom(asset, liquidity);
++        bool enoughCash;
++        (amount, liabilityToBurn, , enoughCash) = _withdrawFrom(asset, liquidity);
+ 
++        // If not enough cash, revert (same check as withdrawFromOtherAsset)
++        require(enoughCash, 'N_ENOUGH_CASH');
++
+         require(minimumAmount <= amount, 'AM_TOO_LOW');
+ 
++        // The withdrawal fee stays in cash while the full liabilityToBurn is removed. Do not let a withdrawal push
++        // the asset below xThreshold coverage, into the slippage curve's linear tail, where a swap back into the
++        // asset pays a bonus big enough to drain the other asset (withdrawFromOtherAsset also checks coverage after)
++        uint256 liabilityAfter = asset.liability() - liabilityToBurn;
++        require(
++            liabilityAfter == 0 || (asset.cash() - amount).wdiv(liabilityAfter) >= _xThreshold,
++            'COV_RATIO_LOW'
++        );
++
+         asset.burn(msg.sender, liquidity);
+         asset.removeCash(amount);
+         asset.removeLiability(liabilityToBurn);
+```
+
+**Why it stops the exploit.** The attack's pivot is `withdraw(WAVAX, 1,020,000 LP)` right after
+the first swap has pulled the WAVAX asset's `cash` down to about 721,228. That withdrawal is owed
+about 1,020,000 WAVAX, so `_withdrawFrom()` caps the payout at the remaining cash and sets
+`enoughCash = false`; the original `_withdraw()` ignored the flag, paid out the 721,228 and burned
+the full 1,020,000 of liability. That left the asset with no cash against about 528,000 of
+liability, and the next swap of WAVAX into it was paid the bonus of the curve's linear tail and
+bought sAVAX cheaply. With the fix that call reverts with `N_ENOUGH_CASH`, the revert unwinds the
+whole Aave flash-loan transaction, and the attacker ends with 0 WAVAX and 0 sAVAX. The WAVAX asset
+keeps its 324,928.73 WAVAX and the sAVAX asset its 401,999.49 sAVAX, with `cash` and `liability`
+unchanged. On the original code the same attack takes 24,091.24 WAVAX and 21,349.29 sAVAX out of
+the two assets and leaves the attacker 23,563.75 WAVAX and 20,873.79 sAVAX after the flash-loan
+premiums.
+
+The cash check alone would block this transaction but not the manipulation. A pivot withdrawal
+sized to the remaining cash (942,838 LP) is fully paid, yet it still removes 942,838 of liability
+for 721,228 of cash, because the withdrawal fee stays in `cash`. The asset again ends with no cash,
+and the same swap sequence then nets about 183,059 AVAX on the original code. The coverage floor
+removes that lever: no withdrawal can drop the asset into the linear tail. The second patched test
+runs the attack's sequence on the attacker's own capital, with 30 combinations of drain-swap,
+pivot-withdrawal and re-fill-swap sizes, each cut down until the pool accepts it. Every one of them
+loses value (best: -1,167.72 AVAX), and the pool's assets end with more than they started with. A
+wider sweep of 220 combinations, run while preparing the patch, found no profitable one either
+(best: -334 AVAX). This sweep is evidence, not a proof that no other sequence can profit.
+
+Honest LPs can still withdraw, even from the under-covered WAVAX asset (coverage about 0.66), as
+long as the asset can pay them and stays above `_xThreshold` coverage. The trade-off: while an
+asset is below that coverage, its LPs cannot withdraw from it until swaps into it, which the curve
+rewards, restore coverage.
+
+**Provenance.** [Dedaub's analysis](https://dedaub.com/blog/platypus-finance-hack/) names the
+cause: a withdrawal decreases the liability by more than the cash, which skews the slippage
+calculation in the attacker's favour.
+[BlockSec](https://blocksec.com/blog/5-platypus-finance-surviving-three-attacks-with-a-stroke-of-luck)
+likewise attributes the loss to manipulated `cash` and `liability`. Platypus responded by pausing
+its pools and negotiating the return of about 90% of the funds. We found no fix commit or patched
+`PoolSAvax`, so the code change is ours. The cash check is item 1 of the Remediation above. The
+coverage floor is a form of item 3, like the coverage check (`>= 1`) that `withdrawFromOtherAsset()`
+already makes after a withdrawal. We also tried item 2 (burn only the liability actually paid out,
+keeping the fee as liability). Our sweep rejected it: a dominant LP then recovers most of the fee,
+and one variant still netted about 8,084 AVAX.
+
+**Verified with Foundry.** The pool's implementation is verified on Snowtrace, but this page's
+Playground bundle has no source view for it, so the patch is built outside the Playground.
+[patch/build-runtime.py](patch/build-runtime.py) compiles the verified sources in
+[sources/PoolSAvax_e5c84c/](sources/PoolSAvax_e5c84c/) with the verified settings (solc 0.8.9,
+optimizer 200 runs), checks that they reproduce the deployed runtime byte for byte, then compiles
+[patch/src/contracts/pool/PoolSAvax.sol](patch/src/contracts/pool/PoolSAvax.sol) into
+[patch/runtime/0xe5c84c7630a505b6adf69b5594d0ff7fedd5f447.hex](patch/runtime/0xe5c84c7630a505b6adf69b5594d0ff7fedd5f447.hex),
+which [test/Platypus03_patch.sol](test/Platypus03_patch.sol) etches over the implementation behind
+the pool proxy:
+
+```bash
+python3 patch/build-runtime.py
+_shared/run_poc.sh 2023-10-Platypus03_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poolDrained` (control, original code) | PASS: attacker nets 23,563.75 WAVAX + 20,873.79 sAVAX; the assets lose 24,091.24 WAVAX and 21,349.29 sAVAX |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `N_ENOUGH_CASH`; attacker 0 WAVAX / 0 sAVAX; both assets' balances, and the WAVAX asset's `cash` and `liability`, unchanged |
+| `test_patched_withinCashManipulationLoses` (the manipulation, not only this transaction) | PASS: on the original code the attack's sequence gains 47,777.12 AVAX on own capital, and its within-cash variant 183,058.71 AVAX; on the patched code all 30 variants lose (best -1,167.72 AVAX) and the pool's assets gain |
+| `test_patched_depositAndWithdrawStillWork` (functionality) | PASS: an LP deposits 1,000 WAVAX and 1,000 sAVAX and withdraws the quoted 999.0156 WAVAX and 999.9991 sAVAX (withdrawal fee only) |
+
+The EVM Playground above has no **Patched** mode for this hack: its bundle has no verified source
+for the pool to show and recompile.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo fails to

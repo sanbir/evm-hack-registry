@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse sale buys priced below the SUT/WBNB market, and charge for fractional tokens",
+  "summary": "`buyTokens()` now reverts with `price below market` when the admin-set `tokenPrice` is cheaper than the SUT/WBNB PancakeSwap V3 pool's spot price, and computes the cost as `_numberOfTokens * tokenPrice / 1e18` instead of flooring to whole tokens first. The sale can no longer be the cheaper venue, so there is no gap to buy into and dump, and sub-token buys are no longer free.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/bulu4477/status/1682983956080377857",
+    "note": "No SUT post-mortem, fix commit or patched redeploy of SUTTokenSale was found: the only public analysis is the bulu4477 post above, and DeFiHackLabs (past/2023 README, 20230721 SUT) only labels it 'Business Logic Flaw'. The patch implements the write-up's remediation items 2 and 4 (charge fractional tokens; refuse a configured price below the on-chain market), following the same pattern as the Axioma presale patch in this registry. Two lines of buyTokens() change, plus one internal view function at the end of the contract, a file-level constant for the pool and a one-function pool interface after it. No storage, constructor, immutable or external-interface change; the admin's existing settokenPrice() is how the sale is brought back in line with the market. The pool's token0 is SUT and token1 is WBNB (both 18 decimals), so the spot price in wei of BNB per whole SUT is sqrtPriceX96^2 * 1e18 / 2^192. The reference is the pool's spot price, which a holder of enough SUT could push down for one transaction by selling into the pool first (and would have to buy back at a loss to restore it); a production version would use a time-weighted price."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf075c5c7ba59208c0b9c41afccd1f60da9ec9c37",
+      "chainId": 56,
+      "contractName": "SUTTokenSale",
+      "files": [
+        "SUTTokenSale.sol"
+      ]
+    }
+  ],
+  "test": "test/SUT_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "price below market",
+    "label": "Reverts with \"price below market\": the sale keeps its 32.663 SUT and the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0xf075c5c7ba59208c0b9c41afccd1f60da9ec9c37",
+    "file": "SUTTokenSale.sol",
+    "line": 158,
+    "title": "Fix: buyTokens() refuses a price below the pool",
+    "text": "buyTokens() now reads the SUT/WBNB PancakeSwap V3 pool's spot price (1.3912 WBNB per SUT at this block) and requires `tokenPrice >= marketPrice()`. The admin-set price is 0.21422 BNB, so the check fails with \"price below market\". The revert unwinds the DODO flash loan and the whole attack."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Same attack: flash-loan 10 WBNB from DODO",
+      "text": "run() calls DPPOracle.flashLoan(10 WBNB, 0, this, ...), exactly as in the vulnerable run. The pool sends 10 WBNB and calls back DPPFlashLoanCall."
+    },
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "Unwrap to native BNB",
+      "text": "The callback withdraws the 10 WBNB to native BNB to pay buyTokens()'s `msg.value`."
+    },
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "Try to buy the whole inventory for 6.855 BNB",
+      "text": "buyTokens{value: 6.855184233076263744 ether}(32.663 SUT): the same call that emptied the sale in the vulnerable run."
+    },
+    {
+      "contract": "0xf075c5c7ba59208c0b9c41afccd1f60da9ec9c37",
+      "file": "SUTTokenSale.sol",
+      "line": 157,
+      "title": "The cost is no longer floored to whole tokens",
+      "text": "_bnbvalue = 32.663 SUT * 0.21422 BNB = 6.997250832421183864 BNB. The 0.663 SUT that rode along for free in the vulnerable run is now charged."
+    },
+    {
+      "contract": "0xf075c5c7ba59208c0b9c41afccd1f60da9ec9c37",
+      "file": "SUTTokenSale.sol",
+      "line": 158,
+      "title": "Fix: the sale price is below the market",
+      "text": "The pool's spot price is 1.3912 WBNB per SUT, more than six times the stale 0.21422 BNB `tokenPrice`, so `require(tokenPrice >= marketPrice())` fails with \"price below market\". The revert unwinds the callback and the flash loan: the sale keeps its 32.663 SUT, the pool keeps its WBNB and the attacker gets nothing."
+    }
+  ]
+}

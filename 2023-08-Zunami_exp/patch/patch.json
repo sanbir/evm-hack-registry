@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop valuing SDT, CRV and SPELL rewards in totalHoldings()",
+  "summary": "`totalHoldings()` of the MIMCurveStakeDao strategy no longer prices `claimable_reward + balanceOf` of its SDT, CRV and SPELL rewards through a SushiSwap `getAmountsOut()` spot quote. It reports only the staked Curve LP and the stablecoins it holds, so donated SDT and a skewed Sushi pool no longer feed `lpPrice()` and the UZD rebase.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/ZunamiProtocol/status/1691525413619560448",
+    "note": "Zunami's post-mortem thread names the cause: flash loans were used to inflate the prices of SDT and CRV, the reward tokens its strategies valued at a spot DEX quote. Zunami did not patch this strategy; the protocol was relaunched as Zunami V2 (https://github.com/ZunamiProtocol/ZunamiProtocolV2), where ZunamiStratBase.totalHoldings() returns only the deposited liquidity valued by an oracle and reward tokens are claimed out by the pool instead of being valued. This patch applies that part of the V2 design to the vulnerable contract: totalHoldings() drops the reward valuations (SDT and CRV in CurveStakeDaoStratBase, the SPELL extra token in CurveStakeDaoExtraStratBase). Rewards still reach holders through autoCompound(), which sells them and deposits the proceeds. No storage, constructor or interface change; priceTokenByExchange() is left in place, now unused."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x9848edb097bee96459dff7609fb582b80a8f8efd",
+      "chainId": 1,
+      "contractName": "MIMCurveStakeDao",
+      "files": [
+        "contracts/strategies/stakedao/CurveStakeDaoStratBase.sol",
+        "contracts/strategies/stakedao/CurveStakeDaoExtraStratBase.sol"
+      ]
+    }
+  ],
+  "test": "test/Zunami_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with Panic(0x11): lpPrice only catches up from 0.9126 to 0.9137 (not 3.1652), the attacker's UZD sells for 6,790,913 USDC against a 7,000,000 USDC flash loan, so it cannot repay; no profit, the Curve UZD pools keep their funds"
+  },
+  "fix": {
+    "contract": "0x9848edb097bee96459dff7609fb582b80a8f8efd",
+    "file": "contracts/strategies/stakedao/CurveStakeDaoStratBase.sol",
+    "line": 290,
+    "title": "Fix: holdings are the staked LP and stablecoins only",
+    "text": "totalHoldings() now returns tokensHoldings + crvLpHoldings and nothing else. The 55,981.93 SDT the attacker donated, and the Sushi SDT/WETH pool it skewed, are never read: the strategy reports 0 USD here, exactly what it held before the attack (the original code reported about 12.6M USD at this point). lpPrice() therefore moves only from 0.9126 to an honest 0.9137 instead of 3.1652."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "Same attack: buy SDT on Curve",
+      "text": "Inside the two flash loans the attacker has minted about 4.87M UZD through the Curve pools, as before. ETH_SDT_POOL.exchange swaps 11 WETH for 55,981.93 SDT."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Donate the SDT to the strategy",
+      "text": "SDT.transfer(MIMCurveStakeDao, 55,981.93 SDT) still succeeds: anyone can send tokens to the strategy. On the original code this raw balanceOf() became strategy value."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Skew the Sushi SDT/WETH pool",
+      "text": "10,000 WETH in leaves the Sushi pair with about 64 SDT, so a spot quote for SDT is now absurdly high. The patched strategy no longer asks Sushi for one."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "Trigger the rebase",
+      "text": "UZD.cacheAssetPrice() reads lpPrice(), which sums totalHoldings() over every Zunami strategy, including MIMCurveStakeDao."
+    },
+    {
+      "contract": "0x9848edb097bee96459dff7609fb582b80a8f8efd",
+      "file": "contracts/strategies/stakedao/CurveStakeDaoStratBase.sol",
+      "line": 290,
+      "title": "Fix: the donated SDT is not valued",
+      "text": "The patched totalHoldings() returns the staked Curve LP plus stablecoin balances: 0 USD for this strategy, with or without the donation. lpPrice() comes out at 0.9137 (an honest catch-up from the cached 0.9126), not 3.1652, so the attacker's UZD barely grows."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "The UZD sells at its honest price",
+      "text": "The attacker dumps its 4,879,360.87 UZD (4,098,663.13 into the UZD/crvFRAX pool, 780,697.74 into crvUSD/UZD), instead of the 16.9M UZD the original code gave it."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Not enough USDC to repay: Panic(0x11)",
+      "text": "After converting everything back the attacker holds 6,790,913.32 USDC but owes Balancer 7,000,000 USDC, so USDC.balanceOf(this) - amounts[0] underflows. The whole transaction reverts: no profit, and the Curve UZD pools keep their crvFRAX and crvUSD."
+    }
+  ]
+}

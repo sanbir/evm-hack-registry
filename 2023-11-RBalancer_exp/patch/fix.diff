@@ -1,0 +1,11 @@
+--- a//contracts/StoneVault.sol
++++ b//contracts/StoneVault.sol
+@@ -318,7 +318,7 @@
+                     strategyController
+                 );
+                 uint256 actualAmount = controller.forceWithdraw(ethAmount);
+-
++                if (actualAmount > ethAmount) actualAmount = ethAmount; // surplus stays in the vault
+                 actualWithdrawn = actualWithdrawn + actualAmount;
+ 
+                 emit WithdrawnFromStrategy(

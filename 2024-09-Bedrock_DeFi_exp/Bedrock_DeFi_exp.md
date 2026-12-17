@@ -305,6 +305,109 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Remove the native-coin mint path from the Ethereum Vault.** The payable `mint()` and the two
+helpers only it used, `_mint(address,uint256)` and `_amounts(uint256)`, are deleted, and
+`setCap()` now refuses the `NATIVE_BTC` key. The wrapped-BTC `mint(address,uint256)`, the storage
+layout and the rest of the external interface are unchanged. This is the fix Bedrock shipped: the
+`VaultWithoutNative` contract
+([commit 800513b](https://github.com/Bedrock-Technology/uniBTC/commit/800513b4a7045f445bbc602e28e95e9d81290a20)),
+which the Ethereum Vault proxy now runs as its implementation.
+
+```diff
+     /**
+-     * @dev mint uniBTC with native BTC
+-     */
+-    function mint() external payable {
+-        require(!paused[NATIVE_BTC], "SYS002");
+-        _mint(msg.sender, msg.value);
+-    }
+-
+-    /**
+      * @dev mint uniBTC with the given type of wrapped BTC
+      */
+     function mint(address _token, uint256 _amount) external {
+@@
+     function setCap(address _token, uint256 _cap) external onlyRole(DEFAULT_ADMIN_ROLE) {
++        require(_token != NATIVE_BTC, "SYS011");
+         require(_token != address(0x0), "SYS003");
+ 
+-        uint8 decs = NATIVE_BTC_DECIMALS;
++        uint8 decs = ERC20(_token).decimals();
+ 
+-        if (_token != NATIVE_BTC) decs = ERC20(_token).decimals();
+-
+         require(decs == 8 || decs == 18, "SYS004");
+@@
+-    /**
+-     * @dev mint uniBTC with native BTC tokens
+-     */
+-    function _mint(address _sender, uint256 _amount) internal {
+-        (, uint256 uniBTCAmount) = _amounts(_amount);
+-        require(uniBTCAmount > 0, "USR010");
+-
+-        uint256 totalSupply = ISupplyFeeder(supplyFeeder).totalSupply(NATIVE_BTC);
+-        require(totalSupply <= caps[NATIVE_BTC], "USR003");
+-
+-        IMintableContract(uniBTC).mint(_sender, uniBTCAmount);
+-
+-        emit Minted(NATIVE_BTC, _amount);
+-    }
+@@
+-    /**
+-     * @dev determine the valid native BTC amount and the corresponding uniBTC amount.
+-     */
+-    function _amounts(uint256 _amount) internal returns (uint256, uint256) {
+-        uint256 uniBTCAmt = _amount /EXCHANGE_RATE_BASE;
+-        return (uniBTCAmt * EXCHANGE_RATE_BASE, uniBTCAmt);
+-    }
+```
+
+**Why it stops the exploit.** The attack's only profitable step is `mint{value: 30.8 ETH}()`, which
+priced ETH as if it were BTC. On the patched Vault that selector has no function behind it (the
+remaining `mint(address,uint256)` pulls real wrapped BTC with `safeTransferFrom`, and `receive()`
+only takes calls with empty calldata), so the proxy's delegatecall reverts with empty data. The
+revert unwinds the Balancer flash loan: no uniBTC is minted, the uniBTC/WBTC and WBTC/WETH pools
+are never touched, and the attacker ends with 0 WETH instead of 649.60 WETH.
+
+**Provenance.** Bedrock paused the vault after the attack and on 29 Sep 2024 added
+`VaultWithoutNative`, a copy of `Vault` without the native path whose `setCap()` rejects
+`NATIVE_BTC` with `SYS011`. The proxy
+[`0x047D41…d6Da`](https://etherscan.io/address/0x047D41F2544B7F63A8e991aF2068a363d210d6Da) now points
+at a verified `VaultWithoutNative` implementation
+([`0x01e9…752e`](https://etherscan.io/address/0x01e9161d1621466eb086651fd514d3efb8c3752e#code)),
+which later gained token/target allowlists, a service switch and a Chainlink Proof-of-Reserve check.
+The patch takes only the native-path removal from the first commit. It keeps `NATIVE_BTC` and
+`NATIVE_BTC_DECIMALS` public (the commit made them private and renamed the decimals constant), so
+their getters still exist. It does not add the price oracle of Remediation item 2: with the native
+path gone, every uniBTC this Vault mints is backed by a wrapped-BTC deposit of the same nominal
+BTC amount.
+
+**Verified with Foundry.** The patched source ([patch/src/Vault.sol](patch/src/Vault.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the Vault
+implementation at the fork block
+([patch/runtime/](patch/runtime/0x702696b2aa47fd1d4feaaf03ce273009dc47d901.hex)).
+[test/Bedrock_DeFi_patch.sol](test/Bedrock_DeFi_patch.sol) runs the same `Attacker` against both
+versions (deployed with CREATE2, because the state already has code at its CREATE address):
+
+```bash
+_shared/run_poc.sh 2024-09-Bedrock_DeFi_exp --match-path test/Bedrock_DeFi_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_nativeMintDrainsPools` (control, original code) | PASS: 30.8 uniBTC minted for 30.8 ETH, attacker nets 649.604054576756594919 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with empty data; attacker WETH 0, uniBTC supply unchanged; a direct 200 ETH `mint()` reverts too |
+| `test_patched_wrappedBtcMintStillWorks` (wrapped-BTC path) | PASS: after an admin sets the WBTC cap, depositing 1 WBTC mints exactly 1 uniBTC and the Vault holds the WBTC |
+| `test_patched_setCapRejectsNativeBtc` (admin guard) | PASS: `setCap(NATIVE_BTC, …)` reverts with `SYS011`; `setCap(WBTC, …)` still works |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Vault. "Go to the fix" stops in the Vault's function dispatcher, where
+the `mint()` call finds no matching function and reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let the relayed swap spend only the underlying this call redeemed",
+  "summary": "swap() records the swapper's USDT balance before redeeming the LP and, after the 0x call, requires the balance to be at least that again. The relayed calldata can still sell the freshly redeemed USDT, but it can no longer spend USDT the swapper already held, so the 17,975 USDT residual cannot be drained.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/Abracadabra-money/abracadabra-money-contracts/commit/36ea1ffb1f",
+    "note": "No official post-mortem was found (only Hexagate's alert, https://twitter.com/hexagate_/status/1671188024607100928). Abracadabra's response was a new deployment, StargateLPSwapper 0xe6eDa77d32460dE791EB7B28fB51ba7De38D5Af1 (commit 36ea1ffb1f, 4 July 2023), which sends any underlying left after the swap to the recipient so no residual builds up. That change does not protect a swapper that already holds a residual: the 0x call runs first and drains it, and the refund line would hand the rest to any caller. The patch therefore keeps the protocol's intent (the swap must not touch value the swapper holds between calls) and enforces it with a balance check around the relayed call. Two blank lines are replaced, so no line numbers move; no storage, immutable, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa5564a2d1190a141cac438c9fde686ac48a18a79",
+      "chainId": 1,
+      "contractName": "ZeroXStargateLPSwapper",
+      "files": [
+        "src/swappers/ZeroXStargateLPSwapper.sol"
+      ]
+    }
+  ],
+  "test": "test/MIMSpell_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Swap spent swapper balance",
+    "label": "Reverts with \"Swap spent swapper balance\": the attacker gets no MIM, the swapper keeps its 17,975 USDT"
+  },
+  "fix": {
+    "contract": "0xa5564a2d1190a141cac438c9fde686ac48a18a79",
+    "file": "src/swappers/ZeroXStargateLPSwapper.sol",
+    "line": 72,
+    "title": "Fix: the swap may not spend more USDT than this call redeemed",
+    "text": "After the 0x call, swap() compares the swapper's USDT balance with the balance it had before redeeming the LP. The crafted calldata sold 17,975.14 USDT, the swapper's whole pre-existing balance, while the redeem added only about 1.96 USDT, so the balance is now far below the snapshot and the call reverts. The revert also undoes the 0x sale, so the MIM never reaches the attacker."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "Same attack: seed a tiny LP deposit for the swapper",
+      "text": "run() deposits 3 SUSDT into DegenBox to the swapper's account, exactly as in the vulnerable run, so swap() has something to redeem."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "Same crafted 0x calldata",
+      "text": "The calldata again encodes sellToLiquidityProvider with recipient = the attacker and sellAmount = the swapper's whole USDT balance (17,975.14 USDT)."
+    },
+    {
+      "contract": "0xa5564a2d1190a141cac438c9fde686ac48a18a79",
+      "file": "src/swappers/ZeroXStargateLPSwapper.sol",
+      "line": 62,
+      "title": "New: swap() records its USDT balance before redeeming",
+      "text": "Before the Stargate redeem, the patched swap() snapshots underlyingToken.balanceOf(this): the 17,975.14 USDT residual it already holds. Only USDT that arrives after this point belongs to this call."
+    },
+    {
+      "contract": "0xa5564a2d1190a141cac438c9fde686ac48a18a79",
+      "file": "src/swappers/ZeroXStargateLPSwapper.sol",
+      "line": 68,
+      "title": "The 0x call still runs the crafted sale",
+      "text": "The relayed calldata is unchanged and the standing approval is still there, so the 0x proxy pulls 17,975.14 USDT and routes the MIM to the attacker, for now."
+    },
+    {
+      "contract": "0xa5564a2d1190a141cac438c9fde686ac48a18a79",
+      "file": "src/swappers/ZeroXStargateLPSwapper.sol",
+      "line": 72,
+      "title": "Fix: the balance check reverts the whole swap",
+      "text": "Only about 1.96 USDT is left, far below the 17,975.14 USDT snapshot, so swap() reverts with \"Swap spent swapper balance\". The sale, the MIM transfer to the attacker and the LP redeem are all rolled back."
+    }
+  ]
+}

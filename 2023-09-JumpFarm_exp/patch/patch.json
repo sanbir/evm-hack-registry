@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Drop overdue epochs in rebase() so one call pays at most one epoch's reward",
+  "summary": "When rebase() finds the schedule behind, it now moves `epoch.end` to one epoch length after the current time instead of advancing it by a single epoch. A stale backlog then gives one rebase, not one per stake/unstake call, so the attacker can no longer trigger dozens of rebases while it holds sJUMP in one transaction.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://autosaida.github.io/DeFiHackAnalysis/2023/230905_HeavensGate_JumpFarm_QuantumWN",
+    "note": "No JumpFarm post-mortem, fix commit or patched redeploy was found (searched the Decurity alert linked by the PoC, DeFiHackLabs, web search). The cited third-party analysis names the lagging epoch (rebase() advancing one overdue epoch per call) as the cause and reports no project patch; FloorDAO, hit the same day by the same backlog, only disabled rebases operationally (setDistributor(0)). The code fix is ours: one added line in Staking.rebase(), no storage, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x05999eb831ae28ca920ce645a5164fbdb1d74fe9",
+      "chainId": 1,
+      "contractName": "Staking",
+      "files": ["contracts/Staking.sol"]
+    }
+  ],
+  "test": "test/JumpFarm_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts repaying the flash loan: the JUMP never grows, so selling it returns less than the 15 WETH borrowed"
+  },
+  "fix": {
+    "contract": "0x05999eb831ae28ca920ce645a5164fbdb1d74fe9",
+    "file": "contracts/Staking.sol",
+    "line": 357,
+    "title": "Fix: the overdue epochs are dropped, not queued",
+    "text": "The first stake() call finds the schedule about 60 epochs behind. rebase() pays one epoch's reward and then sets epoch.end one epoch length after the current block time. Every later rebase() in this transaction sees epoch.end in the future and does nothing. That first rebase happens before the attacker receives any sJUMP, so its reward goes to the existing stakers."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "Same attack: draw a 15 WETH flash loan",
+      "text": "run() borrows 15 WETH from Balancer (0 fee) with the loop count 40 as userData, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Swap into a starting JUMP stash",
+      "text": "The 15 WETH buys JUMP on the Uniswap V2 router, as before. Buy fees and pool fees already cost the attacker part of the loan."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "First stake() triggers the catch-up rebase",
+      "text": "The loop starts with stake(). Staking calls rebase() before taking the attacker's JUMP, so this rebase pays the current stakers. The attacker holds no sJUMP yet."
+    },
+    {
+      "contract": "0x05999eb831ae28ca920ce645a5164fbdb1d74fe9",
+      "file": "contracts/Staking.sol",
+      "line": 357,
+      "title": "Fix: the backlog is dropped",
+      "text": "epoch.end moves to one epoch length after the current block time instead of one epoch past the old end. The ~60 overdue epochs are no longer queued for later calls."
+    },
+    {
+      "contract": "0x05999eb831ae28ca920ce645a5164fbdb1d74fe9",
+      "file": "contracts/Staking.sol",
+      "line": 353,
+      "occurrence": 4,
+      "title": "unstake()'s rebase finds nothing due",
+      "text": "In the vulnerable run this check passed again here and paid a fresh epoch to the attacker's new sJUMP. Now epoch.end is in the future, so rebase() returns without minting. The same happens in the other 79 stake/unstake calls."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Dump the JUMP: no free tokens to sell",
+      "text": "The attacker sells back only the JUMP it bought, minus fees. It gets back less WETH than it borrowed."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "The flash loan cannot be repaid",
+      "text": "weth.transfer(balancer, 15 WETH) reverts because the attacker holds less than 15 WETH. The whole transaction unwinds: no JUMP is dumped into the pool and nothing is minted."
+    }
+  ]
+}

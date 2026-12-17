@@ -335,6 +335,65 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Stop transfers to 0xdEaD from burning the pair's PLN reserve.** In `_transfer`'s fee-exempt
+branch, a transfer to `0xdEaD` no longer calls `liqBurnAt()`; it now only moves the sender's own
+`amount`, like any other transfer. Nothing else changes: `liqBurnAt()` stays in the source but
+nothing calls it, and the storage layout, constructor and external interface are untouched.
+
+```diff
+             if (isExcludedFromFee[sender] || isExcludedFromFee[recipient]) {
+                 finalAmount = amount;
+-                if (sender != address(this) && recipient != address(this)) {
+-                    if (recipient == address(0xdead)) liqBurnAt();
+-                }
++                // FIX: a transfer to 0xdEaD now only moves the sender's own `amount`. It no longer calls
++                // liqBurnAt(), which deleted the pair's PLN reserve and sync()ed the pair while no WETH
++                // left it: an uncompensated reserve change that anyone could fire with a 0-value transferFrom.
+             } else {
+                 finalAmount = takeTxFees(sender, recipient, amount);
+             }
+```
+
+**Why it stops the exploit.** The attack needs one step: making the pair lose its PLN without
+losing WETH, so the attacker's pre-bought PLN can be sold against the untouched WETH side. With
+the fix, `transferFrom(teamWallet, 0xdEaD, 0)` still goes through, but it moves 0 PLN and
+nothing else happens: the pair keeps its ~497.3M PLN and is not `sync()`ed. Selling the 2.70M
+PLN back then returns 0.894637 WETH for the 0.9 WETH paid (two 0.3% swap fees), a net loss of
+0.005363 ETH instead of a 164.99 ETH profit. The pool ends with 165.005 WETH, more than the 165.0
+it started with.
+
+**Provenance.** No post-mortem from Planet Finance, fix commit or patched redeploy of `PLNTOKEN`
+was found; the only public analysis is the
+[TenArmor alert](https://x.com/TenArmorAlert/status/1831525062253654300). The patch is remediation 1
+above: never delete PLN from the pool. Requiring `amount > 0` before `liqBurnAt()` (remediation 2)
+would only stop the free, zero-value form. The team's own transfers to `0xdEaD` would still wipe
+the pool's PLN, and anyone could sandwich such a transfer with the same buy-then-sell.
+
+**Verified with Foundry.** The patched source ([patch/src/PLNTOKEN.sol](patch/src/PLNTOKEN.sol)) is
+compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `PLNTOKEN` at the fork block
+([patch/runtime/](patch/runtime/0xe0c218e1633a5c76d57ff4f11149f07bfff16aea.hex)).
+[test/PLN_patch.sol](test/PLN_patch.sol) runs the same attack against both versions (deployed
+with CREATE2, because the fork state already has code at the plain CREATE address):
+
+```bash
+_shared/run_poc.sh 2024-09-PLN_exp --match-path test/PLN_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker 0.9 → 165.893847 ETH; pair WETH 165.0 → 0.006153 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker 0.9 → 0.894637 ETH (no profit); pair keeps 500,000,000 PLN and ends with 165.005363 WETH; nothing burned to `0xdEaD` |
+| `test_patched_transfersAndDeadBurnStillWork` (token still works) | PASS: buy, transfer and sell through the router work (1 WETH round trip returns 0.993716 WETH); a fee-exempt holder sending 5,000 PLN to `0xdEaD` burns exactly those 5,000 PLN and leaves the pair's balance and reserves unchanged |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops in the fee-exempt branch the
+zero-value transfer reaches, where the pool burn used to start.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

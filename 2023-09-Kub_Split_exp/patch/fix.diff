@@ -1,0 +1,11 @@
+--- a/Split.sol
++++ b/Split.sol
+@@ -1232,6 +1232,8 @@
+         if(getTokenPrice() > 100 ether){
+             split++;
+             _total(split);
++            _balance(LP,split);     // FIX: apply the split to the pool before sync(), so its reserves double
++            _balance(fistLP,split); // FIX: and to the price pool, so getTokenPrice() halves and the split cannot repeat
+             IFactory(LP).sync();
+         }
+     }

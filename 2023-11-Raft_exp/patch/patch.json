@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Round collateral share mints down instead of up",
+  "summary": "`ERC20Indexable.mint()` now converts the deposited amount to raw shares with `divDown` instead of `divUp`. A deposit worth less than one share at the current index mints nothing, so a 1-wei deposit can no longer be promoted to a whole share worth ~67.45 cbETH after the attacker inflates the index.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://mirror.xyz/0xa486d3a7679D56D545dd5d357469Dd5ed4259340/_Nk6_1_VvInyC0pdvHiZuAXiqm6tYSsGYGHSfOhcO1I",
+    "note": "Raft's post-mortem names the primary root cause as a precision calculation issue when minting share tokens: rcbETH-c's mint() rounded the share amount up with divUp, so 1 wei of cbETH minted 1 raw share. Raft's response was operational (all contracts paused, then a recovery plan); no fix commit was pushed to github.com/raft-fi/contracts after the incident (last commit Oct 17, 2023) and no fixed redeploy exists. This code fix is ours: mint() rounds down (protocol-favouring, as burn() already rounds up). No storage, constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd0db31473caad65428ba301d2174390d11d0c788",
+      "chainId": 1,
+      "contractName": "ERC20Indexable",
+      "files": [
+        "contracts/ERC20Indexable.f.sol"
+      ]
+    }
+  ],
+  "test": "test/Raft_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NewICRLowerThanMCR(0)",
+    "label": "Reverts with NewICRLowerThanMCR(0): the 1-wei deposit mints no share, no R is borrowed, the attack transaction unwinds"
+  },
+  "fix": {
+    "contract": "0xd0db31473caad65428ba301d2174390d11d0c788",
+    "file": "contracts/ERC20Indexable.f.sol",
+    "line": 830,
+    "occurrence": 1,
+    "title": "Fix: a sub-share deposit mints zero shares",
+    "text": "mint() now computes shares = divDown(amount, storedIndex). At the inflated index (~6.745e37) one raw share is worth ~67.45 cbETH, so divDown(1 wei, index) = 0: the attacker's 1-wei deposit mints nothing instead of a full share. Its position gets no phantom collateral."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-Raft.sol",
+      "line": 166,
+      "title": "Same attack: flash-borrow 6,000 cbETH and read the index",
+      "text": "testExploit() takes the same 6,000 cbETH Aave V3 flash loan as in the vulnerable run. Inside executeOperation() the attack reads rcbETH-c's currentIndex() (~2.25e34, so one raw share is worth ~0.0225 cbETH) before touching anything."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-Raft.sol",
+      "line": 170,
+      "title": "Donate the cbETH into the PositionManager",
+      "text": "cbETH.transfer(PRM, balance) sends all 6,001.5 cbETH to the PositionManager as a plain transfer, exactly as before. The fix does not change this step."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-Raft.sol",
+      "line": 171,
+      "title": "Liquidate the dust position",
+      "text": "PRM.liquidate() closes the dust position, burning its raw rcbETH-c shares so only 89 remain, and then calls setIndex(cbETH.balanceOf(PRM)) with the donated balance."
+    },
+    {
+      "contract": "0xd0db31473caad65428ba301d2174390d11d0c788",
+      "file": "contracts/ERC20Indexable.f.sol",
+      "line": 840,
+      "title": "The index is still inflated ~2,994x",
+      "text": "setIndex() stores divUp(6,003.49e18, 89) ≈ 6.745e37: one raw share is now worth ~67.45 cbETH. The patch leaves setIndex() alone; the index inflation still happens. What changes is what a tiny deposit can buy at this index."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2023-11-Raft.sol",
+      "line": 177,
+      "title": "First 1-wei collateral deposit",
+      "text": "The loop's first managePosition(cbETH, self, 1, true, ...) deposits 1 wei of cbETH. The PositionManager calls rcbETH-c.mint(attacker, 1)."
+    },
+    {
+      "contract": "0xd0db31473caad65428ba301d2174390d11d0c788",
+      "file": "contracts/ERC20Indexable.f.sol",
+      "line": 830,
+      "occurrence": 1,
+      "title": "Fix: 1 wei now mints zero shares",
+      "text": "mint() computes divDown(1, 6.745e37) = 0 instead of divUp(1, 6.745e37) = 1. The deposit is worth far less than one share, so the attacker gets no share and no phantom ~67.45 cbETH of collateral."
+    },
+    {
+      "contract": "0xd0db31473caad65428ba301d2174390d11d0c788",
+      "file": "contracts/ERC20Indexable.f.sol",
+      "line": 391,
+      "title": "Zero shares minted, then the position check reverts",
+      "text": "_mint() emits Transfer(0x0, attacker, 0). Back in the PositionManager the attacker's position has 3,100 R of debt and 0 collateral, so _checkValidPosition() reverts with NewICRLowerThanMCR(0). The whole flash-loan transaction unwinds, donation included: no R is borrowed and the PositionManager's cbETH balance is unchanged."
+    }
+  ]
+}

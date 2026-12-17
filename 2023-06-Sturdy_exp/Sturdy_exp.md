@@ -345,6 +345,72 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Run the Balancer reentrancy check in `setUserUseReserveAsCollateral`.** The function now starts
+with `_validateOracle(msg.sender)`, the same check `deposit`, `withdraw`, `borrow`, `repay`,
+`liquidationCall` and `finalizeTransfer` already ran. Nothing else changes: same storage layout,
+same interface. This is the change Sturdy shipped in its next LendingPool implementation
+([`0x55c64a37…`](https://etherscan.io/address/0x55c64a37303e903e373fe021254cda864e0b0b86#code), now
+behind the proxy `0x9f72DC67…`).
+
+```diff
+     address asset,
+     bool useAsCollateral
+   ) external override whenNotPaused {
++    _validateOracle(msg.sender);
++
+     DataTypes.ReserveData storage reserve = _reserves[asset];
+ 
+     ValidationLogic.validateSetUseReserveAsCollateral(
+```
+
+**Why it stops the exploit.** `_validateOracle` calls `SturdyOracle.checkOracle()` for every
+collateral the caller uses. For the `B-stETH-STABLE` BPT that reaches the price source's `check()`,
+which calls the Balancer Vault's `manageUserBalance()`. That function is `nonReentrant`, and the
+attacker's `receive()` runs inside the Vault's own `exitPool`, so it reverts with `BAL#400` before
+the health-factor check can use the inflated price (still ~3.008 ETH per BPT at that moment). The
+revert unwinds `receive()`, the Vault's ETH payout fails with `BAL#420`, and the whole flash-loan
+transaction reverts: the steCRV collateral is never released and Sturdy's aWETH keeps all
+513.37 WETH, against a 276.66 WETH loss (217.70 WETH attacker profit) on the original code.
+
+**Provenance.** Sturdy's [post-mortem](https://sturdyfinance.medium.com/exploit-post-mortem-49261493307a)
+says the team had added `_validateOracle()` to the user-facing functions to block this
+read-only-reentrancy vector but missed `setUserUseReserveAsCollateral()`. The patch takes only that
+line (and its blank line) from Sturdy's redeployed implementation; the redeploy also raised
+`LENDINGPOOL_REVISION` to 3 and added an admin `resetReserveRate`, which have nothing to do with the
+bug and are left out. So the bug is a missing call in the LendingPool, not the oracle itself: the
+BPT price source (`BALWSTETHWETHOracle`, verified) already had the `check()` probe.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/protocol/lendingpool/LendingPool.sol](patch/src/contracts/protocol/lendingpool/LendingPool.sol))
+compiles with the implementation's exact settings (solc 0.8.10, optimizer 200 runs, the
+`ReserveLogic`/`ValidationLogic` libraries linked; the original source reproduces the deployed
+bytecode) and is etched over the implementation `0x46beA99d…` that the proxy delegatecalls into
+([patch/runtime/](patch/runtime/0x46bea99d977f269399fb3a4637077bb35f075516.hex)).
+[test/Sturdy_patch.sol](test/Sturdy_patch.sol) runs the PoC's attack against both versions at the
+PoC's fork block. This folder's `anvil_state.json` stores every contract's code with a few extra
+trailing bytes, which makes `test/Sturdy_exp.sol` revert offline ("call to non-contract address
+0x2309ff77…" inside the Aura/Balancer gauge); the patch test first cuts the 96 affected accounts'
+code back to its live length, the same repair the EVM Playground applies.
+
+```bash
+_shared/run_poc.sh 2023-06-Sturdy_exp --match-path test/Sturdy_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_collateralReleasedAndPoolDrained` (control, original code) | PASS: BPT price 1.0347 → 3.0080 inside the callback → 1.0347; attacker ends with 217.702947457148592295 WETH; Sturdy's aWETH loses 276.66 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `BAL#420`; Sturdy's aWETH holds 513.367301825658717226 WETH before and after; attacker 0 WETH |
+| `test_patched_toggleRevertsInsideVaultContext` (functionality) | PASS: a steCRV + BPT position cannot toggle collateral from inside a Balancer flash loan (`BAL#400`), and can outside it (collateral 20.34 → 10.35 ETH) |
+| `test_patched_collateralToggleStillWorks` (functionality) | PASS: a user disables and re-enables steCRV collateral (99.92 ETH), borrows 50 WETH, and the health-factor check still refuses to release collateral that backs the debt (error `20`) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed LendingPool. "Go to the fix" jumps to the new `_validateOracle` call
+inside the attacker's `receive()`, just before the Balancer Vault refuses the re-entry.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

@@ -1,0 +1,23 @@
+--- a/CAROLProtocol.sol
++++ b/CAROLProtocol.sol
+@@ -973,7 +973,7 @@
+       tokensAmount,
+       0,
+       path,
+-      msg.sender,
++      address(this),
+       block.timestamp + 5 minutes
+     );
+     uint256 ethAmount = amounts[1];
+@@ -1009,9 +1009,9 @@
+       block.timestamp + 5 minutes
+     );
+ 
+-    
++    (bool sent, ) = payable(msg.sender).call{value: ethAmount}("");
++    require(sent, "Sell: ETH transfer failed");
+     
+-    
+ 
+     emit Events.Sell(
+       msg.sender, tokensAmount, ethAmount, block.timestamp

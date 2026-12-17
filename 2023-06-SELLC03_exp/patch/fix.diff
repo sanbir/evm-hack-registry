@@ -1,0 +1,94 @@
+--- a/miner.sol
++++ b/miner.sol
+@@ -273,7 +273,7 @@
+         selladdress[token][startID[token]].time=block.timestamp;
+         selladdress[token][startID[token]].mybnb=_bnb;
+         selladdress[token][startID[token]].pair=token1;
+-        selladdress[token][startID[token]].daybnb=_bnb/100; 
++        selladdress[token][startID[token]].daybnb=_bnb/100; _checkpoint(token,token1,startID[token]);
+         Value[token][_msgSender()]+=_bnb;
+         inMiner[token][startID[token]]=_msgSender();
+         //selladdress[token][startID[token]].add.push(startID[token]);
+@@ -314,15 +314,15 @@
+         for(uint i=0;i<vid.length;i++){
+             require(selladdress[token][vid[i]].time > 0 && block.timestamp > selladdress[token][vid[i]].time+DAYSTIME);
+             require(inMiner[token][vid[i]]==_msgSender());
+-            if(block.timestamp > selladdress[token][vid[i]].time+DAYSTIME && selladdress[token][vid[i]].ds < 366){
++            if(block.timestamp > selladdress[token][vid[i]].time+DAYSTIME && selladdress[token][vid[i]].ds < 366 && _oracleReady(token,token1,vid[i])){
+                uint _day=(block.timestamp-selladdress[token][vid[i]].time)/DAYSTIME;
+                require(_day >=1 && _day < 366);
+-               uint agk=getbnb(token,token1,selladdress[token][vid[i]].daybnb)*_day;
++               uint agk=_twapAmount(token,token1,vid[i],selladdress[token][vid[i]].daybnb)*_day;
+                if(IERC20(token).balanceOf(_msgSender()) >=agk){
+                   IERC20(token).transfer(_msgSender(),agk); 
+                   selladdress[token][vid[i]].ds+=_day;
+                   selladdress[token][vid[i]].sumAGK+=agk;
+-                  selladdress[token][vid[i]].time=selladdress[token][vid[i]].time + DAYSTIME *_day;
++                  selladdress[token][vid[i]].time=selladdress[token][vid[i]].time + DAYSTIME *_day; _checkpoint(token,token1,vid[i]);
+                }
+             }
+         }
+@@ -339,14 +339,14 @@
+         for(uint i=0;i<vid.length;i++){
+             require(selladdress[token][vid[i]].time > 0 && block.timestamp > selladdress[token][vid[i]].time+DAYSTIME);
+             require(inMiner[token][vid[i]]==_msgSender());
+-            if(block.timestamp > selladdress[token][vid[i]].time+DAYSTIME && selladdress[token][vid[i]].ds < 366){
++            if(block.timestamp > selladdress[token][vid[i]].time+DAYSTIME && selladdress[token][vid[i]].ds < 366 && _oracleReady(token,token1,vid[i])){
+                uint _day=(block.timestamp-selladdress[token][vid[i]].time)/DAYSTIME;
+                require(_day >=1 && _day < 366);
+-               coin+=getbnb(token,token1,selladdress[token][vid[i]].daybnb)*_day;
+-               uint agk=getbnb(token,token1,selladdress[token][vid[i]].daybnb)*_day;
++               coin+=_twapAmount(token,token1,vid[i],selladdress[token][vid[i]].daybnb)*_day;
++               uint agk=_twapAmount(token,token1,vid[i],selladdress[token][vid[i]].daybnb)*_day;
+                selladdress[token][vid[i]].ds+=_day;
+                selladdress[token][vid[i]].sumAGK+=agk;
+-               selladdress[token][vid[i]].time=selladdress[token][vid[i]].time + DAYSTIME *_day;
++               selladdress[token][vid[i]].time=selladdress[token][vid[i]].time + DAYSTIME *_day; _checkpoint(token,token1,vid[i]);
+             }
+         }
+         uint _bnb=getToken2Price(token,token1,coin);
+@@ -492,4 +492,43 @@
+             return IRouter(_router).getAmountsOut(bnb,routePath)[2];
+         }
+     }
+-}
++    mapping(address=>mapping(uint=>uint)) internal obsCum;
++    mapping(address=>mapping(uint=>uint)) internal obsCumUsdt;
++    mapping(address=>mapping(uint=>uint)) internal obsTs;
++    function _checkpoint(address token,address token1,uint id) internal {
++        address quote=token1==_WBNB?_WBNB:_USDT;
++        obsCum[token][id]=_cum(token,quote);
++        if(quote==_USDT) obsCumUsdt[token][id]=_cum(_USDT,_WBNB);
++        obsTs[token][id]=block.timestamp;
++    }
++    function _oracleReady(address token,address token1,uint id) internal returns(bool){
++        if(obsTs[token][id]==0){ _checkpoint(token,token1,id); return false; }
++        return block.timestamp-obsTs[token][id]>=DAYSTIME;
++    }
++    function _twapAmount(address token,address token1,uint id,uint bnb) internal view returns(uint){
++        uint elapsed=block.timestamp-obsTs[token][id];
++        if(token1==_WBNB) return _avg(obsCum[token][id],token,_WBNB,elapsed)*bnb/1 ether;
++        return _avg(obsCum[token][id],token,_USDT,elapsed)*_avg(obsCumUsdt[token][id],_USDT,_WBNB,elapsed)/1 ether*bnb/1 ether;
++    }
++    function _pairFor(address a,address b) internal pure returns(address){
++        (address t0,address t1)=a<b?(a,b):(b,a);
++        return address(uint160(uint(keccak256(abi.encodePacked(hex"ff",address(0xcA143Ce32Fe78f1f7019d7d551a6402fC5350c73),keccak256(abi.encodePacked(t0,t1)),hex"00fb7f630766e6a796048ea87d01acd3068e8ff67d078148a3fa3f4a84f69bd5")))));
++    }
++    function _cum(address token,address quote) internal view returns(uint c){
++        IPairOracle p=IPairOracle(_pairFor(token,quote));
++        bool t0=token<quote;
++        c=t0?p.price1CumulativeLast():p.price0CumulativeLast();
++        (uint112 r0,uint112 r1,uint32 tLast)=p.getReserves();
++        if(tLast!=uint32(block.timestamp) && (t0?r1:r0)>0){
++            uint rIn=t0?uint(r1):uint(r0);
++            uint rOut=t0?uint(r0):uint(r1);
++            unchecked{ c+=((rOut<<112)/rIn)*(uint32(block.timestamp)-tLast); }
++        }
++    }
++    function _avg(uint fromCum,address token,address quote,uint elapsed) internal view returns(uint){
++        uint avg;
++        unchecked{ avg=(_cum(token,quote)-fromCum)/elapsed; }
++        return (avg>>112)*1 ether+((avg&((1<<112)-1))*1 ether>>112);
++    }
++}
++interface IPairOracle{function getReserves()external view returns(uint112,uint112,uint32);function price0CumulativeLast()external view returns(uint);function price1CumulativeLast()external view returns(uint);}

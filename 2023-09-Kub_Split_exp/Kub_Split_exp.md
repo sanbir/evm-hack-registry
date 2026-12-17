@@ -388,6 +388,71 @@ flowchart LR
    It should validate token solvency against a manipulation-resistant price and never
    pull LP reserves to satisfy a spot-priced redemption.
 
+## Fix
+
+**Apply a split to the price pool before syncing it, so one price reading cannot split twice.**
+When `setSplit()` performs a split it now applies it to `LP` (the pool it syncs) and to `fistLP`
+(the pool `getTokenPrice()` reads; here both are the KUB/Split pair) before calling `sync()`. Two
+lines are added; the storage layout, the interface, the 100-USDT trigger and the doubling routines
+are unchanged.
+
+```diff
+         if(getTokenPrice() > 100 ether){
+             split++;
+             _total(split);
++            _balance(LP,split);     // FIX: apply the split to the pool before sync(), so its reserves double
++            _balance(fistLP,split); // FIX: and to the price pool, so getTokenPrice() halves and the split cannot repeat
+             IFactory(LP).sync();
+         }
+     }
+```
+
+**Why it stops the exploit.** A split doubles `_totalSupply` at once but each account's balance
+only when that account is next touched by a transfer. `setSplit()` synced the KUB/Split pool
+without touching it, so the pool's Split balance, its reserve and the price read from it all stayed
+where they were. Once the attacker had pushed the price just over 100 USDT (720.42 KUB at
+126.84 USDT against 901.16 Split, about 101.4), every transfer, including `transfer(self, 0)`,
+split again: the original run performs 35 splits in one transaction, which is what doubles the
+attacker's and the pairs' balances again and again and makes `skim()` pay out. With the fix the
+first split doubles the pool's Split to 1,802.31, the price halves to about 50.7, and no further
+split happens. The 30 zero-value transfers then double nothing, the skims return nothing, and the
+attack reverts with `ERC20: transfer amount exceeds balance` when it tries to fund its
+fakeUSDC/Split pair with Split it does not have. No BUSDT or KUB leaves the pools.
+
+**Provenance.** No post-mortem, fix commit or fixed redeploy of `Split` was found; the
+[CertiK alert](https://twitter.com/CertiKAlert/status/1705966214319612092) says only "pool
+manipulation using a fake USDC token". The fix is ours, derived from the trace: it makes the
+`sync()` that `setSplit()` already calls publish the split, so a price reading above the threshold
+buys at most one split per doubling of the price. It is not a full redesign: the trigger is still a
+spot price (items 1 and 4 of the Remediation above) and a split still doubles the balances of other,
+un-synced pairs. A correction to the sections above: `_balance()` doubles the stored balance, so
+the 1-wei `balanceOf` floor of an empty account is never multiplied (2 × 0 = 0); what grows is the
+real Split the attacker bought in step 3 and the pairs' real balances.
+
+**Verified with Foundry.** `Split` is verified on BscScan, but this page's Playground has no source
+view for it, so the patch is checked in Foundry only. [build-runtime.py](patch/build-runtime.py)
+checks that the verified source recompiles (solc 0.8.4, optimizer 200 runs) to the deployed runtime
+apart from the metadata hash, then compiles the patched [Split.sol](patch/src/Split.sol) into
+`patch/runtime/`; [Kub_Split_patch.sol](test/Kub_Split_patch.sol) etches it over the token and runs
+the Playground's copy of the attack (`KubSplitExploit`). `anvil_state.json` holds a one-byte code at
+the address of the fakeUSDC/Split pair the attack creates, which makes `createPair` collide (the
+original `testExploit()` fails offline for that reason); the patch test clears it in `setUp()`.
+
+```bash
+python3 patch/build-runtime.py                                                  # from the PoC folder
+_shared/run_poc.sh 2023-09-Kub_Split_exp --match-path test/Kub_Split_patch.sol -vv   # from the registry root
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: 35 splits; attacker ends with 22,049.483174547645804689 BUSDT and 126.379336484940877783 KUB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; attacker 0 BUSDT, 0 KUB; BUSDT/Split keeps 4,176.99 BUSDT, KUB/Split keeps 710.37 KUB; supply and split count unchanged |
+| `test_patched_splitHappensOnceAndTransfersWork` (functionality) | PASS: a buyer gets 3.8623 Split for 1,000 BUSDT; after the pool's price passes 100 USDT the next transfer splits once (supply ×2, pool reserve 901.16 → 1,802.31 Split, receiver gets the exact amount) and the following transfer does not split |
+| `test_vulnerable_splitRepeatsOnEveryTransfer` (control) | PASS: the same two transfers on the original code split twice; the pool reserve stays at 901.16 |
+
+The Playground on this page has no Patched mode: its bundle has no source view for `Split`, so there
+is nothing to patch in the Source pane.
+
 ---
 
 ## How to reproduce

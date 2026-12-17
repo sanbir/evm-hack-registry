@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Close lockTokens() once claims open at lockTimestamp",
+  "summary": "lockTokens() now reverts with `LockPeriodOver()` from `lockTimestamp` on, the moment `claimTokens()` starts paying V2. Only V1 locked before the migration went live can be claimed, so V1 bought on the open market afterwards can no longer be locked and claimed in the same transaction.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.solidityscan.com/shido-hack-analysis-eb2361ac08d8/",
+    "note": "No official Shido post-mortem, fix commit or redeployed ShidoLock was found (searched Shido announcements, the Phalcon alert, PeckShield coverage and SolidityScan). SolidityScan's analysis names the cause: the unlock time is fixed at 14:00 UTC on 23 June 2023 regardless of when the tokens were locked, so tokens locked after it can be claimed at once. The code fix is ours: lockTokens() stops accepting deposits at that time (lockTimestamp = 1687528800 in the fork state, read with cast; the attack block is at 1687561237, about 9 hours later). The `10 ** 9` factor is unchanged: it is the correct 9-to-18-decimal conversion of a 1:1 token migration. No storage, constructor, immutable or interface change; one custom error is added."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xaf0ca21363219c8f3d8050e7b61bb5f04e02f8d4",
+      "chainId": 56,
+      "contractName": "ShidoLock",
+      "files": ["ShidoLock.sol"]
+    }
+  ],
+  "test": "test/SHIDO_exp2_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "LockPeriodOver()",
+    "label": "Reverts with LockPeriodOver(): the market-bought V1 cannot be locked after claims opened, so no V2 leaves the reward wallet and the flash loan unwinds"
+  },
+  "fix": {
+    "contract": "0xaf0ca21363219c8f3d8050e7b61bb5f04e02f8d4",
+    "file": "ShidoLock.sol",
+    "line": 124,
+    "title": "Fix: no new locks after claims open",
+    "text": "lockTokens() first checks `block.timestamp >= lockTimestamp`. Claims opened at 14:00 UTC on 23 June 2023 and the attack runs about 9 hours later, so the call reverts with `LockPeriodOver()` before any V1 is recorded. The V1 the attacker just bought for 39 WBNB can no longer be turned into V2."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "Same attack: flash-loan 40 WBNB",
+      "text": "run() borrows 40 WBNB from the DODO pool exactly as in the vulnerable run; DPPFlashLoanCall() does the rest."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Buy cheap V1 for 39 WBNB",
+      "text": "The attacker still buys about 10.44e18 raw SHIDOInu (V1) in the thin V1/WBNB pool. Nothing in the swap path changed."
+    },
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "lockTokens() with the freshly bought V1",
+      "text": "The attacker tries to lock the V1 it bought a moment ago, as before."
+    },
+    {
+      "contract": "0xaf0ca21363219c8f3d8050e7b61bb5f04e02f8d4",
+      "file": "ShidoLock.sol",
+      "line": 124,
+      "title": "Fix: the lock period is over",
+      "text": "block.timestamp (1687561237) is past lockTimestamp (1687528800), so lockTokens() reverts with LockPeriodOver(). userShidoV1 is never credited and claimTokens() never runs."
+    },
+    {
+      "contract": "exploit",
+      "line": 79,
+      "occurrence": 3,
+      "title": "The whole flash loan unwinds",
+      "text": "The revert bubbles up through the DODO callback and flashLoan(). The reward wallet keeps its SHIDO V2, the V2/WBNB pool keeps its WBNB, and the attacker ends with nothing."
+    }
+  ]
+}

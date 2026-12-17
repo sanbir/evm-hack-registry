@@ -274,9 +274,8 @@ contract VLFI_8 is
             (balanceOf(_benefiter) * accRewardPerShare) / ACC_REWARD_PRECISION
         );
         int256 rewardDebt = user.rewardDebt;
-        // Untracked balance is not owed the historical reward (same baseline as cleanUserMapping).
-        if (balanceOf(_benefiter) > 0 && rewardDebt == 0) {
-            rewardDebt = accumulatedReward;
+        if (userCleanMapping[_benefiter] != true) {
+            rewardDebt = 0;
         }
         pending =
             uint256(accumulatedReward - rewardDebt) +
@@ -490,7 +489,7 @@ contract VLFI_8 is
     ///@param to the address to which the rewards are tranferred to
     function claimRewards(address to) external {
         require(to != address(0), "HOUSEPOOL:to address can't be zero");
-        cleanUserMapping();
+        cleanUserMapping(msg.sender);
         FarmInfo memory farm = updateFarm();
         UserInfo storage user = userInfo[msg.sender];
         int256 accumulatedReward = int256(
@@ -703,6 +702,10 @@ contract VLFI_8 is
         );
         farmUtil(lpTokensToMint);
         _mint(onBehalfOf, lpTokensToMint);
+        cleanUserMapping(onBehalfOf);
+        userInfo[onBehalfOf].rewardDebt += int256(
+            (lpTokensToMint * farmInfo.accRewardsPerShare) / ACC_REWARD_PRECISION
+        );
         liquidity += amount;
         updateAttributes();
 
@@ -849,18 +852,11 @@ contract VLFI_8 is
     }
 
     ///@notice farmUtil internal function call
-    function cleanUserMapping() internal {
-        uint256 bal = balanceOf(msg.sender);
-        if (userCleanMapping[msg.sender] != true) {
-            userInfo[msg.sender].amount = bal;
-            userCleanMapping[msg.sender] = true;
-        }
-        // rewardDebt == 0 with a live balance is the migration bug: claim would pay
-        // balance * accRewardsPerShare. Baseline to the current accumulator instead.
-        if (bal > 0 && userInfo[msg.sender].rewardDebt == 0) {
-            userInfo[msg.sender].rewardDebt = int256(
-                (bal * updateFarm().accRewardsPerShare) / ACC_REWARD_PRECISION
-            );
+    function cleanUserMapping(address _user) internal {
+        if (userCleanMapping[_user] != true) {
+            userInfo[_user].amount = balanceOf(_user);
+            userInfo[_user].rewardDebt = 0;
+            userCleanMapping[_user] = true;
         }
     }
 
@@ -934,6 +930,7 @@ contract VLFI_8 is
     ) internal override {
         uint256 balanceOfSender = balanceOf(from);
         FarmInfo memory farm = updateFarm();
+        cleanUserMapping(from);
         // Sender
         UserInfo storage sender = userInfo[from];
         sender.rewardDebt -= int256(
@@ -944,6 +941,7 @@ contract VLFI_8 is
         // Recipient
         if (from != to) {
             uint256 balanceOfReceiver = balanceOf(to);
+            cleanUserMapping(to);
             UserInfo storage receiver = userInfo[to];
             receiver.rewardDebt += int256(
                 (amount * farm.accRewardsPerShare) / ACC_REWARD_PRECISION
@@ -1079,7 +1077,7 @@ contract VLFI_8 is
     ///@param _amount amount
     function farmUtil(uint256 _amount) internal {
         // Farm Related Logic
-        cleanUserMapping();
+        cleanUserMapping(msg.sender);
         FarmInfo memory farm = updateFarm();
         UserInfo storage user = userInfo[msg.sender];
         if (balanceOf(msg.sender) > 0) {

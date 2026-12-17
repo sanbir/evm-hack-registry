@@ -409,6 +409,84 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Force swap withdrawals to record their own amount, and clear it after the swap.**
+`swapOnWithdrawal()` now sets `withdrawalData.wType = Swap` itself before calling `withdraw()`,
+and resets `_lastWithdrawal` to 0 after the Uniswap swap. Two lines; no storage layout change, no
+interface change. This is the fix 0x0 shipped in its redeployed pool implementation
+[`0x29d2bc…`](https://etherscan.io/address/0x29d2bcf0d70f95ce16697e645e2b76d218d66109#code).
+
+```diff
+     ) external {
+         require(recipient != address(0), "ZERO_ADDRESS");
+         
++        withdrawalData.wType = Types.WithdrawalType.Swap;
+         withdraw(
+             recipient, 
+             withdrawalData,
+     ...
+             recipient, 
+             deadline
+         );
+-        
++        _lastWithdrawal = 0;
+         emit Swap(tokenOut, withdrawalData.amount, amountIn);
+     }
+```
+
+**Why it stops the exploit.** The drain depends on calling `swapOnWithdrawal()` with
+`wType = Direct`: `withdraw()` then pays the caller's 0.1 ETH straight back and leaves
+`_lastWithdrawal` at the 10 ETH written by the attacker's first, honest swap, which the swap then
+spends again from other users' ETH. With the fix every swap withdrawal is a `Swap`, so `withdraw()`
+writes the current call's own amount to `_lastWithdrawal`, and the slot is emptied after each swap.
+Replaying the attack, the first 10 ETH swap goes through as before, but each 0.1 ETH round now
+swaps only 0.0997 ETH (its own deposit minus the 0.3% relayer fee). The pool's balance stays at
+40 ETH, so the `while (pool.balance >= 10 ether)` loop never ends; after 8 rounds the attacker
+cannot pay the next 0.1009 ETH deposit and the whole transaction reverts. The pool keeps its
+39.9964 ETH.
+
+**Provenance.** The exploited proxy `0x3d18…7616` delegated to implementation
+[`0x6128d5…`](https://etherscan.io/address/0x6128d5f7c64dab48a1c66f9d62eaefa1d5aa03ed#code)
+at the fork block. The same deployer (`0x27a94d…`) deployed `0x29d2bc…` at block 18,123,127,
+after the attack (block 18,115,707); its verified source differs from `0x6128d5…` only in the two
+lines above. [patch/src/contracts/OxODexPool.sol](patch/src/contracts/OxODexPool.sol) is
+byte-identical to it, and the compiled patched runtime equals the deployed `0x29d2bc…` runtime
+apart from the metadata hash. 0x0's
+[post-mortem](https://0x0ai.notion.site/0x0ai/0x0-Privacy-DEX-Exploit-25373263928b4f18b31c438b2a040e33)
+gives the same cause (the caller-chosen withdrawal type in `swapOnWithdrawal()`) and states that the
+ring signatures were not broken. That matches the PoC: the signature it builds is a valid LSAG
+signature by the holder of private key 1 (public key `(1, 2)`, the curve generator), a key the
+attacker itself put into each ring with its deposit, so `LSAG.verify` is right to accept it and the
+fix leaves `LSAG` unchanged. Two corrections to the sections above: the ring-signature "forgery"
+(Root cause item 1, Remediation items 1-2) is not a flaw in `verify()`, and the source linked as the
+verified vulnerable code (`sources/OxODexPool_29d2bc/`) is this fixed redeploy, not the exploited
+`0x6128d5…` implementation, which has neither of the two lines.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/OxODexPool.sol](patch/src/contracts/OxODexPool.sol)) is compiled with the
+on-chain implementation's exact compiler settings (solc 0.8.18, optimizer 1000 runs) and etched over
+`0x6128d5…` at the fork block
+([patch/runtime/](patch/runtime/0x6128d5f7c64dab48a1c66f9d62eaefa1d5aa03ed.hex)).
+[test/0x0DEX_patch.sol](test/0x0DEX_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-09-0x0DEX_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poolDrained` (control, original code) | PASS: pool 39.9964 → 0 ETH, attacker keeps 39.4548 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack reverts; pool stays at 39.9964 ETH, attacker 0 ETH |
+| `test_patched_staleAmountNotReused` (10 ETH swap, then 0.1 ETH swap sent as `Direct`) | PASS: `_lastWithdrawal` is 0 after the first swap; the second pays out exactly its 0.1 ETH (153.24 USDC vs 15,332.63 USDC for the 10 ETH swap) |
+| `test_patched_directWithdrawStillWorks` (plain `withdraw()`) | PASS: the depositor gets exactly 1 ETH back; a second withdrawal from the ring reverts `ALL_FUNDS_WITHDRAWN` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `swapOnWithdrawal()`. "Go to the fix" jumps to the line that
+overrides the attacker's `Direct` type on the first 0.1 ETH round.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

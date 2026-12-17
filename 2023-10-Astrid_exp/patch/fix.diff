@@ -1,0 +1,10 @@
+--- a/AstridProtocol.sol
++++ b/AstridProtocol.sol
+@@ -404,6 +404,7 @@
+ 
+     function withdraw(address _restakedTokenAddress, uint256 amount) public nonReentrant whenNotPaused {
+         require(Utils.contractExists(_restakedTokenAddress), "AstridProtocol: Contract does not exist");
++        require(stakedTokens[IRestakedETH(_restakedTokenAddress).stakedTokenAddress()].restakedTokenAddress == _restakedTokenAddress, "AstridProtocol: Restaked token not issued by Astrid");
+         require(amount > 0, "AstridProtocol: Amount must be greater than 0");
+         require(IERC20(_restakedTokenAddress).balanceOf(msg.sender) >= amount, "AstridProtocol: Insufficient balance of restaked token");
+         require(IERC20(_restakedTokenAddress).allowance(msg.sender, address(this)) >= amount, "AstridProtocol: Insufficient allowance of restaked token");

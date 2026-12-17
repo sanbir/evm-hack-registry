@@ -345,6 +345,89 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse pool reserves that a same-block swap just moved.** `migrate()` still unwinds the old LP
+at the old pool's reserves and sizes the new-CELL side of the deposit as `cell/eth × token0`, but
+it now reads `blockTimestampLast` of both pairs and reverts when either was already updated in the
+current block. The old pair is checked first, because `migrateLP()`'s own `removeLiquidity` updates
+it. Nothing else changes: no storage, no constructor or immutables, same external interface.
+
+```diff
+     function migrate(uint amountLP) external  {
+ 
++        // Same-block reserves are a flash-loan spot. Check the old pool before removeLiquidity updates it.
++        (, , uint32 oldUpdatedAt) = IUniswapV2Router01(LP_OLD).getReserves();
++        require(oldUpdatedAt < block.timestamp, "reserves updated this block");
+         (uint token0,uint token1) = migrateLP(amountLP);
+-        (uint eth,uint cell, ) = IUniswapV2Router01(LP_NEW).getReserves();     
++        (uint eth,uint cell, uint32 updatedAt) = IUniswapV2Router01(LP_NEW).getReserves();
++        // The new pool must not have traded in this block either; its ratio sizes the deposit.
++        require(updatedAt < block.timestamp, "reserves updated this block");
+ 
+         uint resoult = cell/eth;              
+         token1 = resoult * token0;
+```
+
+**Why it stops the exploit.** The attack moves both prices `migrate()` reads, in the same
+transaction, on flash-loaned capital. The 900 WBNB swapped into the old pair (2.28 WBNB / 2,886 old
+CELL → 902.28 WBNB / 7.32 old CELL) makes each old-LP slice redeem 1.60 WBNB instead of about
+0.004. The 500,000 new CELL dumped into the new pair sets `cell/eth` to ~66,966 instead of ~1,324,
+so `migrate()` pairs over 107,000 of its own new CELL with each 1.6 WBNB. Both swaps set their
+pair's `blockTimestampLast` to this block, so the first `migrate()` now reverts with
+`reserves updated this block`. The revert unwinds both flash loans: `LpMigration` keeps its
+998,946.70 new CELL, both pairs keep their reserves (the new pair 58.633 WBNB / 77,607.81 CELL), and
+the attacker ends with nothing. Checking only the new pair would not be enough: with the new pair
+left alone and only the old pair pumped by 900 WBNB, the original code still pays 323,468.44 new
+CELL at the fair ratio for WBNB the attacker pumped in, and the attacker ends the call with 34.84
+WBNB more than the 900 it started with, for old LP that cost 3 WBNB a block earlier (see
+`test_vulnerable_oldPoolSkewDrains` below). The patched check on the old pair stops that too.
+
+The check only stops manipulation inside one block. An attacker who holds a skew across a block
+boundary with their own capital, exposed to arbitrage, is not stopped; a TWAP or a fixed migration
+ratio would be needed for that. It also costs liveness: a successful `migrate()` updates both pairs
+itself, so at most one migration can go through per block, and anyone who makes a dust swap on
+either pair every block can delay migrations. A delayed migration is retried in a later block; no
+funds are lost.
+
+**Provenance.** Cellframe's CEO named the cause in the AMA after the attack
+([Cellframe blog, 15 June 2023](https://cellframe.net/blog/ama-with-ceo-dmitry-gerasimov-june-15-2023/)):
+the LP migration did not account for the liquidity spread, and a flash loan moved the thin pool.
+The response was operational: migration was blocked, the old-token liquidity was withdrawn from
+the migration contract, and only single-token migration was turned back on. No patched
+`LpMigration` was published, so the code change is ours: a same-block freshness check on both
+reserves `migrate()` prices from. It is in the spirit of item 4 of the Remediation above (guard
+against single-transaction manipulation), but it is not the TWAP-tolerance check or per-block rate
+limit that item describes. A TWAP check (items 1 and 4) would need new storage and an observation
+history the deployed contract never recorded.
+
+**Verified with Foundry.** The patched source ([patch/src/LpMigration.sol](patch/src/LpMigration.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`LpMigration` at the fork block
+([patch/runtime/](patch/runtime/0xb4e47c13db187d54839cd1e08422af57e5348fc1.hex)).
+[test/Cellframe_patch.sol](test/Cellframe_patch.sol) runs the PoC's own attack, and an
+old-pool-only variant, against both versions:
+
+```bash
+_shared/run_poc.sh 2023-06-Cellframe_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_attackProfits` (control, original code) | PASS: attacker 0.1 → 245.52 WBNB; `LpMigration` spends 963,002.99 new CELL |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `reserves updated this block`; `LpMigration` keeps 998,946.70 new CELL, both pairs keep their reserves (the new pair 58.633 WBNB / 77,607.81 CELL), attacker holds 0 WBNB |
+| `test_vulnerable_oldPoolSkewDrains` (control, original code) | PASS: old pair pumped with 900 WBNB, new pair untouched before `migrate()`; `LpMigration` spends 323,468.44 new CELL; inside one call the attacker turns 900 WBNB into 934.84 WBNB, for old LP bought with 3 WBNB a block earlier |
+| `test_patched_oldPoolSkewBlocked` (same variant, patched code) | PASS: reverts with `reserves updated this block`; `LpMigration`'s new CELL and the attacker's WBNB unchanged |
+| `test_patched_honestMigrationMintsLp` (migration still works) | PASS: an old-LP holder migrates in the next block and receives 15.39 new LP; `LpMigration` pairs 612.31 new CELL at the unmanipulated spot and sends 372.33 old CELL to the marketing wallet |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `migrate()`. "Go to the fix" jumps to the old-pool `require` on line
+84, where the first `migrate()` call reverts. (In this replay the old LP is also built in the attack
+transaction; on-chain that was a separate pre-attack transaction, and the 900 WBNB pump alone trips
+the same check.)
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

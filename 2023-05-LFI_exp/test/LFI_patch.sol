@@ -6,15 +6,16 @@ import "forge-std/interfaces/IERC20.sol";
 
 // Patch verification for the May 2023 VLFI_8 reward-debt reset.
 //
-// The fix (patch/fix.diff): cleanUserMapping() no longer sets rewardDebt = 0.
-// A balance whose debt is still zero is pinned to
-// balance * accRewardsPerShare / 1e18, and getRewards() uses the same baseline.
-// The patched runtime in patch/runtime/<address>.hex is the implementation
-// compiled with the on-chain contract's exact settings; the test etches it over
-// the EIP-1967 implementation the proxy delegatecalls. Built by
-// crypto-training's scripts/build-poc-patch.mjs.
+// The fix (patch/fix.diff): cleanUserMapping() takes the account and runs on the
+// receiver in _transfer() and on onBehalfOf in stake() before the balance is
+// credited, so its one-time reset can no longer wipe the debt that credit sets;
+// stake() adds minted * accRewardsPerShare to the receiver's rewardDebt, as
+// _transfer() already does. The patched runtime in patch/runtime/<address>.hex
+// is the implementation compiled with the on-chain contract's exact settings
+// (built by crypto-training's scripts/build-poc-patch.mjs); the test etches it
+// over the EIP-1967 implementation the proxy delegatecalls.
 //
-// Run offline: _shared/run_poc.sh 2023-05-LFI_exp --match-path test/LFI_patch.sol -vv
+// Run: _shared/run_poc.sh 2023-05-LFI_exp -vv
 
 interface IVLFI is IERC20 {
     function claimRewards(address to) external;
@@ -22,6 +23,7 @@ interface IVLFI is IERC20 {
     function getRewardPerSecond() external view returns (uint256);
     function getAccRewardPerShare() external view returns (uint256);
     function getUserRewardDebt(address user) external view returns (int256);
+    function getRewards(address user) external view returns (uint256);
 }
 
 /// Same layout prefix as ContractTest in test/LFI_exp.sol. claimReward() is
@@ -85,7 +87,7 @@ contract LFIPatchTest is Test {
         assertEq(poolAfter, poolBefore + STAKE, "pool keeps the stake and pays no rewards");
     }
 
-    /// Honest stake, claim, and transfer: no historical payout, then only new emissions.
+    /// Honest stake on behalf of another address: no historical payout, then only new emissions.
     function test_patched_honestStakeAccruesOnlyNewRewards() public {
         _applyPatch();
         address alice = makeAddr("alice");
@@ -106,33 +108,75 @@ contract LFIPatchTest is Test {
         emit log_named_decimal_uint("historical reward a zero debt would pay", historical, 18);
         assertGt(historical, 0, "accumulator is live");
 
+        assertEq(VLFI.getRewards(bob), 0, "view shows no historical reward");
         uint256 poolAfterStake = LFI.balanceOf(address(VLFI));
         vm.prank(bob);
         VLFI.claimRewards(bob);
         emit log_named_decimal_uint("bob first claim", LFI.balanceOf(bob), 18);
-        assertEq(LFI.balanceOf(bob), 0, "first claim only baselines debt");
+        assertEq(LFI.balanceOf(bob), 0, "minted VLFI carries its debt: nothing to claim yet");
         assertEq(VLFI.balanceOf(bob), vlfiBal, "claim does not burn VLFI");
         assertEq(LFI.balanceOf(address(VLFI)), poolAfterStake, "no reward leaves the pool");
 
         _assertFairAccrual(bob, vlfiBal, historical);
     }
 
-    /// One day later Bob is paid only his share of new emissions, not the historical reward.
-    function _assertFairAccrual(address bob, uint256 vlfiBal, uint256 historical) internal {
+    /// Honest transfer to a fresh address (Alice was staked for by Dave): the receiver is owed nothing at once, then
+    /// earns only while holding; the sender keeps what it earned before the transfer.
+    function test_patched_transferToFreshHolderEarnsOnlyWhileHolding() public {
+        _applyPatch();
+        address dave = makeAddr("dave");
+        address alice = makeAddr("alice");
+        address carol = makeAddr("carol");
+        uint256 stakeAmt = 1_000 ether;
+        deal(address(LFI), dave, stakeAmt);
+        vm.startPrank(dave);
+        LFI.approve(address(VLFI), type(uint256).max);
+        VLFI.stake(alice, stakeAmt);
+        vm.stopPrank();
+
+        uint256 vlfiBal = VLFI.balanceOf(alice);
+        uint256 historical = (vlfiBal * VLFI.getAccRewardPerShare()) / 1e18;
+        assertGt(historical, 0, "accumulator is live");
+
+        // Alice holds for a day, then sends everything to Carol.
+        vm.warp(block.timestamp + 1 days);
+        vm.prank(alice);
+        VLFI.transfer(carol, vlfiBal);
+        uint256 aliceOwed = VLFI.getRewards(alice);
+        emit log_named_decimal_uint("alice owed for her day of holding", aliceOwed, 18);
+        assertEq(VLFI.getRewards(carol), 0, "fresh receiver is owed nothing yet");
+
+        vm.prank(carol);
+        VLFI.claimRewards(carol);
+        emit log_named_decimal_uint("carol claim right after receiving", LFI.balanceOf(carol), 18);
+        assertEq(LFI.balanceOf(carol), 0, "transferred balance does not claim history");
+
+        vm.prank(alice);
+        VLFI.claimRewards(alice);
+        assertEq(LFI.balanceOf(alice), aliceOwed, "sender is paid what it earned");
+        if (VLFI.getRewardPerSecond() > 0) {
+            assertGt(aliceOwed, 0, "a day of emissions pays the holder");
+            assertLt(aliceOwed, historical, "a day of emissions is not the historical reward");
+        }
+        _assertFairAccrual(carol, vlfiBal, historical);
+    }
+
+    /// One day later the holder is paid only its share of new emissions, not the historical reward.
+    function _assertFairAccrual(address holder, uint256 vlfiBal, uint256 historical) internal {
         uint256 rps = VLFI.getRewardPerSecond();
         emit log_named_uint("rewardPerSecond", rps);
         if (rps == 0) return;
         uint256 supply = VLFI.totalSupply();
-        int256 debt = VLFI.getUserRewardDebt(bob);
+        int256 debt = VLFI.getUserRewardDebt(holder);
         uint256 acc = VLFI.getAccRewardPerShare();
         uint256 dt = 1 days;
         vm.warp(block.timestamp + dt);
         uint256 expected = uint256(int256((vlfiBal * (acc + ((dt * rps * 1e18) / supply))) / 1e18) - debt);
-        uint256 before = LFI.balanceOf(bob);
-        vm.prank(bob);
-        VLFI.claimRewards(bob);
-        uint256 earned = LFI.balanceOf(bob) - before;
-        emit log_named_decimal_uint("bob earned after 1 day", earned, 18);
+        uint256 before = LFI.balanceOf(holder);
+        vm.prank(holder);
+        VLFI.claimRewards(holder);
+        uint256 earned = LFI.balanceOf(holder) - before;
+        emit log_named_decimal_uint("holder earned after 1 day", earned, 18);
         emit log_named_decimal_uint("expected fair share", expected, 18);
         assertEq(earned, expected, "only rewards accrued while holding");
         assertGt(earned, 0, "emissions still pay a holder");

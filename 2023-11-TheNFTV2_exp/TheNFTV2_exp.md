@@ -359,6 +359,72 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Clear the token's approval when `burn()` moves it to the dead address.** `burn()` resets
+`approval[id]` before handing the NFT to `DEAD_ADDRESS`; that one line is the whole change. No
+storage, interface, modifier or other function changes. This is the fix TheNFT's author wrote
+for the next version of the contract ([commit e7dd6d6 in 0xTycoon/thedao-nft](https://github.com/0xTycoon/thedao-nft/commit/e7dd6d65e970fd154c25f539c2086e723f4eec47)),
+applied to the verified `TheNFTV2` source.
+
+```diff
+     function burn(uint256 id) external {
+         require (msg.sender == ownership[id], "only owner can burn");
+         if (theDAO.transfer(msg.sender, oneDao)) {   // send theDAO token back to sender
++            approval[id] = address(0);               // clear previous approval
+             _transfer(msg.sender, DEAD_ADDRESS, id); // burn the NFT token
+             emit Burn(msg.sender, id);
+         }
+```
+
+**Why it stops the exploit.** Each loop iteration relies on the approval the exploit gives itself
+just before `burn()` still being there afterwards: `transferFrom(DEAD_ADDRESS, attacker, 1071)`
+passes only because `approval[1071] == attacker`. With the fix, `burn()` wipes that approval, and
+the dead address can never approve anyone, so the first pull back from the dead address fails the
+`o == msg.sender || a == msg.sender || approvalAll[o][msg.sender]` check with `"not permitted"`.
+The revert unwinds the burn, its 1 DAO refund and the flash swap: the attacker ends with 0 ETH
+instead of 1.906 ETH, and `TheNFTV2` keeps all 374 DAO it holds at the fork block. A burned NFT
+can again leave the dead address only through the fee-charging `restore()`. This fixes Defect A
+of the root cause; Defect B (the dead address is not rejected as a `transferFrom` source) remains,
+but with no approval left on a burned token there is no one who can pass the permission check.
+
+**Provenance.** After the hack, TheNFT's author started a `TheNFTv3` contract whose header
+describes this exact incident ("the burn function didn't clear the approval after transfer to the
+burn address"); commit e7dd6d6 (7 Dec 2023) adds `approval[id] = address(0)` to `burn()`, applied
+here verbatim. The author later decided not to deploy v3 and shipped a separate Redeemer contract
+for the burn/refund path instead, so this is the protocol's own code fix, not a redeployed
+contract.
+
+**A note on amounts.** TheDAO token has 16 decimals, so `oneDao = 1e16` is exactly 1 DAO (the
+contract comments it as "1 DAO = 16^10 wei or 0.01 ETH"). Each burn refunds 1 DAO, the 201-cycle
+loop drains 201 DAO (2.01e18 raw units) and `TheNFTV2` holds 374 DAO (3.74e18 raw) at the fork
+block. The trace and economics sections above read the raw values with 18 decimals, so where they
+say "0.01 DAO per loop", "2.01 DAO" or a post-attack pool of "104.77 DAO", read 1 DAO, 201 DAO
+and 10,477 DAO.
+
+**Verified with Foundry.** The patched source ([patch/src/TheNFTv2.sol](patch/src/TheNFTv2.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `TheNFTV2` at the fork block
+([patch/runtime/](patch/runtime/0x79a7d3559d73ea032120a69e59223d4375deb595.hex)).
+[test/TheNFTV2_patch.sol](test/TheNFTV2_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-11-TheNFTV2_exp --match-path test/TheNFTV2_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_burnLoopDrainsDao` (control, original code) | PASS: 201 burns drain 201 DAO from `TheNFTV2`; attacker keeps 1.906331836125411716 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `"not permitted"`; attacker 0 ETH, `TheNFTV2` keeps its 374 DAO, the pair keeps its WETH |
+| `test_patched_burnRefundsAndClearsApproval` (burn still works) | PASS: owner gets 1 DAO back, token at the dead address with no approval; the pre-burn spender cannot pull it out |
+| `test_patched_approvedTransferStillWorks` (approvals still work) | PASS: an approved spender moves the token and the approval is cleared |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the line in `burn()` that clears
+the approval; the walkthrough ends on the `transferFrom` permission check that now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

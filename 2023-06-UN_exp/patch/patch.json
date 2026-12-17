@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop burning the pair's UN and syncing its reserve on every transfer into the pair",
+  "summary": "`_swapBurn()` no longer burns 40% of the incoming amount out of `swapPair`'s own balance before calling `sync()`; it still forwards the fee UN the token holds and syncs. A transfer into the pair can then no longer shrink the pool's UN reserve while the transferred tokens are left above the reserve for `skim()`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/MetaTrustAlert/status/1667041877428932608",
+    "note": "MetaTrust's analysis describes the transfer-to-pair + skim() loop and blames a flaw in the UN token contract without naming the code; no fix commit or patched redeploy of UN was found. The trace shows the cause: on every transfer to swapPair, _swapBurn() burns (amount * 40) / 100 UN from the pair and calls sync() before the transferred UN arrives. The code fix is ours: remove that burn-from-pair (as for the PLTD pair-burn exploit). No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1afa48b74ba7ac0c3c5a2c8b7e24eb71d440846f",
+      "chainId": 56,
+      "contractName": "UN",
+      "files": [
+        "UN.sol"
+      ]
+    }
+  ],
+  "test": "test/UN_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Unswap: K",
+    "label": "Reverts with Unswap: K: the final sell meets a pool that still holds 100,094 UN instead of 21,473, so the attacker cannot get the BUSD it asks for; the pair keeps its 30,265.80 BUSD"
+  },
+  "fix": {
+    "contract": "0x1afa48b74ba7ac0c3c5a2c8b7e24eb71d440846f",
+    "file": "UN.sol",
+    "line": 893,
+    "title": "Fix: the transfer into the pair no longer burns the pool's UN",
+    "text": "The attacker's first UN.transfer(pair, 79,121.66 UN) enters `_swapBurn()`. The original burned 40% of that amount (31,648.67 UN) out of the pair and called `sync()`, booking the reserve down to 64,746.20 UN while the transferred UN was still on its way in. The patched `_swapBurn()` only forwards the 963 UN of collected fees and syncs: the reserve goes up to 96,394.88 UN. The UN the attacker is sending lands above the reserve, so `skim()` can only hand that UN back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "Same attack: flash-loan 29,100 BUSD from DODO",
+      "text": "run() borrows 29,100 BUSD from the DODO DPPOracle at zero cost, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 55,
+      "title": "Buy UN out of the pair (unchanged)",
+      "text": "All 29,100 BUSD buys 91,480.70 UN. UN's buy fee keeps 7%, so the exploit receives 85,077.05 UN, and the pair syncs to 95,431.88 UN / 59,365.80 BUSD. The fix does not touch this step."
+    },
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Transfer 93% of the UN back into the pair",
+      "text": "UN.transfer(pair, 79,121.66 UN). Every transfer into `swapPair` first runs `_swapBurn()`; this is where the original code burned the pool's own UN."
+    },
+    {
+      "contract": "0x1afa48b74ba7ac0c3c5a2c8b7e24eb71d440846f",
+      "file": "UN.sol",
+      "line": 893,
+      "title": "Fix: _swapBurn() syncs without burning the pair's UN",
+      "text": "The patched `_swapBurn()` forwards the token's 963 UN of collected fees to the pair and calls `sync()`: the UN reserve rises to 96,394.88. The original burned 31,648.67 UN from the pair first and synced the reserve down to 64,746.20."
+    },
+    {
+      "contract": "exploit",
+      "line": 59,
+      "title": "skim() returns only the attacker's own UN",
+      "text": "skim() still pays out the 71,605.10 UN that arrived after the sync (66,592.74 UN reach the exploit after the 7% fee). But this time nothing was taken from the pool: after all three rounds the UN reserve is 99,145.99, not 21,473.11, while fees have cut the exploit's UN from 85,077.05 to 54,328.31."
+    },
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "The final sell reverts with Unswap: K",
+      "text": "The exploit sends its 54,328.31 UN in and asks for 20,974.11 BUSD, priced on the full amount against a pool of 100,094.05 UN. Only 90.5% of the UN arrives, so the pair's K check fails and the whole transaction reverts. Even at that price, 20,974 BUSD would not have repaid the 29,100 BUSD loan."
+    }
+  ]
+}

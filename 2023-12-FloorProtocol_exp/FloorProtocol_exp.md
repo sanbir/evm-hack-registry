@@ -342,6 +342,110 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Remove the permissionless arbitrary-call `extMulticall` from the periphery.** `extMulticall()`
+and its internal helper `multicall2()` are deleted from `Multicall`, and `extMulticall()` from the
+`IMulticall` interface. Nothing else changes: no storage, no other function, and the
+`multicall(bytes[])` batcher (a delegatecall to the periphery's own functions) stays. This is the
+fix Flooring Lab shipped: the implementation it upgraded the periphery proxy to after the attack
+([`0x2e43130b…`](https://etherscan.io/address/0x2e43130be449511dc32775f1e07dbf0eb1803515#code)).
+
+```diff
+         return results;
+     }
+-
+-    function extMulticall(CallData[] calldata calls) external virtual override returns (bytes[] memory) {
+-        return multicall2(calls);
+-    }
+-
+-    /// @notice Aggregate calls, ensuring each returns success if required
+-    /// @param calls An array of CallData structs
+-    /// @return returnData An array of bytes
+-    function multicall2(CallData[] calldata calls) internal returns (bytes[] memory) {
+-        bytes[] memory results = new bytes[](calls.length);
+-        CallData calldata calli;
+-        for (uint256 i = 0; i < calls.length;) {
+-            calli = calls[i];
+-            (bool success, bytes memory result) = calli.target.call(calli.callData);
+-            if (success) {
+-                results[i] = result;
+-            } else {
+-                // Next 4 lines from
+-                // https://github.com/OpenZeppelin/openzeppelin-contracts-upgradeable/blob/master/contracts/utils/AddressUpgradeable.sol#L229
+-                if (result.length > 0) {
+-                    assembly {
+-                        let returndata_size := mload(result)
+-                        revert(add(32, result), returndata_size)
+-                    }
+-                } else {
+-                    revert FailedMulticall();
+-                }
+-            }
+-
+-            unchecked {
+-                ++i;
+-            }
+-        }
+-        return results;
+-    }
+ }
+```
+
+```diff
+     function multicall(bytes[] calldata data) external returns (bytes[] memory results);
+-
+-    /// @notice Allow trusted caller to call specified addresses through the Contract
+-    /// @dev The `msg.value` should not be trusted for any method callable from multicall.
+-    /// @param calls The encoded function data and target for each of the calls to make to this contract
+-    /// @return results The results from each of the calls passed in via calls
+-    function extMulticall(CallData[] calldata calls) external returns (bytes[] memory);
+ }
+```
+
+**Why it stops the exploit.** The attack needs the periphery, an approved operator for every user
+who ever deposited, to send attacker-chosen calldata (`PPG.safeTransferFrom(victim, attacker, id)`)
+to an attacker-chosen target. With `extMulticall` gone the periphery has no code path that calls
+an arbitrary `(target, calldata)` pair. The same transaction now reaches a periphery with no
+function for the `extMulticall` selector and only a `receive()`, so it reverts with empty data
+before any transfer is attempted. The victim keeps all 36 Pudgy Penguins and the attacker gets 0,
+although the victim's `setApprovalForAll` to the periphery is still in place.
+
+**Provenance.** Flooring Lab upgraded the periphery proxy (`0x49AD262C…`) to implementation
+`0x2e43130b…` at block 18,802,671 (upgrade tx
+`0x7995735703527927a2c0aac2a3b59033a925fa0dc054090212c03e293d9d2824`), 382 blocks after this
+attack tx (block 18,802,289). Its verified source differs from the exploited `0xc538D17A…` only in
+`src/Multicall.sol` and `src/interface/IMulticall.sol`, by exactly the deletions above; the patch
+applies both files verbatim. The protocol removed the function rather than gating it with
+`onlyOwner` (remediation item 1 above); removing it also takes the arbitrary-call primitive away
+from the owner key.
+
+**Verified with Foundry.** The patched files are
+[patch/src/src/Multicall.sol](patch/src/src/Multicall.sol) and
+[patch/src/src/interface/IMulticall.sol](patch/src/src/interface/IMulticall.sol). They are compiled
+with the on-chain contract's exact compiler settings, immutables carried over, and etched over the
+`FlooringPeriphery` implementation at the fork block
+([patch/runtime/](patch/runtime/0xc538d17a6aacc5271be5f51b891e2e92c8187edd.hex)).
+[test/FloorProtocol_patch.sol](test/FloorProtocol_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2023-12-FloorProtocol_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_extMulticallDrainsApprovedNFTs` (control, original code) | PASS: victim PPG 36 → 0, attacker 0 → 36 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `extMulticall` reverts with empty data; victim keeps 36 PPG, attacker 0, approval untouched |
+| `test_patched_fragmentAndSellStillWorks` (user flow still works) | PASS: `fragmentAndSell` pulls the user's own NFT with the same approval into Flooring and swaps the 1,000,000 fragment tokens (Flooring core and router are stand-ins etched at their real addresses: the offline snapshot only holds the accounts the exploit touched) |
+| `test_patched_multicallStillWorks` (batching kept) | PASS: `multicall(bytes[])` still batches the periphery's own calls |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed periphery. "Go to the fix" stops on the `extMulticall(calls)` call,
+which now reverts before the periphery relays a single transfer.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

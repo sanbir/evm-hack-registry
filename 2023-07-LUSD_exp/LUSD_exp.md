@@ -353,6 +353,110 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse to price collateral from pool reserves moved in the current block.** `supply()` now gets
+its USDT quote through a new internal `_settledQuote()`, which looks up the supply token's
+PancakeSwap pair (the same `pairFor` address the router reads) and reverts when that pair wrote its
+reserves in the current block. Only line 133 of `supply()` changes; the helper, two constants and a
+minimal pair interface are appended at the end of the file. No storage, constructor or external
+interface change.
+
+```diff
+         address[] memory path = new address[](2);
+         path[0] = address(supplyToken);
+         path[1] = address(USDT);
+-        uint256 usdtAmount = router.getAmountsOut(supplyAmount, path)[1];
++        uint256 usdtAmount = _settledQuote(supplyAmount, path);
+ 
+         Order memory order = Order({
+             supplyToken: supplyToken,
+     ...
+     function getUserOrdersLength(address user) external view returns (uint256) {
+         return orders[user].length;
+     }
++
++    // PancakeSwap V2 factory and pair init code hash, as in PancakeLibrary.pairFor
++    address private constant PANCAKE_FACTORY =
++        0xcA143Ce32Fe78f1f7019d7d551a6402fC5350c73;
++    bytes32 private constant PAIR_INIT_CODE_HASH =
++        0x00fb7f630766e6a796048ea87d01acd3068e8ff67d078148a3fa3f4a84f69bd5;
++
++    /**
++     * @dev USDT quote for supplyAmount from reserves not moved in this block
++     */
++    function _settledQuote(
++        uint256 supplyAmount,
++        address[] memory path
++    ) internal view returns (uint256) {
++        (address token0, address token1) = path[0] < path[1]
++            ? (path[0], path[1])
++            : (path[1], path[0]);
++        address pair = address(uint160(uint256(keccak256(abi.encodePacked(
++            hex"ff",
++            PANCAKE_FACTORY,
++            keccak256(abi.encodePacked(token0, token1)),
++            PAIR_INIT_CODE_HASH
++        )))));
++        (, , uint32 blockTimestampLast) = ILoanPancakePair(pair).getReserves();
++        require(blockTimestampLast != uint32(block.timestamp), "Loan: price moved this block");
++        return router.getAmountsOut(supplyAmount, path)[1];
++    }
+ }
++
++interface ILoanPancakePair {
++    function getReserves() external view returns (uint112, uint112, uint32);
++}
+```
+
+**Why it stops the exploit.** The attack only works because the price `Loan` mints against is set
+earlier in the same transaction: the flash-swap pushes the USDT/BTCB pair to
+`839,642 USDT / 0.0619 BTCB`, and `supply()` then reads that pair. A PancakeSwap pair writes
+`blockTimestampLast` together with its reserves on every swap, mint, burn and sync, so after the
+flash-swap it equals the current block's timestamp and `supply()` reverts with
+`Loan: price moved this block` before it quotes the BTCB or mints any LUSD. The revert unwinds the
+flash-swap and all five DODO flash loans: the attacker ends with 0 USDT, no LUSD is minted and
+`LUSDPool` keeps its 10,000.41 USDT (on the original code it loses 9,800.40 USDT and the attacker
+nets 9,464.72). An honest supply of the same 0.001515 BTCB, priced from settled reserves, mints
+22.86 LUSD instead of 10,000.41.
+
+The check removes the flash-loan path, not every manipulation: an attacker who skews the pool with
+their own capital in one block and supplies in the next (holding the position across a block,
+exposed to arbitrage) is not stopped. A Chainlink feed or a multi-block TWAP, as in Remediation
+items 1-2 above, is the stronger long-term fix. Honest users who supply right after someone else's
+swap in the same block have to wait one block.
+
+**Provenance.** No LAYER3 post-mortem, fix commit or patched redeploy of `Loan` was found;
+[Verichains' weekly digest](https://blog.verichains.io/p/verichains-weekly-security-digest-cd9)
+attributes the $9,464 loss to the loan contract's dependence on PancakeSwap's on-chain price,
+manipulated with a flash loan, and links no fix. The code fix is ours. An oracle or TWAP needs
+per-token configuration or stored price observations that the deployed contract does not have, so
+this patch implements the same-block reserve guard. The pair address is computed exactly as
+`PancakeLibrary.pairFor`, the lookup the router itself does inside `getAmountsOut`.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/pool/Loan.sol](patch/src/contracts/pool/Loan.sol)) is compiled with the
+on-chain contract's exact compiler settings and etched over the live `Loan` at the fork block
+([patch/runtime/](patch/runtime/0xdec12a1dcbc1f741ccd02dfd862ab226f6383003.hex)).
+[test/LUSD_patch.sol](test/LUSD_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-07-LUSD_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_mintAtSkewedPriceDrainsPool` (control, original code) | PASS: attacker nets 9,464.72 USDT, `LUSDPool` loses 9,800.40 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Loan: price moved this block`; attacker 0 USDT, `LUSDPool` keeps 10,000.41 USDT, LUSD supply unchanged |
+| `test_patched_honestSupplyAndRedeemWork` (functionality) | PASS: 0.001515 BTCB mints 22.86 LUSD (settled quote × 50 %), and the order redeems for the BTCB minus the 5 % redeem fee |
+| `test_patched_supplyWorksInTheNextBlock` (functionality) | PASS: a supply right after a swap in the same block reverts, and succeeds one block later |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Loan`. "Go to the fix" jumps to the `require` in `_settledQuote()`
+where the supply reverts, right after the attacker's flash-swap wrote the pair's reserves.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

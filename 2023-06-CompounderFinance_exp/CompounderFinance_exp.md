@@ -410,6 +410,78 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Give the strategy's Curve deposit a slippage floor.** `StrategyDAICurve.deposit()` used to add
+its yDAI to the Curve y-pool with `min_mint_amount = 0`. It now asks Curve for at least 99% of the
+LP tokens the yDAI is worth at the pool's virtual price
+(`_y * yDAI.getPricePerFullShare() / get_virtual_price()`, the same price the strategy already uses
+to value its LP in `balanceOfYYCRVinyTUSD()`). That one line is the whole patch: no storage
+layout change, no constructor change, and `deposit()` stays public with the same signature.
+
+```diff
+         if (_y > 0) {
+             IERC20(y).safeApprove(curve, 0);
+             IERC20(y).safeApprove(curve, _y);
+-            ICurveFi(curve).add_liquidity([_y,0,0,0],0);
++            ICurveFi(curve).add_liquidity([_y,0,0,0],_y.mul(yERC20(y).getPricePerFullShare()).div(ICurveFi(curve).get_virtual_price()).mul(99).div(100));
+         }
+```
+
+**Why it stops the exploit.** The money the attacker takes is the vault's other depositors' DAI,
+lost in a sandwich around the strategy's deposit. The attacker buys 86% of `cVault_DAI` at the
+fair price (200,000 DAI → 1,342,703 cDAI), stuffs the y-pool with yDAI (1,000,000 DAI → 882,026
+yDAI, all swapped into yUSDC/yTUSD/yUSDT), donates its last 39,990 DAI to the strategy and redeems
+its cDAI for 234,379 DAI. That empties the vault, so the 38,247 DAI left in the strategy is all
+that backs the other depositors' 219,108 cDAI. The attacker then calls the strategy's public
+`deposit()`, which turns that DAI into 33,735 yDAI and adds it single-sided to the skewed pool.
+The pool mints only 361,386 yCRV, about 11% of the deposit's value, and the attacker's reverse
+swaps take the rest. With the fix, the same `add_liquidity` call asks for at least 3,320,034 yCRV,
+so Curve reverts with `Slippage screwed you` and the revert unwinds the whole flash-loan
+transaction: the attacker gets 0 DAI and the vault's `balance()` stays at 32,636.92 DAI (the
+original code drops it to 4,124.22 DAI and hands the attacker 27,136.84 DAI). The floor sits in
+`deposit()` itself, so it also covers the other way in: `cVault_DAI.earn()` and the controller's
+`earn()` are public too and end in the same `deposit()`, which is why restricting who may call
+`deposit()` alone would not be enough.
+
+**Provenance.** [Numen's analysis](https://twitter.com/numencyber/status/1666346419702362112)
+(also published [here](https://rivers.chaitin.cn/blog/cq954190lnechd244nhg)) blames the loss on
+the changed ratio of the liquidity pool and recommends checking that liquidity is added at a
+normal ratio instead of pushing a single coin into the pool. Compounder had been left running
+unmaintained since its [December 2020 rug pull](https://rekt.news/deathbed-confessions-c3pr) and
+shipped no fix, so the code change is ours: a minimum mint for the strategy's single-sided
+`add_liquidity`, with a 1% tolerance. In the untouched pool at the fork block Curve's
+`calc_token_amount` values single-sided yDAI deposits of 1 to 100,000 yDAI at 99.97–100.01% of
+their value, and the functionality test's real deposit keeps 99.98%, so honest deposits clear the
+floor.
+One correction to the sections above: the strategy held no yCRV when the attacker redeemed, so
+the 234,379 DAI payout did not come from an inflated `get_virtual_price()` (which only moved
+from 0.011368 to 0.011405). It came from the attacker's own 39,990 DAI donation, which
+`balanceOfWant()` counts in the strategy's value; the attacker got 86% of it back and left the
+rest, together with the depositors' DAI, in the strategy for the sandwich.
+
+**Verified with Foundry.** The patched source
+([patch/src/StrategyDAICurve.sol](patch/src/StrategyDAICurve.sol)) is compiled with the
+on-chain contract's exact compiler settings (Solidity 0.6.12, optimizer 50,000 runs; it
+reproduces the deployed bytecode) and etched over the live strategy at the fork block
+([patch/runtime/](patch/runtime/0xaf274e912243b19b882f02d731dacd7cd13072d0.hex)).
+[test/CompounderFinance_patch.sol](test/CompounderFinance_patch.sol) runs the same attack against
+both versions:
+
+```bash
+_shared/run_poc.sh 2023-06-CompounderFinance_exp --match-path test/CompounderFinance_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVault` (control, original code) | PASS: attacker nets 27,136.84 DAI; vault `balance()` 32,636.92 → 4,124.22 DAI for the same 219,108 cDAI |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Slippage screwed you`; attacker holds 0 DAI; vault `balance()`, DAI and cDAI supply unchanged; strategy still empty |
+| `test_patched_depositEarnWithdrawStillWork` (functionality) | PASS: a 10,000 DAI deposit mints cDAI; `earn()`'s two calls (vault → controller, then the controller's public `earn()`) move 40,505.07 DAI into the strategy, which reports 40,495.65 DAI after `deposit()`; the depositor withdraws 9,996.74 DAI |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed strategy. "Go to the fix" jumps to the `add_liquidity` call in
+`deposit()`, where Curve rejects the 361,386-yCRV mint.
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many
