@@ -24,22 +24,24 @@
   "fix": {
     "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
     "line": 124,
-    "occurrence": 4,
+    "occurrence": 2,
     "title": "Fix: a backstop bid at the best ask is not crossing",
     "text": "This is the backstop book, so the crossing test is the strict getBestAsk() < newOrder.price. The best ask is the attacker's 1e15 (one tick) and the bid is also 1e15, so the bid is not treated as crossing and PostOnlyOrderWouldBeFilled is not raised."
   },
   "story": [
     {
       "contract": "exploit",
-      "line": 299,
+      "line": 300,
       "title": "Same attack: park a SELL at the minimum tick",
-      "text": "run() starts as before: the attacker places a post-only backstop SELL of 5,000 at price 1e15, the smallest legal grid point."
+      "text": "run() starts as before: the attacker places a post-only backstop SELL of 5,000 at price 1e15, the smallest legal grid point.",
+      "occurrence": 1
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 132,
+      "line": 138,
       "title": "The attacker's ask posts (unchanged)",
-      "text": "The sell path is unchanged. There is no bid to cross, so the ask rests and askMin becomes 1e15."
+      "text": "The sell path is unchanged. There is no bid to cross, so the ask rests and askMin becomes 1e15.",
+      "occurrence": 1
     },
     {
       "contract": "exploit",
@@ -51,14 +53,14 @@
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "line": 124,
-      "occurrence": 4,
+      "occurrence": 2,
       "title": "Fix: the one-tick buffer lets the bid through",
       "text": "The run now places a backstop BUY at 1e15. For a backstop order the check is getBestAsk() < newOrder.price: 1e15 < 1e15 is false, so the post-only bid is not crossing and does not revert."
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 127,
-      "occurrence": 2,
+      "line": 128,
+      "occurrence": 1,
       "title": "The bid posts, so the freeze never happens",
       "text": "bidMax becomes 1e15 and numBids goes to 1: the backstop bid side stays open next to the attacker's ask. run() requires the bid to have been blocked, so it reverts with \"min-tick backstop bid should be frozen\" and 0 FROZEN-BID is marked at the sink."
     }

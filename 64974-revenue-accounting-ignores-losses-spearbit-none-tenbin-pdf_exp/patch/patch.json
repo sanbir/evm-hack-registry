@@ -24,30 +24,30 @@
   },
   "fix": {
     "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-    "line": 163,
-    "occurrence": 11,
+    "line": 156,
+    "occurrence": 1,
     "title": "Fix: pending revenue is recomputed net of the 15 loss",
     "text": "On the 20-unit withdrawal, _realizeRevenue stores _getRevenue's result. The vault is at 105, below the 120 checkpoint, so _getRevenue takes the loss branch: revenue = 20 - 15 = 5. The vulnerable code added nothing here and left pendingRevenue at 20. With 5 pending, the 20-unit withdrawal fails the amount check and reverts with ExceedsPendingRevenue."
   },
   "story": [
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 163,
-      "occurrence": 1,
+      "line": 152,
+      "occurrence": 2,
       "title": "Same attack: the 20 gain is still booked",
       "text": "run() starts as before: the manager is registered at totalAssets 100 and holds 1000 of principal. The vault rises to 120 and withdrawRevenue(0) realizes the gain: _getRevenue returns 0 + 20, so pendingRevenue becomes 20 and the checkpoint moves to 120, as in the vulnerable run."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 163,
-      "occurrence": 11,
+      "line": 156,
+      "occurrence": 1,
       "title": "Fix: the 15 loss is subtracted",
       "text": "The vault drops to 105 (net yield since registration is 5) and the collector calls withdrawRevenue(20). This time _getRevenue sees 105 < 120 and subtracts the 15 loss: pendingRevenue = 20 - 15 = 5."
     },
     {
       "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
-      "line": 171,
-      "occurrence": 1,
+      "line": 174,
+      "occurrence": 2,
       "title": "Only 5 is revenue, so the 20-unit withdrawal reverts",
       "text": "After _realizeRevenue, pendingRevenue is 5. The check on line 174 sees 20 > 5 and reverts with ExceedsPendingRevenue before any transfer. The whole run is rolled back: the manager keeps its 1000 of principal and no LOST-collateral is marked at the sink."
     }

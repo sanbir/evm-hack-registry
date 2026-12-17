@@ -6,7 +6,7 @@
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66163-h-01-malicious-users-can-extend-the-reward-period-pashov-aud.md",
-    "note": "Pashov Audit Group's recommendation for H-01 (RegnumAurum review, 2025-05-06): divide by `remaining` and delete the `periodFinish` update. The original report URL (pashov/audits team/md/RegnumAurum-security-review_2025-05-06.md) now returns 404 and the Regnum Aurum contracts repo is private, so no protocol fix commit or response could be found. The patch applies the recommendation as written; the removed line is replaced by a comment so the line numbers below it stay the same."
+    "note": "Pashov Audit Group's recommendation for H-01 (RegnumAurum review, 2025-05-06): divide by `remaining` and delete the `periodFinish` update. The original report URL (pashov/audits team/md/RegnumAurum-security-review_2025-05-06.md) now returns 404 and the Regnum Aurum contracts repo is private, so no protocol fix commit or response could be found. The division is one assembly statement of that formula, because via-IR gives the Solidity division in this branch no source location. periodFinish is not updated."
   },
   "targets": [
     {
@@ -23,14 +23,14 @@
   },
   "fix": {
     "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
-    "line": 79,
+    "line": 81,
     "title": "Fix: the leftover is spread over the time left",
-    "text": "With via-IR the compiler folds the rate update on line 80 into the stores that start here, so the run stops on line 79. Line 80 now divides (1e18 + 518400e18) by remaining, the 6 days still left, not by the full 7-day DURATION: the rate rises from 1e18 to 1000001929012345679 wei per second. Line 81 no longer moves periodFinish, so the stream still ends at the original finish and pays out what the contract holds, less 6400 wei of division dust."
+    "text": "spread is (1e18 + 518400e18) / 518400 seconds, the 6 days still left, not the full 7-day DURATION. The rate rises from 1e18 to 1000001929012345679 wei per second. That rate is stored on the next line, and periodFinish is not moved, so the stream still ends at the original finish and pays out what the contract holds, less 6400 wei of division dust."
   },
   "story": [
     {
       "contract": "exploit",
-      "line": 136,
+      "line": 138,
       "title": "Same run: an active cycle has 6 days left",
       "text": "run() starts as before. The stored rate is 1 token per second and the contract will hold 6 days of that rate."
     },
@@ -42,7 +42,7 @@
     },
     {
       "contract": "exploit",
-      "line": 139,
+      "line": 141,
       "title": "Notify 1 extra token",
       "text": "Anyone can still deposit rewards. One token still takes the mid-cycle branch."
     },
@@ -54,13 +54,13 @@
     },
     {
       "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
-      "line": 79,
+      "line": 81,
       "title": "Fix: divide by the time left, keep the finish",
-      "text": "The update below runs from here (via-IR attributes line 80's code to this step): rate = (1e18 + 518400e18) / 518400 seconds = 1000001929012345679 wei per second, a little above 1e18. periodFinish is no longer moved, so the cycle still ends 6 days from now."
+      "text": "spread = (1e18 + 518400e18) / 518400 seconds = 1000001929012345679 wei per second, a little above 1e18. periodFinish is not moved, so the cycle still ends 6 days from now."
     },
     {
       "contract": "exploit",
-      "line": 147,
+      "line": 149,
       "title": "The rate was not diluted",
       "text": "The run requires the new rate to be below 1 token per second. It is above, so require(newRate < oldRate) reverts with rate not diluted and the whole run is rolled back: no cycle stored, the distributor holds nothing."
     }

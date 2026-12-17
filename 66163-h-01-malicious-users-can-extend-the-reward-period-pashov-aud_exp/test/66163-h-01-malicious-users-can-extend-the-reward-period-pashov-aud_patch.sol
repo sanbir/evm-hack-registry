@@ -5,9 +5,9 @@ import "forge-std/Test.sol";
 import "forge-std/console2.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): in the mid-cycle branch of
 // GaugeRewardDistributor._handleRewardNotification the new rate is (amount + leftover)
-// divided by the time still left in the cycle, and periodFinish is no longer moved, as
-// Pashov's recommendation for H-01 asks. Everything else is byte-for-byte the vulnerable
-// file, including the Exploit and the run it performs.
+// divided by the time still left in the cycle. That division is one assembly statement so
+// the trace can stop on it, and periodFinish is no longer moved, as Pashov's recommendation
+// for H-01 asks. The rest of the distributor, the Exploit, and the run it performs are unchanged.
 import "../patch/src/test/66163-h-01-malicious-users-can-extend-the-reward-period-pashov-aud.sol";
 
 // Patch verification for finding 66163 (a tiny mid-cycle notify dilutes the rate and

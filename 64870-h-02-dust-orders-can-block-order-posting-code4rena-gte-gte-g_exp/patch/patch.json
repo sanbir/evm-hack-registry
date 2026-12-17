@@ -66,14 +66,14 @@
     {
       "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
       "line": 689,
-      "occurrence": 2,
+      "occurrence": 4,
       "title": "The healthy fill reaches maker B",
       "text": "fillBuy(1e7) now matches maker B first: 1e7 base for 1 quote unit. B keeps 990e6, which is below the 1e9 minimum too, so B's remainder is also removed and refunded rather than becoming the next dust order."
     },
     {
       "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
-      "line": 604,
-      "occurrence": 4,
+      "line": 606,
+      "occurrence": 3,
       "title": "Outcome: the fill executes, nothing is blocked",
       "text": "totalQuoteSent is 1, not 0, so ZeroCostTrade is not raised and the taker gets its 10 lots. The PoC's own require(blocked) then reverts the run: no BLOCKED-ORDER is recorded."
     }

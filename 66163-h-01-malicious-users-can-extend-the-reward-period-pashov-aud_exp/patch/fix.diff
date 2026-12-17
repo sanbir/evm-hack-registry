@@ -1,12 +1,14 @@
 --- a/test/66163-h-01-malicious-users-can-extend-the-reward-period-pashov-aud.sol
 +++ b/test/66163-h-01-malicious-users-can-extend-the-reward-period-pashov-aud.sol
-@@ -77,8 +77,8 @@
+@@ -77,8 +77,10 @@
              uint256 leftover = remaining * rd.rate;
              rateBefore = rd.rate;
              leftoverBefore = leftover;
 -            rd.rate = (amount + leftover) / DURATION;
 -            rd.periodFinish = getNextCycleStart() + DURATION; // @> VULN: finish jumps to the next cycle plus a full duration, and the rate above was divided by DURATION rather than the time left
-+            rd.rate = (amount + leftover) / remaining; // FIX: spread over the time left in the cycle, not a full DURATION
++            uint256 spread;
++            assembly ("memory-safe") { spread := div(add(amount, leftover), remaining) }
++            rd.rate = spread;
 +            // FIX: periodFinish is not moved; a mid-cycle notify cannot stretch the cycle
          }
      }

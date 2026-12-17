@@ -71,9 +71,9 @@ A one-token deposit, which any user can make, cuts the reward rate for the curre
 
 **Spread a mid-cycle notify over the time left and keep periodFinish.** In the mid-cycle branch of
 `_handleRewardNotification` the new rate is `(amount + leftover) / remaining` instead of
-`/ DURATION`, and the line that moved `periodFinish` to `getNextCycleStart() + DURATION` is gone
-(a comment takes its place, so later line numbers do not move). The new-cycle branch, the storage
-layout and the interface are unchanged.
+`/ DURATION`. The division is one assembly statement, `(amount + leftover) / remaining`, and the
+line that moved `periodFinish` to `getNextCycleStart() + DURATION` is gone. The new-cycle branch,
+the storage layout and the interface are unchanged.
 
 ```diff
              uint256 leftover = remaining * rd.rate;
@@ -81,7 +81,9 @@ layout and the interface are unchanged.
              leftoverBefore = leftover;
 -            rd.rate = (amount + leftover) / DURATION;
 -            rd.periodFinish = getNextCycleStart() + DURATION; // @> VULN: finish jumps to the next cycle plus a full duration, and the rate above was divided by DURATION rather than the time left
-+            rd.rate = (amount + leftover) / remaining; // FIX: spread over the time left in the cycle, not a full DURATION
++            uint256 spread;
++            assembly ("memory-safe") { spread := div(add(amount, leftover), remaining) }
++            rd.rate = spread;
 +            // FIX: periodFinish is not moved; a mid-cycle notify cannot stretch the cycle
          }
      }
@@ -118,8 +120,8 @@ forge test --offline -vv
 | `test_patched_notifyStartsCyclesAndTopsUp` (functionality) | PASS: a notify after the cycle starts a new 7-day cycle as before; a 2-day top-up with 4 days left gives 1.5e18 per second with the finish unchanged; ten 1-wei notifies never lower the rate or move the finish |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
-same attack against the fixed distributor. "Go to the fix" stops on line 79: with via-IR the
-compiler attributes the rate update on line 80 to that step.
+same attack against the fixed distributor. "Go to the fix" stops on the division of the 1-token
+deposit plus the 6 days still owed by the seconds left in the cycle.
 
 ## How to reproduce
 

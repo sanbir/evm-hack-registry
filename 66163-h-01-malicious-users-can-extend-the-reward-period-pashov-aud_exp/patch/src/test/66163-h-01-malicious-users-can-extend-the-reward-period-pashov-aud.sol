@@ -77,7 +77,9 @@ contract GaugeRewardDistributor {
             uint256 leftover = remaining * rd.rate;
             rateBefore = rd.rate;
             leftoverBefore = leftover;
-            rd.rate = (amount + leftover) / remaining; // FIX: spread over the time left in the cycle, not a full DURATION
+            uint256 spread;
+            assembly ("memory-safe") { spread := div(add(amount, leftover), remaining) }
+            rd.rate = spread;
             // FIX: periodFinish is not moved; a mid-cycle notify cannot stretch the cycle
         }
     }

@@ -26,20 +26,20 @@
     "line": 161,
     "title": "Fix: the back-pointer is written to storage",
     "text": "When order2 joins the limit behind order1, `prevOrderId` is now written to `self.orders[order.id]`, the order `_updateBookPostOrder` already stored, instead of the memory copy that is discarded on return. The SSTORE puts 1 (order1) into order2's stored back-pointer, which stayed 0 on the vulnerable code.",
-    "occurrence": 17
+    "occurrence": 1
   },
   "story": [
     {
       "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
       "line": 161,
-      "occurrence": 17,
+      "occurrence": 1,
       "title": "Fix: order2's back-pointer is written to storage",
       "text": "run() places two SELL orders at price 1000 as before. When order2 is linked behind order1, `self.orders[order.id].prevOrderId = tailOrder.id` stores 1 in order2's back-pointer; on the vulnerable code this write went to a memory copy and was lost."
     },
     {
       "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
       "line": 198,
-      "occurrence": 2,
+      "occurrence": 1,
       "title": "Removing the tail falls back to order1",
       "text": "removeSell(2) now reads `prev = 1` and `next = 0`. It clears order1's forward pointer, and because `next` is null the `else` on the next line sets `limit.tailOrder = prev`: the tail becomes order1 instead of null, and the head stays order1. The Exploit then finds order2's back-pointer was 1, not 0, so its own check `require(buggyPrevOf2 == 0)` reverts with \"A: buggy back-pointer must be null\" and no orphaned-order marker is minted."
     }

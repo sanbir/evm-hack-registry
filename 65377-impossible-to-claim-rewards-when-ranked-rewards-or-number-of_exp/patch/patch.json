@@ -23,7 +23,7 @@
   },
   "fix": {
     "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
-    "line": 148,
+    "line": 149,
     "title": "Fix: the game refuses to start without ranked rewards",
     "text": "`startAndRevealGameQuestion` now asks the game's reward strategy `rewardsConfigured(1)`. No ranks were ever set for game 1, so it answers false and the call reverts with `RewardsNotConfigured(1)`. The game stays in `Created`, the only state in which `setRankedRewards` is allowed, so it can never reach `Concluded` with an unpayable prize pool."
   },
@@ -48,7 +48,7 @@
     },
     {
       "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
-      "line": 148,
+      "line": 149,
       "title": "Fix: start reverts with RewardsNotConfigured",
       "text": "`rewardsConfigured(1)` returns false, so the start reverts. The game cannot run unconfigured; the creator has to set the ranks first, and only then can the game start and pay its winner."
     }

@@ -38,7 +38,7 @@
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "line": 219,
-      "occurrence": 7,
+      "occurrence": 1,
       "title": "Traders lose 100e18 (unchanged)",
       "text": "The vault receives 100e18 and accPnlPerToken / accPnlPerTokenUsed fall to -0.125e18. The vault holds 900e18 for 800e18 shares; the price stays at 1.0."
     },
@@ -57,15 +57,16 @@
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
       "line": 192,
-      "occurrence": 6,
+      "occurrence": 7,
       "title": "The price is marked down to 0.8824",
       "text": "maxAccPnlPerToken() is now 1.0 + 0 - 0.117647. accPnlPerTokenUsed is negative, so nothing more is subtracted: the price is 0.882352941176470588 and the market cap is 1020e18 * 0.8824 = 900e18."
     },
     {
       "contract": "exploit",
-      "line": 349,
+      "line": 345,
       "title": "No insolvency to mark",
-      "text": "None of the run's harm checks hold now: the price moved and the 900e18 market cap is below the 1000e18 the vault holds. The first check (price unchanged) reverts with price changed: bug absent, the whole run is rolled back and the sink gets 0 INSOLV."
+      "text": "None of the run's harm checks hold now: the price moved and the 900e18 market cap is below the 1000e18 the vault holds. The first check (price unchanged) reverts with price changed: bug absent, the whole run is rolled back and the sink gets 0 INSOLV.",
+      "occurrence": 1
     }
   ]
 }

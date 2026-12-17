@@ -30,9 +30,10 @@
   "story": [
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 117,
+      "line": 107,
       "title": "Same run: getRewards reads the pool",
-      "text": "run() starts exactly as before and asks the manager for the winner's reward. getRewards reads the game's pool: 1000e18 collected from 10 players who joined without a referrer, a 5% creator fee and a 5% protocol fee. With the patch none of those tickets accrued a referral reward, so `totalReferralRewards` for the game is 0."
+      "text": "run() starts exactly as before and asks the manager for the winner's reward. getRewards reads the game's pool: 1000e18 collected from 10 players who joined without a referrer, a 5% creator fee and a 5% protocol fee. With the patch none of those tickets accrued a referral reward, so `totalReferralRewards` for the game is 0.",
+      "occurrence": 1
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
@@ -48,8 +49,8 @@
     },
     {
       "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
-      "line": 146,
-      "occurrence": 6,
+      "line": 149,
+      "occurrence": 1,
       "title": "Fees are paid as before; nothing is left",
       "text": "distributeFees pays the creator 50e18 and the protocol 50e18, so the manager holds 0 of the 1000e18 it collected. run() then requires the 20e18 it expects to be stranded, finds 0 and reverts with \"residual must equal REFERRER_FEE slice\": no LOCKED-GAME is marked to the sink."
     }

@@ -48,15 +48,16 @@
     },
     {
       "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
-      "line": 32,
+      "line": 30,
       "title": "The average used for the check is the same",
-      "text": "(20,000 + 200 * 100) / (200 + 100) = 133. Price 200 is outside 133 plus or minus 10 percent."
+      "text": "(20,000 + 200 * 100) / (200 + 100) = 133.",
+      "occurrence": 2
     },
     {
       "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
       "line": 37,
       "title": "The update is rejected and writes nothing to the cumulative",
-      "text": "lastAccepted is false and the function returns false. cumulativePrice stays 10,000; the store on line 41 only runs on the accepted path."
+      "text": "Price 200 is outside 133 plus or minus 10 percent, so lastAccepted is false and the function returns false. cumulativePrice stays 10,000; the store on line 41 only runs on the accepted path."
     },
     {
       "contract": "exploit",

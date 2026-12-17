@@ -2,7 +2,7 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Reject buying sale tokens for the Uniswap V3 pool address",
-  "summary": "`buy()` now reverts when `to` is the pool, as Pashov's H-03 recommends. The mint callback can no longer push sale inventory into the pool, so the `M0` balance check fails to be met without the minter's own tokens and no LP is minted.",
+  "summary": "`buy()` now reverts when `to` is the pool, as Pashov's H-03 recommends. The callback's buy(pool, 1000000 ether) reverts with \"buy to pool\" before either balance write, mint never reaches the M0 require, no LP is minted, and the inventory stays at 1000000.",
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/pashov/audits/blob/master/team/md/g8keep-security-review_2024-12-12.md",
