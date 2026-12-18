@@ -58,6 +58,63 @@ function swapXSDForETH(uint amountOut, uint amountInMax, uint deadline) external
 
 ---
 
+## Fix
+
+**Consume the price check before the swap body runs.** In the Router's `blockDelay` modifier,
+`pid_controller.setPriceCheck(msg.sender)` moves from after `_;` to before it, so the caller's
+`pricecheck` flag is cleared before `swapXSDForETH` (or any other `blockDelay` swap) sends BNB
+out. Two lines swap places; storage layout, the external interface and `swapXSDForETH` itself
+are unchanged.
+
+```diff
+     modifier blockDelay(){
+         require(((pid_controller.lastPriceCheck(msg.sender).lastpricecheck+(block_delay)) <= block.number) && (pid_controller.lastPriceCheck(msg.sender).pricecheck), "ROUTER:BLOCKDELAY");
++        pid_controller.setPriceCheck(msg.sender); // consume the price check before the swap body runs
+         _;
+-        pid_controller.setPriceCheck(msg.sender);
+     }
+```
+
+**Why it stops the exploit.** `blockDelay` is meant to allow one swap per `priceCheck()`, but the
+original modifier only spent the price check after the body, and the body's
+`safeTransferETH(msg.sender, amountOut)` hands control to the caller first. The attacker's
+`receive()` re-entered `swapXSDForETH` while its flag was still `true` and got a second swap
+(5 + 2 BNB for 2 × 200,000 XSD) in the same price check, against the pool before the outer
+`burnpoolXSD`. With the fix the flag is already `false` when the refund runs, so the re-entrant
+call reverts with `ROUTER:BLOCKDELAY`. The attacker's `try/catch` swallows that, it holds only
+the 5 BNB of its one allowed swap, and its own `require(... > 5 BNB)` reverts the whole attack:
+0 BNB out, the pool's WBNB reserve unchanged. The refund still precedes the burn, but that
+ordering no longer matters for this attack: moving the burn above the refund on its own would
+not have been enough, because the flag would still be `true` during the refund.
+
+**Provenance.** TenArmor's [alert](https://x.com/TenArmorAlert/status/1888141223094821215)
+attributes the BSC/ETH/Optimism loss to reentrancy in `Router.swapXSDForETH`. No BankX
+post-mortem, fix commit or fixed Router redeploy was found, so the code change is ours: the
+modifier's existing effect moved before the external interaction (Checks-Effects-Interactions),
+with no new reentrancy lock or storage.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/UniswapFork/Router.sol](patch/src/contracts/UniswapFork/Router.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.21) and etched over
+the live Router at the fork block ([patch/runtime/](patch/runtime/0xaadae9117df8b5d584378a41a105cc4862a16e99.hex)).
+[test/BankX_patch.sol](test/BankX_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-02-BankX_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reentrantSwapOverExtracts` (control, original code) | PASS: attacker gets 7 BNB for 400,000 XSD (two swaps in one price check), `reenterCount` 2, pool pays out 7 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `did not over-extract BNB via reentrancy`; attacker 0 BNB, 500,000 XSD untouched, pool WBNB reserve unchanged |
+| `test_patched_reentrantSwapRefused` (same attack without its final checks) | PASS: the re-entrant swap reverts with `ROUTER:BLOCKDELAY`; only the outer swap runs (5 BNB for 200,000 XSD) |
+| `test_patched_honestSwapStillWorks` (swaps still work) | PASS: price check, wait, swap 1 BNB; a second swap without a new price check reverts `ROUTER:BLOCKDELAY`; after a new price check it works again |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Router. "Go to the fix" stops on the `blockDelay` check that
+refuses the re-entrant swap.
+
+---
+
 ## PoC notes
 
 ```bash

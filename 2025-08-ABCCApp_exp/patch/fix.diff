@@ -1,0 +1,11 @@
+--- a/contract/abcc/ABCCApp.sol
++++ b/contract/abcc/ABCCApp.sol
+@@ -390,7 +390,7 @@
+         return fixedDay * DAY;
+     }
+ 
+-    function addFixedDay(uint target) public {
++    function addFixedDay(uint target) public onlyOwner {
+         if(target == 0) {
+             fixedDay = 0;
+         } else {

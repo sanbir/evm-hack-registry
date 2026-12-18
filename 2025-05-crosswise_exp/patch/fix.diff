@@ -1,0 +1,11 @@
+--- a/MasterChef.sol
++++ b/MasterChef.sol
+@@ -3192,7 +3192,7 @@
+         emit SetReferralCommissionRate(_referralCommissionRate);
+     }
+ 
+-    function setTrustedForwarder(address _trustedForwarder) external {
++    function setTrustedForwarder(address _trustedForwarder) external onlyOwner {
+         require(_trustedForwarder != address(0));
+         trustedForwarder = _trustedForwarder;
+         emit SetTrustedForwarder(_trustedForwarder);

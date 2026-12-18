@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make the swap helpers that spend Pledge's own tokens internal",
+  "summary": "`swapTokenU` and `swapToken` change from `public` to `internal`. They stay available to `pledgeU` and `swapTokenForFund`, but no outside caller can order Pledge to sell its MFT or USDT and send the proceeds to an address of its choice.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy of Pledge was found (the DeFiHackLabs entry has no analysis links; searches for the incident found none). The fix is remediation item 1 of the write-up: the two swap helpers that take a caller-chosen recipient were internal plumbing (pledgeU calls swapTokenU, swapTokenForFund calls swapToken) and are now internal. onlyOwner would not work: pledgeU calls swapTokenU with msg.sender = the staking user, so it would break staking. No storage, constructor or other function changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x061944c0f3c2d7dabafb50813efb05c4e0c952e1",
+      "chainId": 56,
+      "contractName": "Pledge",
+      "files": [
+        "Pledge.sol"
+      ]
+    }
+  ],
+  "test": "test/Pledge_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the swapTokenU call: Pledge keeps its 989,644,233.34 MFT and the attacker gets 0 USDT"
+  },
+  "fix": {
+    "contract": "0x061944c0f3c2d7dabafb50813efb05c4e0c952e1",
+    "file": "Pledge.sol",
+    "line": 1105,
+    "title": "Fix: Pledge has no external swapTokenU any more",
+    "text": "The exploit sends the same `swapTokenU(989,644,233.34 MFT, exploit)` call as before. In the patched Pledge, `swapTokenU` (and its sibling `swapToken`) are `internal`, so the contract's function dispatcher finds no match for the selector. Pledge has no fallback, so the call reverts with empty data before any approval or swap: the 989.6M MFT stays in Pledge and the pair keeps its 15,000 USDT."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 24,
+      "title": "Same attack: read Pledge's MFT balance",
+      "text": "testExploit() reads IERC20(MFT).balanceOf(pledge): 989,644,233.34 MFT, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 26,
+      "title": "The same swapTokenU call goes out",
+      "text": "The exploit calls IPledge(pledge).swapTokenU(amount, address(this)) with the same selector and arguments as in the vulnerable run, asking Pledge to sell all its MFT and send the USDT to the exploit."
+    },
+    {
+      "contract": "0x061944c0f3c2d7dabafb50813efb05c4e0c952e1",
+      "file": "Pledge.sol",
+      "line": 1105,
+      "title": "Fix: no function matches, the call reverts",
+      "text": "swapTokenU is now internal, so Pledge's dispatcher has no entry point for the selector and, with no fallback, reverts with empty data. No approval, no swap: Pledge keeps its 989.6M MFT and the attacker receives 0 USDT. testExploit() reverts with it."
+    }
+  ]
+}

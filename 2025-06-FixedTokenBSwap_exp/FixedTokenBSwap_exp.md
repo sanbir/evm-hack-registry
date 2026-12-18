@@ -191,6 +191,62 @@ flowchart TD
 
 The deepest fix is #1 + #2: never let the caller choose both the payment token and the price source. Once `tokenA` is whitelisted and priced off a trusted source, the no-op-`transferFrom` trick and the fake-pair trick both become irrelevant.
 
+## Fix
+
+**Accept only WETH as payment in swap(), priced by the canonical WETH/RTV pair.** The path check
+in `swap()` changes from "any path that ends in `tokenB`" to exactly `[WETH, tokenB]`. `WETH` is
+the contract's existing immutable, already used by `swapWithETH()`. Nothing else changes: no
+storage, constructor, immutable or interface change.
+
+```diff
+     function swap(address[] calldata path, uint256 amountInMax) external whenNotPaused nonReentrant dailyLimitCheck(msg.sender) {
+-        require(path.length >= 2 && path[path.length - 1] == tokenB, "Invalid path");
++        require(path.length == 2 && path[0] == WETH && path[1] == tokenB, "Invalid path"); // FIX: pay only in WETH, priced by the canonical WETH/tokenB pair
+         address tokenA = path[0];
+         require(tokenA != tokenB, "TokenA cannot be TokenB");
+```
+
+**Why it stops the exploit.** The attack needs `swap()` to accept a payment token the attacker
+made (`FakeToken`, whose `transferFrom` moves nothing) priced by a pair the attacker seeded. With
+the fix the first helper's `swap([FakeToken, RTV], max)` reverts with `Invalid path` before
+`getAmountsIn()` or the fake `transferFrom()` runs. The revert unwinds the helper and the whole
+attack: `FixedTokenBSwap` keeps all 7,010 RTV and the attacker gets nothing. The single-hop rule
+also closes the variant that pays in a real token but routes the quote through an attacker pair
+(for example `[WETH, FakeToken, RTV]`).
+
+**Provenance.** No post-mortem, fix commit or patched redeploy was found; the only public report
+is the [Defimon alert](https://t.me/defimon_alerts/1280). The fix is derived and applies
+remediation items 2(a) and 4 above. An allowlist of input tokens (item 1) would need new state
+and an owner setter, and on its own still lets a multi-hop path route an allowed token through an
+attacker-made pair, so the hop restriction is needed either way. The patch trades the "pay in any
+token" feature for a single trusted payment token; ETH payers keep `swapWithETH()`. The
+`getAmountIn()` view is left as it was. Spot pricing on the real WETH/RTV pair is not made
+manipulation-resistant by this change (item 2(b)); that is a separate, much costlier attack.
+
+**Verified with Foundry.** The patched source
+([patch/src/FixedTokenBSwap.sol](patch/src/FixedTokenBSwap.sol)) is compiled with the on-chain
+contract's exact compiler settings, the `WETH` immutable carried over, and etched over the live
+`FixedTokenBSwap` at the fork block
+([patch/runtime/](patch/runtime/0x746b3d7e9953cdaa8c4d4fd3ee24fe133f459f32.hex)).
+[test/FixedTokenBSwap_patch.sol](test/FixedTokenBSwap_patch.sol) runs the PoC's attack against
+both versions. It deploys the attack contract with CREATE2, because the fork state already has
+code at the attacker's next CREATE address.
+
+```bash
+_shared/run_poc.sh 2025-06-FixedTokenBSwap_exp --match-path test/FixedTokenBSwap_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsRtv` (control, original code) | PASS: `FixedTokenBSwap` 7,010 → 6,510 RTV (500 drained); attacker ends with 0.440427 ETH + 10 RTV |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Invalid path`; `FixedTokenBSwap` keeps 7,010 RTV, attacker gets 0 RTV |
+| `test_patched_wethSwapStillWorks` (sale still works) | PASS: a user pays the quoted 0.009197 WETH, `depositAddress` receives it, the user receives 10 RTV |
+| `test_patched_otherPathsRejected` (closed paths) | PASS: `[FakeToken, RTV]` and the multi-hop `[WETH, FakeToken, RTV]` both revert with `Invalid path` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `swap()`. "Go to the fix" stops on the path check that rejects the
+first fake-token swap.
+
 ## How to reproduce
 
 The PoC runs fully **offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed:

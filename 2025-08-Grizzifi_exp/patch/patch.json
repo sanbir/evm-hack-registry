@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Count team members on active stake, only as deep as that stake unlocks",
+  "summary": "`_incrementUplineTeamCount()` now credits an upline only if the downline sits within the referral depth the upline's active (non-withdrawn) stake unlocks, via the contract's own `getUserReferralLevels()`, instead of on cumulative `totalInvested`. A chain of 10-USDT throwaway contracts unlocks one generation each, so no node's team ever gets past 2 members and no milestone reward is credited.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://superdevfavour.hashnode.dev/grizzifis-61000-drained-a-post-mortem-on-flawed-economics-and-predictable-collapse",
+    "note": "The post-mortem names the cause: milestone eligibility in _incrementUplineTeamCount() is based on cumulative totalInvested (never reduced on withdrawal) instead of current active stake, and the Sybil chain farms the team-size milestones. No fix commit or patched redeploy was published (the remaining funds were not recovered). The code fix is ours: the eligibility check reuses getUserReferralLevels(), which the contract already uses in _payReferralCommissions() to decide how many generations of referral commissions an upline earns from its active stake. Replacing totalInvested with active stake alone would not stop this PoC (each node keeps its 10 USDT staked); bounding the team depth by that same active stake does. One line changes; no storage layout or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x21ab8943380b752306abf4d49c203b011a89266b",
+      "chainId": 56,
+      "contractName": "Grizzifi",
+      "files": [
+        "Grizzifi.sol"
+      ]
+    }
+  ],
+  "test": "test/Grizzifi_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No milestone reward is credited: every collectRefBonus() reverts, the 600 BSC-USD goes into 60 ordinary 10-USDT stakes and nothing comes back out"
+  },
+  "fix": {
+    "contract": "0x21ab8943380b752306abf4d49c203b011a89266b",
+    "file": "Grizzifi.sol",
+    "line": 620,
+    "occurrence": 8,
+    "title": "Fix: a 10-USDT stake only counts its direct referrals",
+    "text": "The team-count check now asks getUserReferralLevels(upline), which sums the upline's active (non-withdrawn) investments and returns how many generations deep that stake reaches: 1 level for anything under 50 USDT. Each attack node holds 10 USDT, so when ac[2] registers it still counts for its direct upline ac[1], but not for ac[0] two generations up. No node gets more than its 2 direct referrals as team members, far below the first milestone of 20."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "Same attack: deploy 30 throwaway contracts",
+      "text": "GrizzifiDrain deploys 30 AttackContract1 instances and sends each 20 BSC-USD of its 600 BSC-USD working capital, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "Build the self-referral chain",
+      "text": "Each node deposits 10 USDT with harvestHoney() under the previous node, and its AttackContract2 deposits another 10 USDT under the same referrer. Every deposit still runs _incrementUplineTeamCount()."
+    },
+    {
+      "contract": "0x21ab8943380b752306abf4d49c203b011a89266b",
+      "file": "Grizzifi.sol",
+      "line": 620,
+      "occurrence": 1,
+      "title": "A direct referral still counts",
+      "text": "When ac[1] registers, its direct upline ac[0] holds 10 USDT of active stake, which unlocks 1 generation. ac[1] is generation 1, so it is counted, as for any honest referral."
+    },
+    {
+      "contract": "0x21ab8943380b752306abf4d49c203b011a89266b",
+      "file": "Grizzifi.sol",
+      "line": 620,
+      "occurrence": 8,
+      "title": "Fix: deeper generations do not count",
+      "text": "When ac[2] registers, the walk reaches ac[0] two generations up. ac[0]'s 10 USDT unlocks only 1 generation, so ac[2] is not added to its team. Across the whole chain every node ends with a team of at most 2, and no milestone (20, 50, ...) is ever reached."
+    },
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "Try to collect the milestone rewards",
+      "text": "The exploit calls withdraw() on each node, which calls collectRefBonus() and would forward whatever it receives, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x21ab8943380b752306abf4d49c203b011a89266b",
+      "file": "Grizzifi.sol",
+      "line": 472,
+      "occurrence": 1,
+      "title": "Nothing to collect: no profit",
+      "text": "collectRefBonus() finds milestoneReward = 0 and reverts with \"No referral or milestone bonuses to claim\"; the exploit's try/catch swallows it. The same happens for all 30 nodes. GrizzifiDrain ends with 0 BSC-USD: its 600 BSC-USD became 60 ordinary 10-USDT stakes (10% of each paid to the owner as the platform fee), and no milestone reward leaves the pool."
+    }
+  ]
+}

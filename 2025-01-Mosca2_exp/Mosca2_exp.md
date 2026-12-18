@@ -354,6 +354,62 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Credit `join()` from the new deposit only, not from the member's existing balance.** The credit
+is now `baseAmount = amount * 1000 / 1015` instead of `(amount + diff) * 1000 / 1015`, where `diff`
+was the caller's own `balance` above 127. One line changes. `diff` itself stays (the
+enterprise-upgrade branch still uses it to charge the upgrade out of the existing balance); no
+storage layout, constructor or interface change. This is remediation item 1 above.
+
+```diff
+            uint256 diff = user.balance > 127 * 10 ** 18 ? user.balance - 127 * 10 ** 18 : 0;
+             uint256 tax_remainder;
+ 
+-           uint256 baseAmount = ((amount + diff) * 1000) / 1015;
++           uint256 baseAmount = (amount * 1000) / 1015;
+```
+
+**Why it stops the exploit.** The attack needs a `balance` far above what it paid in, because
+`withdrawFiat()` only checks `amount <= balance - limit` before paying real USDT/USDC. With the fix
+every `join(1000e18)` adds the same 985.22 − 28 = 957.22, whatever the balance already is, so the
+seven joins leave the attacker with 6,700.55 instead of 109,451.74. The first withdrawal
+(`withdrawFiat(18,671.18e18, false, 1)`) then fails `require(amount <= balance - limit)` with
+`Insufficient balance`, the whole flash-loan transaction reverts, and Mosca keeps its 11,458.25
+USDT and 26,254.20 USDC.
+
+**Provenance.** Verichains' analysis of this second Mosca exploit
+([blog.verichains.io](https://blog.verichains.io/p/unveiling-the-flawed-logic-in-the)) names the
+cause: `join()` let the balance grow from its previous value on every call, and `withdrawFiat()`
+paid out against the inflated balance. It describes no code fix, and no fix commit or patched
+redeploy of Mosca was found, so the code change is ours. One side effect: an enterprise upgrade
+now credits only the newly sent `amount`, so an upgrade whose `amount` is below the enterprise fee
+reverts instead of crediting the old balance a second time. Items 2–4 of the remediation
+(per-token ledgers, reserve reconciliation) are further hardening, not needed to remove this bug.
+
+**Verified with Foundry.** The patched source ([patch/src/Mosca.sol](patch/src/Mosca.sol)) is
+compiled with the on-chain contract's exact compiler settings (v0.8.20, 200 runs; the original
+source reproduces the deployed bytecode) and etched over the live `Mosca` at the fork block
+([patch/runtime/](patch/runtime/0xd8791f0c10b831b605c5d48959eb763b266940b9.hex)).
+[test/Mosca2_patch.sol](test/Mosca2_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-01-Mosca2_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsReserves` (control, original code) | PASS: Mosca USDC 26,254.20 → 0, USDT 11,458.25 → 1 wei; attacker keeps 26,254.20 USDC + 11,395.25 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Insufficient balance`; Mosca keeps 11,458.25 USDT and 26,254.20 USDC, attacker gets nothing |
+| `test_patched_joinsCreditOnlyDeposits` | PASS: each of 7 joins adds exactly 957.22 (6,700.55 total); the 18,671 withdrawal reverts |
+| `test_patched_joinAndWithdrawStillWork` (functionality) | PASS: an honest member joins twice (1,914.44) and withdraws 500, receiving 492.61 USDT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the corrected credit line in
+`join()`; the walkthrough ends at the `Insufficient balance` revert in `withdrawFiat()`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

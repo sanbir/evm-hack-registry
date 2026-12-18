@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse a custom-swap router that is an Arcadia Account",
+  "summary": "_swapViaRouter() now reverts with InvalidRouter when the decoded router is an Arcadia Account (Factory.isAccount). The initiator's arbitrary call runs with RebalancerSpot as msg.sender, and RebalancerSpot is an Asset Manager of its users' Accounts, so it must never be aimed at an Account; with the check, the nested flashAction on the victim is never made.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://arcadiafinance.notion.site/Arcadia-Post-Mortem-15-07-2025-23104482afa780fdb291cd3f41b7fc99",
+    "note": "Arcadia's post-mortem names the root cause (the initiator could hijack the Asset Manager's msg.sender to call a victim Account) and the mitigation: 'a check should have been performed that the router is not an Arcadia Account', or better, route the swap through an intermediate contract with no permissions. This patch is the first option, in place in SwapLogic._swapViaRouter using the existing ArcadiaLogic.FACTORY constant. Arcadia shipped the second option (RouterTrampoline, Asset Managers v2.1, https://github.com/arcadia-finance/asset-managers/commit/31f77095956b80d76ebbbbd9956dc770dbe5ada1; see https://arcadiafinance.notion.site/Additional-Security-Measures-23804482afa780b9a703f0ba928127da); it needs a new contract and a new constructor immutable, which a patch etched over the deployed RebalancerSpot cannot add. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc729213b9b72694f202feb9cf40fe8ba5f5a4509",
+      "chainId": 8453,
+      "contractName": "RebalancerSpot",
+      "files": [
+        "src/rebalancers/libraries/SwapLogic.sol"
+      ]
+    }
+  ],
+  "test": "test/ArcadiaRebalancer_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidRouter()",
+    "label": "Reverts with InvalidRouter(): the victim Account keeps its USDC, AERO and USDS; the attack contract gets no WETH"
+  },
+  "fix": {
+    "contract": "0xc729213b9b72694f202feb9cf40fe8ba5f5a4509",
+    "file": "src/rebalancers/libraries/SwapLogic.sol",
+    "line": 139,
+    "title": "Fix: the router may not be an Arcadia Account",
+    "text": "_swapViaRouter() asks the Arcadia Factory whether the decoded router is an Account. Here the router is the victim Account 0x9529…, so the check reverts with InvalidRouter() before any approval or call. The nested flashAction that would have withdrawn the victim's assets is never made, and the revert unwinds the whole rebalance, the flash loan and the debt repayment."
+  },
+  "story": [
+    {
+      "contract": "0xc729213b9b72694f202feb9cf40fe8ba5f5a4509",
+      "file": "src/rebalancers/Rebalancer.sol",
+      "line": 440,
+      "title": "Same attack: the attacker wires up its own dummy Account",
+      "text": "Inside the Morpho flash loan, the attack contract makes itself the initiator of its dummy Account 0xa6c6… via setAccountInfo(), exactly as in the vulnerable run. The fix does not touch this path."
+    },
+    {
+      "contract": "0xc729213b9b72694f202feb9cf40fe8ba5f5a4509",
+      "file": "src/rebalancers/Rebalancer.sol",
+      "line": 156,
+      "title": "rebalance() on the dummy Account",
+      "text": "After repaying the victim's cbBTC debt, the attack contract calls rebalance(dummyAccount, …, swapData). swapData still decodes to router = the victim Account and data = a flashAction that withdraws the victim's assets."
+    },
+    {
+      "contract": "0xc729213b9b72694f202feb9cf40fe8ba5f5a4509",
+      "file": "src/rebalancers/Rebalancer.sol",
+      "line": 189,
+      "title": "executeAction() from the dummy Account's flashAction",
+      "text": "The dummy Account hands its LP NFT to RebalancerSpot and calls executeAction(). The old range is burned and the swap step is reached, as before."
+    },
+    {
+      "contract": "0xc729213b9b72694f202feb9cf40fe8ba5f5a4509",
+      "file": "src/rebalancers/libraries/SwapLogic.sol",
+      "line": 68,
+      "title": "Non-empty swapData selects the router path",
+      "text": "_swap() calls _swapViaRouter() with the initiator's swapData, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xc729213b9b72694f202feb9cf40fe8ba5f5a4509",
+      "file": "src/rebalancers/libraries/SwapLogic.sol",
+      "line": 139,
+      "title": "Fix: the victim Account is refused as a router",
+      "text": "Factory.isAccount(router) is true for the victim Account, so _swapViaRouter() reverts with InvalidRouter() before approving or calling it. RebalancerSpot never calls the victim's flashAction; the revert unwinds the whole attack and the victim keeps its USDC, AERO and USDS."
+    }
+  ]
+}

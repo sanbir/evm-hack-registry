@@ -368,6 +368,61 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Restrict swapProfitFees() to the owner.** `swapProfitFees()` now starts with the contract's own
+`onlyOwner()` check, the same internal check `resetRound()` and the admin setters already use. This
+is remediation item 1 above and nothing more: one added line, no storage layout change, no new
+modifier, no interface change.
+
+```diff
+      * @dev swaps profit fees of casinos into BNBP
+      */
+     function swapProfitFees() external {
++        onlyOwner();
+         IPancakeRouter02 router = IPancakeRouter02(pancakeRouterAddr);
+         address[] memory path = new address[](2);
+         uint256 totalBNBForGame;
+```
+
+**Why it stops the exploit.** The attack only pays because the attacker decides *when*
+`swapProfitFees()` runs: inside its flash-loan callback, right after it has pushed 4,300 WBNB into
+the WBNB/LINK pair, so `getTokenAmountForLink()` prices LINK about 72x too high and the casino sells
+its whole 36,597.86 BNBP and overpays into the cornered pool. With the fix, the call from the
+attacker's contract reverts with `owner` before any casino or price is read. The revert unwinds the
+flash loan and the attacker's swap with it: the attacker ends with 0 WBNB, FortuneWheel still holds
+its 36,597.86 BNBP, and the WBNB/LINK reserves are unchanged. The spot-price sizing and the
+`amountOutMin = 0` swaps stay as they were (items 2-3); they are now only reachable by the owner.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of FortuneWheel was found (the only
+public analysis is the CertiK alert cited below; web searches for JPulsepot / Pulsepot / BNBP /
+FortuneWheel found nothing more). The patch is our own minimal fix of the cause named above. The
+original attack never reads FortuneWheel's `owner` slot, so the fork dump lacks it; the test and
+the Playground's patched run set it to its real value at block 45,640,245
+(`0xa30f2B0174D2cAeAc945a3DA146D9D0Ee7D6eDB4`, read from an archive BSC node).
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/FortuneWheel/FortuneWheel.sol](patch/src/contracts/FortuneWheel/FortuneWheel.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.19, optimizer 5 runs) and
+etched over the live `FortuneWheel` at the fork block
+([patch/runtime/](patch/runtime/0x384b9fb6e42dab87f3023d87ea1575499a69998e.hex)).
+[test/JPulsepot_patch.sol](test/JPulsepot_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-01-JPulsepot_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsCasino` (control, original code) | PASS: attacker nets 30.968120414037532669 WBNB; FortuneWheel sells 36,597.86 BNBP |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `owner`; attacker 0 WBNB, FortuneWheel BNBP 36,597.86 before and after, `linkSpent` and WBNB/LINK reserves unchanged |
+| `test_patched_ownerCanSwapProfitFees` (fee conversion still works) | PASS: the owner's call at the honest price pays `linkSpent[1]` down from 48.09 LINK to 0, sells only 267.62 BNBP and hands the bought BNBP to the lottery pot (a no-op stand-in, since the pot is not in the fork dump); any other caller still reverts with `owner` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the `onlyOwner()` line where the
+attacker's call to `swapProfitFees()` reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

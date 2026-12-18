@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Write the reserves to storage before calling the strategy hook",
+  "summary": "`_burn()` now burns the shares, settles the pool, computes the payout and writes `pool.reserveA/B -= withdrawal` before `pool.strategy.burnHook(...)` runs, and `_rebalance()` writes the settled reserves before `rebalanceHook(...)`. A burn re-entered from a hook then prices its shares against the up-to-date reserve, so the two burns together pay out only what the attacker deposited.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/clober-dex/clober-liquidity-vault/commit/7c5b7980d2e6a597c4d6ce79e001096d68473d57",
+    "note": "Clober's 'fix: fix reentrancy bug' commit (PR #31, merged 11 Dec 2024, the day after the exploit), applied verbatim to the verified Rebalancer source: both hunks, `_burn()` (reserve decrease written before `burnHook`) and `_rebalance()` (settled reserves written before `rebalanceHook` and in the catch branch, no write-back of a reserve cached before the hook). Formatted as in the repository after the follow-up `forge fmt` commit. The rest of PR #31 is left out: it added OpenZeppelin `ReentrancyGuardTransient` on open/mint/burn/rebalance (that needs a library file outside the verified source) and moved both hooks to the end of mint/burn (defence in depth; the reserve reorder alone removes the stale-reserve cause)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x6a0b87d6b74f7d5c92722f6a11714dbeda9f3895",
+      "chainId": 8453,
+      "contractName": "Rebalancer",
+      "files": [
+        "src/Rebalancer.sol"
+      ]
+    }
+  ],
+  "test": "test/CloberDEX_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the two burns return only the attacker's own 267.42 WETH, so after repaying Morpho it has no WETH to unwrap; the Rebalancer keeps its 133.71 WETH"
+  },
+  "fix": {
+    "contract": "0x6a0b87d6b74f7d5c92722f6a11714dbeda9f3895",
+    "file": "src/Rebalancer.sol",
+    "line": 280,
+    "occurrence": 1,
+    "title": "Fix: the reserve is reduced before the hook runs",
+    "text": "The outer burn has already burned its shares, settled the pool and computed its payout of 133.71 WETH. It now writes `pool.reserveB -= withdrawalB` (267.42 -> 133.71 WETH) before `pool.strategy.burnHook(...)` hands control to the attacker. In the vulnerable code this write came after the hook, from a reserve cached before it, so a re-entrant burn read the full 267.42."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "Same attack: flash-loan 2x the vault's WETH",
+      "text": "`morpho.flashLoan(weth, 267.42 WETH)`, exactly as in the vulnerable run. The patch does not touch `open()` or `mint()`."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Open a pool with the attacker as strategy",
+      "text": "`open(bookKeyA, bookKeyB, \"1\", address(this))` still accepts any strategy, so `burnHook` is still the attacker's code."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Mint 267.42 LP",
+      "text": "`mint(poolKey, 267.42, 267.42, 0)`: the new pool's `reserveB` is 267.42 WETH and the supply is 267.42 LP. The Rebalancer now holds 401.12 WETH, 133.71 of it from other pools."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Outer burn of 133.71 LP",
+      "text": "`burn(poolKey, 133.71 LP)`. `_burn()` burns the shares first and prices them against the settled reserve: 267.42 x 133.71 / 267.42 = 133.71 WETH."
+    },
+    {
+      "contract": "0x6a0b87d6b74f7d5c92722f6a11714dbeda9f3895",
+      "file": "src/Rebalancer.sol",
+      "line": 280,
+      "occurrence": 1,
+      "title": "Fix: reserve written before the hook",
+      "text": "`pool.reserveB -= withdrawalB` stores 133.71 WETH before the external call. Nothing about the pool is stale when the strategy runs."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Re-entrant burn gets a fair share",
+      "text": "`burnHook` re-enters `burn()` for the other 133.71 LP. It reads `reserveB` = 133.71 and supply = 133.71 LP, so it is paid 133.71 WETH, not 267.42. Both burns together return the attacker's own 267.42 WETH and the vault's 133.71 stays put."
+    },
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "Nothing left to cash out: revert",
+      "text": "After repaying Morpho the exploit holds 0 WETH, so `withdraw(133.71 WETH)` reverts (WETH9's balance check, empty revert data) and the whole transaction is rolled back. The Rebalancer keeps its 133.71 WETH."
+    }
+  ]
+}

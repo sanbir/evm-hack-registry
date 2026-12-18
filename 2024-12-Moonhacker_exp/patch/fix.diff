@@ -1,0 +1,11 @@
+--- a/contracts/MoonHacker.sol
++++ b/contracts/MoonHacker.sol
+@@ -110,7 +110,7 @@
+         address initiator,
+         bytes calldata params
+     )  external returns (bool) {
+-        
++        require(msg.sender == address(POOL) && initiator == address(this), "not auth"); // FIX: only our own AAVE flash loan
+         (SmartOperation operation, address mToken, uint256 amountToSupplyOrReedem) = abi.decode(params, (SmartOperation, address, uint256));
+         uint256 totalAmountToRepay = amountBorrowed + premium;
+ 

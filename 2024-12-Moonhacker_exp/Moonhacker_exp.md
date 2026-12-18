@@ -355,6 +355,66 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Accept the flash-loan callback only from the AAVE Pool, for a loan the vault started.**
+`executeOperation()` now starts with `require(msg.sender == address(POOL) && initiator == address(this), "not auth")`,
+before it decodes `params`. This is remediation item 1 above in one line, written on the blank
+line 113 so no line numbers move. No storage, no immutables and no interface change; the
+`mToken` allow-list (item 2) is not added, because it needs new state and the caller check already
+shuts outsiders out of both branches.
+
+```diff
+         address initiator,
+         bytes calldata params
+     )  external returns (bool) {
+-        
++        require(msg.sender == address(POOL) && initiator == address(this), "not auth"); // FIX: only our own AAVE flash loan
+         (SmartOperation operation, address mToken, uint256 amountToSupplyOrReedem) = abi.decode(params, (SmartOperation, address, uint256));
+         uint256 totalAmountToRepay = amountBorrowed + premium;
+```
+
+**Why it stops the exploit.** Both steps of the attack (REDEEM with the real mUSDC, then SUPPLY
+with the attacker's own contract as `mToken`) are direct calls from the attacker contract to the
+vault's `executeOperation()`. With the fix the first of them fails at line 113: `msg.sender` is the
+attacker, not the AAVE Pool. The `"not auth"` revert unwinds the attacker's own AAVE flash loan
+and the USDC it sent to the vault, so the vault keeps its 29,142,993.0054 mUSDC of collateral
+and its 485,984.78 USDC Moonwell debt exactly as before, and the attacker ends with 0 USDC
+(109,386.69 USDC on the original code). The vault's own flows still pass the check: `smartSupply()`
+and `smartRedeem()` start the flash loan from the vault itself, so the Pool is the caller and the
+vault is the initiator (the test below runs `smartRedeem()` end to end).
+
+**Provenance.** The SolidityScan
+([post-mortem](https://blog.solidityscan.com/moonhacker-vault-hack-analysis-ab122cb226f6)) and
+[Verichains](https://blog.verichains.io/p/moonhacker-vault-hack-analysis) analyses name the cause
+as missing access control and input validation in `executeOperation` and recommend restricting who
+may call it (plus an `mToken` allow-list). No fixed MoonHacker contract or fix commit was
+published: the vault was a privately deployed contract and the response was fund recovery. The
+code is ours: the standard AAVE V3 flash-loan receiver check.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/MoonHacker.sol](patch/src/contracts/MoonHacker.sol)) is compiled with the
+on-chain contract's exact compiler settings and etched over the live vault at the fork block
+([patch/runtime/](patch/runtime/0xd9b45e2c389b6ad55dd3631abc1de6f2d2229847.hex)).
+[test/Moonhacker_patch.sol](test/Moonhacker_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-12-Moonhacker_exp --match-path test/Moonhacker_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVault` (control, original code) | PASS: vault collateral 29,142,993.0054 → 0 mUSDC; attacker profit 109,386.694807 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `not auth`; collateral, debt (485,984.777954 USDC) and the vault's USDC unchanged; attacker 0 USDC, no allowance |
+| `test_patched_rejectsForgedCallbacks` (guard) | PASS: a direct call claiming `initiator = vault`, and a call from the Pool address with a foreign initiator, both revert with `not auth` |
+| `test_patched_ownerSmartRedeemStillWorks` (vault still works) | PASS: the owner's `smartRedeem()` flash-loans the 485,984.78 USDC debt, repays Moonwell, redeems all collateral and repays AAVE; the vault keeps 109,585.66 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the new check in
+`executeOperation()`, where the attacker's first direct call reverts with `not auth`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accept the flash-loan callback only from the AAVE Pool, for a loan the vault started",
+  "summary": "`executeOperation()` now requires `msg.sender == address(POOL)` and `initiator == address(this)` before it decodes `params`. Outsiders can no longer call it directly with their own `mToken` and operation, so they cannot make the vault repay-and-redeem its Moonwell position or approve its USDC to an attacker contract.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.solidityscan.com/moonhacker-vault-hack-analysis-ab122cb226f6",
+    "note": "The SolidityScan and Verichains post-mortems name the cause as missing access control and missing input validation in executeOperation and recommend restricting who can call it (plus an mToken whitelist). No fixed MoonHacker contract or fix commit was published; the vault was a privately deployed contract and the response was fund recovery. The code fix is ours: the standard AAVE V3 receiver check (caller is the Pool, initiator is the vault itself), written on the blank line 113 so no line numbers move. It adds no storage, no immutables and no interface change; an mToken whitelist was not added because it would need new state and the caller check already removes the attacker's access to both branches."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd9b45e2c389b6ad55dd3631abc1de6f2d2229847",
+      "chainId": 10,
+      "contractName": "MoonHacker",
+      "files": ["contracts/MoonHacker.sol"]
+    }
+  ],
+  "test": "test/Moonhacker_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not auth",
+    "label": "Reverts with \"not auth\": the vault's mUSDC position stays in place and the attacker gets 0 USDC"
+  },
+  "fix": {
+    "contract": "0xd9b45e2c389b6ad55dd3631abc1de6f2d2229847",
+    "file": "contracts/MoonHacker.sol",
+    "line": 113,
+    "title": "Fix: the callback rejects a caller that is not the AAVE Pool",
+    "text": "The attacker calls the vault's executeOperation() directly, so msg.sender is the attacker contract, not the AAVE Pool, and the initiator it passes is not the vault. The new require fails with \"not auth\" before params is decoded: no approve, no repayBorrow, no redeem. The revert unwinds the attacker's AAVE flash loan and the USDC it had sent to the vault."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "Same attack: flash-loan 883,917.97 USDC from AAVE V3",
+      "text": "attack() calls aaveV3.flashLoanSimple exactly as in the vulnerable run. AAVE calls the attacker's own executeOperation with the borrowed USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "Pre-fund the vault with its Moonwell debt",
+      "text": "The attacker reads the vault's mUSDC borrow balance and collateral, then transfers that much USDC to the vault so it could repay the borrow."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Direct call to the vault's callback (REDEEM, real mUSDC)",
+      "text": "moonhacker.executeOperation(USDC, debt, 0, attacker, [REDEEM, mUSDC, collateral]): the call that made the vault unwind its whole position before."
+    },
+    {
+      "contract": "0xd9b45e2c389b6ad55dd3631abc1de6f2d2229847",
+      "file": "contracts/MoonHacker.sol",
+      "line": 113,
+      "title": "Fix: \"not auth\"",
+      "text": "msg.sender is the attacker contract, not the AAVE Pool, so the require reverts. The revert propagates through the attacker's callback and AAVE's flashLoanSimple: the loan, the pre-funding and every later step are rolled back, and the vault keeps its mUSDC collateral and debt as they were."
+    }
+  ]
+}

@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop burning KRC out of the pair and syncing it on every transfer into the pair",
+  "summary": "The `swap == recipient` branch of `KB._transfer()` no longer moves a slice of the transferred amount (10% or 50% of its net 90%) out of the pair's own KRC balance to `0xdEaD`, and no longer calls `sync()`; the sender still pays the 10% fee to `hhbTo`. A transfer into the pair can then no longer shrink the pair's KRC reserve, so the drain swap fails the constant-product check.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.openzeppelin.com/news/notorious-bug-digest-4",
+    "note": "OpenZeppelin's Notorious Bug Digest #4 attributes the KRC drain to the token's deflationary transfer logic: when the pool receives KRC, the token burns part of the amount from the pool's own balance, and repeated transfer + skim() cycles shrink the pool's KRC until a small KRC input buys nearly all of its USDT. It proposes no code fix, and no fixed KB redeploy or fix commit was found. The code change is ours: remove the burn of pair-held KRC and the sync() (remediation items 1 and 2 of the write-up). Storage layout, constructor and external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1814a8443f37ddd7930a9d8bc4b48353fe589b58",
+      "chainId": 56,
+      "contractName": "KB",
+      "files": [
+        "KB.sol"
+      ]
+    }
+  ],
+  "test": "test/KRCToken_pair_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pancake: K",
+    "label": "Reverts with Pancake: K: the pair's KRC reserve is never burned, so the drain swap fails and the pair keeps its USDT"
+  },
+  "fix": {
+    "contract": "0x1814a8443f37ddd7930a9d8bc4b48353fe589b58",
+    "file": "KB.sol",
+    "line": 4703,
+    "title": "Fix: only the sender pays, the pair's KRC is left alone",
+    "text": "When KRC is sent into the pair, the patched branch takes the 10% fee from the sender (to hhbTo) and sends the other 90% to the pair. The two lines that moved part of the amount out of the pair's own balance to 0xdEaD and the sync() that locked that loss into the reserves are gone, so a transfer into the pair can only add KRC to it. skim() then returns exactly the surplus and the KRC reserve stays at 19.45 KRC."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 20,
+      "title": "Same attack: flash-borrow ~248,157 USDT from DODO",
+      "text": "run() takes the same DODO flash loan of 248,157.13 USDT and, inside its callback, the same nested 100,000 USDT PancakeV3 flash loan as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 37,
+      "title": "Buy up the pair's USDT side",
+      "text": "The two buys are unchanged (the patch does not touch the buy path): the pair ends at 19.45 KRC against 355,362.93 USDT, exactly as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 47,
+      "title": "Start the grind: transfer KRC into the pair",
+      "text": "The attacker sends 26.16 KRC into the pair, the first of the 17 transfer + skim() cycles that shrank the KRC reserve on the original token."
+    },
+    {
+      "contract": "0x1814a8443f37ddd7930a9d8bc4b48353fe589b58",
+      "file": "KB.sol",
+      "line": 4703,
+      "title": "Fix: only the sender pays, the pair's KRC is left alone",
+      "text": "The patched branch charges the 10% fee to the sender and forwards 90% to the pair. Nothing is moved out of the pair's balance and sync() is not called, so the pair's KRC reserve stays at 19.45 KRC."
+    },
+    {
+      "contract": "exploit",
+      "line": 48,
+      "title": "skim() just returns the surplus",
+      "text": "skim() hands back the 23.54 KRC that arrived. The reserve is unchanged; all the cycle did was cost the attacker the 10% fee. The 16 cycles that follow do the same, and the reserve never moves."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "The drain swap asks for the whole USDT side",
+      "text": "The attacker still requests 355,361.93 USDT for the ~2.68 KRC its last transfer delivered. Against a 19.45 KRC reserve (not 100,000 wei) that is far too little input."
+    },
+    {
+      "contract": "0xdbead75d3610209a093af1d46d5296bbeffd53f5",
+      "file": "PancakePair.sol",
+      "line": 475,
+      "title": "Pancake: K: the whole attack reverts",
+      "text": "The pair's constant-product check fails and swap() reverts with Pancake: K. The revert unwinds both flash loans; the pair keeps its 7,205.81 USDT and the attacker gets nothing.",
+      "occurrence": 12
+    }
+  ]
+}

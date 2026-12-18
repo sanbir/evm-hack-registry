@@ -1,0 +1,11 @@
+--- a/JHYToken.sol
++++ b/JHYToken.sol
+@@ -969,7 +969,7 @@
+ 
+             super._transfer(from, _deadWalletAddress,amount.mul(sellDead).div(100));
+             super._transfer(from, address(dividendLPTracker),amount.mul(sellLP).div(100));
+-            TokenDividendTracker(dividendLPTracker).distributeCAKEDividends(amount.mul(sellLP));
++            TokenDividendTracker(dividendLPTracker).distributeCAKEDividends(amount.mul(sellLP).div(100));
+            // sellLPAmount = sellLPAmount.add(amount.mul(sellLP).div(100));
+             try TokenDividendTracker(dividendLPTracker).setBalance(payable(from), IERC20(uniswapPair).balanceOf(address(from))) {} catch {}
+         }

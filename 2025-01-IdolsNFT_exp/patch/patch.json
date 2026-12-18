@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Keep the sender's reward snapshot on a self-transfer",
+  "summary": "_beforeTokenTransfer() now deletes claimedSnapshots[_from] only when _from really gives away its last god (balanceOf(_from) == 1 && _from != _to). A self-transfer keeps the snapshot at rewardPerGod, so the claim for _to that follows finds nothing pending and pays nothing.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://rekt.news/theidolsnft-rekt",
+    "note": "rekt.news and QuillAudits name the cause: with _from == _to and a balance of 1, _beforeTokenTransfer() deletes claimedSnapshots[_from] and then claims for the same address against a zero snapshot. The Idols team shipped no code fix: IdolMain is not upgradeable, and their response was a request to Lido DAO to move the contract's stETH (research.lido.fi). The code change is ours: it makes the delete match its own comment ('If the user will have 0 NFTs left after this transfer'), which is false for a self-transfer. QuillAudits' suggestion to skip reward claims on self-transfers has the same effect. One condition on one line; no storage layout, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x439cac149b935ae1d726569800972e1669d17094",
+      "chainId": 1,
+      "contractName": "IdolMain",
+      "files": [
+        "contracts/IdolMain.sol"
+      ]
+    }
+  ],
+  "test": "test/IdolsNFT_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No profit: 2,000 self-transfers pay out 0 stETH, allocatedStethRewards stays at 97.135 stETH"
+  },
+  "fix": {
+    "contract": "0x439cac149b935ae1d726569800972e1669d17094",
+    "file": "contracts/IdolMain.sol",
+    "line": 230,
+    "title": "Fix: a self-transfer no longer wipes the sender's snapshot",
+    "text": "The delete of claimedSnapshots[_from] is meant for a holder who sends away their last god. It now also requires _from != _to. In a self-transfer the address keeps its god, so its snapshot stays at rewardPerGod, and the claim for _to two lines below computes 1 x (rewardPerGod - rewardPerGod) = 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "Same attack: deploy the helper that self-transfers 2,000 times",
+      "text": "attack() deploys AttackHelper exactly as in the vulnerable run. Its constructor loops safeTransferFrom(self, self, 940) on the god that was sent to its address in setup."
+    },
+    {
+      "contract": "0x439cac149b935ae1d726569800972e1669d17094",
+      "file": "contracts/IdolMain.sol",
+      "line": 458,
+      "title": "The contract check still passes",
+      "text": "onlyAllowedContracts sees EXTCODESIZE 0 because the helper is still in its constructor, so Address.isContract() is false and the whitelist branch (allowAllContracts is false at this block) is skipped. The patch does not touch this guard; the transfer goes on into the reward logic."
+    },
+    {
+      "contract": "0x439cac149b935ae1d726569800972e1669d17094",
+      "file": "contracts/IdolMain.sol",
+      "line": 226,
+      "title": "The sender's claim pays nothing",
+      "text": "The helper's snapshot was set to rewardPerGod when it received the god, so _claimEthRewards(_from) finds 0 pending, as in the vulnerable run."
+    },
+    {
+      "contract": "0x439cac149b935ae1d726569800972e1669d17094",
+      "file": "contracts/IdolMain.sol",
+      "line": 230,
+      "title": "Fix: the snapshot is not deleted",
+      "text": "balanceOf(_from) is 1, but _from == _to, so the helper is not losing its last god. The new condition is false and claimedSnapshots[helper] stays at rewardPerGod instead of dropping to 0."
+    },
+    {
+      "contract": "0x439cac149b935ae1d726569800972e1669d17094",
+      "file": "contracts/IdolMain.sol",
+      "line": 237,
+      "title": "The receiver's claim finds nothing pending",
+      "text": "_to is the same address and still holds the god, so _claimEthRewards(_to) runs as before, but now against the intact snapshot: 1 x (rewardPerGod - rewardPerGod) = 0."
+    },
+    {
+      "contract": "0x439cac149b935ae1d726569800972e1669d17094",
+      "file": "contracts/IdolMain.sol",
+      "line": 411,
+      "occurrence": 2,
+      "title": "No stETH leaves the pool",
+      "text": "currentRewards is 0, so allocatedStethRewards is not reduced and no stETH is transferred. All 2,000 iterations end this way; the helper forwards 0 stETH and the god back to the attacker."
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refund msg.value minus the ETH actually spent across all iterations",
+  "summary": "multiSwapETHForExactTokens() now adds every iteration's `amounts[0]` to a running `spent` total and refunds `msg.value - spent`, instead of `msg.value - amounts[0] * times` built from the last iteration alone. A cheap final iteration can no longer hide the ETH spent earlier, so the refund never reaches into the contract's own balance.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/929",
+    "note": "The only public report of the incident is the Defimon alert; no post-mortem, fix commit or patched redeploy of MultiTransferSwap was found (web search on the contract name, function and address). The fix is the write-up's Remediation item 1: accumulate the ETH really deposited in each iteration and refund msg.value minus that sum, as Uniswap V2 Router02's swapETHForExactTokens refunds msg.value - amounts[0] for its single swap. The existing per-iteration cap (amounts[0] <= msg.value / times) is kept, so spent can never exceed msg.value. No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x6518905b5917614383e09bf9e94083f8f679acd1",
+      "chainId": 1,
+      "contractName": "MultiTransferSwap",
+      "files": ["MultiTransferSwap.sol"]
+    }
+  ],
+  "test": "test/multitransferswap_exp_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the refund is only the ~0.1816 ETH of msg.value left unspent, so the helper cannot repay its flash swap; MultiTransferSwap keeps its 0.3443 ETH"
+  },
+  "fix": {
+    "contract": "0x6518905b5917614383e09bf9e94083f8f679acd1",
+    "file": "MultiTransferSwap.sol",
+    "line": 314,
+    "occurrence": 1,
+    "title": "Fix: the refund subtracts everything both iterations spent",
+    "text": "The refund is now `msg.value - spent`, where `spent` is the sum of both iterations' `amounts[0]`: 0.172666629584724288 ETH + 2,982 wei. Of the 0.354297259392079486 ETH sent, the helper gets back 0.181630629807352216 ETH, exactly what was not spent. The original line refunded `msg.value - 2,982 * 2`, which paid the ~0.1727 ETH of iteration 0 a second time out of the contract's own balance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "Same attack: deploy a fresh helper token",
+      "text": "run() deploys a MaliciousSwapToken exactly as in the vulnerable run. Its transfer() re-credits the fresh pair's token balance after every swap out of it."
+    },
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "Flash-borrow and call multiSwapETHForExactTokens",
+      "text": "attack() flash-borrows 0.3543 ETH of WETH from LINK/WETH, seeds a fresh WETH/helper pair with 20,000 wei, and calls multiSwapETHForExactTokens(2, ...) with 0.354297259392079486 ETH, as before."
+    },
+    {
+      "contract": "0x6518905b5917614383e09bf9e94083f8f679acd1",
+      "file": "MultiTransferSwap.sol",
+      "line": 309,
+      "occurrence": 1,
+      "title": "Iteration 0: 0.1727 ETH spent and recorded",
+      "text": "The first swap really costs 0.172666629584724288 ETH, which is wrapped and sent to the pair. The new `spent` counter records it; in the original code this number was overwritten by the next iteration."
+    },
+    {
+      "contract": "0x6518905b5917614383e09bf9e94083f8f679acd1",
+      "file": "MultiTransferSwap.sol",
+      "line": 309,
+      "occurrence": 3,
+      "title": "Iteration 1: 2,982 wei, added to the total",
+      "text": "The helper's transfer() hook inflated the pair's token reserve, so the second swap costs only 2,982 wei. The attack still makes the last iteration cheap, but `spent` now holds both costs, not just this one."
+    },
+    {
+      "contract": "0x6518905b5917614383e09bf9e94083f8f679acd1",
+      "file": "MultiTransferSwap.sol",
+      "line": 314,
+      "occurrence": 1,
+      "title": "Fix: refund only what was not spent",
+      "text": "The refund is `msg.value - spent` = 0.181630629807352216 ETH instead of ~0.3543 ETH. Nothing comes out of MultiTransferSwap's own 0.3443 ETH balance."
+    },
+    {
+      "contract": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+      "file": "WETH9.sol",
+      "line": 63,
+      "occurrence": 6,
+      "title": "The flash swap cannot be repaid",
+      "text": "After removing its liquidity the helper holds 0.354297256449429030 WETH but owes the LINK/WETH pair 0.355714448429667883 (loan plus fee). WETH's balance check fails, and the revert unwinds the whole attack."
+    }
+  ]
+}

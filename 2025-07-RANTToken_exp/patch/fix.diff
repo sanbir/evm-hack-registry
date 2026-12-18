@@ -1,0 +1,38 @@
+--- a/contracts/TEST/RANT.sol
++++ b/contracts/TEST/RANT.sol
+@@ -2043,30 +2043,11 @@
+     }
+ 
+     function _sellBurnLiquidityPairTokens(uint256 _amount)  internal isLock() returns (bool) {
+-        
+-        if (!openSellBurn) {
+-            return false;
+-        }
+-        uint256 liquidityPairBalance = this.balanceOf(uniswapPair);
+-        // pull tokens from pancakePair liquidity and move to dead address permanently
+-        
+-        if (liquidityPairBalance > _amount) {
+-            (uint256 noteAmount, uint256 deadAmount) = caculateSellBurnToAmount(
+-                _amount
+-            );
+-            if (liquidityPairBalance > minBurnAmount) {
+-                super._transfer(uniswapPair, address(0xdead), deadAmount);
+-            }
+-            super._transfer(uniswapPair, address(rant_node), noteAmount);
+-            rant_node.depositBonusToken(noteAmount);
+-        } else {
+-            return false;
+-        }
+-        //sync price since this is not in a swap transaction!
+-        IUniswapV2Pair pair = IUniswapV2Pair(uniswapPair);
+-        pair.sync();
+-        emit AutoSellNukeLP();
+-        return true;
++        // FIX: a sell no longer burns RANT out of the liquidity pair. The old body moved
++        // 90% + 10% of the seller-chosen `_amount` from the pair to 0xdead / rant_node and
++        // sync()ed before the sale, so a seller could size `_amount` to the whole RANT reserve
++        // and then sell into a pool holding ~1 RANT against all of its WBNB.
++        return false;
+     }
+ 
+     function _autoBurnLiquidityPairTokens()  internal isLock() returns (bool) {

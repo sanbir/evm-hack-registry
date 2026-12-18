@@ -399,6 +399,68 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Stop `exitProgram()` from paying out the internal balances.** The `withdrawAll(msg.sender)` call
+(and its comment) is deleted from `exitProgram()`. Exiting now only removes the member from the
+reward queue and resets `balance` / `enterprise`; fiat credit can leave the contract only through
+`withdrawFiat()`, which subtracts what it pays. Nothing else changes: same storage layout, same
+external interface. This is the change Mosca made in the contract it redeployed after the
+exploit ([`0xd8791F0C…40B9`](https://bscscan.com/address/0xd8791F0C10B831B605C5D48959EB763B266940B9#code),
+verified source in [2025-01-Mosca2_exp/sources/Mosca_d8791F/Mosca.sol](https://github.com/sanbir/evm-hack-registry/blob/main/2025-01-Mosca2_exp/sources/Mosca_d8791F/Mosca.sol)).
+
+```diff
+     for (uint256 i = 0; i < rewardQueue.length; i++) {
+         address userAddr = rewardQueue[i];
+         if (userAddr == msg.sender) {
+-            // Perform withdrawal before modifying user state
+-            withdrawAll(msg.sender);
+ 
+             // Remove user from reward queue and reset state
+             refByAddr[userAddr] = 0;
+```
+
+**Why it stops the exploit.** The attack turns one `buy(1000 USDC)` into a `balanceUSDC` credit of
+985.22 that every `exitProgram()` pays out again, because `withdrawAll()` pays
+`balance + balanceUSDT + balanceUSDC` and only `balance` is reset. With the fix the first
+`exitProgram()` pays nothing, so after `buy()` the attacker holds 0 USDC. The loop's first
+`join(30 USDC)` then cannot be funded: USDC's `transferFrom` reverts with
+`BEP20: transfer amount exceeds balance` and the whole transaction, flash loan included, is rolled
+back. Mosca keeps its 11,921.68 USDC and 8,997.43 USDT. The 985.22 credit itself stays on the books
+as a credit, withdrawable once through `withdrawFiat()`.
+
+**Provenance.** No official Mosca post-mortem was found. Verichains' analysis
+([Mosca Hack Analysis](https://blog.verichains.io/p/mosca-hack-analysis)) names the same cause as
+this write-up: `exitProgram()` zeroes only `user.balance`. Mosca's response was a redeploy (contract
+created at BSC block 45,700,814, 2025-01-12) whose `exitProgram()` is this one without the
+`withdrawAll()` call; the patch adopts only that deletion and leaves out the redeploy's unrelated
+changes (new admin/fee-receiver roles, removal of `swap()` and of the now-unused `withdrawAll()`).
+Remediation item 1 above (zero `balanceUSDT` and `balanceUSDC` on exit) would also stop this
+attack; the protocol chose instead to stop paying on exit. The redeployed contract was drained a
+week later through a different bug in `join()` (see the 2025-01-Mosca2 write-up); that code is
+unchanged here and is not part of this patch.
+
+**Verified with Foundry.** The patched source ([patch/src/Mosca.sol](patch/src/Mosca.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `Mosca` at
+the fork block ([patch/runtime/](patch/runtime/0x1962b3356122d6a56f978e112d14f5e23a25037d.hex)).
+[test/Mosca_patch.sol](test/Mosca_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-01-Mosca_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exitReplaysFiatCredit` (control, original code) | PASS: attacker 30 → 11,228.02 USDC plus 7,894.23 USDT; Mosca loses 11,387.12 USDC and 7,894.23 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `BEP20: transfer amount exceeds balance`; attacker keeps its 30 USDC seed, Mosca's USDC and USDT balances unchanged |
+| `test_patched_buyWithdrawExitStillWork` (functionality) | PASS: join, `buy(1000)` credits 985.22, `withdrawFiat(500)` debits and pays 492.61, exit pays nothing and keeps the credit, the rest is withdrawable once down to the 28 floor |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `exitProgram()`. "Go to the fix" stops in `exitProgram()` where the
+payout used to be.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

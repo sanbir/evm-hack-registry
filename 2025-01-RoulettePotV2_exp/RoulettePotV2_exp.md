@@ -352,6 +352,72 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Make `swapProfitFees()` callable only by the owner.** The function now starts with
+`onlyOwner();`, the internal check the contract's admin setters already use. This is remediation
+item 3 above, applied to the function that moves value; nothing else changes (no storage layout,
+constructor or interface change), and `finishRound()` stays open to anyone, because it only
+settles bets with the VRF result.
+
+```diff
+     function swapProfitFees() external {
++        onlyOwner(); // FIX: only the owner (a trusted keeper) may convert casino funds at the current pool price
+         IPancakeRouter02 router = IPancakeRouter02(pancakeRouterAddr);
+         address[] memory path = new address[](2);
+         uint256 totalBNBForGame;
+```
+
+**Why it stops the exploit.** The attack needs the fee swap to run inside the attacker's own
+transaction, right after it has cornered the WBNB/LINK pair. With the fix, the attacker's
+`swapProfitFees()` call reverts with `owner` before any quote or swap. The revert unwinds the whole
+flash-loan callback, including the pool manipulation and the `finishRound()` call: the attacker
+ends with 0 WBNB, and the casino keeps its BNB, BUSD, CAKE and 324,850.21 BNBP (the vulnerable run
+sells 9.44 BUSD, 325.72 CAKE and 324,850.21 BNBP into the manipulated swap). An owner-called fee
+swap at the honest pool price buys LINK at about 0.0288 WBNB/LINK instead of the ~2.03 WBNB/LINK
+the casino paid in the attack.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of RoulettePotV2 was found; the only
+public analysis is the [TenArmor alert](https://x.com/TenArmorAlert/status/1878008055717376068).
+HashEx's pre-launch audit of BNBPot Roulette
+([report](https://github.com/HashEx/public_audits/blob/master/BNBPot%20Roulette/BNBPot%20Roulette.pdf),
+finding C2-04 "Swaps with 100% slippage and no deadline") was acknowledged with the reply that
+slippage cannot be computed on-chain and could only be passed in by the caller. A caller-supplied
+minimum protects nothing while anyone can call the function, so the patch restricts the caller.
+It does not add a price oracle or slippage floor (items 1 and 2): the owner's own transaction can
+still be sandwiched, which is the residual risk HashEx flagged. The owner slot (slot 15) is not
+in the fork dump because the vulnerable run never reads it. The Playground's patched mode sets it
+to its real value at the fork block, `0xa30f2b0174d2caeac945a3da146d9d0ee7d6edb4`, read with
+`cast storage` from a BSC archive node.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/Roulette/RouletteV2.sol](patch/src/contracts/Roulette/RouletteV2.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live
+`RoulettePotV2` at the fork block
+([patch/runtime/](patch/runtime/0xf573748637e0576387289f1914627d716927f90f.hex)).
+[test/RoulettePotV2_patch.sol](test/RoulettePotV2_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2025-01-RoulettePotV2_exp --match-path test/RoulettePotV2_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsCasino` (control, original code) | PASS: attacker nets 39.521593515709821513 WBNB; casino sells 9.44 BUSD, 325.72 CAKE, 324,850.21 BNBP |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `owner`; attacker 0 WBNB; casino balances, pair reserves and the pending round unchanged |
+| `test_patched_ownerFeeSwapStillWorks` (maintenance still works) | PASS: anyone can still call `finishRound()`; an outsider's `swapProfitFees()` reverts; the owner's call buys 36.47 LINK for 1.049 WBNB and emits `SuppliedLink` |
+
+The functionality test also sets the pot address (slot 14) to its real value and stubs the pot's
+`addAdminTokenValue()`, because the honest fee swap reaches the BNBP leg that the attack never
+reached and the offline fork dump has no pot state.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the new `onlyOwner()` line in
+`swapProfitFees()`, where the attacker's call reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

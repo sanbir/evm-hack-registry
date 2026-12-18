@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Credit the dividend tracker with the JHY actually sent to it",
+  "summary": "On a taxed transfer into the pair, `_transfer` sends `amount.mul(sellLP).div(100)` (1%) to the dividend tracker but called `distributeCAKEDividends(amount.mul(sellLP))`, crediting 100x that. The call now passes the same `amount.mul(sellLP).div(100)`, so holders can only claim JHY that was really paid in and the attacker's sell no longer pays it back ~98.9k JHY out of other holders' escrow.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or fixed redeploy of JHYToken was found (the DeFiHackLabs entry lists the post-mortem as N/A; the only analysis is TenArmor's alert, https://x.com/TenArmorAlert/status/1867950089156575317). The fix is the one-line correction of the credited amount (remediation item 1 of this write-up): the escrow transfer on the line above already uses amount.mul(sellLP).div(100). No storage, constructor or interface change; the dividend tracker (unverified) is untouched."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x30bea8ce5cd1ba592eb13fccd8973945dc8555c5",
+      "chainId": 56,
+      "contractName": "JHYToken",
+      "files": ["JHYToken.sol"]
+    }
+  ],
+  "test": "test/JHY_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts: the attacker ends with 23,468 USDT and cannot repay the 25,012.5 USDT flash loan; the tracker keeps its 103,908 JHY"
+  },
+  "fix": {
+    "contract": "0x30bea8ce5cd1ba592eb13fccd8973945dc8555c5",
+    "file": "JHYToken.sol",
+    "line": 972,
+    "occurrence": 6,
+    "title": "Fix: the sell credits 1,019.64 JHY, not 101,964",
+    "text": "The attacker's first sell of 101,964 JHY still sends 1% (1,019.64 JHY) to the tracker, and distributeCAKEDividends is now told exactly that amount instead of the full 101,964. As the dominant LP holder the attacker can claim only this 1,019.64 JHY back from process(), not the ~98,905 JHY of other holders' escrow the original code paid out."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 52,
+      "title": "Same attack: flash-borrow 25,000 USDT",
+      "text": "attack() deploys AttackContract2, which borrows 25,000 USDT from the Pancake V3 pool. 25,012.5 USDT (principal plus 0.05% fee) must be back by the end of the transaction."
+    },
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "Buy JHY with 20,000 USDT",
+      "text": "The buy delivers 134,254 JHY, exactly as in the vulnerable run. The fix does not touch the buy path."
+    },
+    {
+      "contract": "0x30bea8ce5cd1ba592eb13fccd8973945dc8555c5",
+      "file": "JHYToken.sol",
+      "line": 972,
+      "title": "addLiquidity's JHY leg is taxed like a sell",
+      "text": "Sending 33,228 JHY into the pair escrows 1% (332.28 JHY) in the tracker. The patched call now credits those 332.28 JHY; the original credited 33,228. The attacker becomes the dominant LP holder as before."
+    },
+    {
+      "contract": "0x30bea8ce5cd1ba592eb13fccd8973945dc8555c5",
+      "file": "JHYToken.sol",
+      "line": 972,
+      "occurrence": 6,
+      "title": "Fix: the first sell credits only its 1%",
+      "text": "Selling 101,964 JHY escrows 1,019.64 JHY and credits exactly that. process() pays the attacker back only these 1,019.64 JHY (989.05 after the token's 3% deduction) instead of 98,905 JHY, so the tracker's other JHY stays put."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "The second sell is a third of the size",
+      "text": "After the fourth removeLiquidity the attacker holds 32,284 JHY instead of 130,201, because no dividend windfall arrived. Selling it brings 4,371 USDT, not 17,120."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "The flash loan cannot be repaid",
+      "text": "The attacker has 23,468.44 USDT but owes 25,012.5 USDT. The transfer reverts with BEP20: transfer amount exceeds balance, unwinding the whole transaction: no profit, and the tracker keeps its 103,908 JHY."
+    }
+  ]
+}

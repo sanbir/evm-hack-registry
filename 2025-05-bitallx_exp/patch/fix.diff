@@ -1,0 +1,24 @@
+--- a/BitallxSC.sol
++++ b/BitallxSC.sol
+@@ -91,6 +91,12 @@
+     uint256 totalSendAmount
+     ) external {
+         require(wallet.length == amount.length, "The length of 2 arrays should be the same");
++
++        uint256 sumAmount = 0;
++        for (uint256 i = 0; i < amount.length; i++) {
++            sumAmount += amount[i];
++        }
++        require(sumAmount == totalSendAmount, "Payout must equal totalSendAmount");
+     
+         uint256 allowance = IBEP20(tokencontract).allowance(msg.sender, address(this));
+         require(allowance >= totalSendAmount, "Insufficient token allowance");
+@@ -98,7 +104,7 @@
+         uint256 balance = IBEP20(tokencontract).balanceOf(msg.sender);
+         require(balance >= totalSendAmount, "Insufficient balance in sender wallet");
+     
+-        IBEP20(tokencontract).transferFrom(msg.sender, address(this), totalSendAmount);
++        require(IBEP20(tokencontract).transferFrom(msg.sender, address(this), totalSendAmount), "transferFrom failed");
+     
+         for (uint256 i = 0; i < wallet.length; i++) {
+             IBEP20(tokencontract).transfer(wallet[i], amount[i]);

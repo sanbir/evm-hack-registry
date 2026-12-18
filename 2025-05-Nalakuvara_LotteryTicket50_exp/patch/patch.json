@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse ticket deposits and redemptions once the pair has traded in the same block",
+  "summary": "`transferToken()` and `DestructionOfLotteryTickets()` get a `poolNotTradedThisBlock` modifier that reverts when the NATA/USDC pair's `blockTimestampLast` equals `block.timestamp`. Their swaps and liquidity moves (all with minimum amounts of 1) then always run at the price the block started with, so a flash loan cannot skew the pair and have the contract buy NATA and add liquidity at the skewed price in the same transaction.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/TenArmorAlert/status/1921046572353417560",
+    "note": "TenArmor's analysis names the root cause: the fixed value of a LotteryTicket and the lack of slippage protection when transferToken() swaps and adds liquidity, after the attacker moved the Nalakuvara price with a flash loan. No fixed redeploy, fix commit or post-mortem from the project was found (DeFiHackLabs and SlowMist list only the alert). The code fix is ours: there is no oracle in this system, so the patch guards the price the trades run at instead of adding a TWAP (which would need new stored observations that do not exist on chain). It is a modifier added to the two functions and declared at the end of the contract; no storage, constructor or interface change, and the function bodies keep their line numbers."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x172119155a48de766b126de95c2cb331d3a5c7c2",
+      "chainId": 8453,
+      "contractName": "LotteryTicketSwap50",
+      "files": ["LotteryTicketSwap50.sol"]
+    }
+  ],
+  "test": "test/Nalakuvara_LotteryTicket50_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pair already traded in this block",
+    "label": "Reverts with \"Pair already traded in this block\": transferToken() refuses to buy NATA at the skewed price, the whole flash loan unwinds, no USDC profit"
+  },
+  "fix": {
+    "contract": "0x172119155a48de766b126de95c2cb331d3a5c7c2",
+    "file": "LotteryTicketSwap50.sol",
+    "line": 1047,
+    "occurrence": 1,
+    "title": "Fix: no deposit after the pair was moved in this block",
+    "text": "transferToken() now first reads the pair's blockTimestampLast. The attacker's 2,800,000 USDC swap a moment earlier set it to the current block's timestamp, so the check fails and the call reverts. The contract never sells 65,000 USDC for NATA at about 100x the start-of-block price and never adds 64,805 USDC of liquidity at that price, which is where the attacker's 108,000 USDC round-trip gain came from."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Same attack: flash-loan 2,930,000 USDC",
+      "text": "attack() borrows 2,930,000 USDC from the Uniswap V3 pool exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "Skew the NATA/USDC pair",
+      "text": "2,800,000 USDC goes into the pair and swap() takes out 71.5e27 NATA. The pair now holds 3,091,144 USDC against 7.63e27 NATA, and its blockTimestampLast is the current block."
+    },
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "Try to buy 2,600 tickets for 130,000 USDC",
+      "text": "transferToken(130,000 USDC) is the step that makes the contract buy NATA and add liquidity at the skewed price."
+    },
+    {
+      "contract": "0x172119155a48de766b126de95c2cb331d3a5c7c2",
+      "file": "LotteryTicketSwap50.sol",
+      "line": 1047,
+      "occurrence": 1,
+      "title": "Fix: the pair already traded in this block",
+      "text": "The new modifier sees blockTimestampLast == block.timestamp and reverts with \"Pair already traded in this block\". The revert unwinds the flash callback and the flash loan, so the attacker ends with 0 USDC and the contract's pooled liquidity is untouched."
+    }
+  ]
+}

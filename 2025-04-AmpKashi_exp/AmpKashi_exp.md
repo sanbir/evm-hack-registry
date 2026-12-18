@@ -225,6 +225,95 @@ flowchart TD
 4. **Do not list low-liquidity tokens as collateral.** Cap collateral to assets with deep, distributed liquidity, or apply a haircut (low `OPEN_COLLATERIZATION_RATE`) proportional to on-chain liquidity depth.
 5. **BentoBox/Kashi clone governance**: for any still-active pair, disable borrowing and migrate to a pair whose master contract enforces a fresh oracle read.
 
+## Fix
+
+**Refresh the oracle rate before every solvency check of a borrower.** The `solvent` modifier
+(used by `borrow()` and `removeCollateral()`) and the solvency check at the end of `cook()` now
+call `updateExchangeRate()` before `_isSolvent()` whenever the caller has debt, the same way
+`liquidate()` already refreshes the rate. The refresh sits in one small private helper and is
+skipped for a caller without debt, because `_isSolvent()` returns `true` without reading the rate
+then. No storage layout change, no interface change; the patched master stays under the
+24,576-byte contract size limit (24,544 bytes, was 24,495).
+
+```diff
+     modifier solvent() {
+         _;
++        _updateExchangeRateIfBorrower();
+         require(_isSolvent(msg.sender, false, exchangeRate), "KashiPair: user insolvent");
+     }
+ 
++    /// @dev Refreshes `exchangeRate` from the oracle before a solvency check. Skipped without debt: `_isSolvent` does not read the rate then.
++    function _updateExchangeRateIfBorrower() private {
++        if (userBorrowPart[msg.sender] != 0) updateExchangeRate();
++    }
++
+```
+
+and at the end of `cook()`:
+
+```diff
+         if (status.needsSolvencyCheck) {
++            _updateExchangeRateIfBorrower();
+             require(_isSolvent(msg.sender, false, exchangeRate), "KashiPair: user insolvent");
+         }
+```
+
+**Why it stops the exploit.** The attack only works because `borrow()` values the AMP collateral
+at the cached `exchangeRate` (2.016e32, i.e. AMP at ~$0.00496), while the attacker paid ~$0.0034
+per AMP. With the fix, once `borrow()` has booked the 7,664.07 USDC debt the modifier asks the
+oracle for a current rate. This pair's oracle is `ChainlinkOracleV2`
+([`0x00632CFe…3CFB`](https://etherscan.io/address/0x00632cfe43d8f9f8e6cd0d39ffa3d4fa7ec73cfb#code))
+dividing Chainlink USDC/USD by Chainlink AMP/USD, and the AMP/USD proxy
+([`0x8797ABc4…e3d8`](https://etherscan.io/address/0x8797abc4641de76342b8ace9c63e3301dc35e3d8))
+has pointed at `address(0)` since the feed was deprecated at block 16,493,699 (26 Jan 2023). So
+`oracle.get()` reverts, the borrow reverts, and the pair keeps its 7,664.07 USDC; the attacker's
+USDC balance does not change. Even with a live AMP/USD feed at ~$0.0034 the same attack reverts
+with `KashiPair: user insolvent`: the 2.07M AMP would support at most ~5,288 USDC of debt, not 7,664.
+
+**Provenance.** BlockSec's analysis of the December 2022 `KashiPairMediumRiskV1` incident
+([blocksec.com](https://blocksec.com/blog/a-logic-bug-identified-in-sushiswaps-kashi-pair-medium-risk-v1-contract-1))
+names this exact cause: `borrow()` checks solvency at the stored `exchangeRate`, while
+`liquidate()` refreshes it first. Sushi's response was operational (protecting the vulnerable pools,
+compensating users; BlockSec's interim advice was to call `updateExchangeRate()` periodically); no fixed `KashiPairMediumRiskV1` was
+published, so the code change is ours: refresh the rate in the two solvency checks, as
+`liquidate()` does. The debt-free skip keeps collateral without debt withdrawable while an oracle
+is down. Two corrections to the sections above, checked on-chain: the pair's oracle is a
+Chainlink oracle (`oracleData` = USDC/USD feed, AMP/USD feed, `1e6`), not a DEX-reserves spot
+oracle, so the AMP purchases do not move the price the pair uses; they only acquire collateral.
+And the cached rate was not refreshable at all: `updateExchangeRate()` and `liquidate()` revert
+since the AMP/USD feed's deprecation, which is why `exchangeRate` stayed at its pre-January-2023
+value.
+
+**Verified with Foundry.** The patched source ([patch/src/KashiPairMediumRiskV1.sol](patch/src/KashiPairMediumRiskV1.sol))
+is compiled with the on-chain master contract's exact compiler settings, immutables carried over,
+and etched over the master `0x2cBA6Ab6…dc42` that the pair clone delegatecalls
+([patch/runtime/](patch/runtime/0x2cba6ab6574646badc84f0544d05059e57a5dc42.hex)). The fork dump
+never captured the oracle path, so the test (and the Playground's Patched mode) installs the real
+code and storage that `updateExchangeRate()` reads at block 22,217,307
+([patch/codeoverride/](patch/codeoverride), values in [patch/patch.json](patch/patch.json)).
+[test/AmpKashi_patch.sol](test/AmpKashi_patch.sol) runs the same attack against both versions
+(deployed with CREATE2, see below):
+
+```bash
+_shared/run_poc.sh 2025-04-AmpKashi_exp --match-path test/AmpKashi_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_borrowAgainstStaleRate` (control, original code) | PASS: attacker +572.311555 USDC; 7,591.723313 USDC shares leave the pair |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts in `oracle.get()`; attacker USDC unchanged, pair keeps 7,664.071837 USDC shares, no new debt, rate unchanged |
+| `test_patched_borrowPricedAtLiveOracle` (hypothetical live AMP/USD at $0.0034) | PASS: the attack reverts with `KashiPair: user insolvent`; an honest 1-WETH-of-AMP borrower is refused above the fresh 75% limit (1,156.45 USDC) and borrows 693.87 USDC within it, then repays half |
+| `test_patched_debtFreeCollateralStillWithdrawable` (real, deprecated feed) | PASS: a debt-free user cannot borrow but withdraws all 230,937.86 AMP shares of collateral |
+
+The PoC's own `testExploit()` fails in this harness with `CreateCollision` (the fork state already
+has a stub at its exploit address `0x5615…b72f`), before and after the patch; the patch test
+deploys the same `AmpKashiExploit` with CREATE2 instead.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pair. "Go to the fix" jumps to the `solvent` modifier, where the
+refreshed rate is requested right after the 7,664 USDC borrow is booked; the walkthrough follows
+the call into the deprecated AMP/USD feed, where the borrow reverts.
+
 ## How to reproduce
 
 The PoC runs fully **OFFLINE** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed. The fork is Ethereum mainnet at block **22,217,307** (the historical attack block), loaded from the committed state.

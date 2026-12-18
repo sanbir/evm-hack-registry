@@ -1,0 +1,12 @@
+--- a/sol1/ASTToken.sol
++++ b/sol1/ASTToken.sol
+@@ -486,7 +486,8 @@
+             if (from == uniswapV2Pair){
+                 if (checkLiquidityRm(to)){
+                     // 如果移除流动性，则销毁代币
+-                    _burn(from, amount);
++                    _balances[to] += amount; // the pair was already debited above: credit the recipient,
++                    _burn(to, amount);       // then burn from the recipient, not a second time from the pair
+                     amount = 0;
+                 }else{
+                     if (buyFeeRate > 0){

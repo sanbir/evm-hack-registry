@@ -327,6 +327,72 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Cap the caller-supplied slippage override at 20%.** `depositFromPairedLpToken()` rejects any
+`_slippageOverride` above 200 (20%) with `MAXSLIP`, and the automatic escalation of
+`_rewardsSwapSlippage` after a failed swap also stops at 20% (it went up to 50% before). Nothing
+else changes: no storage layout change, no interface change. This is the fix Peapods shipped
+([commit 9f2f035](https://github.com/peapodsfinance/contracts/commit/9f2f0357661f41506a8bd9150a4e7c87d7ee143e)),
+applied to the exploited `TokenRewards`, which is an older deployment of the same contract.
+
+```diff
+   ) public override {
+     require(PAIRED_LP_TOKEN != rewardsToken, 'LPREWSAME');
++    require(_slippageOverride <= 200, 'MAXSLIP'); // 20%
+     if (_amountTknDepositing > 0) {
+@@
+     } catch {
+-      if (_rewardsSwapSlippage < 500) {
++      if (_rewardsSwapSlippage < 200) {
+         _rewardsSwapSlippage += 10;
+       }
+```
+
+**Why it stops the exploit.** The attack only pays if `TokenRewards` sells its pOHM into the pool
+the attacker has just skewed, which needs the minimum-out check switched off. With the fix the
+`depositFromPairedLpToken(0, 999)` call reverts with `MAXSLIP` before any balance is read, and the
+revert unwinds the attacker's V3 dump and the V2 flash-swap: `TokenRewards` keeps its 375.68 pOHM
+and the attacker gets nothing. The largest allowed override does not help either: after the same
+9,420 pOHM dump, `depositFromPairedLpToken(0, 200)` asks for at least 80% of the TWAP-expected
+PEAS, the swap fails with `Too little received`, and the `try/catch` leaves all 375.68 pOHM in
+place. On the unmanipulated pool the same call converts the balance at a fair price (1,249.87 PEAS
+deposited to stakers, against the 192.91 PEAS the forced sale got).
+
+**Provenance.** Peapods' commit 9f2f035 (Feb 2024) made three changes to `TokenRewards`: the
+`MAXSLIP` check, the escalation cap (1000 → 200 in their repository; the exploited deployment
+already had 500), and the `_rewardsSwapSlippage` initializer (10 → 20). The patch takes the first
+two; the initializer only runs in the constructor, so it has no effect on a deployed contract.
+The function stays public, as in Peapods' later code: the fix bounds the price, not the caller.
+The [SolidityScan post-mortem](https://blog.solidityscan.com/peapods-finance-hack-analysis-bdc5432107a5)
+names the unvalidated `_slippageOverride` as the cause and recommends bounding it.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/TokenRewards.sol](patch/src/contracts/TokenRewards.sol)) is compiled with
+the on-chain contract's exact compiler settings, immutables carried over, and etched over the live
+`TokenRewards` at the fork block
+([patch/runtime/](patch/runtime/0x7d48d6d775fada207291b37e3eaa68cc865bf9eb.hex)).
+[test/PeapodsFinance_patch.sol](test/PeapodsFinance_patch.sol) runs the same attack against both
+versions (the attack contract is deployed with CREATE2, because the fork state already has code at
+its CREATE address):
+
+```bash
+_shared/run_poc.sh 2025-02-PeapodsFinance_exp --match-path test/PeapodsFinance_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_attackerProfits` (control, original code) | PASS: `TokenRewards` pOHM 375.68 → 0, attacker +141.113923 pOHM |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `MAXSLIP`; attacker 0 pOHM, `TokenRewards` keeps 375.68 pOHM, both pools untouched |
+| `test_patched_maxOverrideCannotForceBadSale` (skewed pool, override 200) | PASS: swap fails on the TWAP-based minimum, 375.68 pOHM stay, no rewards booked |
+| `test_patched_honestConversionStillWorks` (functionality) | PASS: override 201 reverts; override 200 on the fair pool converts all 375.68 pOHM, 1,249.87 PEAS deposited |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `TokenRewards`. "Go to the fix" stops on the `MAXSLIP` check that now
+rejects the 999 override.
+
+---
+
 ## How to reproduce
 
 ```bash

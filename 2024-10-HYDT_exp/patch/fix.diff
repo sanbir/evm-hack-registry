@@ -1,0 +1,70 @@
+--- a/contracts/InitialMintV2.sol
++++ b/contracts/InitialMintV2.sol
+@@ -164,7 +164,7 @@
+                 _getNextDailyInitialMintTime(dailyInitialMints.startTime, dailyInitialMints.endTime);
+             dailyInitialMints.amount = 0;
+         }
+-        uint256 amount = DataFetcher.quote(PANCAKE_FACTORY, msg.value, WBNB, USDT);
++        uint256 amount = _quoteBNBInUSD(msg.value); // time-weighted price, not the pair's live reserves
+ 
+         require(
+             INITIAL_MINT_LIMIT >=
+@@ -183,4 +183,58 @@
+ 
+         emit InitialMint(_msgSender(), msg.value, amount, 1 * 1e18);
+     }
++
++    /* ========== BNB/USD TWAP ========== */
++
++    /// @notice Minimum window of the time-weighted BNB/USD price used by `initialMint`.
++    uint256 public constant PRICE_PERIOD = 1 hours;
++
++    /// @dev Appended after the existing state: the storage layout is unchanged.
++    uint256 private _priceCumulativeLast; // pair's cumulative WBNB price (in USDT) at _priceTimestampLast
++    uint256 private _priceTimestampLast;  // 0 = no observation yet
++    uint256 private _priceAverage;        // UQ112x112 time-weighted USDT per WBNB; 0 = not ready
++
++    /**
++     * @notice Records a new observation of the WBNB/USDT pair's cumulative price once at least
++     * `PRICE_PERIOD` has passed since the last one, and sets the average price over that window.
++     */
++    function updatePrice() public {
++        uint256 elapsed = block.timestamp - _priceTimestampLast;
++        if (_priceTimestampLast != 0 && elapsed < PRICE_PERIOD) {
++            return;
++        }
++        uint256 priceCumulative = _currentPriceCumulative();
++        if (_priceTimestampLast != 0) {
++            unchecked { _priceAverage = (priceCumulative - _priceCumulativeLast) / elapsed; }
++        }
++        _priceCumulativeLast = priceCumulative;
++        _priceTimestampLast = block.timestamp;
++    }
++
++    /**
++     * @dev USD value of `amountBNB` at the time-weighted BNB/USD price, never at the live reserves.
++     */
++    function _quoteBNBInUSD(uint256 amountBNB) internal returns (uint256) {
++        updatePrice();
++        require(_priceAverage > 0, "InitialMint: BNB price not ready");
++        return (_priceAverage * amountBNB) >> 112;
++    }
++
++    /**
++     * @dev UniswapV2OracleLibrary.currentCumulativePrices, WBNB side. Reserves set earlier in this
++     * block (e.g. by a flash-loan swap) are already accounted in the pair's cumulative and count for 0 seconds.
++     */
++    function _currentPriceCumulative() internal view returns (uint256 priceCumulative) {
++        IPancakePair pair = IPancakePair(DataFetcher.pairFor(PANCAKE_FACTORY, WBNB, USDT));
++        bool wbnbIs0 = pair.token0() == WBNB;
++        priceCumulative = wbnbIs0 ? pair.price0CumulativeLast() : pair.price1CumulativeLast();
++        (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast) = pair.getReserves();
++        uint32 blockTimestamp = uint32(block.timestamp % 2**32);
++        if (blockTimestampLast != blockTimestamp && reserve0 > 0 && reserve1 > 0) {
++            unchecked {
++                uint256 price = wbnbIs0 ? (uint256(reserve1) << 112) / reserve0 : (uint256(reserve0) << 112) / reserve1;
++                priceCumulative += price * (blockTimestamp - blockTimestampLast);
++            }
++        }
++    }
+ }

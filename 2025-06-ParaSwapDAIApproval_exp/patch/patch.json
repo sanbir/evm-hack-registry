@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject DAI's move/pull transferFrom aliases in the callee loop",
+  "summary": "performCalls() already refuses any callee call whose selector is `transferFrom`, so the router's own allowances cannot be spent from exchangeData. The patch extends that check to DAI's aliases `move(address,address,uint256)` (0xbb35783b) and `pull(address,uint256)` (0xf2d5d56b), which pull a third party's DAI exactly like `transferFrom` but slipped past the selector check.",
+  "provenance": {
+    "type": "derived",
+    "note": "No ParaSwap post-mortem, fix commit or patched SimpleSwap redeploy for this June 2025 incident was found (web search; the only public reference is the DefiMon alert https://t.me/defimon_alerts/1352). The router's own guard against this class is the `transferFrom` selector denylist in performCalls(); DAI's `move` and `pull` call `transferFrom(src, dst, wad)` internally with msg.sender == the router, so the stale DAI allowance the victim had granted the router could still be spent. The fix completes that denylist in the router's own style (same check, same place). It does not make the denylist complete for every token with a non-standard pull function; the structural fix (running arbitrary calls from an executor that holds no user allowances) is a redesign, not a minimal patch."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x66c1c25d7d2bd4a32ed33501e202b275030f402c",
+      "chainId": 1,
+      "contractName": "SimpleSwap",
+      "files": [
+        "contracts/routers/SimpleSwap.sol"
+      ]
+    }
+  ],
+  "test": "test/ParaSwapDAIApproval_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "move/pull not allowed for externalCall",
+    "label": "Reverts with \"move/pull not allowed for externalCall\": the victim keeps its 2,299.04 DAI, the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0x66c1c25d7d2bd4a32ed33501e202b275030f402c",
+    "file": "contracts/routers/SimpleSwap.sol",
+    "line": 247,
+    "occurrence": 3,
+    "title": "Fix: the DAI.move callee is rejected before it runs",
+    "text": "performCalls() reads the 4-byte selector of each callee's calldata chunk. The first chunk (WETH.transfer) passes both checks. The second chunk starts with 0xbb35783b, DAI's move(src, dst, wad): the new check rejects it with \"move/pull not allowed for externalCall\" before the router ever calls DAI, so the victim's allowance to the router is never used. The revert unwinds simpleSwap, the flash-loan callback and the flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Same attack: flash-loan 1000 wei of WETH",
+      "text": "execute() borrows 1000 wei of WETH from Balancer exactly as in the vulnerable run. It only gives the swap a non-zero fromAmount."
+    },
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "Approve the WETH to the TokenTransferProxy",
+      "text": "The router will pull this fromAmount through ParaSwap's TokenTransferProxy, so the attack contract approves it as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "Call simpleSwap() with the crafted callees",
+      "text": "callees = [WETH, DAI, DAI]; the exchangeData chunks are WETH.transfer(vault, 1000), DAI.move(victim, router, 2299.037... - 1) and DAI.move(victim, router, 1). Nothing about the call has changed."
+    },
+    {
+      "contract": "0x66c1c25d7d2bd4a32ed33501e202b275030f402c",
+      "file": "contracts/routers/SimpleSwap.sol",
+      "line": 255,
+      "title": "The WETH.transfer chunk passes the checks and runs",
+      "text": "The first chunk's selector is transfer(address,uint256): not transferFrom, not move, not pull. The router sends its 1000 wei of WETH back to Balancer and the call succeeds, as in the vulnerable run."
+    },
+    {
+      "contract": "0x66c1c25d7d2bd4a32ed33501e202b275030f402c",
+      "file": "contracts/routers/SimpleSwap.sol",
+      "line": 247,
+      "occurrence": 3,
+      "title": "Fix: DAI.move is refused",
+      "text": "On the second loop iteration the chunk's selector is 0xbb35783b, DAI's move(). The patched check reverts with \"move/pull not allowed for externalCall\" before the router calls DAI. No DAI leaves the victim, and the whole transaction, flash loan included, is rolled back."
+    }
+  ]
+}

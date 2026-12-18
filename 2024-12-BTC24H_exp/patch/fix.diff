@@ -1,0 +1,11 @@
+--- a/contracts/Lock.sol
++++ b/contracts/Lock.sol
+@@ -48,7 +48,7 @@
+         });
+     }
+ 
+-    function claim() external onlyOnOrAfter(claims.releaseDate) {
++    function claim() external onlyOwner onlyOnOrAfter(claims.releaseDate) {
+         require(!claims.claimed, 'Already claimed');
+ 
+         claims.claimed = true;

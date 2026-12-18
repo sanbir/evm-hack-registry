@@ -1,0 +1,11 @@
+--- a/lib/Cork-Hook/src/CorkHook.sol
++++ b/lib/Cork-Hook/src/CorkHook.sol
+@@ -367,7 +367,7 @@
+         PoolKey calldata key,
+         IPoolManager.SwapParams calldata params,
+         bytes calldata hookData
+-    ) external override returns (bytes4, BeforeSwapDelta delta, uint24) {
++    ) external override onlyPoolManager returns (bytes4, BeforeSwapDelta delta, uint24) {
+         PoolState storage self = pool[toAmmId(Currency.unwrap(key.currency0), Currency.unwrap(key.currency1))];
+         // kinda packed, avoid stack too deep
+ 

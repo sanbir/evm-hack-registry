@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Read the recipient's balance after the sender has been debited",
+  "summary": "`_transfer()` now reads `_balances[recipient]` after it writes the sender's new balance, not before. When `sender == recipient` the credit is computed from the already-debited slot, so a self-transfer leaves the balance unchanged instead of adding `amount`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://www.quillaudits.com/blog/hack-analysis/labubu-token-exploit-transfer-logic-flaw",
+    "note": "LABUBU is an ownerless meme token (getOwner() returns address(0)); no project statement, fix commit or patched redeploy was found. QuillAudits' analysis attributes the exploit to _transfer() allowing sender == recipient and recommends rejecting same-address transfers. This patch instead removes the stale read that turns the aliased case into a mint: the recipient balance is read after the sender write, so self-transfers stay a valid, balance-neutral ERC20 transfer (as in OpenZeppelin's ERC20). One line moves inside _transfer(); no storage layout, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x2ff960f1d9af1a6368c2866f79080c1e0b253997",
+      "chainId": 56,
+      "contractName": "LABUBU",
+      "files": [
+        "LABUBU.sol"
+      ]
+    }
+  ],
+  "test": "test/LABUBU_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SafeMath: subtraction overflow",
+    "label": "Reverts with \"SafeMath: subtraction overflow\": the 30 self-transfers mint nothing, so the flash loan cannot be repaid with its fee; no VOVO or wBNB leaves the pools"
+  },
+  "fix": {
+    "contract": "0x2ff960f1d9af1a6368c2866f79080c1e0b253997",
+    "file": "LABUBU.sol",
+    "line": 130,
+    "occurrence": 2,
+    "title": "Fix: the credit is computed from the debited balance",
+    "text": "_transfer() now reads _balances[recipient] only after the sender's new balance has been written. In the attacker's first self-transfer sender and recipient are the same slot, so this read returns 415636276381601458 - amount0 = 0 and the credit writes the balance back to 415636276381601458. The self-transfer no longer adds amount0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Same attack: flash-borrow the pool's LABUBU",
+      "text": "attack() borrows the V3 pool's whole LABUBU balance, 415636276381601458 raw, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "The 30x self-transfer loop starts",
+      "text": "pancakeV3FlashCallback() calls transfer(address(this), amount0) 30 times, as before."
+    },
+    {
+      "contract": "0x2ff960f1d9af1a6368c2866f79080c1e0b253997",
+      "file": "LABUBU.sol",
+      "line": 127,
+      "occurrence": 2,
+      "title": "The sender is debited (unchanged)",
+      "text": "_transfer() writes the sender's balance minus amount0, here 0. On the original code a stale snapshot of the same slot would overwrite this write next."
+    },
+    {
+      "contract": "0x2ff960f1d9af1a6368c2866f79080c1e0b253997",
+      "file": "LABUBU.sol",
+      "line": 130,
+      "occurrence": 2,
+      "title": "Fix: the recipient balance is read after the debit",
+      "text": "The read sees the debited slot (0), so the credit restores 415636276381601458 instead of writing 831272552763202916. All 30 self-transfers leave the balance where it was."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Repayment needs more than the attacker has",
+      "text": "The callback repays amount0 + fee0 = 416675367072555462 raw LABUBU, but the attacker still holds only the 415636276381601458 it borrowed."
+    },
+    {
+      "contract": "0x2ff960f1d9af1a6368c2866f79080c1e0b253997",
+      "file": "LABUBU.sol",
+      "line": 28,
+      "occurrence": 32,
+      "title": "Reverts: SafeMath: subtraction overflow",
+      "text": "SafeMath.sub(415636276381601458, 416675367072555462) fails. The revert unwinds the flash loan; no LABUBU is sold and no VOVO or wBNB leaves the pools."
+    }
+  ]
+}

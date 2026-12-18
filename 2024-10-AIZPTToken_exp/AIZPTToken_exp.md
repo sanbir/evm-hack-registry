@@ -363,6 +363,86 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Pay a seller only for the tokens that enter the reserve.** `sell()` now prices the trade on
+`swap_amount`, the half of the sold tokens that goes back into the reserve, instead of on the whole
+`sell_amount` (the other half is burned, so it never backs the payout). The burned half becomes the
+seller's fee, just as the buy fee already comes out of the buyer's tokens. The `getAmountOut()` sell
+quote is changed to match. No storage, interface, constructor or `buy()` change.
+
+```diff
+     if (_buy) {
+       return ((value * reserveToken) / (reserveETH + value)) / 2;
+     } else {
+-      return (value * reserveETH) / (reserveToken + value);
++      return ((value * 50 / 100) * reserveETH) / (reserveToken + value * 50 / 100);
+     }
+   }
+ 
+   function sell(uint256 sell_amount) internal {
+     require(tradingEnable, 'Trading not enable');
+ 
+-    uint256 ethAmount = (sell_amount * address(this).balance) / (_balances[address(this)] + sell_amount);
++    uint256 swap_amount = sell_amount * 50 / 100;
++    uint256 burn_amount = sell_amount - swap_amount;
++    // Price only the half that enters the reserve; the burned half is the seller's fee.
++    uint256 ethAmount = (swap_amount * address(this).balance) / (_balances[address(this)] + swap_amount);
+ 
+     require(ethAmount > 0, 'Sell amount too low');
+     require(address(this).balance >= ethAmount, 'Insufficient ETH in reserves');
+ 
+-    uint256 swap_amount = sell_amount * 50 / 100;
+-    uint256 burn_amount = sell_amount - swap_amount;
+-
+     _transfer(msg.sender, address(this), swap_amount);
+     _transfer(msg.sender, address(0), burn_amount);
+```
+
+**Why it stops the exploit.** The old `sell()` paid `sell_amount × B / (R + sell_amount)`, the
+constant-product output for putting all of `sell_amount` into the reserve, but only half went in.
+Every sell therefore lowered the product `B × R`, and splitting the dump into 199 small sells
+compounded that until the BNB was gone. With the fix every sell keeps `B × R` from falling, so the
+cornering buy and the 199 sells are an ordinary round trip through a constant-product pool with a
+50% fee each way. The same attack gets back 7,861.65 BNB for its 8000 BNB buy, cannot repay the
+8,004.1 WBNB flash loan, and the whole transaction reverts in the WBNB repayment transfer:
+AIZPT314 keeps its 43.99 BNB.
+
+**Provenance.** Derived. No fix commit, patched redeploy or team response was found. The
+[Verichains post-mortem](https://blog.verichains.io/p/aizpt-token-hack-analysis) blames a mismatch
+between the buy formula (which it calls Uniswap V2's `quote`) and the sell formula (`getAmountOut`).
+The buy side is in fact already `getAmountOut`: `receive()` runs after `msg.value` is credited, so
+`address(this).balance` is the pre-trade BNB reserve plus `msg.value`, and `buy()` leaves `B × R`
+exactly unchanged. The 50% buy fee only splits the output between the buyer and `feeReceiver`. That
+also means the root-cause section above overstates `buy()`: the reserve dropping to 8,855,441 AIZPT
+is the correct constant-product result for an 8000 BNB buy, and the pool is broken by the unbacked
+half in `sell()`. Remediation item 2 above (exclude `msg.value` from the buy denominator) would make
+`buy()` overpay; the patch does not apply it.
+
+**Verified with Foundry.** The patched source ([patch/src/AIZPT314.sol](patch/src/AIZPT314.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live AIZPT314 at
+the fork block ([patch/runtime/](patch/runtime/0xbe779d420b7d573c08eee226b9958737b6218888.hex)).
+[test/AIZPTToken_patch.sol](test/AIZPTToken_patch.sol) runs the PoC's `AttackerC` against both
+versions (deployed with CREATE2, because the fork state already holds code at the plain CREATE
+address):
+
+```bash
+_shared/run_poc.sh 2024-10-AIZPTToken_exp --match-path test/AIZPTToken_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsBnbReserve` (control, original code) | PASS: attacker keeps 34.885643380696052125 WBNB; AIZPT314's BNB falls from 43.99 to 5.00 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts; AIZPT314 keeps 43.989751682608782922 BNB and its token reserve, attacker gets 0 WBNB |
+| `test_patched_cornerAndDumpLosesMoney` (same buy and 199 sells, own capital) | PASS: 805,227,658.71 AIZPT for 8000 BNB, 7,861.65 BNB back; no sell lowers `B × R`; the pool ends with 182.34 BNB |
+| `test_patched_buyAndSellStillWork` (token still trades) | PASS: a 1 BNB buy pays what `getAmountOut` quotes; selling it back pays the quoted 0.2542 BNB and burns the other half |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `sell()`. "Go to the fix" stops on the first sell's new pricing line;
+the walkthrough ends at the flash-loan repayment that now fails.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

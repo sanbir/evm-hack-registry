@@ -184,6 +184,80 @@ flowchart TD
 5. **Bound the drip release per call / per block** so that a single `distribute()` cannot flush a disproportionate fraction of `dripPoolBalance`, capping the worst-case extraction a transient position can achieve.
 6. **Re-audit the dividend-token accumulator pattern** (`profitPerShare_`, `magnitude`, `payoutsTo_`) for all entry points (`deposit`, `depositTo`, `compound`, `resolve`, `transfer`) — the same stale-baseline class of bug can appear at any site that pins `payoutsTo_` before a `profitPerShare_` update.
 
+## Fix
+
+**Never drip more than `dripPoolBalance` into `profitPerShare_`.** `distribute()` now clamps the
+time-based drip to the pool it is drawn from, so after a long idle period it releases at most the
+whole pool, and every dividend credited to stakers is backed by WBNB that is really in
+`dripPoolBalance`. One added line; no storage layout change, no interface change, no constructor
+change. A drip smaller than the pool (under ~33 idle days at 3%/day) is unchanged.
+
+```diff
+             // Calculate shares and profits...
+             uint256 share = dripPoolBalance.mul(dripRate).div(100).div(24 hours);
+             uint256 profit = share * _currentTimestamp.safeSub(lastPayout);
++            if (profit > dripPoolBalance) profit = dripPoolBalance; // FIX: never release more than the pool holds
+             
+             // Subtract from drip pool balance and add to all user earnings
+             dripPoolBalance = dripPoolBalance.safeSub(profit);
+```
+
+**Why it stops the exploit.** At the fork block `lastPayout` is 47,870,233 s (~554 days) old and
+`dripRate` is 3 (%/day). The `distribute()` run by the attacker's `depositTo()` therefore computes
+`share × elapsed` = 35.03 WBNB against a pool of only 2.1075 WBNB (0.0184 already there, the 2.0
+WBNB donation, and 0.0891 WBNB of the deposit fee). The original code floors `dripPoolBalance` at 0
+but still adds the full 35.03 WBNB to `profitPerShare_`, and the attacker's 1.00269 of 4.8745
+shares (20.6%) are credited about 7.2 WBNB of it. That credit is not backed by the pool: it is paid
+out of the other stakers' WBNB, which is why the vault falls from 4.9967 to 0.0027 WBNB in the
+vulnerable run. With the clamp only the real 2.1075 WBNB is released, the attacker's share of it is
+about 0.43 WBNB, and `harvest()` pays 1.3359 WBNB in total (0.9024 of unstaked principal plus that
+drip) instead of 8.1081. The PoC's own check `require(... == HARVESTED_WBNB, "unexpected harvest")`
+then reverts and the flash swap unwinds; without that check the attacker would hold 2.2218 WBNB
+against the 4.0104 WBNB it owes the pair. `TokenVault` keeps its 4.9967 WBNB.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of this `TokenVault` was found. The
+only public notes are Defimon alerts ([post 1324](https://t.me/defimon_alerts/1324) says Gangster
+Finance fell to the same bug as the Bankroll Network exploit of the day before). The patch is
+derived from the fork-block state above, and is the code form of Remediation item 5 (bound the drip
+release per call). It is the same one-line clamp as this registry's patch for the identical
+`TokenVault` source attacked in `2025-06-Gangsterfinance_exp` and
+for the BankrollNetworkStack stale-drip incidents of the same week. Note that the profit does not
+come from the ordering in `_depositTokens()` described in the TL;DR and Root cause sections: a
+deposit pinned to the current `profitPerShare_` and then sharing a correctly sized release would
+give the attacker back only 20.6% of a 2.1 WBNB pool, less than it donated. It comes from the
+unclamped `distribute()` crediting 16.6 times the pool after the long idle period. The other
+Remediation items (settling the drip before minting, holding periods, donation handling) address
+just-in-time capture of an honest pool, a separate design question this minimal fix leaves as it is.
+
+**Verified with Foundry.** The patched source ([patch/src/TokenVault.sol](patch/src/TokenVault.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.5.17, optimizer off) and
+etched over the live `TokenVault` at the fork block
+([patch/runtime/](patch/runtime/0x5b68efe78d9951a8c347a5dc807998c40934cd14.hex)).
+[test/TokenVault_patch.sol](test/TokenVault_patch.sol) runs the same attack against both versions
+(the attack contract is deployed with CREATE2, because the committed fork state already has code at
+the test contract's first CREATE address):
+
+```bash
+_shared/run_poc.sh 2025-06-TokenVault_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVault` (control, original code) | PASS: attacker profit 4.983636659505117400 WBNB; vault WBNB 4.996696 → 0.002659 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `unexpected harvest`; attacker gains 0, vault keeps 4.996696060609216469 WBNB, pair, pool and `lastPayout` unchanged |
+| `test_patched_selfFundedAttackLoses` (same vault steps, own 4 WBNB) | PASS: harvests 1.335936 WBNB, ends with 2.221836 WBNB (1.788564 short of the repayment); vault ends with 6.774860 WBNB |
+| `test_patched_depositDripAndHarvestStillWork` (vault still works) | PASS: a 1-day drip releases exactly 3% of the pool, harvest pays the dividends, unstaking returns 0.81 WBNB of principal for 0.9 shares |
+
+`testExploit` in the original `test/TokenVault_exp.sol` currently fails with `CreateCollision`
+(the committed `anvil_state.json` already has code at the address it deploys its attack contract
+to), with or without the patch test; the control above runs the same attack from a CREATE2 address.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `distribute()`. "Go to the fix" jumps to the clamp, where the 35.03
+WBNB stale drip is cut to the 2.1075 WBNB pool.
+
+---
+
 ## How to reproduce
 The PoC runs **fully offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed. From the registry root:
 

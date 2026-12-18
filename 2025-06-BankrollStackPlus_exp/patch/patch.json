@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Fund every buyFor() purchase from the caller, not from _customerAddress",
+  "summary": "`buyFor()` now pulls the LINK with `transferFrom(msg.sender, address(this), _buy_amount)` and still credits the tokens to `_customerAddress`. A caller can still buy for someone else, but only with its own LINK: another account's standing allowance to the contract can no longer be spent, so the forced victim buys that pumped `profitPerShare_` are gone.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://revoke.cash/exploits/bankroll-network",
+    "note": "No post-mortem, fix commit or patched redeploy exists: Revoke.cash records that the Bankroll Network contracts are abandoned and will not be fixed or paused (users were told to revoke approvals). The fix is remediation item 1 of the write-up in the form that keeps buyFor()'s gifting use (pull from msg.sender instead of requiring msg.sender == _customerAddress). It is how Bankroll's later verified BankrollNetworkStack deployments on BSC (Solidity 0.6.8) implement buyFor(), and the same fix as this registry's 2024-09-Bankroll patch. One line changes; no storage, interface or constructor change. buy() is unaffected (it calls buyFor(msg.sender, …))."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7b3611b0affc27d212a68293831d3b55354b802f",
+      "chainId": 1,
+      "contractName": "BankrollNetworkStackPlus",
+      "files": [
+        "BankrollNetworkStackPlus.sol"
+      ]
+    }
+  ],
+  "test": "test/BankrollStackPlus_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the first forced buyFor(): the exploit has no LINK left to pay for it, so nothing is pulled from the six victims and the attacker gets 0 LINK"
+  },
+  "fix": {
+    "contract": "0x7b3611b0affc27d212a68293831d3b55354b802f",
+    "file": "BankrollNetworkStackPlus.sol",
+    "line": 296,
+    "occurrence": 12,
+    "title": "Fix: the forced buy must be paid by the caller",
+    "text": "`buyFor(victim 1, 88.30 LINK)` now pulls the LINK from `msg.sender`, the exploit, instead of from the victim. The exploit spent its last LINK on its own 5,835 LINK buy, so LINK's `transferFrom` fails (empty revert data) and the whole `execute()` reverts: no victim LINK moves, no dividend is inflated, nothing is sold or withdrawn."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "Same attack: set up the WETH round-trip",
+      "text": "execute() swaps 7,800 of the 13,635 flash-sourced LINK to WETH on Uniswap V2, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "The attacker's own buy, still allowed",
+      "text": "buy(5,835 LINK) calls buyFor(msg.sender, …): caller and customer are the same account, so the patched buyFor() behaves exactly like the original. The exploit now holds 5,251.5 tokens and no LINK."
+    },
+    {
+      "contract": "0x7b3611b0affc27d212a68293831d3b55354b802f",
+      "file": "BankrollNetworkStackPlus.sol",
+      "line": 296,
+      "occurrence": 1,
+      "title": "The honest buy is paid by the caller",
+      "text": "transferFrom(msg.sender, address(this), 5,835 LINK) moves the exploit's own LINK into the contract, as any normal buy does."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "The forced victim buys start",
+      "text": "The loop calls buyFor(victim 1, 88.30 LINK), the call that used to spend the victim's standing allowance."
+    },
+    {
+      "contract": "0x7b3611b0affc27d212a68293831d3b55354b802f",
+      "file": "BankrollNetworkStackPlus.sol",
+      "line": 296,
+      "occurrence": 12,
+      "title": "Fix: the caller has to pay, and cannot",
+      "text": "transferFrom(msg.sender, …) now debits the exploit, which holds 0 LINK, so LINK's transferFrom fails and the call reverts. execute() unwinds: the victims keep their LINK and the attacker EOA receives nothing."
+    }
+  ]
+}

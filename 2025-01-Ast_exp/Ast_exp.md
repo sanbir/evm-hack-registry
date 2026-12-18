@@ -369,6 +369,69 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Debit the pair only once when a liquidity removal is burned.** When `checkLiquidityRm()`
+classifies AST leaving the pair as a liquidity removal, `_transfer()` now credits the recipient and
+burns from the recipient (`_burn(to, amount)`) instead of `_burn(from, amount)`, which took the same
+amount out of the pair a second time. The token's design is kept (AST paid out on a removal is still
+destroyed and the recipient gets 0); no storage layout, constructor or interface change.
+
+```diff
+             if (from == uniswapV2Pair){
+                 if (checkLiquidityRm(to)){
+                     // 如果移除流动性，则销毁代币
+-                    _burn(from, amount);
++                    _balances[to] += amount; // the pair was already debited above: credit the recipient,
++                    _burn(to, amount);       // then burn from the recipient, not a second time from the pair
+                     amount = 0;
+                 }else{
+```
+
+**Why it stops the exploit.** `_transfer()` debits `_balances[from]` before it branches, so on the
+"removal" path the original `_burn(uniswapV2Pair, amount)` removed the skimmed 6.688 AST from the
+pair twice: once as the transfer and once as the burn. That double debit is what took the pair from
+13.377 AST to 1 wei and let `sync()` write an AST reserve of 1. With the fix the phantom credit and
+the "removal" misread still happen (`skim()` still pays the attacker 0 AST), but the pair loses only
+the surplus that actually left it: after `skim()` + `sync()` the reserves stay at 30,080,145 BUSD /
+6.688 AST. The leftover 0.299 AST then sells for about 1,284,459 BUSD instead of the whole
+30.08M-BUSD reserve, the 30,015,000-BUSD flash-loan repayment reverts with
+`BEP20: transfer amount exceeds balance`, and the pair keeps its 80,145 BUSD.
+
+**Provenance.** SolidityScan's analysis
+(<https://blog.solidityscan.com/ast-token-hack-analysis-7a2f0400436a>) names this double decrease of
+the pair's AST balance as the cause and recommends crediting the recipient when liquidity is removed
+and tokens are burned. No fixed redeploy or fix commit of AST was found; the two-line change above is
+our implementation of that recommendation. It removes the pool-draining effect but not the other flaw
+described above: `checkLiquidityAdd()` still credits `lastBalance` on any BUSD inflow (remediation
+item 3), which with the fix can only make a later purchase by the credited address be burned instead
+of delivered.
+
+**Verified with Foundry.** The patched source ([patch/src/sol1/ASTToken.sol](patch/src/sol1/ASTToken.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.28, 200 runs; the original
+source reproduces the on-chain bytecode) and etched over the live `AST` at the fork block
+([patch/runtime/](patch/runtime/0xc10e0319337c7f83342424df72e73a70a29579b2.hex)).
+[test/Ast_patch.sol](test/Ast_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-01-Ast_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker profit 65,145.198 BUSD; pair BUSD 80,145.198 → 0.0000000001 |
+| `test_vulnerable_removalDebitsPairTwice` (control, original code) | PASS: a 1-AST removal payout takes 2 AST from the pair |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; pair keeps 80,145.198 BUSD and 2,504.017 AST, reserves unchanged; attacker keeps only its 1-BUSD seed |
+| `test_patched_skimNoLongerBurnsReserve` (the key step alone) | PASS: deposit + `skim()` + `sync()` leaves the AST reserve at 2,504.017; the 6-AST surplus is burned once |
+| `test_patched_liquidityRemovalBurnsOnce` (removal path) | PASS: a 1-AST removal payout takes 1 AST from the pair and burns it; the remover's LP record is reset |
+| `test_patched_buyAndSellStillWork` (trading) | PASS: 1,000 BUSD buys 30.782 AST; selling half returns 480.698 BUSD; reserves stay in sync |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_transfer()`. "Go to the fix" jumps to the burn during `skim()`, which
+now comes out of the recipient instead of the pair.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

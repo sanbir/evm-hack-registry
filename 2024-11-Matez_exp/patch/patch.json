@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject stake amounts that do not fit the oracle's uint128",
+  "summary": "Right after its registration check, `stake()` now requires `amnt <= type(uint128).max`. The `uint128(amnt)` cast that prices the deposit can then no longer drop high bits, so the MATEZ pulled by `transferFrom` is always the quote for the same `amnt` that is credited to `selfInvest`, `directInvest` and `teamInvest`. `stake(2**128)` reverts instead of crediting a huge investment for 0 MATEZ.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or fixed redeploy of MatezStakingProgram was found (the only public analysis is TenArmor's alert, https://x.com/TenArmorAlert/status/1859830885966905670, which names the uint128 truncation). The fix is the write-up's remediation item 1: a checked bound on amnt before the downcast, so the paid and the credited amounts are the same quantity again. It replaces a whitespace-only line, so every other line number, the storage layout, the constructor/immutables and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x326fb70ef9e70f8f4c38cfbfaf39f960a5c252fa",
+      "chainId": 56,
+      "contractName": "MatezStakingProgram",
+      "files": ["MatezStakingProgram.sol"]
+    }
+  ],
+  "test": "test/Matez_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Amount exceeds uint128",
+    "label": "Reverts with \"Amount exceeds uint128\": the free stake(2**128) is refused, no reward is claimed, the staking contract keeps its MATEZ"
+  },
+  "fix": {
+    "contract": "0x326fb70ef9e70f8f4c38cfbfaf39f960a5c252fa",
+    "file": "MatezStakingProgram.sol",
+    "line": 226,
+    "title": "Fix: an amount that would truncate is rejected",
+    "text": "stake() now checks amnt <= type(uint128).max right after the registration check. 2**128 is one more than that bound, so the call reverts here, before the oracle quote that would have truncated it to 0 and before any investment is credited. The revert unwinds the attacker's whole transaction: no free stake, no Sybil referrals, no reward claim."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 17,
+      "title": "Same attack: the truncation value 2**128",
+      "text": "uint256 amount = 340282366920938463463374607431768211456; // 2**128, as in the vulnerable run"
+    },
+    {
+      "contract": "exploit",
+      "line": 22,
+      "title": "Register under an existing sponsor (unchanged)",
+      "text": "matez.register(sponsor); registration is untouched by the fix and still succeeds."
+    },
+    {
+      "contract": "exploit",
+      "line": 23,
+      "title": "stake(2**128)",
+      "text": "The attacker stakes 2**128, hoping the oracle quote truncates to 0 while the full amount is credited."
+    },
+    {
+      "contract": "0x326fb70ef9e70f8f4c38cfbfaf39f960a5c252fa",
+      "file": "MatezStakingProgram.sol",
+      "line": 226,
+      "title": "Fix: the oversized amount reverts",
+      "text": "require(amnt <= type(uint128).max, \"Amount exceeds uint128\") fails for 2**128. Nothing is credited, so the 25 Sybil stakes and the claim(3, 1, 0) reward that depended on it never happen."
+    }
+  ]
+}

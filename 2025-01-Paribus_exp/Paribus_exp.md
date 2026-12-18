@@ -370,6 +370,117 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Value LP-NFT positions at the oracle price, not at the pool's spot price.**
+`NFPOracle.getPriceByPositionData()` (the shared base of the Camelot and Uniswap V3 position
+oracles) no longer takes the pool's `sqrtRatioX96`. It fetches the two oracle USD prices first,
+derives `sqrtRatioX96 = sqrt(price0 · 10^dec1 / (price1 · 10^dec0)) · 2^96` from them, and splits
+the position's liquidity at that price. `getPositionPrice()` stops reading `globalState()` /
+`slot0()`. Nothing else changes: same storage layout, same constructor, same external interface.
+
+```diff
+-    function getPriceByPositionData(PositionData memory positionData, uint160 sqrtRatioX96) internal view returns (uint price) {
++    function getPriceByPositionData(PositionData memory positionData) internal view returns (uint price) {
+         uint160 sqrtRatioAX96 = TickMath.getSqrtRatioAtTick(positionData.tickLower);
+         uint160 sqrtRatioBX96 = TickMath.getSqrtRatioAtTick(positionData.tickUpper);
+ 
+-        (uint amount0, uint amount1) = LiquidityAmounts.getAmountsForLiquidity(sqrtRatioX96, sqrtRatioAX96, sqrtRatioBX96, positionData.liquidity);
+-        require(amount0 > 0 || amount1 > 0, "liquidity error");
+         uint price0 = aggregateOracle.getTokenPrice(positionData.token0, 18);
+         uint price1 = aggregateOracle.getTokenPrice(positionData.token1, 18);
++        // split the liquidity at the oracle price of token0 in token1, never at the pool's manipulable spot price
++        uint160 sqrtRatioX96 = getOracleSqrtRatioX96(positionData.token0, positionData.token1, price0, price1);
++        (uint amount0, uint amount1) = LiquidityAmounts.getAmountsForLiquidity(sqrtRatioX96, sqrtRatioAX96, sqrtRatioBX96, positionData.liquidity);
++        require(amount0 > 0 || amount1 > 0, "liquidity error");
+ ...
++    /// @dev sqrt(token1 raw units per token0 raw unit) as a Q64.96, from the USD prices (18 decimals) of the two tokens
++    function getOracleSqrtRatioX96(address token0, address token1, uint price0, uint price1) internal view returns (uint160) {
++        uint ratioX192 = FullMath.mulDiv(
++            price0.mul(10 ** uint(ERC20Detailed(token1).decimals())),
++            1 << 192,
++            price1.mul(10 ** uint(ERC20Detailed(token0).decimals()))
++        );
++        return uint160(sqrt(ratioX192));
++    }
++
++    /// @dev Babylonian integer square root
++    function sqrt(uint y) internal pure returns (uint z) {
++        z = y;
++        uint x = (y + 1) / 2;
++        while (x < z) {
++            z = x;
++            x = (y / x + x) / 2;
++        }
++    }
+```
+
+`AlgebraV1PriceOracle.getPositionPrice()`, the Camelot path this attack uses:
+
+```diff
+     function getPositionPrice(uint tokenId) public view returns (uint price) {
+         require(isPositionSupported(tokenId), "Position not supported");
+         // Fetch position data
+         (,, address token0, address token1, int24 tickLower, int24 tickUpper, uint128 liquidity,,, uint128 tokensOwed0, uint128 tokensOwed1) = AlgebraNFPManagerInterface(nfpManager).positions(tokenId);
+-        // Fetch price from pool
+-        (uint160 sqrtRatioX96,,,,,,) = IAlgebraV1Pool(IAlgebraV1Factory(AlgebraNFPManagerInterface(nfpManager).factory()).poolByPair(token0, token1)).globalState();
+-
+-        price = getPriceByPositionData(PositionData(token0, token1, tickLower, tickUpper, liquidity, tokensOwed0, tokensOwed1), sqrtRatioX96);
++        // No pool spot price: globalState() is manipulable within one transaction
++        price = getPriceByPositionData(PositionData(token0, token1, tickLower, tickUpper, liquidity, tokensOwed0, tokensOwed1));
+     }
+```
+
+(`UniV3PriceOracle.getPositionPrice()` drops its `slot0()` read the same way; see
+[patch/fix.diff](patch/fix.diff).)
+
+**Why it stops the exploit.** The attack works because the oracle splits LP NFT #224023 at the
+pumped spot price, where the position really does hold 500,000 USDT for a moment, and the
+attacker's own PBX → USDT unwind through the same pool then trades most of that USDT back out of
+the position. Priced at the
+oracle's PBX/USDT ratio (the same 30-minute TWAP and Chainlink prices the oracle already uses for
+token values), the same liquidity is worth what it is worth in the undisturbed pool: the oracle
+returns ≈ 13,161.63 USD instead of ≈ 500,206.59 USD. All four borrows (pETH, pARB, pWBTC, pUSDT)
+are then refused with `INSUFFICIENT_LIQUIDITY` (`Failure(3)`, nothing paid out), the attack has no
+WBTC for its WBTC → USDT swap, the Uniswap router reverts with `STF`, and the whole flash-loan
+transaction unwinds. The four markets keep all their cash.
+
+**Provenance.** Derived. The only public post-mortem,
+[BitFinding's](https://bitfinding.com/blog/paribus-hack-interception), describes intercepting the
+attack ("price manipulation and a bug") and names no fix; no Paribus post-mortem, fix commit or
+redeployed position oracle was found. The patch is remediation items 1–2 above: a
+manipulation-resistant price for the amount split, and one price basis for the split and the
+token values. It sits in the shared `NFPOracle` base, so it covers the Uniswap V3 oracle's
+`slot0()` read as well. The per-token PBX price is still the existing 30-minute Algebra TWAP feed;
+hardening that feed (items 3–5) is a separate step.
+
+**Verified with Foundry.** The vulnerable code runs in the Camelot position oracle
+`0x4828…fcbf`, an `AlgebraV1PriceOracle` that the verified `ArbitrumPriceOracle` deployed from its
+constructor. `0x4828…` has no verified source of its own, but its on-chain runtime is exactly the
+`AlgebraV1PriceOracle` compiled from `ArbitrumPriceOracle`'s verified source (solc 0.5.17,
+optimizer 200 runs). The same contract compiled from the patched files
+([patch/src/contracts/PriceOracle/Impl/UniV3PriceOracle.sol](patch/src/contracts/PriceOracle/Impl/UniV3PriceOracle.sol),
+[patch/src/contracts/PriceOracle/Impl/AlgebraV1PriceOracle.sol](patch/src/contracts/PriceOracle/Impl/AlgebraV1PriceOracle.sol))
+is [patch/runtime/0x48288207b349cb1aa9fdfcada0cbbbd1b946fcbf.hex](patch/runtime/0x48288207b349cb1aa9fdfcada0cbbbd1b946fcbf.hex),
+which [test/Paribus_patch.sol](test/Paribus_patch.sol) etches over the oracle before running the
+same attack at the PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2025-01-Paribus_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_spotPricedNftDrainsMarkets` (control, original code) | PASS: attacker keeps 12.599960598441767978 ETH, 6,510.273280264926258675 ARB and 10,283.193627 USDT; pWBTC loses 0.36729789 WBTC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `STF`; attacker 0 ETH / 0 ARB / 0 USDT; pETH, pARB, pWBTC and pUSDT cash unchanged (pETH keeps 12.599960598441767978 ETH) |
+| `test_patched_positionValueIgnoresSpotPump` (functionality) | PASS: an honest full-range LP (≈ 1,000 USDT + PBX) is valued at 2,000.2264 USD against 2,000.2264 USD deposited, and still 2,000.2264 USD after a 1,000,000 USDT pump of the pool |
+| `test_patched_honestNftCollateralCanBorrow` (functionality) | PASS: that LP NFT is accepted as pNFT collateral and its owner borrows 100 USDT |
+
+The EVM Playground above has no **Patched** mode for this hack: the patched contract has no
+verified source of its own for the Playground to show and recompile.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not whole-compile

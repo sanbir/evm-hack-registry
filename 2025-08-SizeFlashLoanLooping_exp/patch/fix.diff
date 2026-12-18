@@ -1,0 +1,31 @@
+--- a/src/liquidator/DexSwap.sol
++++ b/src/liquidator/DexSwap.sol
+@@ -124,7 +124,7 @@
+ 
+     function _executeSwapStep(SwapParams memory swapParams) internal {
+         if (swapParams.method == SwapMethod.GenericRoute) {
+-            _swapGenericRoute(swapParams.data);
++            revert PeripheryErrors.INVALID_SWAP_METHOD(); // GenericRoute removed: no caller-chosen router.call(data)
+         } else if (swapParams.method == SwapMethod.OneInch) {
+             _swap1Inch(swapParams.data);
+         } else if (swapParams.method == SwapMethod.Unoswap) {
+@@ -209,19 +209,6 @@
+         uniswapV3Router.exactInputSingle(swapParams);
+     }
+ 
+-    function _swapGenericRoute(bytes memory data) internal {
+-        GenericRouteParams memory params = abi.decode(data, (GenericRouteParams));
+-
+-        // Approve router to spend collateral token
+-        IERC20(params.tokenIn).forceApprove(params.router, type(uint256).max);
+-
+-        // Execute swap via low-level call
+-        (bool success,) = params.router.call(params.data);
+-        if (!success) {
+-            revert PeripheryErrors.GENERIC_SWAP_ROUTE_FAILED();
+-        }
+-    }
+-
+     function getPtSellerTokenOut(address market, bool tokenOutIsYieldToken) public view returns (address) {
+         (IStandardizedYield SY,,) = IPMarket(market).readTokens();
+         address tokenOut;

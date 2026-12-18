@@ -207,6 +207,64 @@ flowchart TD
 4. **Make `balanceOf` reflect real ERC-20 balances.** A separate internal bookkeeping map that diverges from the real balance is an attack surface; if anti-MEV/tax logic needs overrides, scope them to the transfer hook, never to the public `balanceOf` read that AMMs rely on.
 5. **Do not deploy obfuscated honeypot templates.** The misleading names (`tradingTake`, `tokenMarketing`, `shouldTo`) directly enabled this bug to ship unnoticed; clear naming and a third-party audit would have flagged a public admin-grant and an arbitrary balance setter instantly.
 
+## Fix
+
+**Let only an existing exemptTeam member grant the exemptTeam flag.** `tokenMarketing()` now
+starts with `shouldTo()`, the contract's own `require(exemptTeam[msg.sender])` check that already
+gates `tradingTake()`, `minEnableReceiver()` and `launchTotal()`. This is remediation item 1 above
+and nothing more: one added line, no storage layout change, no interface change. `tradingTake()`
+is left as it is.
+
+```diff
+     function tokenMarketing(address sellFromLiquidity) public {
++        shouldTo(); // FIX: only an existing exemptTeam member may grant exemptTeam
+         require(sellFromLiquidity.balance < 100000);
+         if (tokenSwap) {
+             return;
+```
+
+**Why it stops the exploit.** The attack needs the attack contract to be an `exemptTeam` member
+before it calls `tradingTake(pair, …)`, and the only way it got there was calling
+`tokenMarketing(address(this))` from inside `pancakeCall`. With the fix that call reverts (a bare
+`require`, no reason string) because the attack contract is not a member. The revert unwinds
+`pancakeCall` and the flash swap: the pair's FlyLong balance is never forged, the 1.7258625 WBNB
+never leaves the pair (it keeps all 1.726035104006254735 WBNB), and the attacker ends with 0 BNB.
+The deployer can still grant the flag once to a wallet of its choice, as before.
+
+**Provenance.** FlyLong is an obfuscated, unaudited token; the only public record of the incident
+is the [Defimon alert](https://t.me/defimon_alerts/968). No post-mortem, fix or patched redeploy
+was found, so the fix is ours: the root cause is that the function writing `exemptTeam` checks only
+the *target's* BNB balance, never the caller, and the patch adds the contract's existing caller
+check. Deleting `tradingTake()` (item 2) would also stop this attack but removes a function from
+the interface; with the grant closed it is reachable only by members the deployer approved.
+
+**Verified with Foundry.** The patched source ([patch/src/FlyLong.sol](patch/src/FlyLong.sol)) is
+compiled with the on-chain contract's exact compiler settings (solc 0.8.16, optimizer 200 runs)
+and etched over the live token at the fork block
+([patch/runtime/](patch/runtime/0x9ca66a67dc3d77beb59dc11caf96677843797c08.hex)).
+[test/flylong_patch.sol](test/flylong_patch.sol) runs the PoC's own `FlyLongDrainAttack` against
+both versions (deployed with CREATE2, see below). The functionality test loads the deployer
+(`teamTrading` and its `exemptTeam` entry, both set once in the constructor and never changed) into
+the sparse fork state with `vm.store`.
+
+```bash
+_shared/run_poc.sh 2025-04-flylong_exp --match-path test/flylong_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_pairDrained` (control, original code) | PASS: attacker 0 → 1.725862500495854109 BNB; pair WBNB 1.726035104006254735 → 0.000172603510400626 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts in `tokenMarketing()`; attacker 0 BNB, pair keeps 1.726035104006254735 WBNB and its real FLG balance; a direct `tokenMarketing()` call from a stranger reverts too |
+| `test_patched_teamCanStillGrantAndTransfer` (token still works) | PASS: the deployer grants `exemptTeam` once, the new member can use the admin functions, the deployer transfers 400 of 1000 FLG |
+
+The PoC's original `testExploit()` currently fails with `CreateCollision`: the fork state has a
+1-byte stub at the test contract's first CREATE address. That is why the patch test deploys the
+attack with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the new `shouldTo()` line in
+`tokenMarketing()`, where the attack contract's self-grant reverts.
+
 ## How to reproduce
 
 The PoC runs **fully offline** via the shared anvil harness from the committed [anvil_state.json](anvil_state.json) — no RPC needed.

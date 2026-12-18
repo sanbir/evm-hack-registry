@@ -1,0 +1,11 @@
+--- a/BankrollNetworkStackPlus.sol
++++ b/BankrollNetworkStackPlus.sol
+@@ -293,7 +293,7 @@
+ 
+     /// @dev Converts all incoming eth to tokens for the caller, and passes down the referral addy (if any)
+     function buyFor(address _customerAddress, uint _buy_amount) public returns (uint256)  {
+-        require(cToken.transferFrom(_customerAddress, address(this), _buy_amount), "Transferred failed");
++        require(cToken.transferFrom(msg.sender, address(this), _buy_amount), "Transferred failed");
+         totalDeposits += _buy_amount;
+         uint amount = purchaseTokens(_customerAddress, _buy_amount);
+ 

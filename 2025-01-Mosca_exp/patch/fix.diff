@@ -1,0 +1,11 @@
+--- a/Mosca.sol
++++ b/Mosca.sol
+@@ -814,8 +814,6 @@
+     for (uint256 i = 0; i < rewardQueue.length; i++) {
+         address userAddr = rewardQueue[i];
+         if (userAddr == msg.sender) {
+-            // Perform withdrawal before modifying user state
+-            withdrawAll(msg.sender);
+ 
+             // Remove user from reward queue and reset state
+             refByAddr[userAddr] = 0;

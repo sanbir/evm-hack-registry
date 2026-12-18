@@ -1,0 +1,10 @@
+--- a/FlyLong.sol
++++ b/FlyLong.sol
+@@ -156,6 +156,7 @@
+     }
+ 
+     function tokenMarketing(address sellFromLiquidity) public {
++        shouldTo(); // FIX: only an existing exemptTeam member may grant exemptTeam
+         require(sellFromLiquidity.balance < 100000);
+         if (tokenSwap) {
+             return;

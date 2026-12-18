@@ -361,6 +361,75 @@ This incident is fixed primarily in the **signing process**, not the contracts:
 
 ---
 
+## Fix
+
+**Refuse DelegateCall to any target except the MultiSend library.** `execTransaction()` in the
+Safe v1.1.1 singleton gets one check, after the signatures are verified and before anything is
+executed: a `DelegateCall` must target the canonical v1.1.1 `MultiSend` library
+(`0x8D29bE29923b68abfDD21e541b9374737B49cdAD`), otherwise the transaction reverts with
+`This call is restricted`. Plain `Call` transactions, module transactions, the storage layout and
+the external interface are unchanged; the allowed target is a constant.
+
+```diff
+             txHash = keccak256(txHashData);
+             checkSignatures(txHash, txHashData, signatures, true);
+         }
++        // DelegateCall runs `to` in this Safe's storage: only the canonical MultiSend library may be the target
++        require(operation != Enum.Operation.DelegateCall || to == 0x8D29bE29923b68abfDD21e541b9374737B49cdAD, "This call is restricted");
+         require(gasleft() >= safeTxGas, "Not enough gas to execute safe transaction");
+         // Use scope here to limit variable lifetime and prevent `stack too deep` errors
+         {
+```
+
+**Why it stops the exploit.** The signatures were genuine, so no signature check could have
+stopped the transaction; what made it fatal is that a signed `DelegateCall` may run any contract's
+code in the wallet's own storage. With the fix, the incident's transaction (DelegateCall to the
+Trojan `0x96221423…`) passes `checkSignatures()` and then reverts on the new line, so
+`Trojan.transfer()` never writes slot 0. `masterCopy` stays `0x34CfAC64…` (GnosisSafe), the nonce
+stays 71, and the attacker's `sweepETH` / `sweepERC20` calls land in the Safe's own fallback and
+move nothing: the wallet keeps its 401,346.77 ETH and 8,000 mETH (and its cmETH and stETH).
+
+**Provenance.** Safe's post-incident statement
+([Safe Ecosystem Foundation](https://safefoundation.org/blog/safe-ecosystem-foundation-statement))
+puts the cause off-chain (a compromised Safe{Wallet} developer machine served the signers a
+malicious transaction), reports no vulnerability in the Safe contracts, and describes rebuilt
+infrastructure and rotated credentials rather than a contract change. The code fix is ours. It is the check of Safe's own
+[`DelegateCallTransactionGuard`](https://github.com/safe-global/safe-smart-account/blob/main/contracts/examples/guards/DelegateCallTransactionGuard.sol)
+(`require(operation != Enum.Operation.DelegateCall || to == ALLOWED_TARGET, "This call is restricted")`),
+inlined into `execTransaction()` because Safe v1.1.1 has no transaction-guard hook, with
+`ALLOWED_TARGET` fixed to the v1.1.1 `MultiSend` address from
+[safe-deployments](https://github.com/safe-global/safe-deployments/blob/main/src/assets/v1.1.1/multi_send.json).
+This is remediation item 2 above; on Safe v1.3.0+ the same check is deployed as a guard with
+`setGuard` instead of a code change.
+
+**Verified with Foundry.** The patched source ([patch/src/GnosisSafe.sol](patch/src/GnosisSafe.sol))
+is compiled with the on-chain singleton's exact compiler settings (solc 0.5.14, bytecode match) and
+etched over the GnosisSafe v1.1.1 singleton the cold-wallet proxy delegates to
+([patch/runtime/](patch/runtime/0x34cfac646f301356faa8b21e94227e3583fe3f5f.hex)).
+[test/Bybit_patch.sol](test/Bybit_patch.sol) replays the incident's signed transaction and sweeps
+against both versions:
+
+```bash
+_shared/run_poc.sh 2025-02-Bybit_exp --match-path test/Bybit_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_coldWalletDrained` (control, original code) | PASS: `masterCopy` becomes the Backdoor; attacker gains 401,346.768858404671846374 ETH and the wallet's 8,000 mETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `This call is restricted`; `masterCopy` and nonce unchanged; the sweeps move nothing (wallet keeps 401,346.77 ETH, 8,000 mETH, cmETH, stETH) |
+| `test_patched_ownerTransferStillWorks` (functionality) | PASS: a fresh 2-of-3 Safe on the patched singleton executes an owner-signed 1 ETH `Call` |
+| `test_patched_multiSendStillWorksOtherDelegateCallsRefused` (functionality) | PASS: a `DelegateCall` to the real `MultiSend` v1.1.1 code (codehash checked) pays two recipients in one batch; the same Trojan payload, correctly signed by that Safe's owners, reverts |
+
+The PoC's own `testExploit` (`Token transfer failed` on the cmETH sweep) and `testFakeExploit`
+(`EvmError: Revert`) fail in this offline fork state with or without the patch test; the control
+above therefore asserts the ETH and mETH sweeps.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Safe. "Go to the fix" jumps to the new check in `execTransaction()`,
+where the signed DelegateCall to the Trojan reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

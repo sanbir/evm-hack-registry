@@ -1,0 +1,11 @@
+--- a/contracts/IdolMain.sol
++++ b/contracts/IdolMain.sol
+@@ -227,7 +227,7 @@
+ 
+       // If the user will have 0 NFTs left after this transfer, delete them from claimedSnapshots
+       // entirely.
+-      if(balanceOf(_from) == 1){
++      if(balanceOf(_from) == 1 && _from != _to){ // FIX: a self-transfer leaves _from holding the god
+         delete claimedSnapshots[_from];
+       }
+     }

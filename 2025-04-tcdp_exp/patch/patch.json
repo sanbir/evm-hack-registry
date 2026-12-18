@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Spend the owner's allowance to the caller in transferFrom",
+  "summary": "`transferFrom(from, to, value)` now debits `_allowed[from][msg.sender]`, the allowance the token owner gave the caller, instead of `_allowed[msg.sender][to]`, the caller's own approval of the recipient. A self-approval no longer authorizes anything, so pulling a holder's balance without that holder's approval underflows the SafeMath `sub` and reverts.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/932",
+    "note": "tCDP was an unaudited HackMoney 2020 hackathon project (https://showcase.ethglobal.com/hackmoney/tcdp); the incident is known only from the Defimon alert the PoC cites. No post-mortem, fix commit or patched redeploy was found. The fix is the write-up's Remediation item 1: debit the standard ERC-20 slot `_allowed[from][msg.sender]` (as OpenZeppelin's 0.5-era ERC20.transferFrom does). Only the index on line 111 changes; the statement order, storage layout and interface are unchanged. SafeMath `sub` already reverts when the allowance is too small, so no separate require is needed."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xda4c9ee8373fd1095379a3dd457a0c78968aaf03",
+      "chainId": 1,
+      "contractName": "tCDP",
+      "files": ["tCDP.sol"]
+    }
+  ],
+  "test": "test/tcdp_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the first transferFrom: Holder One never approved the attack contract, so no tCDP moves and nothing is burned"
+  },
+  "fix": {
+    "contract": "0xda4c9ee8373fd1095379a3dd457a0c78968aaf03",
+    "file": "tCDP.sol",
+    "line": 111,
+    "title": "Fix: transferFrom spends the holder's allowance, which is zero",
+    "text": "The patched transferFrom debits `_allowed[from][msg.sender]`, here `_allowed[HolderOne][attackContract]`. Holder One never approved the attack contract, so that slot is 0 and SafeMath `sub` reverts (empty revert data). The balance move earlier in the same call is rolled back, and `run()` reverts with it: no tCDP is taken and no collateral is redeemed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "Same attack: buy DAI with the 0.1 ETH seed",
+      "text": "run() starts exactly as before: it swaps its starting ETH for DAI on Uniswap V2, the DAI it would need to repay tCDP's debt share in burn()."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "The self-approval still succeeds, but means nothing now",
+      "text": "tCDP.approve(address(this), max) still writes `_allowed[attackContract][attackContract]`. In the patched token that slot only lets the attack contract move its own tokens; it is never consulted when pulling someone else's."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Try to pull Holder One's balance",
+      "text": "transferFrom(HolderOne, address(this), ~2.10 tCDP) is sent exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xda4c9ee8373fd1095379a3dd457a0c78968aaf03",
+      "file": "tCDP.sol",
+      "line": 111,
+      "title": "Fix: the owner's allowance is checked, and it is 0",
+      "text": "`_allowed[from][msg.sender].sub(value)` underflows because Holder One approved nothing. The call reverts, the whole attack transaction reverts, and the three holders keep all 2.1129 tCDP."
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restore the onlyOwner modifier on changeRouterVersion()",
+  "summary": "`changeRouterVersion()` now carries the `onlyOwner` modifier that the original code left as a comment. Only the owner can repoint `uniswapV2Router` / `uniswapPair`, so an attacker can no longer install a fake router for `swapAndLiquify()` to hand the contract's BNB to.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy of BITDOG was found; the only public analysis is a Defimon exploit alert with no fix. The source itself states the intended restriction: the function header ends with the comment `/*  onlyOwner */`. The patch turns that comment into the modifier (Ownable's own `onlyOwner`) on the same line and changes nothing else: no storage layout change, no interface change. The balance-delta accounting in swapAndLiquify() (remediation item 3) is left as is: with the router locked to the owner it can only spend BNB through the router the owner configured."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4bbb53252b0cee84e6824e85989ea2eddeec25f1",
+      "chainId": 56,
+      "contractName": "BITDOG",
+      "files": [
+        "BITDOG.sol"
+      ]
+    }
+  ],
+  "test": "test/bitdog_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Ownable: caller is not the owner",
+    "label": "Reverts with \"Ownable: caller is not the owner\": the router is never replaced, BITDOG keeps its 2.10 BNB"
+  },
+  "fix": {
+    "contract": "0x4bbb53252b0cee84e6824e85989ea2eddeec25f1",
+    "file": "BITDOG.sol",
+    "line": 132,
+    "title": "Fix: changeRouterVersion() is owner-only",
+    "text": "changeRouterVersion() now runs Ownable's onlyOwner check before its body. The caller here is the attacker's fake router contract, not the owner, so `require(_owner == _msgSender())` fails with \"Ownable: caller is not the owner\". uniswapV2Router and uniswapPair keep pointing at the configured router, and the revert unwinds install() and the whole attack before the zero-amount transfer that would trigger swapAndLiquify()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 41,
+      "title": "Same attack: deploy the fake router",
+      "text": "attack() deploys MaliciousBITDOGRouter exactly as in the vulnerable run: a no-op swapExactTokensForETHSupportingFeeOnTransferTokens() and an addLiquidityETH() that forwards msg.value to the attacker."
+    },
+    {
+      "contract": "exploit",
+      "line": 42,
+      "title": "Try to install it as BITDOG's router",
+      "text": "fakeRouter.install() calls BITDOG.changeRouterVersion(0, fakeRouter), the call that repointed uniswapV2Router and uniswapPair in the vulnerable run."
+    },
+    {
+      "contract": "0x4bbb53252b0cee84e6824e85989ea2eddeec25f1",
+      "file": "BITDOG.sol",
+      "line": 581,
+      "title": "changeRouterVersion() now carries onlyOwner",
+      "text": "The header that used to end in the comment `/*  onlyOwner */` now applies the modifier. Before any router or pair is touched, the caller has to be the owner."
+    },
+    {
+      "contract": "0x4bbb53252b0cee84e6824e85989ea2eddeec25f1",
+      "file": "BITDOG.sol",
+      "line": 132,
+      "title": "Fix: the caller is not the owner",
+      "text": "require(_owner == _msgSender()) fails for the fake router contract and reverts with \"Ownable: caller is not the owner\". The revert unwinds install() and attack(): the router is never replaced, swapAndLiquify() is never triggered and BITDOG keeps its 2.10 BNB."
+    }
+  ]
+}

@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop old offers from being filled: an offer expires 30 days after it was made",
+  "summary": "The `can_buy` modifier now also requires `now <= offers[id].timestamp + MAX_OFFER_AGE` (a 30-day constant). An offer whose quoted price has had years to drift away from the market can no longer be taken. Its maker can still `cancel` it and get the escrow back.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/1757",
+    "note": "The only incident reference is a Defimon alert. It gives no root-cause write-up, and neither HEXOTC's deployer nor any project shipped a fix or a redeploy. A search for the HEXOTC source on GitHub found nothing. Both offers in the attack are old ETH-escrowed bids: the fork state stores timestamp 1585842690 (2 Apr 2020) for offer 0x2b and 1616964780 (28 Mar 2021) for offer 0x43. After HEX fell against ETH they quoted 2.5x to 10x spot. The write-up's root cause is that nothing keeps an offer's price aligned with the market: offers never expire. Remediation item 2 is 'expire stale offers'. This patch does that, using the `timestamp` field `newOffer()` already stores and never reads. The 30-day lifetime is our choice. A price check against an oracle (remediation item 1) would need a new oracle address, which means a new immutable or new state, and an etched runtime can have neither. Changes: one constant and one `require` in `can_buy`. No storage, interface or constructor change, and `cancel` still works for an expired offer."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x204b937feaec333e9e6d72d35f1d131f187ecea1",
+      "chainId": 1,
+      "contractName": "HEXOTC",
+      "files": ["hex-otc.sol"]
+    }
+  ],
+  "test": "test/Hexotic_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "cannot buy, offer expired",
+    "label": "Reverts with 'cannot buy, offer expired': the 0.06942 ETH and 0.09 ETH stay in escrow for their makers"
+  },
+  "fix": {
+    "contract": "0x204b937feaec333e9e6d72d35f1d131f187ecea1",
+    "file": "hex-otc.sol",
+    "line": 69,
+    "title": "Fix: an offer older than 30 days can no longer be taken",
+    "text": "can_buy now checks the age of the offer before buyETH() moves any funds. Offer 0x43 was made on 28 Mar 2021, more than four years before the fork block, so the check fails with 'cannot buy, offer expired'. The revert undoes the whole run(), so the maker keeps the 0.06942 ETH in escrow. The 0.09 ETH offer 0x2b, made in April 2020, is never reached."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 51,
+      "title": "Same attack: wrap 0.037 ETH into WETH",
+      "text": "run() starts exactly as before. It wraps 0.037 ETH of its own balance into WETH to buy HEX."
+    },
+    {
+      "contract": "exploit",
+      "line": 54,
+      "title": "Buy cheap HEX on Uniswap V3",
+      "text": "The V3 swap still buys about 92,365.6 HEX for 0.037 WETH. Nothing in the patch touches the market."
+    },
+    {
+      "contract": "exploit",
+      "line": 66,
+      "title": "Try to fill offer 0x43",
+      "text": "take(0x43) is sent with msg.value == 0, so HEXOTC routes it into buyETH(), the ETH-escrow path."
+    },
+    {
+      "contract": "0x204b937feaec333e9e6d72d35f1d131f187ecea1",
+      "file": "hex-otc.sol",
+      "line": 303,
+      "title": "take() routes into buyETH()",
+      "text": "With no ETH attached, take() calls buyETH(0x43). Before any HEX or ETH moves, buyETH runs the can_buy modifier."
+    },
+    {
+      "contract": "0x204b937feaec333e9e6d72d35f1d131f187ecea1",
+      "file": "hex-otc.sol",
+      "line": 69,
+      "title": "The offer has expired: revert",
+      "text": "The offer was made in March 2021, so its 30-day lifetime ended long ago. can_buy reverts with 'cannot buy, offer expired'. The whole run() unwinds: no HEX reaches the maker and no escrowed ETH leaves HEXOTC."
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Never drip more than dividendBalance_ into profitPerShare_",
+  "summary": "`distribute()` now clamps the time-based drip to the pool it is drawn from: `if (profit > dividendBalance_) profit = dividendBalance_;`. After a long idle period the drip can release at most the whole pool, so every dividend credited to holders is backed by WBNB that is really in `dividendBalance_`, never by other users' deposits.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/Phalcon_xyz/status/1943518566831296566",
+    "note": "No post-mortem with a fix, fix commit or patched redeploy of this BankrollNetworkStack (0xAdEfb902…, Solidity 0.6.8) was found; the Phalcon and TenArmor posts only flag the attack, and Bankroll's other verified Stack deployments (0x564D41…, 0x16d0a151…, BankrollNetworkStackPlus, SinstakeNetworkZombie) carry the same unclamped distribute(). The fix is item 1 of the write-up's Remediation: clamp the drip to dividendBalance_, so profitPerShare_ can only grow by WBNB that is in the pool. One added line in distribute(); no storage, interface or constructor change, and normal-frequency drips (profit below the pool) are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xadefb902cab716b8043c5231ae9a50b8b4ee7c4e",
+      "chainId": 56,
+      "contractName": "BankrollNetworkStack",
+      "files": [
+        "BankrollNetworkStack.sol"
+      ]
+    }
+  ],
+  "test": "test/BankrollNetwork_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the flash-swap repayment: the attacker's dividends fall from 1,169.45 to 931.24 WBNB, it holds 1,791.58 of the 2,005.2 WBNB it owes, and the contract keeps its 29.79 WBNB of deposits"
+  },
+  "fix": {
+    "contract": "0xadefb902cab716b8043c5231ae9a50b8b4ee7c4e",
+    "file": "BankrollNetworkStack.sol",
+    "line": 889,
+    "title": "Fix: the drip is capped at the pool",
+    "text": "After 62.79 idle days the drip formula still asks for 1,279.9 WBNB, but the pool only holds 1,019.2 (the 1,000 donation plus the buy's fee). The new line caps `profit` at `dividendBalance_`, so `profitPerShare_` grows by 1,019.2 WBNB of real pool money instead of 1,279.9, and the attacker's 216 of 236.4 shares are credited 931.24 WBNB of dividends instead of 1,169.45."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "Same attack: flash-swap 2,000 WBNB",
+      "text": "run() flash-swaps 2,000 WBNB from the PancakeSwap WBNB/USDT pair exactly as before; the pair calls back into pancakeCall()."
+    },
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "Donate 1,000 WBNB into the pool",
+      "text": "donatePool(1000 ether) still adds 1,000 WBNB to dividendBalance_. The fix does not touch donations: they stay permissionless."
+    },
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Buy 240 WBNB of shares",
+      "text": "buy(240 ether) mints 216 shares (10% entry fee) and then runs distribute() on a clock that has not ticked for 62.79 days."
+    },
+    {
+      "contract": "0xadefb902cab716b8043c5231ae9a50b8b4ee7c4e",
+      "file": "BankrollNetworkStack.sol",
+      "line": 889,
+      "title": "Fix: the stale drip is capped at the pool",
+      "text": "The stale formula asks for 1,279.9 WBNB, more than the 1,019.2 WBNB pool. The clamp releases exactly the pool, so the dividends credited to holders are backed WBNB. The attacker's share is 931.24 WBNB, less than the 1,000 it donated."
+    },
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "Withdraw pays only backed dividends",
+      "text": "After sell() credits the 194.4 WBNB sale value, withdraw() pays the attacker 1,125.64 WBNB of dividends, all of it from its own donation and buy. The honest users' 29.79 WBNB is no longer needed to fund the payout."
+    },
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "The flash swap cannot be repaid",
+      "text": "The exploit holds 1,791.58 WBNB but owes the pair 2,005.2. WBNB's transfer reverts (empty revert data), unwinding the callback and the flash swap: no profit, and BankrollNetworkStack keeps all 29.79 WBNB."
+    }
+  ]
+}

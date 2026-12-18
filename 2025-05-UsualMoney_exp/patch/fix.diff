@@ -1,0 +1,59 @@
+--- a/src/VaultRouter.sol
++++ b/src/VaultRouter.sol
+@@ -28,7 +28,8 @@
+     CONTRACT_USD0PP,
+     ROUTER_RESCUER_ROLE,
+     ROUTER_PAUSER_ROLE,
+-    ROUTER_UNPAUSER_ROLE
++    ROUTER_UNPAUSER_ROLE,
++    BPS_DIVIDER
+ } from "./constants.sol";
+ 
+ import {
+@@ -76,6 +77,8 @@
+     IUSD0ppMinter public immutable MINTER_USD0PP;
+     /// @notice The ParaSwap Augustus Registry contract
+     IParaSwapAugustusRegistry public immutable AUGUSTUS_REGISTRY;
++    /// @notice The maximum deviation from the oracle rate (0.5%)
++    uint256 public constant MAX_EXCHANGE_RATE_DEVIATION_BPS = 5000;
+ 
+     /*
+      * ########################
+@@ -178,6 +181,13 @@
+         }
+         if (receiver == address(0)) {
+             revert NullAddress();
++        }
++        if (tokenIn == USD0PP) {
++            uint256 minTokensToReceiveDao =
++                _computeMinTokensToReceive(amountIn);
++            if (minTokensToReceiveDao > minTokensToReceive) {
++                minTokensToReceive = minTokensToReceiveDao;
++            }
+         }
+         uint256 tokensAmount = _convertToTokens(
+             augustus, tokenIn, amountIn, minTokensToReceive, swapData
+@@ -377,6 +387,23 @@
+         return usd0Received;
+     }
+ 
++    /// @notice compute the minimum amount of sUSDS to receive for USD0 based
++    /// on the sUSDS exchange rate
++    /// @param amountIn the amount of USD0 to convert
++    /// @return minTokensToReceive the minimum amount of sUSDS to receive
++    function _computeMinTokensToReceive(uint256 amountIn)
++        internal
++        view
++        returns (uint256 minTokensToReceive)
++    {
++        minTokensToReceive = IERC4626(address(SUSDS)).previewDeposit(amountIn);
++
++        uint256 maxDeviation =
++            minTokensToReceive * MAX_EXCHANGE_RATE_DEVIATION_BPS / BPS_DIVIDER;
++
++        return minTokensToReceive - maxDeviation;
++    }
++
+     /// @notice execute paraswap
+     /// @param augustus the paraswap augustus to use for the swap
+     /// @param data the swap data to use for the swap

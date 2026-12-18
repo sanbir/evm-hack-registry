@@ -1,0 +1,22 @@
+--- a/TokenFactory.sol
++++ b/TokenFactory.sol
+@@ -449,6 +449,11 @@
+ 
+     function setFeeTo(address) external;
+     function setFeeToSetter(address) external;
++}
++
++interface IUniswapV2Pair {
++    function token0() external view returns (address);
++    function token1() external view returns (address);
+ }
+ 
+ contract TokenFactory is Ownable{
+@@ -528,6 +533,7 @@
+ 
+         pairAddress = IUniswapV2Factory(swapFactory).getPair(tokenAddress, weth);
+         require(pairAddress != address(0), "Pair not created");
++        require(IUniswapV2Pair(pairAddress).token0() == tokenAddress || IUniswapV2Pair(pairAddress).token1() == tokenAddress, "Pair does not contain token");
+ 
+         tokenToWallet[tokenAddress] = msg.sender;
+         walletToTokens[msg.sender].push(tokenAddress);

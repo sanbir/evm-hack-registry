@@ -1,0 +1,11 @@
+--- a/ChiSale.sol
++++ b/ChiSale.sol
+@@ -259,7 +259,7 @@
+             // 256 bit range. The value is sent using `send` to make sure the
+             // purchase does not fail if someone uses an invalid address.
+             referralAddress.send(
+-                msg.value * REVENUE_SHARE_PERCENTAGE / 100
++                tokensToBuy * TOKEN_PRICE * REVENUE_SHARE_PERCENTAGE / 100
+             );
+         }
+ 

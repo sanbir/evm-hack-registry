@@ -356,6 +356,70 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Stop burning RPP out of the PancakeSwap pair on sells.** `autoLiquidityPairTokens()` no longer
+calls `_recordBurn(uniswapV2Pair, amountToBurn)` and `pair.sync()`. Both sell paths (`_transfer()`
+for router sells, `_sell()` for transfers to the token) reach the pair burn only through this
+function, so neither can cut the pool's RPP reserve any more. This is remediation item 1 above.
+The sell fee, its half-burn from the seller, the per-transaction limits, the storage layout and
+the interface are unchanged; the five removed lines are replaced by comments, so no other line moves.
+
+```diff
+     function autoLiquidityPairTokens(uint256 amountToBurn) internal lockTheSwap returns (bool) {
+         lastLpBurnTime = block.timestamp;
+-        // pull tokens from pancakePair liquidity and move to dead address permanently
+-        _recordBurn(uniswapV2Pair, amountToBurn);
+-        //sync price since this is not in a swap transaction!
+-        IUniswapV2Pair pair = IUniswapV2Pair(uniswapV2Pair);
+-        pair.sync();
++        // FIX: removed `_recordBurn(uniswapV2Pair, amountToBurn)`: RPP held by the pair is never destroyed.
++        // FIX: removed `IUniswapV2Pair(uniswapV2Pair).sync()`: the token no longer rewrites the pool's reserves.
++        // Burning one side of the pool and syncing cut the RPP reserve with no USDT leaving, so every sell
++        // pushed the RPP price up for whoever still held RPP. The pair's reserves now change only through
++        // its own swap / mint / burn.
+         emit AutoNukeLP();
+         return true;
+     }
+```
+
+**Why it stops the exploit.** The corner phase is unchanged: 1450 buys leave the pair at
+1,175,793 USDT / 1,854,265 RPP with the attacker holding 136.3M RPP. On the original code each of
+the 23 sells then burned 2.06x the sold amount out of the pair and `sync()`ed, so the RPP reserve
+fell to 252,665 while the attacker pulled the USDT back out (1,210,318 USDT before repaying). On
+the patched token the sells only add RPP to the pair (1,854,265 → 3,878,265 RPP), so they return
+about 612,600 USDT and the attacker holds about 651,497 USDT. Repaying the 1,200,600 USDT flash
+loan fails with `BEP20: transfer amount exceeds balance`, the whole transaction reverts, and the
+pair keeps its 14,685.43 USDT and its RPP.
+
+**Provenance.** No RichPip post-mortem, fix commit or patched redeploy was found: the DeFiHackLabs
+entry lists the post-mortem as N/A and links only TenArmor's loss alert
+(https://x.com/TenArmorAlert/status/1853984974309142768). The cause is taken from the verified
+source; the code fix is ours. It is made in `autoLiquidityPairTokens()` rather than at the two call
+sites so that one change covers both sell paths. The function still records `lastLpBurnTime` and
+emits `AutoNukeLP`, kept only to keep the change minimal.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/RichPipToken.sol](patch/src/contracts/RichPipToken.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live token at
+the fork block ([patch/runtime/](patch/runtime/0x7d1a69302d2a94620d5185f2d80e065454a35751.hex)).
+[test/RPP_patch.sol](test/RPP_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-11-RPP_exp --match-path test/RPP_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker profit 9,718.11 USDT; pair USDT 14,685.43 → 4,367.31 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance` (651,497 USDT left to repay 1,200,600); pair USDT, pair RPP and RPP supply unchanged |
+| `test_patched_buyAndSellStillWork` (functionality) | PASS: 1 USDT buys 9,375.86 RPP; selling half pays 0.41 USDT, the pair's RPP grows by exactly the sale minus the 12% fee, only the fee's burn share leaves the supply, and the reserves match the balances |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the attacker's first sell, where
+`autoLiquidityPairTokens()` no longer burns anything from the pair.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

@@ -1,0 +1,41 @@
+--- a/contracts/IntelliQuantRewardClaim.sol
++++ b/contracts/IntelliQuantRewardClaim.sol
+@@ -248,7 +248,7 @@
+     ) public view returns (uint256 dividends) {
+         UserInfo memory userData = info[userAddress];
+ 
+-        uint256 amount = getOldTokenBalance(userAddress);
++        uint256 amount = getEligibleBalance(userAddress); // FIX: capped at the snapshotted holding
+         uint256 currentDividends = 0;
+         uint256 startTime = launchTime + c_eta;
+ 
+@@ -393,7 +393,29 @@
+ 
+     function withdrawETH(uint256 amount) external onlyOwner {
+         payable(msg.sender).transfer(amount);
++    }
++
++    // FIX: the reward basis is the holder's IntelliQuant balance from a snapshot taken
++    // before the reward program, recorded by the owner. A balance bought later (or held
++    // only for one transaction) earns nothing. Appended after all other state variables.
++    mapping(address => uint256) public snapshotBalance;
++
++    function setSnapshotBalances(
++        address[] calldata holders,
++        uint256[] calldata balances
++    ) external onlyOwner {
++        require(holders.length == balances.length, "Length mismatch");
++        for (uint256 i = 0; i < holders.length; i++) {
++            snapshotBalance[holders[i]] = balances[i];
++        }
+     }
+ 
++    // The live balance still counts (holders must keep holding), but never above the snapshot.
++    function getEligibleBalance(address _user) public view returns (uint256) {
++        uint256 balance = getOldTokenBalance(_user);
++        uint256 snapshot = snapshotBalance[_user];
++        return balance < snapshot ? balance : snapshot;
++    }
++
+     receive() external payable {}
+ }

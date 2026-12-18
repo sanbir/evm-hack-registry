@@ -390,6 +390,76 @@ which is exactly the `fakeRoot` hardcoded in the PoC
 
 ---
 
+## Fix
+
+**Reject `updateMerkleRoot()` callers that are neither the owner nor the keeper.** The guard
+becomes `msg.sender != owner() && msg.sender != 0xc2F3...` and reverts with a new
+`NotAuthorized()` error, declared in `IRareStaking`. This is the guard SuperRare shipped: about
+3,400 blocks after the attack (block 23,019,871) the staking proxy was upgraded to the verified
+implementation
+[`0xfcaa7fbb…21a1`](https://etherscan.io/address/0xfcaa7fbb6f6bf16aa546fe81261f590288fc21a1#code),
+whose `updateMerkleRoot()` carries exactly this guard and whose `IRareStaking` declares
+`NotAuthorized()`. Nothing else changes: no storage, no other function, no interface change
+beyond the new error.
+
+```diff
+     function updateMerkleRoot(bytes32 newRoot) external override {
+-        require((msg.sender != owner() || msg.sender != address(0xc2F394a45e994bc81EfF678bDE9172e10f7c8ddc)), "Not authorized to update merkle root");
++        if (
++            (msg.sender != owner() &&
++                msg.sender !=
++                address(0xc2F394a45e994bc81EfF678bDE9172e10f7c8ddc))
++        ) revert NotAuthorized();
+         if (newRoot == bytes32(0)) revert EmptyMerkleRoot();
+```
+
+```diff
+ interface IRareStaking {
+     // Custom errors
+     error ZeroTokenAddress();
++    error NotAuthorized();
+     error EmptyMerkleRoot();
+```
+
+**Why it stops the exploit.** The drain needs the attacker's own single-leaf root in
+`currentClaimRoot`; the empty-proof `claim()` only matches that root. With `&&` the condition is
+true exactly for a caller that is neither allowed address, so the attack contract's
+`updateMerkleRoot()` reverts with `NotAuthorized()`. The revert unwinds `attack()`:
+`currentClaimRoot` stays `0x9bdd…`, `currentRound` stays 2, `claim()` never runs, and the staking
+proxy keeps all 11,907,874.713 RARE.
+
+**Provenance.** SuperRare published no code post-mortem; the fix is the verified post-incident
+implementation linked above. The same upgrade also changed `claim()` to pay rewards with
+`safeTransferFrom(_rewardsWallet, …)` from a separate rewards wallet (a new storage variable, an
+extra `initialize` argument and an `updateRewardsWallet` setter). That limits what any future
+claim can take, but it is a design change of the reward funding, not the fix for this bug, so the
+patch leaves it out.
+
+**Verified with Foundry.** The patched sources
+([patch/src/src/RareStakingV1.sol](patch/src/src/RareStakingV1.sol),
+[patch/src/src/interfaces/IRareStaking.sol](patch/src/src/interfaces/IRareStaking.sol)) are
+compiled with the on-chain implementation's exact compiler settings and etched over
+`RareStakingV1` at the fork block
+([patch/runtime/](patch/runtime/0xffb512b9176d527c5d32189c3e310ed4ab2bb9ec.hex)); the proxy
+delegatecalls into it. [test/SuperRare_patch.sol](test/SuperRare_patch.sol) runs the PoC's
+`AttackContract` against both versions:
+
+```bash
+_shared/run_poc.sh 2025-07-SuperRare_exp --match-path test/SuperRare_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_rootHijackDrainsStaking` (control, original code) | PASS: attack contract 0 → 11,907,874.713 RARE, staking proxy 0, root replaced |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `NotAuthorized()`; staking proxy keeps 11,907,874.713 RARE, root and round unchanged |
+| `test_patched_ownerAndKeeperPublishRootAndUsersClaim` (rewards still work) | PASS: a stranger is rejected, the keeper and the owner publish roots, two users claim their entries of a real two-leaf tree once; a repeat claim and an empty-proof claim revert |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `RareStakingV1`. "Go to the fix" stops on the `NotAuthorized()`
+revert in `updateMerkleRoot()`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

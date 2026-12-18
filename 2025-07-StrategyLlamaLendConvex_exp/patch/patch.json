@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Mint dead shares for booked assets that no shares claim",
+  "summary": "When the effective share supply is 0 but `totalAssets` is not, TokenizedStrategy's `deposit()`, `mint()` and `report()` now first mint shares 1:1 against those assets to `0x…dEaD`. The orphaned 563.22 crvUSD stays with the dead shares, so a dust deposit buys only dust shares and its redeem returns only the dust.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/yearn/tokenized-strategy/pull/112",
+    "note": "No post-mortem or patched redeploy of this strategy was found; the only incident record is the defimon alert (https://t.me/defimon_alerts/1495: addresses and tx, no root cause). Yearn later fixed this class in TokenizedStrategy v3.1.0 (PR #112, merged 2026-06-19, 'Mints dead shares for unsolicited assets before first deposit to avoid first depositor capture'): `_accrue()` mints shares to DEAD_ADDRESS for assets accrued while supply is below MINIMUM_SUPPLY, at PPS = 1 when there is no prior PPS. The PR does not say it responds to this incident. We adopt only that intent, adapted to the deployed v3.0.4 code, which has no `_accrue()`: a `_mintDeadShares()` helper called at the start of deposit(), mint() and report() mints `totalAssets` shares to 0x…dEaD when the effective supply is 0 and totalAssets is not. We use supply == 0 (the state in this incident) instead of v3.1.0's 1e3 supply floor and its constant-accrual machinery, which would need new storage. Minting at PPS = 1 keeps the existing zero-supply branch of the views (PPS = 1) consistent with what deposit and mint then charge, so the conversion functions are unchanged. Only a constant, the helper and its three call sites are added; no storage, interface or immutable changes. At the fork block the strategy's effective supply is 0 (its ~2,106 raw shares are all strategy-held profit-lock shares that have fully unlocked) and totalAssets is 563.22 crvUSD, read from the fork in the patch test."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd377919fa87120584b21279a491f82d5265a139c",
+      "chainId": 1,
+      "contractName": "TokenizedStrategy",
+      "files": [
+        "TokenizedStrategy.sol"
+      ]
+    }
+  ],
+  "test": "test/StrategyLlamaLendConvex_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No profit (-1 wei): the dust deposit buys dust shares at PPS = 1 against the dead shares, the attacker ends with 123 wei of USDC from its 124 wei seed, and the 563.22 crvUSD stays in the strategy"
+  },
+  "fix": {
+    "contract": "0xd377919fa87120584b21279a491f82d5265a139c",
+    "file": "TokenizedStrategy.sol",
+    "line": 2291,
+    "title": "Fix: the orphaned assets go to dead shares first",
+    "text": "deposit() calls _mintDeadShares() before pricing the deposit. The strategy's effective supply is 0 while it books 563.22 crvUSD, so the helper mints 563.22 shares to 0x…dEaD at PPS = 1. Those assets now have an owner that can never redeem, and the next depositor is priced against them instead of becoming the only claim on them."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "Same attack: swap the dust seed into crvUSD",
+      "text": "The exploit swaps its 124 wei of USDC into about 0.000123 crvUSD through the Uniswap V3 pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "Deposit the dust into the strategy",
+      "text": "deposit(0.000123 crvUSD) enters the shared TokenizedStrategy code. The strategy has an effective supply of 0 (its ~2,106 raw shares are its own fully unlocked profit shares) and 563.22 crvUSD of totalAssets that no shares claim."
+    },
+    {
+      "contract": "0xd377919fa87120584b21279a491f82d5265a139c",
+      "file": "TokenizedStrategy.sol",
+      "line": 2291,
+      "title": "Fix: dead shares for the orphaned assets",
+      "text": "_mintDeadShares() sees supply 0 and totalAssets 563.22 crvUSD, and mints 563.22 shares to 0x…dEaD at PPS = 1 before the deposit is priced."
+    },
+    {
+      "contract": "0xd377919fa87120584b21279a491f82d5265a139c",
+      "file": "TokenizedStrategy.sol",
+      "line": 2191,
+      "title": "The dust is priced against the dead shares",
+      "text": "_convertToShares() now sees a supply of 563.22e18 shares against 563.22 crvUSD instead of a zero supply, so 0.000123 crvUSD buys 123,411,030,236,456 shares: a claim on 0.000123 crvUSD, not on the whole book."
+    },
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "Redeem the just-minted shares",
+      "text": "redeem() burns the dust shares. Their value is the 0.000123 crvUSD that was deposited, not the strategy's book."
+    },
+    {
+      "contract": "0xd377919fa87120584b21279a491f82d5265a139c",
+      "file": "TokenizedStrategy.sol",
+      "line": 2365,
+      "title": "freeFunds() frees only the dust",
+      "text": "The strategy asks freeFunds() for about 0.000123 crvUSD instead of 563.22. The dead shares keep the rest, and the Convex stake is untouched apart from that dust."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "No profit",
+      "text": "The dust crvUSD is swapped back to USDC: the attacker ends with 123 wei of USDC from its 124 wei seed, and the strategy still books 563.22 crvUSD."
+    }
+  ]
+}

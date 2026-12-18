@@ -1,0 +1,20 @@
+--- a/contracts/SilicaPools.sol
++++ b/contracts/SilicaPools.sol
+@@ -823,7 +823,7 @@
+ 
+         uint256 collateral = PoolMaths.collateral(true, poolParams.floor, poolParams.cap, shares, index.decimals());
+ 
+-        sState.collateralMinted += uint128(collateral);
++        sState.collateralMinted += collateral.toUint128();
+ 
+         SafeERC20.safeTransferFrom(IERC20(poolParams.payoutToken), payer, address(this), collateral);
+ 
+@@ -834,7 +834,7 @@
+             shortRecipient = msg.sender;
+         }
+ 
+-        sState.sharesMinted += uint128(shares);
++        sState.sharesMinted += shares.toUint128();
+ 
+         _mint(longRecipient, toLongTokenId(poolHash), shares, "");
+         _mint(shortRecipient, toShortTokenId(poolHash), shares, "");

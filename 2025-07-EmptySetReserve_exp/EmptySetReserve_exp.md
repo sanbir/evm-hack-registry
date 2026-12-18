@@ -165,6 +165,80 @@ flowchart TD
 5. **Never allow `uint256(-1)` unlimited-amount orders on a public swapper.** Treat `amount` as a hard, monitored cap and alert on it.
 6. **Operational: monitor registered orders against market.** Off-chain keepers should pause/replace any order whose stored price drifts from the market beyond tolerance.
 
+## Fix
+
+**Expire reserve orders 30 days after governance registers them.** `_updateOrder()` now records
+when each order is registered, in a new `_orderRegisteredAt` mapping appended to `ReserveState`
+(the contract's own rule for state upgrades; existing slots are unchanged), and `swap()` refuses
+to fill an order more than `ORDER_DURATION` (a private 30-day constant) after that. Nothing else
+changes: no new function, no new constructor logic, same `registerOrder()` / `swap()` / `order()`
+interface. To keep an order open, governance has to re-register it, which forces a fresh price.
+
+```diff
+     ReserveTypes.State internal _state;
++
++    /**
++     * @notice Timestamp at which each `makerToken`-`takerToken` order was last registered
++     */
++    mapping(address => mapping(address => uint256)) internal _orderRegisteredAt;
+ }
+@@
+     function _updateOrder(address makerToken, address takerToken, uint256 price, uint256 amount) internal {
+         _state.orders[makerToken][takerToken] = ReserveTypes.Order({price: Decimal.D256({value: price}), amount: amount});
++        _orderRegisteredAt[makerToken][takerToken] = block.timestamp;
+     }
+@@
+     event Swap(address indexed makerToken, address indexed takerToken, uint256 takerAmount, uint256 makerAmount);
+ 
+     /**
++     * @notice Time after registration during which an order can be filled
++     */
++    uint256 private constant ORDER_DURATION = 30 days;
++
++    /**
+@@
+         ReserveTypes.Order memory order = order(makerToken, takerToken);
++        require(block.timestamp <= _orderRegisteredAt[makerToken][takerToken].add(ORDER_DURATION), "ReserveSwapper: order expired");
+         uint256 makerAmount = Decimal.from(takerAmount).div(order.price, "ReserveSwapper: no order").asUint256();
+```
+
+**Why it stops the exploit.** The attack needs `swap()` to fill the COMP/ESS order at the price
+governance set on 12 September 2024 (`OrderRegistered` in block 20,735,090, Empty Set proposal 8),
+about ten months before the attack block. With the fix, that order stops being fillable 30 days
+after registration, so `RESERVE.swap(COMP, ESS, 11,102,746.86e18)` reverts with
+`ReserveSwapper: order expired` before any amount is computed or any token moves. The revert
+unwinds the Uniswap v4 callback: the attacker gains nothing and the Reserve keeps all 41.58 COMP.
+
+**Provenance.** Derived. No post-mortem, protocol response or targeted fix was found; the Reserve
+proxy was next upgraded only in 2026, to unrelated migrator/reserve implementations without an
+order book. The fix implements remediation item 2 above (a freshness bound per order) in its
+smallest form; the 30-day window is our choice. Orders registered before such an upgrade have no
+recorded time and must be re-registered.
+
+**Verified with Foundry.** The patched source ([patch/src/ReserveImpl.sol](patch/src/ReserveImpl.sol))
+compiles with the on-chain contract's exact settings (solc 0.5.17, optimizer 200 runs; the original
+source reproduces the deployed bytecode) and is etched over the implementation
+`0x363a…00a8` that the Reserve proxy delegatecalls into
+([patch/runtime/](patch/runtime/0x363af3acffed0b7181c2e3c56c00922e142100a8.hex)).
+[test/EmptySetReserve_patch.sol](test/EmptySetReserve_patch.sol) runs the PoC's attack contract
+against both versions at the PoC's fork block (deployed with CREATE2, because the state already
+has code at the test contract's first CREATE address):
+
+```bash
+_shared/run_poc.sh 2025-07-EmptySetReserve_exp --match-path test/EmptySetReserve_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_staleOrderDrainsComp` (control, original code) | PASS: attacker nets 0.415694159819274524 ETH; the Reserve loses 41.581642538295042664 COMP |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ReserveSwapper: order expired`; Reserve COMP and ESS, the order (41.58 COMP left) and the attacker's ETH are unchanged |
+| `test_patched_orderRegisteredSep2024ExpiredByAttack` (fix in place since the real registration) | PASS: the order registered at 2024-09-12 14:20:47 UTC fills 1 COMP for an honest taker on day 29; at the attack block the same attack reverts with `order expired` |
+| `test_patched_freshOrderFillsThenExpires` (functionality) | PASS: a new 500,000 ESS/COMP order sells 2 COMP for 1,000,000 ESS and decrements its amount, still fills at exactly 30 days, reverts one second later, and fills again after re-registration |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the new `require` in `swap()`, where
+the attack's call to the Reserve reverts.
+
 ## How to reproduce
 The PoC runs fully **OFFLINE** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed. Run, from the registry root:
 

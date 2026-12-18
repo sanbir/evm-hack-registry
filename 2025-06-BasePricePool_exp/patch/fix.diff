@@ -1,0 +1,15 @@
+--- a/BasePricePool.sol
++++ b/BasePricePool.sol
+@@ -1050,9 +1050,9 @@
+         }
+         IERC20 coinERC20 = IERC20(coinAddress);
+         uint256 total = coinERC20.totalSupply() -
+-            coinERC20.balanceOf(address(0xdead)) -
+-            coinERC20.balanceOf(pairETH) -
+-            coinERC20.balanceOf(pairUSDT);
++            coinERC20.balanceOf(address(0xdead));
++        // Coin in the AMM pairs is circulating too: anyone can buy it and redeem it,
++        // so it shares the GOUT reserve and AMM trades cannot move the rate.
+ 
+         return amountIn.mul(IERC20(GOUT).balanceOf(address(this))).div(total);
+     }

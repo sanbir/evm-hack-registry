@@ -1,0 +1,11 @@
+--- a/src/flat/MainnetTakerSubmittedFlat.sol
++++ b/src/flat/MainnetTakerSubmittedFlat.sol
+@@ -5887,6 +5887,8 @@
+                 sellToken.safeApproveIfBelow(pool, amount);
+             }
+         }
++        // Settler holds no allowances by design: never let it spend one (checked after any `data` patching)
++        if (bytes4(data) == IERC20.transferFrom.selector) revert ConfusedDeputy();
+         (success, returnData) = payable(pool).call{value: value}(data);
+         success.maybeRevert(returnData);
+         // forbid sending data to EOAs

@@ -180,6 +180,74 @@ flowchart TD
 5. **Add minimum-liquidity and freshness checks** (refuse to operate if either AMM pair has negligible reserves, or if the implied QCD/GOUT rate diverges from the AMM TWAP by more than a small tolerance).
 6. **Fix the latent typo** `if(pairETH == address(0) || pairETH == address(0))` → the second operand should be `pairUSDT`; otherwise a missing USDT pair is silently treated as valid.
 
+## Fix
+
+**Count coin held by the AMM pairs as circulating in the redemption rate.** `getWithdrawOut()`
+divides the GOUT reserve by `totalSupply - balanceOf(0xdead)` and no longer also subtracts the
+QCD held by the WBNB and USDT PancakeSwap pairs. Nothing else changes: same storage layout, same
+interface, and two comment lines keep the line numbers stable.
+
+```diff
+         IERC20 coinERC20 = IERC20(coinAddress);
+         uint256 total = coinERC20.totalSupply() -
+-            coinERC20.balanceOf(address(0xdead)) -
+-            coinERC20.balanceOf(pairETH) -
+-            coinERC20.balanceOf(pairUSDT);
++            coinERC20.balanceOf(address(0xdead));
++        // Coin in the AMM pairs is circulating too: anyone can buy it and redeem it,
++        // so it shares the GOUT reserve and AMM trades cannot move the rate.
+ 
+         return amountIn.mul(IERC20(GOUT).balanceOf(address(this))).div(total);
+     }
+```
+
+**Why it stops the exploit.** The pool promised each QCD outside the pairs a share of the GOUT
+reserve as if the ~5e28 QCD sitting in the pairs did not exist, but anyone can buy that QCD and
+redeem it. At the fork block this valued QCD at ~1.59e-3 GOUT each, about 1.42x what it cost on
+PancakeSwap, and the attacker bought QCD on the market and redeemed it at that rate. With every
+unburned QCD in the denominator (~1.21e29 instead of ~7.10e28) the rate is ~9.35e-4 GOUT per QCD,
+and AMM trades no longer move it. The same 9.20e27 QCD now redeems for 8,607,159 GOUT instead of
+14,657,016 GOUT. That GOUT sells for only 1,589.38 USDT, so the final repayment of the 1,900 USDT
+flash loan reverts (`BEP20: transfer amount exceeds balance`) and the whole transaction rolls
+back. The pool keeps its GOUT. Each redemption now pays exactly its pro-rata share, so it no
+longer dilutes the other holders. Small buy-and-redeem round trips can still net a few USDT
+(about 2.8 USDT on a 100 USDT trade at the fork block) because QCD trades below its backing. That
+is ordinary arbitrage at the fair rate, not a drain; the 1,900 USDT attack loses money on its own
+slippage.
+
+**Provenance.** Derived. There is no post-mortem: the DeFiHackLabs entry and the defimon alert it
+cites give no root cause or fix, and no fixed redeploy was found. The patch keeps the contract's
+design (redeem QCD for its share of the GOUT reserve) and removes the flaw in the formula, not
+the oracle/TWAP redesign of the Remediation section above. A correction to the analysis above:
+the attacker's QCD buy did not move the rate in the attacker's favor. Taking 9.30e27 QCD out of
+the USDT pair made `total` larger (it was ~6.17e28 before the buy), which lowered the rate. The
+profit came from the formula's rate already sitting above the market price of QCD.
+
+**Verified with Foundry.** The patched source ([patch/src/BasePricePool.sol](patch/src/BasePricePool.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`BasePricePool` at the fork block
+([patch/runtime/](patch/runtime/0x53fef7d598a2db0920b2a9fdf27e5c401dc9ff85.hex)).
+[test/BasePricePool_patch.sol](test/BasePricePool_patch.sol) runs the PoC's own attack contract
+against both versions:
+
+```bash
+_shared/run_poc.sh 2025-06-BasePricePool_exp --match-path test/BasePricePool_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: attacker profit 800.97 USDT; the pool pays out 14,657,016 GOUT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the payout would be 8,607,159 GOUT, which sells for 1,589.38 USDT; the repayment reverts and the pool's GOUT and the attacker's USDT are unchanged |
+| `test_patched_holderRedeemsAtReserveRate` (redemption still works) | PASS: a holder redeems 2,827,408,952 QCD for exactly its reserve share (2,644,060 GOUT), the QCD is burned, and a 1,900 USDT trade on the QCD pair leaves the quote unchanged |
+
+The PoC's own `testExploit` currently fails in this folder with `CreateCollision` (the fork state
+already holds code at the test's CREATE address), with or without the patch test; the patch test
+deploys the same attack contract with CREATE2 to avoid that.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `getWithdrawOut()`. "Go to the fix" stops on the new denominator,
+and the walkthrough follows the attack to the flash-loan repayment that now reverts.
+
 ## How to reproduce
 The PoC runs fully **offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed:
 

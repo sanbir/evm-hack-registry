@@ -1,0 +1,54 @@
+--- a/TOKENbnb.sol
++++ b/TOKENbnb.sol
+@@ -1343,7 +1343,7 @@
+         path[0] = address(_burnToken);
+         path[1] = uniswapRouter.WETH();
+         uint256 deserved = 0;
+-        deserved = uniswapRouter.getAmountsOut(amount, path)[path.length - 1];
++        deserved = _burnValue(amount); // TWAP of the pair, not the spot getAmountsOut quote
+         _burnToken.burnToholder(sender, amount, deserved);
+         _BurnTokenToDead(sender,amount);
+         burnFeeRewards(sender,deserved);
+@@ -1402,5 +1402,42 @@
+     function arriveRewardsAdmin(uint256 increase) external onlyOwner {
+         arriveRewards(increase);
+     }
++    // Burns are valued at the PDZ/WBNB pair's time-weighted average price (Uniswap V2
++    // cumulative-price oracle) over at least BURN_PRICE_PERIOD, never at its live reserves:
++    // reserves moved earlier in the same block count for zero seconds in the average.
++    uint32 public constant BURN_PRICE_PERIOD = 1 hours;
++    uint256 public burnPriceCumulativeLast;
++    uint32 public burnPriceTimestampLast;
++    uint256 public burnPriceAverage; // UQ112x112: WETH wei per burn-token unit
++    function updateBurnPrice() public {
++        (uint256 cumulative, uint32 timestamp) = _burnPriceCumulative(address(_burnToken), uniswapRouter.WETH());
++        uint32 elapsed;
++        unchecked { elapsed = timestamp - burnPriceTimestampLast; }
++        if (burnPriceTimestampLast != 0 && elapsed < BURN_PRICE_PERIOD) return;
++        if (burnPriceTimestampLast != 0) {
++            unchecked { burnPriceAverage = (cumulative - burnPriceCumulativeLast) / elapsed; }
++        }
++        burnPriceCumulativeLast = cumulative;
++        burnPriceTimestampLast = timestamp;
++    }
++    function _burnValue(uint256 amount) private returns (uint256) {
++        updateBurnPrice();
++        require(burnPriceAverage > 0, "burn price not ready");
++        return amount.mul(burnPriceAverage) >> 112;
++    }
++    function _burnPriceCumulative(address token, address weth) private view returns (uint256 cumulative, uint32 timestamp) {
++        bool tokenIs0 = token < weth;
++        // the pair getAmountsOut quoted: PancakeLibrary.pairFor (CREATE2 address, Pancake init code hash)
++        IUniswapV2Pair pair = IUniswapV2Pair(address(uint160(uint256(keccak256(abi.encodePacked(hex"ff", uniswapRouter.factory(),
++            keccak256(tokenIs0 ? abi.encodePacked(token, weth) : abi.encodePacked(weth, token)),
++            hex"00fb7f630766e6a796048ea87d01acd3068e8ff67d078148a3fa3f4a84f69bd5"))))));
++        cumulative = tokenIs0 ? pair.price0CumulativeLast() : pair.price1CumulativeLast();
++        timestamp = uint32(block.timestamp % 2**32);
++        (uint112 reserve0, uint112 reserve1, uint32 timestampLast) = pair.getReserves();
++        if (timestampLast != timestamp) {
++            (uint256 rToken, uint256 rWeth) = tokenIs0 ? (uint256(reserve0), uint256(reserve1)) : (uint256(reserve1), uint256(reserve0));
++            unchecked { cumulative += ((rWeth << 112) / rToken) * (timestamp - timestampLast); }
++        }
++    }
+ }
+ //

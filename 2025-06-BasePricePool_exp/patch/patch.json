@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Count coin held by the AMM pairs as circulating in the redemption rate",
+  "summary": "getWithdrawOut() now divides the GOUT reserve by `totalSupply - balanceOf(0xdead)` instead of also subtracting the QCD held by the two PancakeSwap pairs, so LP-held QCD, which anyone can buy and redeem, shares the reserve and no AMM trade can move the rate (~9.35e-4 instead of ~1.59e-3 GOUT per QCD). Each redemption now pays exactly its pro-rata share without diluting the other holders, and the 1,900 USDT attack gets back only ~1,589 USDT; small buy-and-redeem round trips can still net a few USDT because QCD trades below its backing, which is ordinary arbitrage, not a drain.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem or fixed redeploy was found: the DeFiHackLabs entry and the only reference (defimon alert 1306) give no root cause or fix, and the contract was never patched. The write-up's remediation suggests an oracle/TWAP redesign; this is the minimal in-place fix of the redemption formula's flaw. Subtracting the pair balances priced each redeemable QCD against a reserve that LP-held QCD (which anyone can buy and redeem) does not share, and tied the rate to AMM balances. Only the two pair subtractions are removed (two comment lines keep the line numbers stable); no storage, interface or other code changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x53fef7d598a2db0920b2a9fdf27e5c401dc9ff85",
+      "chainId": 56,
+      "contractName": "BasePricePool",
+      "files": [
+        "BasePricePool.sol"
+      ]
+    }
+  ],
+  "test": "test/BasePricePool_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts on the flash-loan repayment: the GOUT now sells for ~1,589 USDT, short of the 1,900 USDT loan; the pool keeps its GOUT"
+  },
+  "fix": {
+    "contract": "0x53fef7d598a2db0920b2a9fdf27e5c401dc9ff85",
+    "file": "BasePricePool.sol",
+    "line": 1053,
+    "title": "Fix: the rate's denominator is every unburned QCD, pairs included",
+    "text": "getWithdrawOut() now prices a QCD at `GOUT reserve / (totalSupply - balanceOf(0xdead))`. The QCD in the WBNB and USDT pairs is no longer subtracted: anyone can buy it and redeem it, so it shares the reserve. Here the denominator is ~1.21e29 QCD instead of ~7.10e28, so the attacker's 9.20e27 QCD is worth ~8.61M GOUT, not 14.66M."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Same attack: buy QCD with the flash-loaned USDT",
+      "text": "The exploit swaps the 1,900 USDT it holds for ~9.20e27 QCD on PancakeSwap, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Redeem the QCD through withdrawGOUT()",
+      "text": "The exploit sends all its QCD to BasePricePool.withdrawGOUT(). The pool pulls the QCD and asks getWithdrawOut() for the payout."
+    },
+    {
+      "contract": "0x53fef7d598a2db0920b2a9fdf27e5c401dc9ff85",
+      "file": "BasePricePool.sol",
+      "line": 1053,
+      "title": "Fix: LP-held QCD counts as circulating",
+      "text": "The denominator is now totalSupply minus the burned QCD only. The QCD in the two PancakeSwap pairs, which anyone can buy and redeem, shares the GOUT reserve, and the swap the attacker just made does not change the rate."
+    },
+    {
+      "contract": "0x53fef7d598a2db0920b2a9fdf27e5c401dc9ff85",
+      "file": "BasePricePool.sol",
+      "line": 1057,
+      "title": "The payout is the reserve-backed share",
+      "text": "9.20e27 QCD x 1.13e26 GOUT / 1.21e29 QCD = ~8.61M GOUT, instead of 14.66M on the vulnerable code. The QCD is burned as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "Sell the GOUT back to USDT",
+      "text": "The GOUT now sells for ~1,589 USDT on PancakeSwap: less than the 1,900 USDT the QCD cost."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "The flash loan cannot be repaid",
+      "text": "Repaying 1,900 USDT reverts with 'BEP20: transfer amount exceeds balance'. The whole transaction rolls back: the pool keeps its GOUT and the attacker gains nothing."
+    }
+  ]
+}

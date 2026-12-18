@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let a forwarded token pull take only the caller's own assets",
+  "summary": "`aggregate()` now checks each call's data before forwarding it: a `transferFrom` / `safeTransferFrom` / `safeBatchTransferFrom` must name `msg.sender` as `from`. A caller can still batch pulls of its own tokens, but can no longer spend the allowances other users gave the Multicall, so the drain reverts with \"from is not the caller\".",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2025-07/MulticallWithETH_exp.sol",
+    "note": "No post-mortem, fix commit or redeployed contract was found (searched the web and the DeFiHackLabs entry 20250726, which links no analysis; the contract has no owner and no project name). The fix is ours: it binds the `from` of a forwarded token pull to the caller (write-up remediation items 3 and 4), the same subject a multicall user acts for. `MulticallWithETH` has no owner, so an owner gate (item 2) has no owner to point at. The check covers the standard pull functions whose first argument is `from` (ERC-20/721 transferFrom, ERC-721 safeTransferFrom x2, ERC-1155 safeTransferFrom and safeBatchTransferFrom); other allowance spenders (e.g. Permit2, burnFrom) are out of scope. One line replaces the blank line 24 of aggregate() and one private function is appended; no storage, constructor or interface change, and lines 1-77 keep their numbers."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x3da0f00d5c4e544924bc7282e18497c4a4c92046",
+      "chainId": 56,
+      "contractName": "MulticallWithETH",
+      "files": ["contracts/MulticallWithETH.sol"]
+    }
+  ],
+  "test": "test/MulticallWithETH_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "from is not the caller",
+    "label": "Reverts with \"from is not the caller\": the victim keeps its 10,536.885633853077370507 USDC"
+  },
+  "fix": {
+    "contract": "0x3da0f00d5c4e544924bc7282e18497c4a4c92046",
+    "file": "contracts/MulticallWithETH.sol",
+    "line": 92,
+    "title": "Fix: a forwarded transferFrom must pull from the caller",
+    "text": "Before forwarding the call, aggregate() reads its selector: 0x23b872dd is transferFrom, so the first argument (from = the victim) must equal msg.sender (the attacker). It does not, so the call reverts with \"from is not the caller\" before USDC is ever called, and the victim keeps all 10,536.885633853077370507 USDC."
+  },
+  "story": [
+    {
+      "contract": "0x3da0f00d5c4e544924bc7282e18497c4a4c92046",
+      "file": "contracts/MulticallWithETH.sol",
+      "line": 17,
+      "title": "Same attack: one call to the public aggregate()",
+      "text": "The attacker calls aggregate() with the same single Call: target = USDC, callData = transferFrom(victim, attacker, 10,536.885633853077370507 USDC), value = 0. The function is still open to everyone."
+    },
+    {
+      "contract": "0x3da0f00d5c4e544924bc7282e18497c4a4c92046",
+      "file": "contracts/MulticallWithETH.sol",
+      "line": 24,
+      "title": "New step: the call data is checked before it is forwarded",
+      "text": "Each call now passes through _requireFromIsCaller() first. The forwarded call would run as the Multicall, which the victim approved without limit, so the check decides whose assets it may move."
+    },
+    {
+      "contract": "0x3da0f00d5c4e544924bc7282e18497c4a4c92046",
+      "file": "contracts/MulticallWithETH.sol",
+      "line": 92,
+      "title": "Fix: from must be the caller",
+      "text": "The selector is transferFrom, and its from (the victim) is not msg.sender (the attacker). The require fails with \"from is not the caller\": USDC.transferFrom never runs, the whole aggregate() reverts, and the victim keeps its 10,536.885633853077370507 USDC."
+    }
+  ]
+}

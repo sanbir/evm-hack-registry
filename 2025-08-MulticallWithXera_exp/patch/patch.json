@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let a forwarded token pull take only the caller's own assets",
+  "summary": "Multicall3 now checks each call's data before forwarding it: a `transferFrom` / `safeTransferFrom` / `safeBatchTransferFrom` must name `msg.sender` as `from`. A caller can still batch pulls of its own tokens, but can no longer spend the allowances other wallets gave Multicall3, so the drain reverts with \"from is not the caller\".",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2025-08/MulticallWithXera_exp.sol",
+    "note": "The only analysis is the TenArmor alert (https://x.com/TenArmorAlert/status/1958354933247590450, not readable without an X login); a web search found no post-mortem, fix commit or redeploy, and Multicall3 is an immutable, ownerless contract deployed at the same address on every chain, so no protocol fix exists. The real-world remedy is operational (never approve Multicall3; revoke the allowance). The code fix is ours and mirrors the one used for 2025-07-MulticallWithETH: bind the `from` of a forwarded token pull to the caller, so an allowance given to the relayer is no longer public. The check is added to all four forwarding functions (aggregate, tryAggregate — also reached by tryBlockAndAggregate/blockAndAggregate — aggregate3 and aggregate3Value); it covers the standard pulls whose first argument is `from` (ERC-20/721 transferFrom, ERC-721 safeTransferFrom x2, ERC-1155 safeTransferFrom and safeBatchTransferFrom); other allowance spenders (Permit2, burnFrom) are out of scope. Each check is appended to the existing `call(i) = calls[i];` line and one private function is appended, so lines 1-215 keep their numbers; no storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xca11bde05977b3631167028862be2a173976ca11",
+      "chainId": 56,
+      "contractName": "Multicall3",
+      "files": ["Multicall3.sol"]
+    }
+  ],
+  "test": "test/MulticallWithXera_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "from is not the caller",
+    "label": "Reverts with \"from is not the caller\": the victim keeps its 27,900,000 XERA and the pair its 42.44 WBNB"
+  },
+  "fix": {
+    "contract": "0xca11bde05977b3631167028862be2a173976ca11",
+    "file": "Multicall3.sol",
+    "line": 230,
+    "title": "Fix: a forwarded transferFrom must pull from the caller",
+    "text": "Before forwarding the call, aggregate3() reads its selector: 0x23b872dd is transferFrom, so the first argument (from = the victim wallet) must equal msg.sender (the attacker). It does not, so the batch reverts with \"from is not the caller\" before XERA is ever called: the victim keeps its 27,900,000 XERA and nothing reaches the XERA/WBNB pair."
+  },
+  "story": [
+    {
+      "contract": "0xca11bde05977b3631167028862be2a173976ca11",
+      "file": "Multicall3.sol",
+      "line": 98,
+      "title": "Same attack: one call to the public aggregate3()",
+      "text": "The attacker calls Multicall3.aggregate3() with the same single Call3: target = XERA, allowFailure = false, callData = transferFrom(victim, XERA/WBNB pair, 27,900,000 XERA). The function is still open to everyone."
+    },
+    {
+      "contract": "0xca11bde05977b3631167028862be2a173976ca11",
+      "file": "Multicall3.sol",
+      "line": 104,
+      "title": "New step: the call data is checked before it is forwarded",
+      "text": "Each call now passes through _requireFromIsCaller() first. The forwarded call would run as Multicall3, which the victim wallet had approved for type(uint256).max XERA, so the check decides whose tokens it may move."
+    },
+    {
+      "contract": "0xca11bde05977b3631167028862be2a173976ca11",
+      "file": "Multicall3.sol",
+      "line": 230,
+      "title": "Fix: from must be the caller",
+      "text": "The selector is transferFrom and its from (the victim) is not msg.sender (the attacker). The require fails with \"from is not the caller\": XERA.transferFrom never runs, no XERA lands in the pair, so the follow-up swap has nothing to skim and the 42.44 WBNB stay in the pool."
+    }
+  ]
+}

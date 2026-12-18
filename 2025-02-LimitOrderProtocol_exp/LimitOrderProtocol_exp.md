@@ -185,6 +185,70 @@ flowchart TD
 4. **Revoke-and-recommend.** Advise affected users to call `BRAINS.approve(LimitOrderProxy, 0)` immediately if they cannot yet confirm the upgrade is live.
 5. **Add a regression test** that asserts a non-operator calling `transferTokens` reverts, and that `swap()` still pulls maker tokens correctly.
 
+## Fix
+
+**Let only the contract's own swap() call transferTokens().** `transferTokens()` gains one
+first line, `require(msg.sender == address(this), "LOP: only self")`. Its one legitimate caller,
+`swap()`, reaches it through the external self-call `this.transferTokens(...)`, whose
+`msg.sender` is the proxy itself (the implementation runs by delegatecall), so order filling
+works as before. Nothing else changes: same storage layout, same interface, `swap()` untouched.
+This is the self-call guard OpenOcean shipped in the implementation it upgraded the Base proxy to
+([`0x67da4e3c…`](https://basescan.org/address/0x67da4e3c3d0a5af261adbcf624f7271cc64006f0#code)).
+
+```diff
+     function transferTokens(address token, address from, address to, uint256 amount) external {
++        require(msg.sender == address(this), "LOP: only self");
+         IERC20Upgradeable(token).safeTransferFrom(from, to, amount);
+     }
+```
+
+**Why it stops the exploit.** The attack is a direct call to `transferTokens(BRAINS, victim,
+attacker, 2,800,000e18)` from the attacker's EOA. That caller is not the contract, so the call
+reverts with `LOP: only self` before `safeTransferFrom` runs: the victim keeps all 2,800,000
+BRAINS and the proxy's `1e27` allowance is not spent. The guard is not a role check, so a
+whitelisted operator cannot call the helper directly either; tokens move only inside `swap()`.
+
+**Provenance.** OpenOcean upgraded the proxy `0xb5486f71…` to a rewritten, verified
+implementation (`0x67da4e3c…`, Solidity 0.8.20; it is what the proxy's EIP-1967 implementation
+slot holds today). That version deletes `transferTokens()`: `swap()` pulls the maker's token
+itself with `safeTransferFrom(order.from, address(this), order.amountIn)` after checking the
+maker's EIP-712 signature, and the function it still reaches through an external self-call
+(`swap()`, called as `this.swap(...)` from `batchSwap()`) starts with
+`if (msg.sender != address(this)) revert SwapErrors.OnlySelf()`. The patch adopts only that
+self-call guard and applies it to this version's self-called helper, as one added line on the
+verified 0.8.10 source; the rewrite's other changes (signed orders, consumed-order tracking, pause,
+fee receiver) are outside this bug. No public post-mortem was found. Note on remediation item 1
+above: `onlyOperator` on `transferTokens()` would also reject the legitimate self-call from
+`swap()` (its `msg.sender` is the proxy, not an operator), so every swap would revert with
+`SwapFailed` unless the proxy whitelisted itself as an operator; the self-only check keeps
+`swap()` working without that.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/LimitOrderProtocol.sol](patch/src/contracts/LimitOrderProtocol.sol))
+compiles with the on-chain implementation's exact settings (solc 0.8.10, optimizer 200 runs,
+`london`; the original source reproduces the deployed bytecode) and is etched over the
+implementation `0xCe8D…e44e` that the proxy delegatecalls into
+([patch/runtime/](patch/runtime/0xce8d7cd4ddb3fd50baae0cc59dbfd786a7f0e44e.hex)).
+[test/LimitOrderProtocol_patch.sol](test/LimitOrderProtocol_patch.sol) replays the PoC's call
+against both versions at the fork block 26,231,299:
+
+```bash
+_shared/run_poc.sh 2025-02-LimitOrderProtocol_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_transferTokensDrainsVictim` (control, original code) | PASS: attacker 0 → 2,800,000 BRAINS, victim 2,800,000 → 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `LOP: only self`; victim keeps 2,800,000 BRAINS, attacker 0, allowance unchanged |
+| `test_patched_operatorCannotCallHelperDirectly` (functionality) | PASS: a whitelisted operator calling the helper directly also reverts with `LOP: only self` |
+| `test_patched_operatorSwapStillPullsMakerTokens` (functionality) | PASS: an operator's `swap()` (through a mock aggregator) pulls 1,000 BRAINS from the maker via the self-call, pays the maker 500 of the output token and sends the 100 surplus to the owner |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the new `require` in
+`transferTokens()`, where the attacker's call reverts.
+
+---
+
 ## How to reproduce
 
 The PoC runs **fully offline** via the shared anvil harness from the committed [anvil_state.json](anvil_state.json) — no RPC needed.

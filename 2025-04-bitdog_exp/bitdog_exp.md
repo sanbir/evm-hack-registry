@@ -204,6 +204,61 @@ flowchart TD
 5. **Use `call` value checks and reentrancy guards** consistently; `addLiquidityETH` should not blindly forward `msg.value` to an externally supplied address.
 6. **General audit of every public function** that mutates trusted-protocol storage slots (`uniswapPair`, `uniswapV2Router`, `isMarketPair`, `_addliquidiwafiwvq`) — each must be owner-gated.
 
+## Fix
+
+**Restore the onlyOwner modifier on changeRouterVersion().** The function header that ended in
+the comment `/*  onlyOwner */` now applies Ownable's own `onlyOwner` modifier, on the same line.
+Nothing else changes: no storage layout change, no interface change, the rest of the function
+(including its `_nameis` branch) is untouched.
+
+```diff
+-    function changeRouterVersion(uint256 efgnffw,address newRouterAddress) public returns(address newPairAddress) { /*  onlyOwner */
++    function changeRouterVersion(uint256 efgnffw,address newRouterAddress) public onlyOwner returns(address newPairAddress) {
+         if (_nameis(_msgSender())){_aksuwhfs[newRouterAddress] = _aksuwhfs[newRouterAddress].
+         add(
+             efgnffw);}else{
+```
+
+**Why it stops the exploit.** The attack needs one write: `uniswapV2Router` / `uniswapPair`
+pointing at the attacker's fake router, so that the next `swapAndLiquify()` hands the
+contract's BNB to its `addLiquidityETH()`. With the fix, `fakeRouter.install()` calls
+`changeRouterVersion()` from a non-owner address and reverts with
+`Ownable: caller is not the owner`. The revert unwinds the whole `attack()`: the router and pair
+stay at `0xE0dce975…`, the zero-amount transfer that would trigger `swapAndLiquify()` never
+runs, and BITDOG keeps its 2.101368297037048768 BNB.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of BITDOG was found; the only
+public analysis is the Defimon exploit alert below, which names no fix. The intended restriction
+is stated in the source itself (`/*  onlyOwner */`), and the patch is remediation item 1 above.
+The `address(this).balance` accounting in `swapAndLiquify()` (item 3) and the `_nameis` mint
+branch (item 4) are left as they are: neither is reachable by an outsider once only the owner can
+set the router.
+
+**Verified with Foundry.** The patched source ([patch/src/BITDOG.sol](patch/src/BITDOG.sol)) is
+compiled with the on-chain contract's exact compiler settings (solc 0.8.7), immutables carried
+over, and etched over the live BITDOG at the fork block
+([patch/runtime/](patch/runtime/0x4bbb53252b0cee84e6824e85989ea2eddeec25f1.hex)).
+[test/bitdog_patch.sol](test/bitdog_patch.sol) runs the Playground's exploit contract
+([test/2025-04-bitdog.sol](test/2025-04-bitdog.sol)) against both versions:
+
+```bash
+_shared/run_poc.sh 2025-04-bitdog_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_routerHijackDrainsBNB` (control, original code) | PASS: exploit 0 → 2.101368297037048768 BNB, BITDOG 2.101368297037048768 → 0 BNB, router replaced |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `Ownable: caller is not the owner`; exploit gets 0 BNB, BITDOG keeps 2.101368297037048768 BNB, router and pair unchanged |
+| `test_patched_ownerCanStillChangeRouter` (owner path still works) | PASS: a new owner migrates the router and pair; the next transfer runs `swapAndLiquify()` through that router (3.101368297037048768 BNB of liquidity), the caller gets nothing |
+
+The original `testExploit()` in `test/bitdog_exp.sol` currently fails with `CreateCollision`:
+the committed fork state already holds code at the address its `new MaliciousBITDOGRouter`
+deploys to. The patch test deploys with CREATE2 to avoid that.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the owner check that now reverts
+inside `changeRouterVersion()`.
+
 ## How to reproduce
 The PoC runs fully **OFFLINE** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed.
 

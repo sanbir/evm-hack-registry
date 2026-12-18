@@ -1,0 +1,34 @@
+--- a/LotteryTicketSwap50.sol
++++ b/LotteryTicketSwap50.sol
+@@ -900,7 +900,7 @@
+     function setFlag1(bool _flag1) external onlyOwner{
+         flag1=_flag1;
+     }
+-    function transferToken(uint  amount) public returns (bool) {
++    function transferToken(uint  amount) public poolNotTradedThisBlock returns (bool) {
+         IUniswapV2Router02  swapRouter = IUniswapV2Router02(ROUTER_ADDRESS);
+         
+         require(amount > 0, "Amount must more than 0 USDT");
+@@ -963,7 +963,7 @@
+  
+ 
+ 
+-    function DestructionOfLotteryTickets(uint  _amountTickets) public returns(bool){
++    function DestructionOfLotteryTickets(uint  _amountTickets) public poolNotTradedThisBlock returns(bool){
+         IUniswapV2Router02  swapRouter = IUniswapV2Router02(ROUTER_ADDRESS);
+         
+         // 保证奖券是整个
+@@ -1039,4 +1039,13 @@
+         IERC20(coinAddr).transfer(msg.sender,amount);
+     }
+ 
++    // FIX: both functions swap and add/remove liquidity at the pair's spot price with no
++    // slippage bound (min amounts = 1). Refuse to run once the pair has already traded in
++    // this block, so a same-transaction (flash-loan) price manipulation cannot set that price.
++    modifier poolNotTradedThisBlock() {
++        (,, uint32 lastTrade) = IUniswapV2Pair(pairAddress).getReserves();
++        require(lastTrade != uint32(block.timestamp), "Pair already traded in this block");
++        _;
++    }
++
+ }

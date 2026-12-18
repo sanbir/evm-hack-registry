@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Require the pair returned by the caller's factory to contain the new token",
+  "summary": "`createTokenAndAddLiquidity()` now checks that the pair returned by the caller-supplied `swapFactory` has the newly created token as its `token0()` or `token1()`. A fake factory can no longer register an unrelated pair (here HODOGE/WBNB, whose LP TokenFactory holds) as the new token's pair, so `transferPair()` can only ever move LP of the creator's own launch.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/1242",
+    "note": "The only public report is the defimon alert (linked); no post-mortem, fix commit or patched TokenFactory redeploy was found (web search for the contract name/address and the incident). The fix is ours: remediation item 2 of the write-up, reduced to the check that removes the root cause — the recorded pair must contain the token this call just created. The `weth` half of that item is left out because `weth` is caller-supplied too and adds no protection. One `require` and a two-function `IUniswapV2Pair` interface; no storage, constructor or external-interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe4997f98e84c1891e7b57069e177fccf5f4f6094",
+      "chainId": 56,
+      "contractName": "TokenFactory",
+      "files": [
+        "TokenFactory.sol"
+      ]
+    }
+  ],
+  "test": "test/TokenFactory_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pair does not contain token",
+    "label": "Reverts with \"Pair does not contain token\": the victim pair is never registered, TokenFactory keeps its 31,622.78 HODOGE/WBNB LP and the attacker gains 0 WBNB"
+  },
+  "fix": {
+    "contract": "0xe4997f98e84c1891e7b57069e177fccf5f4f6094",
+    "file": "TokenFactory.sol",
+    "line": 536,
+    "title": "Fix: the returned pair must hold the new token",
+    "text": "The fake factory's `getPair()` still returns the HODOGE/WBNB pair, but TokenFactory now asks that pair for `token0()` and `token1()`. They are HODOGE and WBNB, neither is the token created a moment ago, so the launch reverts with \"Pair does not contain token\" and nothing is recorded."
+  },
+  "story": [
+    {
+      "contract": "0xe4997f98e84c1891e7b57069e177fccf5f4f6094",
+      "file": "TokenFactory.sol",
+      "line": 498,
+      "title": "Same attack: launch a throwaway token",
+      "text": "The attacker calls `createTokenAndAddLiquidity()` with 1 wei (the fee), `ethAmount` 0, and its own `FakeRouter` and `FakeFactory` as the swap infrastructure, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xe4997f98e84c1891e7b57069e177fccf5f4f6094",
+      "file": "TokenFactory.sol",
+      "line": 525,
+      "title": "The fake router adds no liquidity",
+      "text": "`addLiquidityETH()` on the fake router returns (0, 0, 0): no pair is created and no LP is minted for the new token."
+    },
+    {
+      "contract": "0xe4997f98e84c1891e7b57069e177fccf5f4f6094",
+      "file": "TokenFactory.sol",
+      "line": 534,
+      "title": "The fake factory names the victim pair",
+      "text": "`getPair(newToken, WBNB)` returns the unrelated HODOGE/WBNB pair, the pair whose LP TokenFactory holds (31,622.78 LP units)."
+    },
+    {
+      "contract": "0xe4997f98e84c1891e7b57069e177fccf5f4f6094",
+      "file": "TokenFactory.sol",
+      "line": 536,
+      "title": "Fix: the pair is checked against the new token",
+      "text": "The pair's `token0()` is HODOGE and `token1()` is WBNB. Neither is the new token, so the call reverts with \"Pair does not contain token\". The token is never registered and no pair is recorded for it."
+    },
+    {
+      "contract": "0xe4997f98e84c1891e7b57069e177fccf5f4f6094",
+      "file": "TokenFactory.sol",
+      "line": 565,
+      "title": "transferPair() has no creator to match",
+      "text": "The attacker's next call, `transferPair(fakeToken, pair)`, reverts with \"Not authorized\": no token was registered to the attacker, so TokenFactory's HODOGE/WBNB LP does not move."
+    },
+    {
+      "contract": "0xda4f7e39ef7e4e243b7fc8c980b5e8d794d84f5d",
+      "file": "PancakePair.sol",
+      "line": 439,
+      "title": "Nothing to burn",
+      "text": "`burn(attacker)` on the pair finds no LP sent to it (`liquidity` is 0) and reverts with `Pancake: INSUFFICIENT_LIQUIDITY_BURNED`. The pair's reserves are untouched and the attacker gains 0 WBNB."
+    }
+  ]
+}

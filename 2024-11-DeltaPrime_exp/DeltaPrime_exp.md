@@ -401,6 +401,72 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Only claim TraderJoe V2 rewards from whitelisted pairs.** `claimReward(ILBPair,uint256[])` now
+starts by checking `pair` against the facet's own TraderJoe V2 whitelist, the same list
+`fundLiquidityTraderJoeV2` and the other liquidity functions already check. That is remediation
+item 1 above and nothing more: no storage change, no interface change, no new modifier. The line is
+the one DeltaPrime's published `TraderJoeV2Facet` has
+([deltaprime-contracts](https://github.com/DeltaPrimeLabs/deltaprime-contracts/blob/9a2f353ae085cfdc152fc1f0d7397b906519c716/contracts/facets/TraderJoeV2Facet.sol#L123-L125)).
+
+```diff
+     function claimReward(ILBPair pair, uint256[] calldata ids) external nonReentrant noOwnershipTransferInLast24hrs onlyOwner {
++        require(isPairWhitelisted(address(pair)), "TraderJoeV2PoolNotWhitelisted");
+         ILBHookLens lbHookLens = ILBHookLens(getJoeV2LBHookLens());
+         ILBHookLens.Parameters memory hookLens = lbHookLens.getHooks(address(pair));
+         address baseRewarder = hookLens.hooks;
+```
+
+**Why it stops the exploit.** The drain needs `claimReward` to treat the attacker's
+`FakePairContract` as a pair: the lens then names the fake contract as the rewarder, its `claim()`
+re-enters `wrapNativeToken()`, and the loan's whole WETH balance is paid out as a "reward". The
+fake pair is not on the whitelist, so `claimReward` now reverts with `TraderJoeV2PoolNotWhitelisted`
+before any external call. The exploit's unchecked low-level call swallows that revert, but the
+2,859.95 ETH it put into the loan stays there as collateral. The exploit then holds 0 WETH, its
+`WETH.transfer(Balancer, 2,859.95 WETH)` reverts with `ERC20: transfer amount exceeds balance`, and
+the flash loan, the 66.62 WETH borrow and the new loan are all rolled back. The WETH pool keeps its
+99.59 WETH.
+
+**Provenance.** DeltaPrime's public contracts repository (release v1.0.0, Nov 2025, still in
+v1.2.0) adds this `require` to `claimReward(ILBPair,uint256[])`; Halborn's and CertiK's incident
+analyses name the unvalidated, caller-supplied `pair` in `claimReward` as the root cause. The
+repository starts at that release, so there is no separate fix commit. The same release also adds
+`noBorrowInTheSameBlock` / `remainsSolvent` to `claimReward` and keeps the reward inside the loan
+instead of sending it to the owner (items 2 and 4 above). Only the whitelist line, which removes
+this bug's cause, is applied here, verbatim, to the verified facet source. The forged
+`swapDebtParaSwap()` borrow still goes through on its own; it is harmless here because it leaves
+the borrowed ETH inside the solvent loan.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/facets/TraderJoeV2Facet.sol](patch/src/contracts/facets/TraderJoeV2Facet.sol))
+is compiled with the on-chain facet's exact compiler settings (the original source reproduces the
+deployed bytecode) and etched over `TraderJoeV2ArbitrumFacet` at the fork block
+([patch/runtime/](patch/runtime/0xd6002c3f5a53107cb11cc0b8de5f76f61f18cb5d.hex)); every SmartLoan
+delegatecalls that facet. [test/DeltaPrime_patch.sol](test/DeltaPrime_patch.sol) runs the
+Playground's standalone exploit ([test/2024-11-DeltaPrime.sol](test/2024-11-DeltaPrime.sol))
+against both versions. `anvil_state.json` was dumped after the attack and holds a one-byte
+placeholder at the two addresses the attack creates (the new SmartLoan and the exploit), which
+makes the original `test/DeltaPrime_exp.sol` fail with `CreateCollision`; the patch test clears
+those two placeholders in `setUp()`.
+
+```bash
+_shared/run_poc.sh 2024-11-DeltaPrime_exp --match-path test/DeltaPrime_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsWethPool` (control, original code) | PASS: attacker keeps 66.619545304650988218 WETH; the WETH pool loses the same amount |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; attacker 0 WETH, WETH pool stays at 99.587041744590818507 WETH, Balancer untouched |
+| `test_patched_fakePairRejected` | PASS: the loan owner's `claimReward(fakePair, …)` reverts with `TraderJoeV2PoolNotWhitelisted` |
+| `test_patched_whitelistedPairRewardStillPaid` (functionality) | PASS: a whitelisted pair whose hooks rewarder (a mock, via a mocked `LBHooksLens.getHooks`) pays 1 WETH still gets that 1 WETH forwarded to the loan owner |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed facet. "Go to the fix" jumps to the new `require` in `claimReward`,
+where the fake pair is rejected.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo fails to

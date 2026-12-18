@@ -1,0 +1,17 @@
+--- a/LABUBU.sol
++++ b/LABUBU.sol
+@@ -121,13 +121,13 @@
+     require(recipient != address(0), "Xfer to zero addr");
+ 
+     uint256 senderBalance = _balances[sender];
+-    uint256 recipientBalance = _balances[recipient];
+ 
+     uint256 newSenderBalance = SafeMath.sub(senderBalance, amount);
+     if (newSenderBalance != senderBalance) {
+         _balances[sender] = newSenderBalance;
+     }
+ 
++    uint256 recipientBalance = _balances[recipient]; // read after the debit: same slot when sender == recipient
+     uint256 newRecipientBalance = recipientBalance.add(amount);
+     if (newRecipientBalance != recipientBalance) {
+         _balances[recipient] = newRecipientBalance;

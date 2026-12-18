@@ -384,6 +384,67 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Require the fixed payment on every deposit.** `deposit()` throws again unless `msg.value`
+equals `payment`. The patch removes the two `//` characters in front of the author's own check
+and changes nothing else: same storage layout, same interface, same withdraw protocol.
+
+```diff
+     //add new participant to the mixing
+     function deposit(uint _pubkey1, uint _pubkey2) payable {
+-        //if(msg.value != payment) throw;
++        if(msg.value != payment) throw;
+         if(gotParticipants >= participants) throw;
+ 
+         pubkeys1.push(_pubkey1);
+```
+
+**Why it stops the exploit.** The attack needs the ring full (`gotParticipants == participants`)
+before `withdrawStart()` accepts a signature, and it filled the 4 open slots with deposits of
+0 ETH. With the check, the first of those deposits throws before its key is pushed, the
+attacker's `require(s1)` reverts the whole run, the ring stays at 1 of 5 members and the
+mixer keeps the honest depositor's 1 ETH. Filling the same 4 slots now costs 4 ETH, one
+`payment` per slot, and a withdrawal pays out one `payment`.
+
+**Provenance.** There is no protocol fix: the mixer was abandoned after its 2016 deployment and
+never redeployed, and in the author's repository
+([blackyblack/laundromat](https://github.com/blackyblack/laundromat/blob/master/contracts/Laundromat.sol))
+the payment check is commented out in every commit of `contracts/Laundromat.sol`, master
+included. The only public analysis is the
+[TenArmor alert](https://x.com/TenArmorAlert/status/1909814943290884596). The patch is remediation
+item 1 above; it re-enables the line exactly as the author wrote it. Remediation items 2 and 3
+(duplicate-key rejection, proof of key ownership, minimum distinct depositors) would need new
+state and are not part of this minimal fix.
+
+**Verified with Foundry.** The patched source ([patch/src/Laundromat.sol](patch/src/Laundromat.sol))
+is compiled with the on-chain contract's exact compiler settings (solc v0.4.4, optimizer 200
+runs; the original source recompiles to the deployed bytecode) and etched over the live
+`Laundromat` at the fork block
+([patch/runtime/](patch/runtime/0x934cbbe5377358e6712b5f041d90313d935c501c.hex)).
+[test/Laundromat_patch.sol](test/Laundromat_patch.sol) runs the PoC's calls (4 deposits,
+`withdrawStart`, 5× `withdrawStep`, `withdrawFinal`) from the historical attack-contract
+address against both versions; the ring signature commits to that address. The runner is
+placed there with `vm.etch`: deploying it with `new` lands on an address that already holds
+code in `anvil_state.json` (`CreateCollision`), which is also why the original
+`testPoC()` currently fails with the local fork state.
+
+```bash
+_shared/run_poc.sh 2025-04-Laundromat_exp --match-path test/Laundromat_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsHonestDeposit` (control, original code) | PASS: 4 free deposits fill the ring (5/5); attacker contract receives 1 ETH, `Laundromat` balance 1 → 0 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the run reverts on the first deposit; `gotParticipants` stays 1, attacker receives 0, `Laundromat` keeps 1 ETH |
+| `test_patched_paidDepositsAndWithdrawStillWork` (mixer still works) | PASS: deposits of `payment` ± 1 wei throw; 4 deposits of exactly 1 ETH fill the ring and the same withdraw protocol pays out 1 ETH, leaving 4 ETH in the mixer |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `deposit()`. "Go to the fix" stops on the payment check that now
+throws on the attacker's first, zero-value deposit.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not build

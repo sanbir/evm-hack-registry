@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make addFixedDay() owner-only",
+  "summary": "`addFixedDay()` now carries the `onlyOwner` modifier that every other admin setter on ABCCApp already has. Only the owner can move the `fixedDay` offset that `getCanClaimUSDT()` adds to the vesting clock, so a depositor can no longer fast-forward its own vesting and claim the full 2x credit at once.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/1959457212914352530",
+    "note": "No post-mortem, fix commit or patched redeploy of ABCCApp was found: the DeFiHackLabs entry has no post-mortem and links only the TenArmorAlert alert, and a web search for the incident returned nothing else. The fix is remediation item 1 of the write-up: add the Ownable modifier the contract already inherits (OpenZeppelin v5, custom error OwnableUnauthorizedAccount) to addFixedDay(). One line changes; no storage layout, constructor or interface change, and the vesting formula is untouched. storageOverrides: ABCCApp slot 0 (`_owner` of the inherited Ownable) is set to its real value 0x58b0525c68f1e9fd7fc5b7d21ab5c235320b1a48 (an EOA). The vulnerable run never reads that slot, so the sparse fork dump lacks it, but the fixed line does. Value from `cast storage 0x1bC016C00F8d603c41A582d5Da745905B9D034e5 0 --block 58615054` on BSC (the fork block); the latest block returns the same address."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1bc016c00f8d603c41a582d5da745905b9d034e5",
+      "chainId": 56,
+      "contractName": "ABCCApp",
+      "files": [
+        "contract/abcc/ABCCApp.sol"
+      ]
+    }
+  ],
+  "test": "test/ABCCApp_patch.sol",
+  "storageOverrides": {
+    "0x1bc016c00f8d603c41a582d5da745905b9d034e5": {
+      "0x0": "0x00000000000000000000000058b0525c68f1e9fd7fc5b7d21ab5c235320b1a48"
+    }
+  },
+  "outcome": {
+    "type": "revert",
+    "revertReason": "OwnableUnauthorizedAccount",
+    "label": "Reverts with OwnableUnauthorizedAccount: the clock cannot be moved, no DDDD leaves the reserve and the flash loan unwinds"
+  },
+  "fix": {
+    "contract": "0x1bc016c00f8d603c41a582d5da745905b9d034e5",
+    "file": "contract/abcc/ABCCApp.sol",
+    "line": 393,
+    "title": "Fix: only the owner can move the vesting clock",
+    "text": "addFixedDay() now carries `onlyOwner`, like setPartUSDT, setClaimFee, setSettlePrice and every other admin setter. The exploit contract is not the owner, so addFixedDay(1_000_000_000) reverts with `OwnableUnauthorizedAccount` before `fixedDay` changes. The revert unwinds the deposit and the flash loan: the 12,500 BUSD go back and the DDDD reserve is untouched.",
+    "occurrence": 3
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "Same attack: flash-loan 12,500 BUSD",
+      "text": "start() flash-borrows 12,500 BUSD from Moolah's ERC1967Proxy, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "The deposit still works",
+      "text": "deposit(125, address(0)) spends the 12,500 BUSD on DDDD for the contract and credits remainingUSDT = 25,000 BUSD, vesting 150 BUSD a day from now. The patch does not touch deposit()."
+    },
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "The attacker tries to fast-forward the clock",
+      "text": "addFixedDay(1_000_000_000) would add a billion days to the vesting clock and unlock the whole 25,000 BUSD credit at once."
+    },
+    {
+      "contract": "0x1bc016c00f8d603c41a582d5da745905b9d034e5",
+      "file": "contract/abcc/ABCCApp.sol",
+      "line": 393,
+      "title": "Fix: addFixedDay() is owner-only",
+      "text": "onlyOwner checks the caller against owner(). The exploit contract is not the owner, so the call reverts with OwnableUnauthorizedAccount and fixedDay stays 0.",
+      "occurrence": 3
+    }
+  ]
+}

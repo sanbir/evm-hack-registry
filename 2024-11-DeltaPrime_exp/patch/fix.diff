@@ -1,0 +1,10 @@
+--- a/contracts/facets/TraderJoeV2Facet.sol
++++ b/contracts/facets/TraderJoeV2Facet.sol
+@@ -89,6 +89,7 @@
+     }
+ 
+     function claimReward(ILBPair pair, uint256[] calldata ids) external nonReentrant noOwnershipTransferInLast24hrs onlyOwner {
++        require(isPairWhitelisted(address(pair)), "TraderJoeV2PoolNotWhitelisted");
+         ILBHookLens lbHookLens = ILBHookLens(getJoeV2LBHookLens());
+         ILBHookLens.Parameters memory hookLens = lbHookLens.getHooks(address(pair));
+         address baseRewarder = hookLens.hooks;

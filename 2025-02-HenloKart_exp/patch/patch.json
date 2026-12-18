@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require msg.value for ETH deposits and lock cancellation until the lock period ends",
+  "summary": "commitToRace() reverts unless an ETH bet attaches exactly the deposit owed, the ETH transfer helper spends the contract's own balance only for outbound payments (a deposit from `msg.sender` is checked against `msg.value`), and cancelCommitment() reverts while `block.timestamp < lockedUntil`. A zero-value 0.59 ETH commitment can no longer be recorded as paid, so there is nothing to cancel for a refund.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://basescan.org/address/0x1858d879c02f8c94ec5b56d9f19832b53874316c#code",
+    "note": "HenloKart upgraded the proxy 0x27fafc21… two days after the 26 Feb 2025 exploit (block 26,961,952, 28 Feb 2025; ERC-1967 implementation slot read from a Base archive node) to 0x9c4c504e…, which is not verified. The earliest verified post-hack implementation is HenloKartV1_1 at 0x1858d879… (the proxy's implementation at block 27,500,000), and the current one (HenloKartV1_3 at 0x09b24066…) keeps the same code. It (1) adds `if (betToken == address(0) && msg.value != valueOwed) revert InvalidEthValue(msg.value, valueOwed)` to commitToRace, (2) replaces Transfers with TransfersV2, which splits outbound transferEth(to, amount) from inbound transferEthFrom, and the latter requires msg.value >= amount, and (3) flips cancelCommitment's check to `if (block.timestamp < lockedUntil) revert CommitmentLocked(lockedUntil)`. The patch applies all three to the Playground's synthetic re-implementation: the helper keeps its (from, to, amount) signature, and its send branch is narrowed to `from == address(this)` so a deposit from msg.sender takes the existing msg.value branch, which is what TransfersV2 does for the call sites in this file. Not adopted: V1_1 also deleted the now-unreachable overpayment refund after the deposit and renamed types and storage (RaceCommitmentV2, countUsed); the dead refund is left in place to keep the diff to the fix."
+  },
+  "targets": [
+    { "kind": "synthetic", "siteFile": "HenloKart.sol" }
+  ],
+  "test": "site:HenloKart_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidEthValue(0, 590000000000000000)",
+    "label": "Reverts with InvalidEthValue(0, 0.59 ETH): no commitment is recorded, HenloKart keeps its 0.5999 ETH and the attacker gains nothing"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/HenloKart.sol",
+    "line": 171,
+    "title": "Fix: an ETH bet must attach the deposit it owes",
+    "text": "commitToRace() now compares msg.value with the ETH deposit owed before collecting it. The attacker sends 0 for a 0.59 ETH deposit (0.01 ether x 59), so the call reverts with InvalidEthValue(0, 590000000000000000). No commitment is written, and run() never reaches cancelCommitment() or its refund."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/HenloKart.sol",
+      "line": 220,
+      "title": "Same setup: ETH bets enabled",
+      "text": "run() is unchanged. It first enables racing and ETH bets of 0, 0.001 and 0.01 ether with a 1-day cancellation lock, the real contract's post-initialize() configuration."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/HenloKart.sol",
+      "line": 222,
+      "title": "Same attack: commit to a 0.59 ETH race with no ETH",
+      "text": "The attacker calls commitToRace with betToken = address(0) (ETH), betSize = 0.01 ether, count = 59 and msg.value = 0, as before."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/HenloKart.sol",
+      "line": 166,
+      "title": "The deposit owed is 0.59 ETH",
+      "text": "The bet passes the racing, token and bet-size checks, and the deposit is computed as 0.01 ether x 59 = 0.59 ETH. No jackpot credits apply, so all of it is owed in ETH."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/HenloKart.sol",
+      "line": 171,
+      "title": "Fix: msg.value must equal the deposit",
+      "text": "msg.value is 0, not 0.59 ETH, so commitToRace reverts with InvalidEthValue(0, 590000000000000000). Before the fix the deposit went through the helper's pay-out branch and was never charged. The whole call reverts: no commitment exists to cancel and HenloKart keeps its 0.5999 ETH."
+    }
+  ]
+}

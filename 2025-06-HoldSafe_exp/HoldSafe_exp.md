@@ -215,6 +215,76 @@ flowchart TD
 4. **Fix the referral economics.** Cap the number of self-referrals and the total referral payout per stake (e.g. total referral bonus must be < `reward`), require distinct, pre-registered, non-contract referrers, or remove the multi-level tree. The current `levels[]` table lets a chain of N fresh contracts capture 10% + 3% + 2% + 1% + 1% + … of every stake with no real referral having occurred.
 5. **Convert the "fool me" guard into a real value check.** Instead of only `balanceOf(msg.sender) >= tokenAmount`, verify on `Stake` that the HS tokens pulled in are worth at least `usdtAmount` under a *non-manipulated* oracle, and reconcile total HS held by the contract against total USDT-denominated liabilities on every payout.
 
+## Fix
+
+**Refuse to price HS off an HS/WBNB pair that was traded in the same block.**
+`getTokenAmountFromUSDT()`, the USDT-to-HS conversion that `Stake()`, `Claim()` and `Rewards()`
+all go through, now reads the HS/WBNB pair's `blockTimestampLast` before asking the router for a
+quote and reverts if the pair's reserves already moved in the current block. It uses the
+`IPancakePair` interface the verified file already declares. Nothing else changes: no storage
+slot, no constructor change, no interface change.
+
+```diff
+         path[1] = bnbAddress;
+         path[2] = tokenAddress;
+ 
++        // Refuse to quote off HS/WBNB reserves that already moved in this block,
++        // so a same-transaction (flash-loan) swap cannot set the HS price.
++        (, , uint32 pairUpdatedAt) = IPancakePair(0x8720862A4fB7e1CBAcfb42Cb32C9EB4F5E84e403).getReserves();
++        require(pairUpdatedAt != uint32(block.timestamp), "HS price moved this block");
++
+         // Calls the router to calculate the number of tokens
+         uint256[] memory amounts = pancakeRouter.getAmountsOut(value1, path);
+         uint256 AmountValue = (amounts[2] * usdtAmount) / quoteUSDTFactor;
+```
+
+**Why it stops the exploit.** The attack only pays because the 224 WBNB swap that pumps HS and
+the 70 stakes priced off that pump happen in one transaction, funded by a flash loan. The swap
+sets the pair's `blockTimestampLast` to the current block, so the first `Stake()` reverts with
+`HS price moved this block` before any stake is booked. The whole transaction unwinds: the
+attacker gains 0 WBNB and `Hold_Safe` keeps all 474,410,405.82 HS, where the original code lost
+437,134,825.38 HS of them and paid the attacker 6.9668 WBNB. In any later block the quote again
+comes from the reserves the block started with; an honest 2,000 USDT stake at the fork block's
+price costs 37,284,604.34 HS, against 756,966.83 HS per stake in the attack (about 2%).
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of `Hold_Safe` was found; the only
+public source is the [Defimon alert](https://t.me/defimon_alerts/1320). The fix is ours and
+implements remediation item 3 above. A time-weighted price (item 1) would also stop an attacker
+who holds the pump across blocks with their own capital, but it needs price observations the
+deployed contract never stored, so it cannot run on the fork state. The check covers only the
+thin HS/WBNB pair: the deep WBNB/USDT pair is traded nearly every block and cannot be moved this
+far. One cost: a stake, claim or reward withdrawal reverts in a block where someone already
+traded HS/WBNB (the HS token's own liquidity swaps count too) and has to be resent. HS has 8
+decimals (`Token.sol`: `decimals()` returns 8), so the token amounts earlier on this page that
+read the raw values as 18-decimal figures are off by 10^10: the attacker bought about 333.7
+million HS, and each "2,000 USDT" stake pulled 756,966.83 HS, not 0.0000757 HS.
+
+**Verified with Foundry.** The patched source ([patch/src/Hold_Safe.sol](patch/src/Hold_Safe.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`Hold_Safe` at the fork block
+([patch/runtime/](patch/runtime/0x2496b87189d5ae18d4d83b8a7039b0c8a07d98d4.hex)).
+[test/HoldSafe_patch.sol](test/HoldSafe_patch.sol) runs the PoC's `HoldSafeAttack` against both
+versions (deployed with CREATE2, because the fork state already has code at the test contract's
+first CREATE address):
+
+```bash
+_shared/run_poc.sh 2025-06-HoldSafe_exp --match-path test/HoldSafe_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsHoldSafe` (control, original code) | PASS: 70 stakes booked, attacker +6.966823475297369214 WBNB, `Hold_Safe` HS 474,410,405.82 → 37,275,580.44 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `HS price moved this block`; attacker +0 WBNB, no stake booked, `Hold_Safe` keeps 474,410,405.82 HS |
+| `test_patched_stakeAndReferralRewardStillWork` (functionality) | PASS: a 2,000 USDT stake pulls exactly the quoted 37,284,604.34 HS; a referred 500 USDT stake credits the referrer 50 USDT, paid out by `Rewards()` as 932,115.11 HS in a later block |
+| `test_patched_quoteRefusedOnlyInTheTradedBlock` (functionality) | PASS: after a 1 WBNB buy the quote is refused for the rest of that block and served again from the next block |
+
+The PoC's own `testExploit()` fails on this fork state with `CreateCollision` before and after
+the patch (it deploys the attack contract with plain CREATE); the patch test above is the control.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Hold_Safe`. "Go to the fix" jumps to the new `require` in
+`getTokenAmountFromUSDT()`, where the first `Stake()` reverts.
+
 ## How to reproduce
 
 The PoC runs **fully offline** using the shared anvil harness from the committed `anvil_state.json` — no RPC needed.

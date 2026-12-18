@@ -397,6 +397,89 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop counting uncollected Uniswap V3 fees as collateral.** `TokenizedUniswapV3Position.getPositionData()`
+now returns only what the position's liquidity is worth at the lowest, current and highest price. It
+no longer adds the uncollected fees (100% at the oracle price, 95% at the two safety-margin prices),
+and the `burn(0)` / fee read that only fed that addition goes too. This is the end state Impermax
+gave `getPositionData()` after the incident in
+[impermax-v3-core](https://github.com/Impermax-Finance/impermax-v3-core): commit
+[`baa5e5e`](https://github.com/Impermax-Finance/impermax-v3-core/commit/baa5e5e763becb7291126826eac910241d22f3fd)
+("Reduce FEE_COLLECTED_WEIGHT to 0"), commit
+[`05f1369`](https://github.com/Impermax-Finance/impermax-v3-core/commit/05f1369acf1cc04b3c2b45efb89b84bdd333d108)
+("Remove feeCollected from underwater math") and the fee-read cleanup in
+[`bcb1106`](https://github.com/Impermax-Finance/impermax-v3-core/commit/bcb110684630380b9e9ff43876a1823054375250).
+Nothing else changes: same storage layout, same interface (the unused `FEE_COLLECTED_WEIGHT` constant
+stays), and fees are still paid to the owner when the position is redeemed.
+
+```diff
+ 		Position memory position = positions[tokenId];
+-		
+-		// trigger update of fee growth
+-		address pool = getPool(position.fee);
+-		IUniswapV3Pool(pool).burn(position.tickLower, position.tickUpper, 0);
+-		(uint256 feeCollectedX, uint256 feeCollectedY) = _getFeeCollected(position, pool);
+ 	
+ 		require(safetyMarginSqrt >= 1e18, "TokenizedUniswapV3Position: INVALID_SAFETY_MARGIN");
+ 		_requireOwned(tokenId);
+@@
+ 		(realXYs.lowestPrice.realX, realXYs.lowestPrice.realY) = LiquidityAmounts.getAmountsForLiquidity(lowestPrice, pa, pb, position.liquidity);
+ 		(realXYs.currentPrice.realX, realXYs.currentPrice.realY) = LiquidityAmounts.getAmountsForLiquidity(currentPrice, pa, pb, position.liquidity);
+ 		(realXYs.highestPrice.realX, realXYs.highestPrice.realY) = LiquidityAmounts.getAmountsForLiquidity(highestPrice, pa, pb, position.liquidity);
+-		
+-		uint256 feeCollectedWeightedX = feeCollectedX.mul(FEE_COLLECTED_WEIGHT).div(1e18);
+-		uint256 feeCollectedWeightedY = feeCollectedY.mul(FEE_COLLECTED_WEIGHT).div(1e18);
+-		
+-		realXYs.lowestPrice.realX += feeCollectedWeightedX;
+-		realXYs.lowestPrice.realY += feeCollectedWeightedY; 
+-		realXYs.currentPrice.realX += feeCollectedX;
+-		realXYs.currentPrice.realY += feeCollectedY;
+-		realXYs.highestPrice.realX += feeCollectedWeightedX;
+-		realXYs.highestPrice.realY += feeCollectedWeightedY;
+ 	}
+```
+
+**Why it stops the exploit.** The self-restructure only pays because the attacker can first borrow
+the whole pool against a position that is mostly wash-traded fees. Right before the borrow, the
+position's liquidity is worth about 59.86 WETH and 0 USDC at the lowest safety-margin price. The
+original code added about 368,656 USDC of fees to that (95% of roughly 388,000 USDC accrued by the
+100 swap pairs), which is what let `canBorrow()` accept a 201.60 WETH loan. With the fees left out,
+`canBorrow()` returns `false` and `borrow()` reverts with `ImpermaxV3Borrowable: INSUFFICIENT_LIQUIDITY`.
+The revert unwinds the whole transaction: no loan, no `restructureBadDebt()`, and the WETH pool keeps
+its 34.61 WETH and its debt book.
+
+**Provenance.** Impermax's own changes to `TokenizedUniswapV3Position` after the incident (links
+above). The same commit series also removed `reinvest()` and the stored unclaimed fees and added a
+manual `claim()`; those are not needed to remove this cause and are left out. Third-party analyses
+(Verichains, QuillAudits) name the same cause, uncollected fees valued as collateral. Remediation
+item 3 above suggests applying the 95% weight to the current-price amounts as well; that alone
+would not have stopped this run, because `canBorrow()` already checks the lowest and highest prices,
+which carried the 95%-weighted fees. Impermax removed the fees at every price.
+
+**Verified with Foundry.** The patched source ([patch/src/TokenizedUniswapV3Position.sol](patch/src/TokenizedUniswapV3Position.sol))
+compiles with the on-chain contract's exact settings (solc 0.5.16, optimizer 999,999 runs; the
+original source reproduces the deployed bytecode) and is etched over `TokenizedUniswapV3Position`
+at the fork block ([patch/runtime/](patch/runtime/0xa68f6075ae62ebd514d1600cb5035fa0e2210ef8.hex)).
+[test/ImpermaxV3_patch.sol](test/ImpermaxV3_patch.sol) runs the PoC's attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-04-ImpermaxV3_exp --match-path test/ImpermaxV3_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_selfRestructureDrainsPool` (control, original code) | PASS: attacker nets 34.596457749437561713 WETH; the pool's WETH goes from 34.607 to 0.0000002 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ImpermaxV3Borrowable: INSUFFICIENT_LIQUIDITY`; pool WETH (34.607) and `totalBorrows` unchanged, attacker holds 0 WETH |
+| `test_patched_feesNoLongerBackTheLoan` (why) | PASS: after the same setup, lowest-price amounts are 60.117 WETH + 368,655.93 USDC on the original code (`canBorrow` = true for the whole pool) and 59.861 WETH + 0 USDC patched (`canBorrow` = false) |
+| `test_patched_honestLpBorrowRepayRedeem` (functionality) | PASS: an LP posts a position worth 18.056 WETH, borrows 2 WETH, repays, and redeems the full 18.056 WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `getPositionData()`. "Go to the fix" stops inside the `canBorrow()`
+check of the full-pool borrow, where the position is valued on its liquidity alone.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

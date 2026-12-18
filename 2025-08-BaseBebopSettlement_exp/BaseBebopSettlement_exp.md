@@ -207,6 +207,108 @@ flowchart TD
 5. **Revoke/rotate allowances.** Operationally, any user who approved the vulnerable `JamSettlement` address should revoke and re-approve only the patched deployment, since the old approvals remain exploitable until revoked.
 6. **Add an order-hash commitment for interactions.** If solver flexibility is essential, hash the interaction set (or its token/counterparty footprint) into the signed order so the taker's signature covers exactly which calls may execute.
 
+## Fix
+
+**Reject interactions that call transferFrom from the settlement contract.**
+`JamInteraction.runInteractions` (solver interactions) and `runInteractionsM` (hooks) now revert
+with `TransferFromNotAllowed()` when an interaction's calldata starts with the
+`transferFrom(address,address,uint256)` selector (`0x23b872dd`, shared by ERC-20 and ERC-721).
+Interactions still run as arbitrary calls from the settlement contract; only that one selector is
+refused. No storage, constructor or external function changes; the library gains two private
+selector checks and the file a custom error.
+
+```diff
+     function runInteractions(Data[] calldata interactions, IJamBalanceManager balanceManager) internal returns (bool) {
+         for (uint i; i < interactions.length; ++i) {
+             Data calldata interaction = interactions[i];
+             require(interaction.to != address(balanceManager), CallToBalanceManagerNotAllowed());
++            require(!isTransferFrom(interaction.data), TransferFromNotAllowed());
+             (bool execResult,) = payable(interaction.to).call{ value: interaction.value }(interaction.data);
+             if (!execResult && interaction.result) return false;
+         }
+         return true;
+     }
+ 
+     function runInteractionsM(Data[] memory interactions, IJamBalanceManager balanceManager) internal returns (bool) {
+         for (uint i; i < interactions.length; ++i) {
+             Data memory interaction = interactions[i];
+             require(interaction.to != address(balanceManager), CallToBalanceManagerNotAllowed());
++            require(!isTransferFromM(interaction.data), TransferFromNotAllowed());
+             (bool execResult,) = payable(interaction.to).call{ value: interaction.value }(interaction.data);
+             if (!execResult && interaction.result) return false;
+         }
+         return true;
+     }
++
++    /// @dev Interactions run with the settlement as msg.sender, so they must never spend an allowance granted to it:
++    /// user tokens are pulled only through balanceManager. 0x23b872dd = transferFrom(address,address,uint256).
++    function isTransferFrom(bytes calldata data) private pure returns (bool r) {
++        assembly ("memory-safe") {
++            r := and(gt(data.length, 3), eq(shr(224, calldataload(data.offset)), 0x23b872dd))
++        }
++    }
++
++    function isTransferFromM(bytes memory data) private pure returns (bool r) {
++        assembly ("memory-safe") {
++            r := and(gt(mload(data), 3), eq(shr(224, mload(add(data, 32))), 0x23b872dd))
++        }
++    }
+ }
++
++/// @notice Thrown when an interaction tries to pull tokens with an allowance granted to the settlement contract
++error TransferFromNotAllowed();
+```
+
+**Why it stops the exploit.** The drain is two interactions,
+`USDC.transferFrom(USDC holder, exploit, 1,000 USDC)` and
+`uXRP.transferFrom(victim, exploit, ~901.47 uXRP)`, which only work because the settlement contract
+is their `msg.sender` and both holders had approved it. With the fix the order still validates
+(self-taker, empty token arrays) exactly as before, but the first interaction is refused before its
+call is made and the whole `settle()` reverts with `TransferFromNotAllowed()`. The two allowances
+stay live (1,000 USDC and 930.92 uXRP) and nothing is spent: the USDC holder keeps 1,570.58 USDC and
+the victim 901.467 uXRP. The same check covers hooks, which run through `runInteractionsM` and are
+just as caller-controlled for a self-taker order.
+
+**Provenance.** Derived; no post-mortem or fix commit was found. Bebop's
+[bebop-jam-contracts](https://github.com/bebop-dex/bebop-jam-contracts) repository was last pushed
+on 2025-06-26, before the incident, and the alert only reports the drain. The design intent is in
+the verified `JamBalanceManager` source: the balance manager exists "to prevent interaction to the
+settlement contract draining user funds", so users approve the balance manager and the settlement
+contract is never supposed to hold allowances. Arbitrary solver interactions and the self-taker
+no-signature path are intended behaviour, so the patch does not touch them (unlike items 1 and 2 of
+the Remediation above, which would need a solver allowlist and owner state this contract does not
+have); it enforces the stated invariant where the settlement spends allowances on a caller's
+behalf. The selector is read with a few lines of assembly because the patched `JamSettlement` must
+stay under the 24,576-byte EIP-170 limit (it compiles to 24,561 bytes); a plain `bytes4(...)`
+conversion, or also refusing Permit2's allowance `transferFrom`, pushed it over. A selector check
+does not cover every way to spend an allowance (e.g. ERC-721 `safeTransferFrom`), so revoking
+approvals given to the settlement contract (Remediation item 5) is still needed.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/libraries/JamInteraction.sol](patch/src/src/libraries/JamInteraction.sol)) is
+compiled with the on-chain contract's exact compiler settings (0.8.27, via-IR), immutables carried
+over, and etched over the live `JamSettlement` at the fork block
+([patch/runtime/](patch/runtime/0xbeb0b0623f66be8ce162ebdfa2ec543a522f4ea6.hex)).
+[test/BaseBebopSettlement_patch.sol](test/BaseBebopSettlement_patch.sol) runs the PoC's own
+`BaseBebopSettlementAttack` against both versions (deployed with CREATE2: the committed
+`anvil_state.json` already has code at the test contract's first CREATE address, so the PoC's own
+`testExploit` currently fails in `setUp()` with `CreateCollision`).
+
+```bash
+_shared/run_poc.sh 2025-08-BaseBebopSettlement_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsApprovals` (control, original code) | PASS: exploit receives 1,000 USDC and 901.467122762682970176 uXRP |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `TransferFromNotAllowed()`; holder and victim balances unchanged, exploit holds 0 of both |
+| `test_patched_hookTransferFromBlocked` (same pull through a `beforeSettle` hook) | PASS: reverts with `TransferFromNotAllowed()`, no USDC moves |
+| `test_patched_swapThroughBalanceManagerStillWorks` (honest swap) | PASS: 100 USDC pulled through `JamBalanceManager`, interactions pay a market maker with `transfer`, taker receives 1 uXRP |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `JamSettlement`. "Go to the fix" stops on the new check in
+`runInteractions`, where the first `transferFrom` interaction is refused.
+
 ## How to reproduce
 
 The PoC runs fully **offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed. From the registry root:

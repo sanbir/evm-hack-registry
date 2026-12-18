@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only lend virtual vETH into a pool that has no liquidity yet",
+  "summary": "takeLoan() now requires the recipient pool's LP `totalSupply()` to be 0, so unbacked virtual vETH can only seed a brand-new pool, as at launch. A factory can no longer add virtual vETH to a live pool, where it would let traders pull out the pool's real vETH.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-12-lambowin/blob/main/src/LamboFactory.sol",
+    "note": "After the incident Lambo.win's factory no longer has addVirtualLiquidity: in the version audited by Code4rena in Dec 2024 the only takeLoan call is in createLaunchPad, right after createPair, into the brand-new pool before its first mint. The exploited factory (0x62f250cf...) is unverified, so its fix cannot be applied here; the patch enforces the same invariant in the verified VirtualToken.takeLoan (a new pool has LP totalSupply 0). It replaces a blank line, so no line numbers move; no storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x280a8955a11fcd81d72ba1f99d265a48ce39ac2e",
+      "chainId": 1,
+      "contractName": "VirtualToken",
+      "files": ["src/VirtualToken.sol"]
+    }
+  ],
+  "test": "test/vETH_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the virtual loan is refused, the sell-back returns 32,398.48 of the 32,560.20 ETH borrowed and the repayment fails; the pool keeps its 152.53 vETH"
+  },
+  "fix": {
+    "contract": "0x280a8955a11fcd81d72ba1f99d265a48ce39ac2e",
+    "file": "src/VirtualToken.sol",
+    "line": 96,
+    "title": "Fix: no virtual vETH into a live pool",
+    "text": "takeLoan() checks the recipient's LP totalSupply before minting. The vETH-BIF pair already has liquidity providers, so the check fails with \"Virtual liquidity only seeds a new pool\": no 300 unbacked vETH are minted into the pair and no LP is added. The factory call reverts; the exploit ignores the failure and carries on against the real reserves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 22,
+      "title": "Same attack: flash-loan all of Balancer's WETH",
+      "text": "testExploit() borrows the Vault's whole 32,560.20 WETH balance, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 40,
+      "title": "Corner the BIF reserve",
+      "text": "buyQuote cashes 32,560.20 ETH into vETH and buys 13.13M BIF, leaving the pair with 32,712.74 vETH and 61,688.89 BIF. Unchanged: the fix does not touch trading."
+    },
+    {
+      "contract": "exploit",
+      "line": 47,
+      "title": "Ask the factory for virtual liquidity",
+      "text": "addVirtualLiquidity(vETH, BIF, 300 ether, ...) makes the factory call takeLoan(pair, 300 ether), as before."
+    },
+    {
+      "contract": "0x280a8955a11fcd81d72ba1f99d265a48ce39ac2e",
+      "file": "src/VirtualToken.sol",
+      "line": 96,
+      "title": "Fix: the loan is refused",
+      "text": "The pair's LP totalSupply is not 0, so takeLoan() reverts before _mint. The factory call fails as a whole: no unbacked vETH, no BIF pulled, no LP minted. The exploit's low-level call swallows the failure."
+    },
+    {
+      "contract": "exploit",
+      "line": 53,
+      "title": "The sell-back hits the real reserves",
+      "text": "sellQuote sells the same 6.38M BIF, but into the uninflated pool: it returns 32,398.48 ETH, 161.72 ETH less than the 32,560.20 ETH spent on the buy."
+    },
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Outcome: the flash loan cannot be repaid",
+      "text": "WETH.deposit{value: borrowed_eth} needs 32,560.20 ETH but the exploit holds 32,398.48, so the call fails and the whole flash loan reverts. The pair keeps its 152.53 vETH reserve (132.53 of it real) and no new unbacked vETH is minted."
+    }
+  ]
+}

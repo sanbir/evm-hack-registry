@@ -1,0 +1,24 @@
+--- a/YB.sol
++++ b/YB.sol
+@@ -778,21 +778,6 @@
+                 }
+                 swapTokenForFund(numTokensSellToFund, contractSellAmount);
+             }
+-            if (
+-                _swapPairList[recipient] && botBuy && !_feeWhiteList[sender] && !swapping
+-            ) {
+-                uint256 botUsdtBalance = IERC20(_usdt).balanceOf(address(bot));
+-                if (botUsdtBalance > 0) {
+-                    swapping = true;
+-                    bot.swapbuy(tAmount - feeAmount);
+-                    swapping = false;
+-                }
+-            }
+-            if (_swapPairList[sender] && botSell && !_feeWhiteList[recipient] && !swapping) {
+-                swapping = true;
+-                bot.swapsell(tAmount - feeAmount);
+-                swapping = false;
+-            }
+         }
+         _takeTransfer(sender, recipient, tAmount - feeAmount);
+     }

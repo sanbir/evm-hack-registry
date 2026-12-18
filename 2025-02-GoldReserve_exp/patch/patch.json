@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Settle profit and reset the claim baseline on every NFT balance change",
+  "summary": "GoldReserve now overrides the ERC1155 `_update` hook: before a mint or transfer it moves each party's already-earned profit into `settledProfit`, and after it resets `claimedProfitPerAddress` to the new balance times `accumulatedProfitPerNFT`. NFTs that arrive at an address, by mint or transfer, no longer bring profit that was deposited before they arrived, so the same profit can be claimed only once.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/434",
+    "note": "The only public record is the defimon alert; no post-mortem, fix commit or patched redeploy of GoldReserve was found. The patch is the standard dividend-tracking settlement (the write-up's remediation items 1 and 2): settle the sender and recipient before the balance change, reset their baseline after it. Remediation item 2's sample settles the recipient's baseline before the balances move, which would still let the recipient claim the incoming NFTs' past profit; the baseline is therefore reset after super._update. One mapping is appended after the last state variable (`settledProfit`, internal); no constructor change, no new immutable, no change to the external interface."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7c77576a2b48504ebd9ff0810d799651f68742d3",
+      "chainId": 56,
+      "contractName": "GoldReserve",
+      "files": ["GoldReserve.sol"]
+    }
+  ],
+  "test": "test/GoldReserve_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Nada a reclamar",
+    "label": "Reverts with \"Nada a reclamar\" on the first claim: nothing is claimed, the flash loan unwinds and GoldReserve keeps its BNB"
+  },
+  "fix": {
+    "contract": "0x7c77576a2b48504ebd9ff0810d799651f68742d3",
+    "file": "GoldReserve.sol",
+    "line": 3959,
+    "title": "Fix: freshly minted NFTs start with a full claim baseline",
+    "text": "The mint goes through the ERC1155 `_update` hook. After the balance changes, the hook sets the holder's `claimedProfitPerAddress` to 8 NFTs times the current `accumulatedProfitPerNFT`, which already includes the 114 BNB deposited a moment earlier. The new holder has earned nothing yet, and its baseline says so. The same reset runs on every transfer, so a fresh address that receives NFTs never starts from 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 56,
+      "title": "Same attack: flash-borrow 120 WBNB",
+      "text": "run() flash-borrows 120 WBNB from the PancakeSwap V3 pool exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "Unwrap and deposit 114 BNB of profit",
+      "text": "The WBNB is unwrapped and 114 BNB goes into depositProfit(), raising accumulatedProfitPerNFT from 0 to 0.75 BNB for each of the 152 NFTs that already circulate. The patched contract accepts it like any deposit."
+    },
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Mint 8 NFTs at a fresh holder",
+      "text": "A brand-new holder contract mints 8 copies of NFT id 10 for 6 BNB (8 x the 0.75 BNB mint price). In the vulnerable run its baseline stayed at 0 here."
+    },
+    {
+      "contract": "0x7c77576a2b48504ebd9ff0810d799651f68742d3",
+      "file": "GoldReserve.sol",
+      "line": 3959,
+      "title": "Fix: the holder's baseline is reset to its new balance",
+      "text": "The ERC1155 `_update` hook sets claimedProfitPerAddress[holder] to 8 x accumulatedProfitPerNFT after the mint. Profit deposited before the NFTs existed is not theirs to claim."
+    },
+    {
+      "contract": "0x7c77576a2b48504ebd9ff0810d799651f68742d3",
+      "file": "GoldReserve.sol",
+      "line": 3932,
+      "title": "The first claim reverts: nothing to claim",
+      "text": "claimProfit() computes the same 6 BNB entitlement, but the baseline is already 6 BNB and settledProfit is 0, so toClaim is 0 and the call reverts with \"Nada a reclamar\". The revert unwinds the mint, the deposit and the flash loan; no holder hop ever runs."
+    }
+  ]
+}

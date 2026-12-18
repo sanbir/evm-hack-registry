@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let only an existing exemptTeam member grant the exemptTeam flag",
+  "summary": "`tokenMarketing()` now starts with the contract's own admin check `shouldTo()`, the same gate `tradingTake()` uses. A fresh contract can no longer make itself an `exemptTeam` member, so it never reaches `tradingTake()` and cannot forge the pair's FlyLong balance.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/968",
+    "note": "FlyLong is an obfuscated, unaudited BSC token; the only public trace of the incident is the Defimon alert. No post-mortem, fix or patched redeploy was found. The root cause is that tokenMarketing(), the function that writes exemptTeam (the flag shouldTo() checks), has no caller check, only a check on the target's BNB balance. The patch adds the existing shouldTo() call as its first line (remediation item 1 of the write-up) and changes nothing else: no storage layout change, no interface change. tradingTake() is left as it is; it was already gated by shouldTo(), and with the grant closed only the deployer-approved exemptTeam members can reach it."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x9ca66a67dc3d77beb59dc11caf96677843797c08",
+      "chainId": 56,
+      "contractName": "FlyLong",
+      "files": [
+        "FlyLong.sol"
+      ]
+    }
+  ],
+  "test": "test/flylong_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts in tokenMarketing(): no WBNB leaves the pair, it keeps its 1.726 WBNB"
+  },
+  "fix": {
+    "contract": "0x9ca66a67dc3d77beb59dc11caf96677843797c08",
+    "file": "FlyLong.sol",
+    "line": 159,
+    "title": "Fix: granting exemptTeam needs an exemptTeam caller",
+    "text": "tokenMarketing() now calls shouldTo() first, which requires exemptTeam[msg.sender]. The attack contract is not a member, so its attempt to make itself one reverts (a bare require, no reason string). The revert unwinds pancakeCall and the flash swap: the 1.7258 WBNB never leaves the pair and tradingTake() is never reached."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "Same attack: flash-swap almost all WBNB",
+      "text": "run() reads the pair's 1.726 WBNB and asks swap() for 99.99% of it (1.7258625 WBNB), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "Callback fires: pancakeCall",
+      "text": "The pair sends the WBNB first and calls back into the attack contract before it checks K, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "Try to self-grant the exemptTeam flag",
+      "text": "pancakeCall() calls tokenMarketing(address(this)). On the vulnerable token this made the attack contract an admin; it holds no BNB, so the balance check alone would still pass."
+    },
+    {
+      "contract": "0x9ca66a67dc3d77beb59dc11caf96677843797c08",
+      "file": "FlyLong.sol",
+      "line": 159,
+      "title": "Fix: tokenMarketing() checks the caller first",
+      "text": "The new first line calls shouldTo(), the same admin check tradingTake() uses. The caller is the attack contract, which is not an exemptTeam member."
+    },
+    {
+      "contract": "0x9ca66a67dc3d77beb59dc11caf96677843797c08",
+      "file": "FlyLong.sol",
+      "line": 224,
+      "title": "require(exemptTeam[msg.sender]) fails",
+      "text": "The check reverts. The revert unwinds pancakeCall and the whole swap: the pair's FlyLong balance is never forged and its WBNB stays put."
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to price a burn against pair reserves that moved in the same block",
+  "summary": "scorch() now reads the OTC/WETH pair's `blockTimestampLast` and reverts if the reserves were updated in the current block (a swap, mint, burn or sync sets it to `block.timestamp`). The `getAmountsOut` quote can then only use reserves fixed in an earlier block, so a flash-loan swap and a burn in the same transaction no longer combine.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/451",
+    "note": "No post-mortem, fix commit or redeploy by the Scorch team was found; Defimon's alert calls it a small hack of an old token and names the cause: scorch() prices burns with getAmountsOut() on a pool the attacker moved with a flash-loaned swap. The fix is ours and implements the write-up's remediation item 2 (no burn in the same block as a change of the pair's reserves) without new state: Uniswap V2's _update() writes blockTimestampLast = block.timestamp on every reserve change, so the check reads it from getReserves(). Three lines are added to scorch(); storage layout, constructor and external interface are unchanged. A TWAP oracle (remediation item 1) would also resist multi-block manipulation but needs new state and an initialization step."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa3d0e72c8a2fe9127a77412bf34bee5e4945bd49",
+      "chainId": 1,
+      "contractName": "Scorch",
+      "files": [
+        "Scorch.sol"
+      ]
+    }
+  ],
+  "test": "test/Scorch_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "pair reserves moved this block",
+    "label": "Reverts with \"pair reserves moved this block\": the first scorch() after the attacker's swap fails, no ETH leaves Scorch and the flash loan unwinds"
+  },
+  "fix": {
+    "contract": "0xa3d0e72c8a2fe9127a77412bf34bee5e4945bd49",
+    "file": "Scorch.sol",
+    "line": 849,
+    "title": "Fix: no burn against reserves moved in this block",
+    "text": "scorch() reads the pair's blockTimestampLast before quoting. The attacker's 4 WETH buy, a few calls earlier in the same transaction, set it to the current block's timestamp, so the require fails and the quote from the skewed reserves is never used. The revert unwinds the swap and the flash loan with it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 65,
+      "title": "Same attack: flash-borrow 4 WETH",
+      "text": "run() flash-borrows 4 WETH from the Uniswap V3 pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "Swap the 4 WETH into OTC",
+      "text": "The buy raises the OTC price in the OTC/WETH pair. Updating the reserves also stamps the pair's blockTimestampLast with this block's timestamp."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "Size the first burn from the skewed quote",
+      "text": "getAmountsIn computes how little OTC should redeem 0.097 ETH at the inflated price, then the loop calls scorch() with that amount."
+    },
+    {
+      "contract": "0xa3d0e72c8a2fe9127a77412bf34bee5e4945bd49",
+      "file": "Scorch.sol",
+      "line": 848,
+      "title": "scorch() checks when the reserves last moved",
+      "text": "Before quoting, the patched scorch() reads getReserves() on the pair. The third value, blockTimestampLast, equals block.timestamp: the reserves were changed in this very block."
+    },
+    {
+      "contract": "0xa3d0e72c8a2fe9127a77412bf34bee5e4945bd49",
+      "file": "Scorch.sol",
+      "line": 849,
+      "title": "Fix: the burn reverts",
+      "text": "The require fails with \"pair reserves moved this block\". No ETH is paid, no OTC is burned, and the revert rolls back the swap and the flash loan: the treasury keeps its ETH."
+    }
+  ]
+}

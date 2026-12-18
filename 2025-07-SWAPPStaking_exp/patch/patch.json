@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Check the token transfer in deposit()'s non-stablecoin branch with safeTransferFrom",
+  "summary": "`deposit()`'s non-stablecoin branch now pulls the tokens with `safeTransferFrom` (the contract's own `using SafeERC20 for IERC20`) instead of a bare `transferFrom` whose `bool` it ignored. A token that reports failure by returning `false`, as cUSDC does, now makes `deposit()` revert, so no balance is credited without a real inflow and `emergencyWithdraw()` has nothing to pay out.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy was found (the DeFiHackLabs PoC lists the post-mortem as N/A; a web search found no SWAPP statement). The fix is the write-up's Remediation item 1: replace the unchecked transferFrom at Staking.sol:129 with SafeERC20.safeTransferFrom, which the contract already imports and attaches to IERC20. One line changes; no storage layout, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x245a551ee0f55005e510b239c917fa34b41b3461",
+      "chainId": 1,
+      "contractName": "Staking",
+      "files": ["Staking.sol"]
+    }
+  ],
+  "test": "test/SWAPPStaking_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SafeERC20: ERC20 operation did not succeed",
+    "label": "Reverts with SafeERC20: ERC20 operation did not succeed: no phantom balance, the vault keeps its 1,286,577.59 cUSDC"
+  },
+  "fix": {
+    "contract": "0x245a551ee0f55005e510b239c917fa34b41b3461",
+    "file": "Staking.sol",
+    "line": 129,
+    "title": "Fix: deposit() checks that the token transfer succeeded",
+    "text": "The non-stablecoin branch now calls safeTransferFrom. cUSDC's transferFrom is rejected by the Comptroller (the attacker holds 0 cUSDC) and returns false; SafeERC20 decodes that false and reverts with 'SafeERC20: ERC20 operation did not succeed'. deposit() never reaches the balances credit at line 136, and the revert unwinds the attacker's whole run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "Same attack: pre-initialize every past epoch",
+      "text": "init_epochs() calls Staking.manualEpochInit([cUSDC], i) for epochs 0..53, exactly as in the vulnerable run. The fix does not touch epoch bookkeeping."
+    },
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "Approve cUSDC, still moving nothing",
+      "text": "cUsdc.approve(staking, MAX_UINT) succeeds and clears deposit()'s allowance require. The attacker still owns 0 cUSDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "The phantom deposit is attempted",
+      "text": "run() calls staking.deposit(cUSDC, 128,657,759,164,064, 0), sized to the vault's whole cUSDC balance, as before."
+    },
+    {
+      "contract": "0x245a551ee0f55005e510b239c917fa34b41b3461",
+      "file": "Staking.sol",
+      "line": 129,
+      "title": "Fix: the failed transfer now reverts",
+      "text": "safeTransferFrom calls cUSDC.transferFrom. The Comptroller rejects it and cUSDC returns false; SafeERC20 checks that return value and reverts with 'SafeERC20: ERC20 operation did not succeed'. No balance is credited, emergencyWithdraw() is never reached, and the vault keeps its 1,286,577.59 cUSDC."
+    }
+  ]
+}

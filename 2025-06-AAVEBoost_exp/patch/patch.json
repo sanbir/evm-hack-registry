@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay the deposit bonus once per recipient, only on a real deposit pulled from the caller",
+  "summary": "`proxyDeposit()` now always pulls the caller's `amount` first, and adds `REWARD` only when `amount > 0` and the recipient has not been boosted before (a new `boosted` mapping, appended to storage). A zero-amount call no longer turns the booster's own AAVE into a deposit for the caller, and the fallback branch no longer deposits the booster's AAVE for an amount it never received.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/CertiKAlert/status/1933011428157563188",
+    "note": "No fix or redeploy of AaveBoost was published; the Bribe Protocol audit (Trail of Bits, github.com/bribeprotocol/bribe-audits) does not cover AaveBoost. The cause is the one the CertiK alert and the incident record name: proxyDeposit pays the fixed REWARD out of its own balance on zero-amount deposits, without limit, and its fallback branch deposits the caller's amount from the booster's balance without pulling it. The code fix is ours: pull the deposit in both branches, require a non-zero deposit for the bonus and pay it at most once per recipient (the per-address quota of the write-up's Remediation). Storage: one mapping appended after REWARD; no constructor or immutable change. Instant withdrawals mean a per-address bonus can still be farmed through many recipient contracts; closing that needs an eligibility list or vesting, a design change beyond a minimal patch."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd2933c86216dc0c938ffafeca3c8a2d6e633e2ca",
+      "chainId": 1,
+      "contractName": "AaveBoost",
+      "files": ["contracts/AaveBoost.sol"]
+    }
+  ],
+  "test": "test/AAVEBoost_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "48900000000000000000",
+    "label": "Only the 48.9 AAVE the test deal()s to the exploit reaches the attacker: all 163 zero-amount proxyDeposit() calls revert and AaveBoost keeps its 48.9486 AAVE"
+  },
+  "fix": {
+    "contract": "0xd2933c86216dc0c938ffafeca3c8a2d6e633e2ca",
+    "file": "contracts/AaveBoost.sol",
+    "line": 49,
+    "title": "Fix: no bonus without a real deposit",
+    "text": "The caller's `amount` has already been pulled (line 48). The bonus branch now needs `amount > 0` and a recipient that has not been boosted yet. With `amount = 0` the call falls through to a plain `pool.deposit(asset, recipient, 0)`, which the pool rejects with `INVALID_AMOUNT`. Nothing of the booster's 0.3 AAVE `REWARD` moves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 47,
+      "title": "Same attack: size the loop from AaveBoost's reserve",
+      "text": "The exploit reads AaveBoost's AAVE balance (48.9486 AAVE) to work out how many 0.3 AAVE rewards it could take, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 53,
+      "title": "Call proxyDeposit(AAVE, itself, 0) in a loop",
+      "text": "The same low-level call with `amount = 0` and `recipient = address(this)`. Its success flag is discarded, so a revert does not stop the loop."
+    },
+    {
+      "contract": "0xd2933c86216dc0c938ffafeca3c8a2d6e633e2ca",
+      "file": "contracts/AaveBoost.sol",
+      "line": 48,
+      "title": "The caller's deposit is pulled first",
+      "text": "`safeTransferFrom(msg.sender, this, amount)` now runs before any branch. Here it moves 0 AAVE: the caller has put up nothing."
+    },
+    {
+      "contract": "0xd2933c86216dc0c938ffafeca3c8a2d6e633e2ca",
+      "file": "contracts/AaveBoost.sol",
+      "line": 49,
+      "title": "Fix: the bonus needs a non-zero deposit",
+      "text": "`amount > 0` is false, so the `amount + REWARD` deposit funded by the booster is skipped. The fallback deposits only `amount` (0), the pool reverts with `INVALID_AMOUNT`, and the whole call is undone. All 163 calls end the same way."
+    },
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "Only the dealt seed goes out",
+      "text": "The exploit forwards its AAVE balance to the attacker: the 48.9 AAVE the test deal()t it before the attack, as in the vulnerable run. AaveBoost still holds its 48.9486 AAVE and the exploit got no free receipt tokens."
+    }
+  ]
+}

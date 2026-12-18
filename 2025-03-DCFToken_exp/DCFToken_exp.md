@@ -355,6 +355,90 @@ flowchart LR
 5. **Apply the same fixes to DCT.** The twin token carries an identical burn-on-transfer-to-pair
    mechanism and its pool was drained the same way in this attack.
 
+## Fix
+
+**Stop burning DCF out of the PancakeSwap pair on every sell.** `_transfer()` no longer computes
+`deadAmount` and no longer calls `burnPair()`, which burned pair-held DCF and called `sync()`; the
+now-unused private `burnPair()` is removed. The 5% fee, the fee swap and the helper's
+auto-liquidity are unchanged, and so are the storage layout and the external interface
+(`deadCfg` and `setCfg()` stay, but no longer affect transfers).
+
+```diff
+         if (to == pairAddress && !swapping) {
+             swapping = true;
+             uint256 fee = (amount * 5) / 100; // 5%
+-            uint256 deadAmount = (amount - fee) / deadCfg;
+             amount -= fee;
+             super._transfer(from, address(this), fee);
+ 
+@@
+             liquidityHelper.addLiquidity(newUsdtBalance);
+             swapping = false;
+-            if (balanceOf(pairAddress) > deadAmount) {
+-                burnPair(deadAmount);
+-            }
++            // FIX: no burn from the pair: the pair's DCF reserve only moves via swaps and LP
+         }
+ 
+         // proceed transfer
+@@
+             _to,
+             block.timestamp
+         );
+-    }
+-
+-    function burnPair(uint256 _deadAmount) private {
+-        if (_deadAmount > 0) {
+-            _burn(pairAddress, _deadAmount);
+-        }
+-        IUniswapV2Pair(pairAddress).sync();
+     }
+```
+
+**Why it stops the exploit.** The drain needs the pair's booked DCF reserve to collapse while the
+attacker's own DCF sits in the pair outside it. With the fix, the 82.76 DCF transfer still pays its
+fee (the pair's DCF reserve goes from 35.17 to about 39.31 through the fee swap), but nothing is
+burned out of the pair, so the reserve stays at about 39.31 DCF instead of 4.25e-8. The attacker's
+78.62 DCF is then an ordinary sell against that reserve: it can buy only about two thirds of the
+pair's BUSD, so the direct `swap()` for 72,612,978.99 BUSD fails the pair's K check with
+`Pancake: K`. The revert unwinds all the flash loans; the pair keeps its 698,634 BUSD and the
+attacker gets nothing.
+
+**Provenance.** No fixed DCF redeploy or fix commit was found. The
+[QuillAudits analysis](https://www.quillaudits.com/blog/hack-analysis/dcf-token-hack-transfer-logic-flaw)
+names the burn that drains DCF from the pool as an unnecessary function; the code change is ours
+and is item 1 of the Remediation section above (never burn from the liquidity pool). One
+correction to the sections above: DCT's verified source
+([contracts_DCT.sol](sources/DCT_56f46b/contracts_DCT.sol)) contains no burn from its pair and no
+`sync()` call, so DCT does not share this mechanism (Remediation item 5 does not apply to it). In
+this transaction the DCT tranche rides on DCF's fee hook, whose helper buys DCT and adds liquidity
+to the DCT pool, and it reverts together with the DCF drain.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/DCF.sol](patch/src/contracts/DCF.sol))
+is compiled with the on-chain contract's exact compiler settings (the original recompiles to the
+deployed bytecode) and etched over the live `DCF` at the fork block
+([patch/runtime/](patch/runtime/0xa7e92345ddf541aa5cf60fee2a0e721c50ca1adb.hex)).
+[test/DCFToken_patch.sol](test/DCFToken_patch.sol) runs the PoC's `Attack_Contract` against both
+versions:
+
+```bash
+_shared/run_poc.sh 2025-03-DCFToken_exp --match-path test/DCFToken_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker keeps 442,028.61 BUSD; DCF pair BUSD 698,634.43 → 0.039 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `exploit()` reverts with `Pancake: K`; pair keeps 698,634.43 BUSD and its DCF, attacker gets 0 BUSD |
+| `test_patched_sellThroughRouterStillWorks` (selling still works) | PASS: a holder sells 10 DCF through the router for 1,620.70 BUSD; the pair's DCF reserve grows by the full 10 DCF and total supply is unchanged |
+
+The test deploys `Attack_Contract` with CREATE2: the offline fork state already has code at the
+plain CREATE address, which is also why the original `test/DCFToken_exp.sol` now fails in
+`setUp()` with `CreateCollision` when run offline.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `DCF`. "Go to the fix" stops where the attacker's DCF is credited to
+the pair with its reserve untouched; the walkthrough ends at the pair's K check that rejects the drain.
+
 ---
 
 ## How to reproduce

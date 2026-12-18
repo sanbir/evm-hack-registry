@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let only the listing's router pull move tokens into the pair before listing",
+  "summary": "The pre-listing guard in `_beforeTokenTransfer()` exempted every transfer from the token contract itself, including `buyToken()`'s `this.transfer(receiver, …)`. It now exempts only the DEX router pulling the contract's own tokens (the `addLiquidityETH` in `_makeLiquidityPool()`), so a bonding-curve buy with `receiver = pair` reverts and nobody can seed the pair before the launchpad lists the token.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/1897115993962635520",
+    "note": "No post-mortem, fix commit or patched redeploy was found: the only public report is the TenArmor alert, and the Pump factory verified at 0xa77253ac… ships the same Token.sol. The fix is ours and implements item 1 of the write-up's Remediation (gate the address(this) exemption to the listing path) without a new state variable: before listing, the pair may receive tokens only when `from == address(this)` and the caller is the router returned by `IPump(manager).getUniswapV2Router()`. The token approves that router only inside `_makeLiquidityPool()`, so that pull is the listing itself. One line changes; storage layout, constructor and external interface are unchanged. The same patched Token.sol is etched over all four victim tokens (TAGAIFUN, GROK, PEPE, TEST), which run identical bytecode."
+  },
+  "targets": [
+    { "kind": "etch", "address": "0x09762e00ce0de8211f7002f70759447b1f2b1892", "chainId": 56, "contractName": "Token", "files": ["contracts/Token.sol"] },
+    { "kind": "etch", "address": "0x02e8ead6de82c8a248ef0eebe145295116d0e4c2", "chainId": 56, "contractName": "Token", "files": ["contracts/Token.sol"] },
+    { "kind": "etch", "address": "0x6b7e9be56ca035d3471da76caa99f165449697a0", "chainId": 56, "contractName": "Token", "files": ["contracts/Token.sol"] },
+    { "kind": "etch", "address": "0xba0d236fbcbd34052cdab29c4900063f9efe6e4f", "chainId": 56, "contractName": "Token", "files": ["contracts/Token.sol"] }
+  ],
+  "test": "test/Pump_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TokenNotListed()",
+    "label": "Reverts with TokenNotListed(): the pair is never seeded, nothing is listed, the attacker gains nothing"
+  },
+  "fix": {
+    "contract": "0x09762e00ce0de8211f7002f70759447b1f2b1892",
+    "file": "contracts/Token.sol",
+    "line": 247,
+    "title": "Fix: a bonding-curve buy cannot deliver tokens to the pair",
+    "text": "The guard used to let any transfer from the token contract reach the pair before listing. Now it lets through only the router pulling the contract's own tokens, which happens only when _makeLiquidityPool() lists the token. buyToken()'s this.transfer(pair, …) is a transfer by the token contract itself, not by the router, so it reverts with TokenNotListed() and the whole flash-loan transaction unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "Same attack: flash-loan 100 WBNB",
+      "text": "start() borrows 100 WBNB from the PancakeV3 BUSD/WBNB pool, exactly as in the vulnerable run, and the callback unwraps it to BNB."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Buy 0.001 BNB of TAGAIFUN with receiver = pair",
+      "text": "The first token in the loop is TAGAIFUN. The attacker calls buyToken{value: 0.001 ether}(0, address(0), 0, pair), asking the token to deliver its bonding-curve purchase straight into the empty, not-yet-listed PancakeSwap pair."
+    },
+    {
+      "contract": "0x09762e00ce0de8211f7002f70759447b1f2b1892",
+      "file": "contracts/Token.sol",
+      "line": 98,
+      "title": "The curve prices the buy as usual",
+      "text": "getBuyAmountByValue() quotes the purchase from bondingCurveSupply. Nothing here changed: an honest buy would go through."
+    },
+    {
+      "contract": "0x09762e00ce0de8211f7002f70759447b1f2b1892",
+      "file": "contracts/Token.sol",
+      "line": 149,
+      "title": "The token sends the purchase to the receiver, the pair",
+      "text": "this.transfer(receiver, tokenReceived) is a transfer from the token contract itself, made by the token contract. In the vulnerable code the guard waved it through because from == address(this)."
+    },
+    {
+      "contract": "0x09762e00ce0de8211f7002f70759447b1f2b1892",
+      "file": "contracts/Token.sol",
+      "line": 247,
+      "title": "Fix: only the listing's router pull may reach the pair",
+      "text": "The token is not listed, the recipient is the pair and the caller is the token itself, not the router, so the guard reverts with TokenNotListed(). The pair stays empty, the attacker never becomes its first LP, and the whole transaction, flash loan included, is rolled back: no profit."
+    }
+  ]
+}

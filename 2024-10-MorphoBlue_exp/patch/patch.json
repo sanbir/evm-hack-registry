@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The bug is a constant the oracle's constructor baked into an immutable (SCALE_FACTOR = 1e36 instead of 1e24), so it cannot be fixed by replacing the runtime of the deployed oracle with carried-over immutables, and the Playground bundle has no source view for the oracle (0xdd1778…: no contractSources entry; only Morpho Blue core is shown). The patched oracle is deployed from patch/src with the original deployment's arguments and its runtime (patch/runtime/0xdd17….hex) is placed at the oracle address in the Foundry test only.",
+  "title": "Read the token decimals in the oracle constructor instead of trusting hand-passed values",
+  "summary": "MorphoChainlinkOracleV2's constructor now takes the base and quote tokens and computes `SCALE_FACTOR` from their on-chain `decimals()` instead of from two `uint256` decimals arguments. The PAXG/USDC oracle was deployed with both decimals set to 8 (the feed decimals), giving `SCALE_FACTOR = 1e36` instead of `1e24`; built from PAXG (18) and USDC (6) it gets `1e24`, `price()` falls by 1e12 to the real ~2,664.83 USDC per PAXG and the 230,002 USDC borrow against 0.13 PAXG fails Morpho's health check.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://forum.morpho.org/t/retrospective-paxg-usdc-market-oracle-configuration/891",
+    "note": "The market curator's retrospective on the Morpho forum says the oracle was set up incorrectly and lists only process changes (new checks during market creation and testing); Omer Goldberg (https://x.com/omeragoldberg/status/1845515843787960661) and Verichains (https://blog.verichains.io/p/morpho-protocol-market-oracle-price) name the cause: wrong token decimals in SCALE_FACTOR. No code fix was shipped: the oracle was deployed directly by an EOA (creation tx 0x1adb1aa3205a2481ef8f9bf4dc026323ad290bcd05fba607f5c7208786b94215), and the creation calldata shows baseTokenDecimals = quoteTokenDecimals = 8. The code fix is ours: it removes the hand-typed decimals that the named cause depends on. The feeds, vaults, samples and the SCALE_FACTOR formula are unchanged; only the constructor signature changes (two uint256 decimals become two token addresses)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xdd1778f71a4a1c6a0efebd8ae9f8848634ce1101",
+      "chainId": 1,
+      "contractName": "MorphoChainlinkOracleV2",
+      "files": ["src/morpho-chainlink/MorphoChainlinkOracleV2.sol"]
+    }
+  ],
+  "test": "test/MorphoBlue_patch.sol"
+}

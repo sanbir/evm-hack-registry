@@ -1,0 +1,11 @@
+--- a/Mosca.sol
++++ b/Mosca.sol
+@@ -342,7 +342,7 @@
+            uint256 diff = user.balance > 127 * 10 ** 18 ? user.balance - 127 * 10 ** 18 : 0;
+             uint256 tax_remainder;
+ 
+-           uint256 baseAmount = ((amount + diff) * 1000) / 1015;
++           uint256 baseAmount = (amount * 1000) / 1015;
+           
+        
+ 

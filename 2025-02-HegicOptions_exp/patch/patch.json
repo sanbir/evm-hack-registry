@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restore the tranche-state check in _withdraw()",
+  "summary": "`_withdraw()` again starts with `require(t.state == TrancheState.Open)`, the line the deployed pool had commented out. A tranche that was already withdrawn is `Closed`, so every further `withdrawWithoutHedge()` / `withdraw()` on it reverts instead of paying out the same share again.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/hegic-options-protocol-how-a-deprecated",
+    "note": "The Verichains post-mortem names the cause: the `require(t.state == TrancheState.Open)` check is commented out and `t.share` is never cleared, so `withdrawWithoutHedge` can be called again and again on the same tranche. Hegic shipped no fix for this old pool (deployed Jan 2022); the code fix is ours. It is the same line, active, that Hegic's own audited V8888 pool has in `_withdraw()` (https://github.com/hegic/Hegic-v8888/blob/main/contracts/Pool/HegicPool.sol#L458); the deployed pool is an early version of Hegic's hegic-hardcore-beta code, where the line is also commented out. Uncommenting it changes no storage layout and no interface. Zeroing `t.share` as well (the write-up's remediation item 2) would only be defence in depth: Hegic's V8888 code relies on the state check alone."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7094e706e75e13d1e0ea237f71a7c4511e9d270b",
+      "chainId": 1,
+      "contractName": "HegicPUT",
+      "files": [
+        "contracts/Pool/HegicPool.sol"
+      ]
+    }
+  ],
+  "test": "test/HegicOptions_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Every withdrawWithoutHedge(2) call reverts: tranche #2 is already Closed, the pool keeps its 1.1025 WBTC"
+  },
+  "fix": {
+    "contract": "0x7094e706e75e13d1e0ea237f71a7c4511e9d270b",
+    "file": "contracts/Pool/HegicPool.sol",
+    "line": 403,
+    "title": "Fix: a closed tranche cannot be withdrawn again",
+    "text": "`require(t.state == TrancheState.Open)` is active again. Tranche #2 was paid out before the fork block, so its state is `Closed` (2) and the check reverts before the payout is computed. `totalShare`, `totalBalance` and the pool's WBTC are untouched."
+  },
+  "story": [
+    {
+      "contract": "0x7094e706e75e13d1e0ea237f71a7c4511e9d270b",
+      "file": "contracts/Pool/HegicPool.sol",
+      "line": 398,
+      "title": "Same attack: withdraw tranche #2 again",
+      "text": "The attacker contract calls `withdrawWithoutHedge(2)` exactly as in the vulnerable run, and `_withdraw()` loads tranche #2. That tranche was already withdrawn once, before the fork block, so its state is `Closed`."
+    },
+    {
+      "contract": "0x7094e706e75e13d1e0ea237f71a7c4511e9d270b",
+      "file": "contracts/Pool/HegicPool.sol",
+      "line": 403,
+      "title": "Fix: the state check rejects the closed tranche",
+      "text": "`require(t.state == TrancheState.Open)` fails and the call reverts. No `amount` is computed from the stale `t.share`, and no WBTC is transferred."
+    },
+    {
+      "contract": "0x7094e706e75e13d1e0ea237f71a7c4511e9d270b",
+      "file": "contracts/Pool/HegicPool.sol",
+      "line": 398,
+      "occurrence": 2,
+      "title": "The next call loads the same closed tranche",
+      "text": "The script repeats the call. Nothing changed: tranche #2 is still `Closed` and still holds its old `share`."
+    },
+    {
+      "contract": "0x7094e706e75e13d1e0ea237f71a7c4511e9d270b",
+      "file": "contracts/Pool/HegicPool.sol",
+      "line": 403,
+      "occurrence": 100,
+      "title": "All 100 calls revert",
+      "text": "The 100th call reverts on the same check. The attacker gets 0 WBTC instead of 0.25 WBTC, and the pool's `totalShare` and `totalBalance` stay where they were."
+    }
+  ]
+}

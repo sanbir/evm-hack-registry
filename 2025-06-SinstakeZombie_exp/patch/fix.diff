@@ -1,0 +1,11 @@
+--- a/SinstakeNetworkZombie.sol
++++ b/SinstakeNetworkZombie.sol
+@@ -652,7 +652,7 @@
+             uint256 share = dividendBalance_.mul(payoutRate_).div(100).div(24 hours);
+             //divide the profit by seconds in the day
+             uint256 profit = share * now.safeSub(lastPayout);
+-            //share times the amount of time elapsed
++            if (profit > dividendBalance_) profit = dividendBalance_; //never credit more than the pool holds
+             dividendBalance_ = dividendBalance_.safeSub(profit);
+ 
+             //Apply divs

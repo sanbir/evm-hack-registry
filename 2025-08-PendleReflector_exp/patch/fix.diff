@@ -1,0 +1,68 @@
+--- a/contracts/pendle/contracts/router/Reflector.sol
++++ b/contracts/pendle/contracts/router/Reflector.sol
+@@ -46,6 +46,7 @@
+                 LimitOrderData memory v6
+             ) = abi.decode(data, (address, address, uint256, ApproxParams, TokenInput, LimitOrderData));
+ 
++            _requireMarketTokenInput(v2, v5);
+             value = _scaleTokenInputAndGetValue(v5);
+             newCalldata = abi.encodeWithSelector(selector, v1, v2, v3, v4, v5, v6);
+         } else if (selector == IPActionAddRemoveLiqV3.addLiquiditySingleTokenKeepYt.selector) {
+@@ -54,6 +55,7 @@
+                 (address, address, uint256, uint256, TokenInput)
+             );
+ 
++            _requireMarketTokenInput(v2, v5);
+             value = _scaleTokenInputAndGetValue(v5);
+             newCalldata = abi.encodeWithSelector(selector, v1, v2, v3, v4, v5);
+         } else if (
+@@ -95,6 +97,7 @@
+     }
+ 
+     function _scaleSyInput(address market) internal returns (uint256 res) {
++        _requirePendleMarket(market);
+         (IStandardizedYield SY, , ) = IPMarket(market).readTokens();
+         res = SY.balanceOf(address(this));
+ 
+@@ -103,4 +106,41 @@
+             approved[address(SY)] = true;
+         }
+     }
++
++    // Pendle market factories on Arbitrum (pendle-core-v2-public deployments/42161-core.json)
++    address internal constant MARKET_FACTORY = 0xf5a7De2D276dbda3EEf1b62A9E718EFf4d29dDC8;
++    address internal constant MARKET_FACTORY_V3 = 0x2FCb47B58350cD377f94d3821e7373Df60bD9Ced;
++    address internal constant MARKET_FACTORY_V4 = 0xd9f5e9589016da862D2aBcE980A5A5B99A94f3E8;
++    address internal constant MARKET_FACTORY_V5 = 0xd29e76c6F15ada0150D10A1D3f45aCCD2098283B;
++
++    /// @dev Only a market created by a Pendle market factory may decide which token Reflector spends.
++    function _requirePendleMarket(address market) internal view {
++        bool registered = _isMarketOf(MARKET_FACTORY_V5, market) ||
++            _isMarketOf(MARKET_FACTORY_V4, market) ||
++            _isMarketOf(MARKET_FACTORY_V3, market) ||
++            _isMarketOf(MARKET_FACTORY, market);
++        require(registered, "INVALID_MARKET");
++    }
++
++    function _isMarketOf(address factory, address market) internal view returns (bool) {
++        (bool success, bytes memory ret) = factory.staticcall(
++            abi.encodeWithSignature("isValidMarket(address)", market)
++        );
++        return success && ret.length == 32 && abi.decode(ret, (bool));
++    }
++
++    /// @dev The token Reflector hands to the Router must be one the market's SY takes directly:
++    /// as is (NONE), or as its ETH/WETH counterpart (ETH_WETH). No aggregator route, so no
++    /// caller-chosen pendleSwap/extRouter receives Reflector's balance of an arbitrary token.
++    function _requireMarketTokenInput(address market, TokenInput memory inp) internal view {
++        _requirePendleMarket(market);
++        (IStandardizedYield SY, , ) = IPMarket(market).readTokens();
++        SwapType swapType = inp.swapData.swapType;
++        require(
++            (swapType == SwapType.NONE && inp.tokenIn == inp.tokenMintSy) ||
++                (swapType == SwapType.ETH_WETH && (inp.tokenIn == NATIVE || inp.tokenMintSy == NATIVE)),
++            "INVALID_TOKEN_IN"
++        );
++        require(SY.isValidTokenIn(inp.tokenMintSy), "INVALID_TOKEN_IN");
++    }
+ }

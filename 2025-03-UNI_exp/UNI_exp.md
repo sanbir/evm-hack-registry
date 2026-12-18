@@ -383,6 +383,70 @@ both how the token *should* behave and how integrators/LPs can avoid being drain
    `_transfer`, (b) balance assignments that are not `oldBalance ± amount`, and (c) obfuscated storage
    slots holding addresses.
 
+## Fix
+
+**Debit the sender from its own balance instead of from an external contract's return value.**
+`marketAndTIFFs()` no longer calls the hidden contract at storage slot `0x52` and no longer writes
+`_balances[sender] = result - amount`; it subtracts `amount` from the sender's real balance with
+Solidity 0.8 checked arithmetic, so a transfer above the sender's balance reverts. Nothing else
+changes: same storage layout, same interface, the constructor is untouched.
+
+```diff
+     function marketAndTIFFs(address sender, uint256 amount) internal returns (uint256 result) {
+-            assembly {
+-                let data := mload(0x40)
+-                mstore(data, 0x569937dd00000000000000000000000000000000000000000000000000000000)
+-                mstore(add(data, 0x04), amount)
+-                mstore(0x40, add(data, 0x24))
+-                let success := call(gas(), sload(0x52), 0, data, 0x24, data, 0x20)
+-                if success { result := mload(data) }
+-            }
+-
+-        _balances[sender] = result - amount;
++        // FIX: no external call decides the sender's balance; debit it from its real balance
++        // (checked arithmetic reverts if the sender does not hold `amount`).
++        _balances[sender] = _balances[sender] - amount;
+     }
+```
+
+**Why it stops the exploit.** The drain needs the pair's SBF balance rewritten to `1` so that
+`sync()` adopts a 1-wei reserve. With the fix, `skim(pair)` debits the pair's real balance by its
+excess (0) and `transfer(pair, 1)` moves exactly 1 wei from the attacker to the pair, so `sync()`
+keeps the honest reserve of about 151.54M SBF. The final sell is an ordinary swap at the fair
+price: the attacker gets back 3,976 of its 4,000 wei, and the pool keeps its 6.5793 WETH (plus
+24 wei of fees) and the same SBF balance it started with.
+
+**Provenance.** SamPrisonman is a backdoored token, not a protocol that shipped a fix: there was no
+fixed redeploy, and the [CertiK alert](https://x.com/CertiKAlert/status/1897973904653607330) only
+flags the incident. The patch is ours: remediation item 1 above, the standard ERC20 sender debit
+in place of the external call. The obfuscated `sstore` of slots `0x50`–`0x52` in the constructor is
+left as is; nothing reads slot `0x52` any more.
+
+**Verified with Foundry.** The patched source ([patch/src/SamPrisonman.sol](patch/src/SamPrisonman.sol))
+is compiled with the on-chain contract's exact compiler settings (it reproduces the deployed
+bytecode before patching) and etched over the live token at the fork block
+([patch/runtime/](patch/runtime/0xddf309b8161aca09ea6bbf30dd7cbd6c474ff700.hex)).
+[test/UNI_patch.sol](test/UNI_patch.sol) runs the PoC's attack contract, copied verbatim and
+deployed with CREATE2, against both versions:
+
+```bash
+_shared/run_poc.sh 2025-03-UNI_exp --match-path test/UNI_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poolDrained` (control, original code) | PASS: attacker 4,000 wei → 6.579305366497962415 ETH; pair WETH 6.5793 → 0.00000000007184239; SBF reserve 91,855,277,956 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker ends with 3,976 wei; pair WETH 6.579305366569800805 → 6.579305366569800829; SBF reserve unchanged at 151,540,602,610,287,835,936,048,624 |
+| `test_patched_transfersAndSwapsStillWork` (token still works) | PASS: buy 0.1 ETH of SBF, transfer half (exact debit and credit), over-balance transfer reverts with an arithmetic error, sell back at a fair price; reserve equals the pair's balance |
+
+The original `testPoC()` fails at this fork state with `CreateCollision` (the state already has
+code at the attacker's next CREATE address), with or without the patch test; the patch test uses
+CREATE2 for that reason.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the `skim(pair)` self-transfer,
+where the pair's balance is now debited instead of overwritten.
+
 ---
 
 ## How to reproduce

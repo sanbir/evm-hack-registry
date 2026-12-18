@@ -374,6 +374,68 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Book the split before paying the fee and refunding the caller.** `splitLock()` now reduces the
+source lock and writes the new lock first, and calls `_feeHandler` (fee to the treasury, ETH
+refund to the caller) as its last step before the event. Nothing else changes: same storage
+layout, same external interface, `_feeHandler` and `withdrawLock` untouched.
+
+```diff
+         address[] memory _whitelist = new address[](2);
+         _whitelist[0] = _lock.token;
+         _whitelist[1] = _lock.beneficiary;
+-        _feeHandler(_whitelist);
+         _lock.amount -= _newAmount;
+         _splitId = lockId;
+         ++lockId;
+         locks[_splitId] = Lock({
+             token: _lock.token,
+             tokenId: 0,
+             beneficiary: _lock.beneficiary,
+             amount: _newAmount,
+             unlockTime: _newUnlockTime,
+             withdrawn: false
+         });
++        _feeHandler(_whitelist); /// @dev Fee and ETH refund last: the split is already booked before control leaves
+         emit LockSplit(_id, _splitId);
+     }
+```
+
+**Why it stops the exploit.** The attack needs lock 11 to still hold its full amount when the
+0.001 ETH refund calls the attacker's `receive()`. With the fix, lock 11 has already dropped to
+1 wei and lock 12 holds the other 4,412,545.597 BIZNESS before any ETH leaves. The refund still
+re-enters `withdrawLock(11)`, but that call pays out 1 wei. The attacker ends with 1 wei in hand
+plus lock 12, i.e. its own 4,412,545.597 BIZNESS counted once; on the original code the same
+sequence lets it take 8,825,091.195 BIZNESS out of the vault (the position twice).
+
+**Provenance.** No post-mortem or fix from Bizness was found: the
+[TenArmor alert](https://x.com/TenArmorAlert/status/1872857132363645205) only reports the
+incident, and the Locker proxy `0x80b9…0654` still points at the vulnerable implementation
+`0xD6A7…0693` (EIP-1967 implementation slot read on Base), so there is no patched redeploy. The
+patch is Remediation #1 above, the standard Checks-Effects-Interactions reorder of `splitLock()`.
+A `nonReentrant` guard (Remediation #2) would also work but needs new storage; the reorder removes
+the stale-state window without it.
+
+**Verified with Foundry.** The patched source is [patch/src/src/Locker.sol](patch/src/src/Locker.sol);
+[test/Bizness_patch.sol](test/Bizness_patch.sol) etches the patched runtime over the Locker
+implementation at the PoC's fork block and runs the Playground's exploit contract
+([test/2024-12-Bizness.sol](test/2024-12-Bizness.sol)) against both versions.
+
+```bash
+_shared/run_poc.sh 2024-12-Bizness_exp --match-path test/Bizness_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reentrantSplitDoubleClaims` (control, original code) | PASS: 4,412,545.597 BIZNESS in hand after the split, lock 12 for 4,412,545.597 more; vault loses 8,825,091.195 BIZNESS |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: 1 wei in hand, lock 11 = 1 wei, lock 12 = amount − 1; after cashing lock 12 the vault has paid out exactly 4,412,545.597 BIZNESS |
+| `test_patched_splitLockStillWorks` (functionality) | PASS: an honest split pays 0.01 ETH to the treasury, refunds the 0.001 ETH overpayment, and both locks withdraw to the original amount |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Locker. "Go to the fix" stops on `_lock.amount -= _newAmount`, which
+now runs before the refund call.
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Always charge transferFrom against the caller's allowance",
+  "summary": "`_decreaseAllowance` now returns `amount` for every caller, so `transferFrom` always subtracts the moved amount from `_allowances[sender][msg.sender]` and reverts when it is not approved. The tax wallet (and the `_deadWallet` branch) no longer move other holders' MCAI without an allowance.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem or fixed redeploy exists: the only public analysis is a DeFiMon detection alert (https://t.me/defimon_alerts/409, attacker/exploit addresses and the ~$38k balance change, no cause or fix), and the bypass was written into the token itself, so there is nothing the deployer would have shipped. The fix is the standard ERC-20 allowance rule (remediation items 1 and 4 of the write-up): the helper returns `amount` unconditionally. One line changes; storage layout, constructor and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x810b5902cb2ac2fa63dfe4a6935ea32aed975cc8",
+      "chainId": 1,
+      "contractName": "MCAI",
+      "files": [
+        "contracts/Token.sol"
+      ]
+    }
+  ],
+  "test": "test/MCAI_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds allowance",
+    "label": "Reverts with \"ERC20: transfer amount exceeds allowance\": the pair keeps its MCAI and ~12.03 WETH, the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0x810b5902cb2ac2fa63dfe4a6935ea32aed975cc8",
+    "file": "contracts/Token.sol",
+    "line": 259,
+    "title": "Fix: the allowance is charged for every caller",
+    "text": "`_decreaseAllowance` returns `amount` no matter who calls. The tax wallet's `transferFrom(pair, self, 84,559,358,427,052,373)` therefore has to be covered by `allowance(pair, taxWallet)`, which is 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 59,
+      "title": "Same attack: the tax wallet pulls the pair's MCAI",
+      "text": "Running at the tax-wallet address, `attack()` calls `MCAI.transferFrom(pair, self, 99.99% of the pair's MCAI)` exactly as before. The pair never approved the tax wallet."
+    },
+    {
+      "contract": "0x810b5902cb2ac2fa63dfe4a6935ea32aed975cc8",
+      "file": "contracts/Token.sol",
+      "line": 262,
+      "title": "transferFrom moves the tokens first",
+      "text": "`_transfer(sender, recipient, amount)` runs before the allowance step, as in the original code. The balances change only provisionally: the whole call is undone if the allowance step fails."
+    },
+    {
+      "contract": "0x810b5902cb2ac2fa63dfe4a6935ea32aed975cc8",
+      "file": "contracts/Token.sol",
+      "line": 259,
+      "title": "Fix: no exemption for the tax wallet",
+      "text": "`_decreaseAllowance` now returns the full `amount` instead of 0 for `msg.sender == _taxWallet`, so the subtraction below must cover the whole drain."
+    },
+    {
+      "contract": "0x810b5902cb2ac2fa63dfe4a6935ea32aed975cc8",
+      "file": "contracts/Token.sol",
+      "line": 272,
+      "title": "The allowance check reverts",
+      "text": "`allowance(pair, taxWallet)` is 0, so `.sub(amount, \"ERC20: transfer amount exceeds allowance\")` reverts. The drain, the `sync()` and the sell never happen: the pair keeps its MCAI and its ~12.03 WETH."
+    }
+  ]
+}

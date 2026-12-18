@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Require the ticket price as msg.value instead of checking the buyer's wallet balance",
+  "summary": "The `hasETHBalance` modifier on `buyGames` and both `buyGamesFrom` overloads now reverts with the contract's own `IncorrectPaymentAmount()` unless `msg.value == gamePrice * amount`. A purchase must bring its own ETH, so vendor and referrer cuts can no longer be paid out of the proxy's pool for tickets nobody paid for.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/1229",
+    "note": "No post-mortem or fixed redeploy found: the proxy's EIP-1967 implementation slot still points at the vulnerable 0x29003dd6… (Etherscan, checked Dec 2026), and a web search found no PegaBall write-up beyond the Defimon alert. The fix is the minimal change of the cause the alert and the write-up name: the payment gate reads msg.value instead of _msgSender().balance. The contract already declares `error IncorrectPaymentAmount()` (unused in the deployed code), so the patch uses it. The self-transfer `payable(this).call{value: price}` is left in place: with msg.value == price it only moves the buyer's own payment out of and back into the contract, as it did for honest buyers on-chain. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x29003dd6b9970ad658314fffb61e42f352c41630",
+      "chainId": 1,
+      "contractName": "PegaBallV1Implementation",
+      "files": ["PegaBallV1Implementation.sol"]
+    }
+  ],
+  "test": "test/PegaBall_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "IncorrectPaymentAmount()",
+    "label": "Reverts with IncorrectPaymentAmount(): the first free buyGamesFrom fails, the flash swap unwinds and the proxy keeps its 0.6287 ETH"
+  },
+  "fix": {
+    "contract": "0x29003dd6b9970ad658314fffb61e42f352c41630",
+    "file": "PegaBallV1Implementation.sol",
+    "line": 4773,
+    "title": "Fix: a purchase must attach the ticket price",
+    "text": "hasETHBalance now compares msg.value with gamePrice * amount. The exploit calls buyGamesFrom(805) with msg.value 0, so the check fails before any ticket is booked and before the self-transfer or the vendor/referrer cuts run. The revert unwinds the vendor registration, the WETH unwrap and the flash swap: the proxy keeps all its ETH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "Same attack: flash-borrow 0.7 WETH",
+      "text": "The exploit flash-swaps 0.7 WETH out of the Uniswap V2 WETH/USDT pair, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "Unwrap to ETH",
+      "text": "Inside the swap callback the WETH is unwrapped. On the old code this 0.7 ETH only existed to pass the wallet-balance check."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "Register as a vendor (still permissionless)",
+      "text": "vendorRegistration(self, attacker EOA) succeeds as before: the exploit is the vendor and the referrer, the attacker EOA the payout receiver."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "First free purchase: buyGamesFrom(805), no ETH attached",
+      "text": "The loop asks for 805 games worth 0.6279 ETH while sending msg.value 0, the call that paid out two 1% cuts on the old code."
+    },
+    {
+      "contract": "0x29003dd6b9970ad658314fffb61e42f352c41630",
+      "file": "PegaBallV1Implementation.sol",
+      "line": 4773,
+      "title": "Fix: msg.value must equal the price",
+      "text": "msg.value is 0, the price is 0.6279 ETH, so hasETHBalance reverts with IncorrectPaymentAmount(). No ticket is booked and no cut is paid; the revert unwinds the whole transaction, flash swap included, and the proxy keeps its 0.628696 ETH."
+    }
+  ]
+}

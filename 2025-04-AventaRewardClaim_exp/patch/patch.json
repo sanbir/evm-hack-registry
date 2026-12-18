@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Size the reward from a snapshotted holding, not the live IntelliQuant balance",
+  "summary": "getClaimableAmount() now uses `getEligibleBalance(user)`: the live IntelliQuant balance capped at the holder's balance in an owner-recorded snapshot (`snapshotBalance`, a new mapping appended after all existing state). IntelliQuant bought on Uniswap after the snapshot no longer counts, so a fresh helper's claim is worth 0 and reverts with \"No available\".",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/927",
+    "note": "No post-mortem, fix commit or fixed redeploy of AventaRewardClaim was found: the only public note is DefiMon's alert (\"Aventa lost ~7k$\"); web searches for the contract, the project and the attack turned up nothing else. The root cause is that the reward principal is IntelliQuant.balanceOf(user) read at claim time, which anyone can buy for one transaction. The patch adopts the write-up's remediation item 1 (a one-time snapshot of the entitled holders): a `snapshotBalance` mapping appended after the last state variable, an onlyOwner `setSnapshotBalances` to record it, and `getEligibleBalance` = min(live balance, snapshot), used as the reward basis on line 251. The live balance still counts, so the contract's existing rule that holders must keep holding is unchanged. claim(), the payout path and every existing storage slot are unchanged; no constructor change, no new immutables."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x33b860fc7787e9e4813181b227eaffa0cada4c73",
+      "chainId": 1,
+      "contractName": "AventaRewardClaim",
+      "files": [
+        "contracts/IntelliQuantRewardClaim.sol"
+      ]
+    }
+  ],
+  "test": "test/AventaRewardClaim_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "No available",
+    "label": "Reverts with \"No available\": the first helper's claim is worth 0, no AVENTA leaves the owner and the attacker gets no ETH"
+  },
+  "fix": {
+    "contract": "0x33b860fc7787e9e4813181b227eaffa0cada4c73",
+    "file": "contracts/IntelliQuantRewardClaim.sol",
+    "line": 251,
+    "title": "Fix: the reward basis is the snapshotted holding",
+    "text": "getClaimableAmount() now takes `amount` from getEligibleBalance(user): the live IntelliQuant balance, capped at the balance the owner recorded for that holder in the snapshot. The helper was deployed in this transaction and bought its ~2.1M IntelliQuant moments ago, so it has no snapshot entry: its amount is 0, the 25% bonus and the accrual are 0, and the claim is worth nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "Same attack: deploy one-shot helpers",
+      "text": "AventaRewardClaimBatch.attack() starts its loop of 12 fresh AventaRewardClaimHelper contracts, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "The first helper flash-swaps, buys IntelliQuant and claims",
+      "text": "The helper flash-swaps 0.01 WETH, swaps it for about 2.1M IntelliQuant and calls claim(address(this)), as before."
+    },
+    {
+      "contract": "0x33b860fc7787e9e4813181b227eaffa0cada4c73",
+      "file": "contracts/IntelliQuantRewardClaim.sol",
+      "line": 251,
+      "title": "Fix: the reward basis is the snapshotted holding",
+      "text": "getClaimableAmount() no longer uses the live balance directly. It asks getEligibleBalance(), which caps the balance at the holder's snapshot entry."
+    },
+    {
+      "contract": "0x33b860fc7787e9e4813181b227eaffa0cada4c73",
+      "file": "contracts/IntelliQuantRewardClaim.sol",
+      "line": 417,
+      "title": "The helper has no snapshot entry",
+      "text": "The helper holds ~2.1M IntelliQuant, but snapshotBalance[helper] is 0: it did not exist when the holders were recorded. min(balance, snapshot) is 0, so the bonus and the accrual are both 0."
+    },
+    {
+      "contract": "0x33b860fc7787e9e4813181b227eaffa0cada4c73",
+      "file": "contracts/IntelliQuantRewardClaim.sol",
+      "line": 198,
+      "title": "The claim reverts with \"No available\"",
+      "text": "withdrawableAmount is 0, so require(withdrawableAmount > 0) fails. The revert unwinds the helper's callback, the flash swap and the whole batch: the owner keeps its AVENTA and the attacker ends with 0 ETH."
+    }
+  ]
+}

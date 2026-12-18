@@ -390,6 +390,75 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Count team members on active stake, only as deep as that stake unlocks.** One line of
+`_incrementUplineTeamCount()` changes: instead of crediting every upline whose *cumulative*
+`totalInvested` ever reached 10 USDT, for all 30 generations walked, it credits an upline only if
+the new member sits within the number of generations that upline's *active* (non-withdrawn) stake
+unlocks. That number comes from the contract's own `getUserReferralLevels()`, the rule
+`_payReferralCommissions()` already applies to referral commissions (under 50 USDT active: 1
+generation; 50 USDT: 2; ... 1,000 USDT: 17). No storage layout, interface or milestone table
+changes.
+
+```diff
+     for (uint8 i = 0; i < 30; i++) {
+         if (upline == address(0)) break;
+ 
+-        if (users[upline].totalInvested >= minInvestForMilestone) {
++        if (i < getUserReferralLevels(upline)) { // FIX: count only on ACTIVE stake, and only as many generations deep as it unlocks
+             if (!users[upline].inTeam[_user]) {
+                 if (i == 0 && !users[_user].inDirect) {
+                     users[_user].inDirect = true;
+```
+
+**Why it stops the exploit.** The attack's team counts come from depth: each of the 60
+registrations is credited to up to 29 ancestors, so `ac[0]` reaches a team of 58 while holding a
+10-USDT stake. With the fix a 10-USDT stake unlocks one generation, so every node counts at most its
+own two direct referrals (`ac[i+1]` and its `AttackContract2`). The largest team in the chain is 2,
+no milestone (20, 50, ...) is reached, and all 30 `collectRefBonus()` calls revert with
+"No referral or milestone bonuses to claim". The attacker ends with 0 BSC-USD instead of 1,600; its
+600 BSC-USD are 60 ordinary 10-USDT stakes and Grizzifi's balance rises by 540 BSC-USD (the other
+60 is the 10% platform fee) instead of falling by 1,060.
+
+**Provenance.** The post-mortem
+([Grizzifi's $61,000 Drained](https://superdevfavour.hashnode.dev/grizzifis-61000-drained-a-post-mortem-on-flawed-economics-and-predictable-collapse))
+names the cause: milestone eligibility in `_incrementUplineTeamCount()` reads the lifetime
+`totalInvested` instead of the current stake, and a Sybil network of bot contracts farms the
+team-size milestones. No fix commit or patched redeploy was published, so the code change is ours.
+Swapping `totalInvested` for the active stake alone would not stop this PoC, because every node keeps
+its 10 USDT staked; tying the depth of the team to that active stake, with the contract's existing
+level table, does (Remediation items 1, 2 and 6 above). Milestones can still be farmed by an actor
+who locks real capital at every level; this patch removes the free 30-generation credit, it does not
+make the reward schedule sustainable.
+
+**Verified with Foundry.** The patched source ([patch/src/Grizzifi.sol](patch/src/Grizzifi.sol)) is
+compiled with the on-chain contract's exact compiler settings, the `USDT` immutable carried over, and
+etched over the live `Grizzifi` at the fork block
+([patch/runtime/](patch/runtime/0x21ab8943380b752306abf4d49c203b011a89266b.hex)).
+[test/Grizzifi_patch.sol](test/Grizzifi_patch.sol) runs the PoC's three loops against both versions:
+
+```bash
+_shared/run_poc.sh 2025-08-Grizzifi_exp --match-path test/Grizzifi_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_milestoneRewardsFarmed` (control, original code) | PASS: attacker 600 → 1,600 BSC-USD; `ac[0]` team 58, 170 BSC-USD of milestones; Grizzifi pays out 1,060 BSC-USD net |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: largest team in the chain 2, no milestone credited; attacker ends with 0 BSC-USD; Grizzifi 53,135.35 → 53,675.35 BSC-USD |
+| `test_patched_honestTeamMilestoneStillPaid` (milestones still work) | PASS: an upline with 1,000 USDT active (17 levels), 2 directs and 18 second-generation members reaches a team of 20 and collects the 50 BSC-USD milestone |
+| `test_patched_withdrawnStakeNoLongerCounts` (post-mortem's cause) | PASS: after a full `retrieveHoneyPot()`, a new referral no longer counts for the withdrawn upline |
+
+The PoC's own `testExploit()` currently fails on the offline fork state with `CreateCollision` (code
+already exists at the test contract's first CREATE address), with or without the patch test; the patch
+test runs the same loops from a fresh nonce.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Grizzifi`. "Go to the fix" stops on the team-count check where
+`ac[2]`'s registration is no longer credited to `ac[0]`, two generations up.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

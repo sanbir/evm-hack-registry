@@ -270,6 +270,92 @@ This is an operational/key-management failure, so the fixes are about *how appro
 4. **Do not hold large balances in the same wallet that issues broad approvals.** Segregate treasury custody from any wallet that interacts with batchers/routers, so a leaked or over-broad approval cannot reach the bulk of funds.
 5. **Token-side defense-in-depth (optional).** Tokens can refuse approvals to known infrastructure addresses (e.g., disallow `approve(MULTICALL3, …)`), or require allowances to be set to a finite value, but the canonical fix lives with the approver.
 
+## Fix
+
+**Let a forwarded token pull take only the caller's own assets.** Before Multicall3 forwards a
+call, it now reads the call's selector: a `transferFrom` / `safeTransferFrom` /
+`safeBatchTransferFrom` (ERC-20, ERC-721, ERC-1155; `from` is the first argument of each) must
+name `msg.sender` as `from`, or the whole batch reverts. The check sits in all four forwarding
+functions (`aggregate`, `tryAggregate` (also reached by `tryBlockAndAggregate` /
+`blockAndAggregate`), `aggregate3`, `aggregate3Value`), appended to each loop's existing
+`calls[i]` line, plus one appended private function. No storage, constructor or interface
+change; lines 1-215 keep their numbers.
+
+```diff
+         for (uint256 i = 0; i < length;) {
+             Result memory result = returnData[i];
+-            calli = calls[i];
++            calli = calls[i]; _requireFromIsCaller(calli.callData); // FIX: a forwarded token pull may only take the caller's own assets
+             (result.success, result.returnData) = calli.target.call(calli.callData);
+             assembly {
+                 // Revert if the call fails and failure is not allowed
+@@
+     function getChainId() public view returns (uint256 chainid) {
+         chainid = block.chainid;
+     }
++
++    // FIX: every forwarded call runs as this contract, so any allowance granted to it could be
++    // spent by anyone. A token pull (ERC-20/721 transferFrom, ERC-721/1155 safeTransferFrom,
++    // ERC-1155 safeBatchTransferFrom; `from` is the first argument of each) must name the caller.
++    function _requireFromIsCaller(bytes calldata data) private view {
++        if (data.length < 4) return;
++        bytes4 selector = bytes4(data[:4]);
++        if (
++            selector == 0x23b872dd || // transferFrom(address,address,uint256)
++            selector == 0x42842e0e || // safeTransferFrom(address,address,uint256)
++            selector == 0xb88d4fde || // safeTransferFrom(address,address,uint256,bytes)
++            selector == 0xf242432a || // safeTransferFrom(address,address,uint256,uint256,bytes)
++            selector == 0x2eb2c2d6 // safeBatchTransferFrom(address,address,uint256[],uint256[],bytes)
++        ) {
++            require(data.length >= 36 && address(bytes20(data[16:36])) == msg.sender, "from is not the caller");
++        }
++    }
+ }
+```
+
+The same one-line change is made in `aggregate()`, `tryAggregate()` and `aggregate3Value()`
+(see [patch/fix.diff](patch/fix.diff)).
+
+**Why it stops the exploit.** The attack's key step is one forwarded
+`XERA.transferFrom(victim, pair, 27,900,000 XERA)` that succeeds only because it runs as
+Multicall3, which the victim wallet had approved for `type(uint256).max`. With the fix, `from`
+(the victim) is not `msg.sender` (the attacker), so `aggregate3()` reverts with
+`from is not the caller` before XERA is ever called, even with `allowFailure = true`. No XERA
+reaches the pair, so the follow-up `swap(0, 41.0347 WBNB)` has no input to skim and reverts: the
+victim keeps its 27,900,000 XERA, the pair keeps its 42.440048919282251928 WBNB reserve, the
+attacker gains 0 BNB and the allowance is untouched. A wallet that approved Multicall3 can still
+batch pulls of its own tokens, and calls that are not token pulls are forwarded as before.
+
+**Provenance.** The only public analysis is the TenArmor alert cited below; no post-mortem, fix
+commit or redeployed contract was found, and none can exist for Multicall3 itself: it is an
+immutable, ownerless contract deployed at the same address on every chain. The real-world remedy
+is operational (Remediation items 1-3 above: never give Multicall3 a standing approval, revoke
+it). The code patch is ours, the same fix as used for the July 2025 `MulticallWithETH` drain: it
+removes the property that makes an allowance to the relayer public. It covers the standard token
+pulls whose first argument is `from`; other allowance spenders (for example Permit2 or
+`burnFrom`) are not covered, so Remediation item 1 still holds.
+
+**Verified with Foundry.** The patched source ([patch/src/Multicall3.sol](patch/src/Multicall3.sol))
+is compiled with the on-chain Multicall3's exact compiler settings (the original source recompiles
+to the deployed bytecode) and etched over the live Multicall3 at the fork block
+([patch/runtime/](patch/runtime/0xca11bde05977b3631167028862be2a173976ca11.hex)).
+[test/MulticallWithXera_patch.sol](test/MulticallWithXera_patch.sol) runs the same attack against
+both versions:
+
+```bash
+_shared/run_poc.sh 2025-08-MulticallWithXera_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsPoolViaApprovedMulticall` (control, original code) | PASS: attacker gains 41.034748173552867045 BNB, victim left with 0 XERA |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `aggregate3` reverts with `from is not the caller` (also with `allowFailure = true`) and the swap reverts; victim keeps 27,900,000 XERA, pair reserves unchanged (42.440048919282251928 WBNB), attacker 0 BNB, allowance unchanged |
+| `test_patched_callerCanStillBatchOwnPulls` (functionality) | PASS: a wallet that approved Multicall3 batches `WBNB.transferFrom(itself, bob, 1 WBNB)` plus a `balanceOf` call; bob receives 1 WBNB and the plain call returns it, while a third party's pull of the same wallet reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Multicall3. "Go to the fix" stops on the `require` that rejects the
+victim wallet as `from`.
+
 ---
 
 ## How to reproduce

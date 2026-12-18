@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop burning RPP out of the PancakeSwap pair on sells",
+  "summary": "`autoLiquidityPairTokens()` no longer calls `_recordBurn(uniswapV2Pair, amountToBurn)` and `pair.sync()`. A sell still pays RPP's 12% sell fee, but it no longer destroys 2.06x the sold amount out of the pool's RPP reserve with no USDT leaving, so cornering the pool's RPP and selling it back cannot pull the pool's USDT out.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/1853984974309142768",
+    "note": "No RichPip post-mortem, fix commit or patched redeploy was found: the DeFiHackLabs entry lists the post-mortem as N/A and links only TenArmor's loss alert, and a web search for the token and its address returned nothing about the incident. The cause is taken from the verified source and the write-up: every taxed sell runs _burnLpsToken(), whose autoLiquidityPairTokens() burns 2.06x the sold amount from the pair (_recordBurn(uniswapV2Pair, ...)) and sync()s it. The code fix is ours and is remediation item 1 of the write-up: the token no longer burns the pair's RPP or rewrites its reserves. It is made in autoLiquidityPairTokens(), the one place both sell paths (_transfer() for router sells, _sell() for transfers to the token) reach, so neither path can cut the reserve. Lines 340-344 are replaced by comments of the same line count; no storage, constructor, immutable or interface change. The function still records lastLpBurnTime and emits AutoNukeLP, which are kept to keep the change minimal."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7d1a69302d2a94620d5185f2d80e065454a35751",
+      "chainId": 56,
+      "contractName": "RichPipToken",
+      "files": ["contracts/RichPipToken.sol"]
+    }
+  ],
+  "test": "test/RPP_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts with BEP20: transfer amount exceeds balance: the 23 sells return only ~651,497 USDT, too little to repay the 1,200,600 USDT flash loan; the pair keeps its 14,685 USDT"
+  },
+  "fix": {
+    "contract": "0x7d1a69302d2a94620d5185f2d80e065454a35751",
+    "file": "contracts/RichPipToken.sol",
+    "line": 339,
+    "title": "Fix: the sell burns nothing from the pair",
+    "text": "The attacker's first sell reaches autoLiquidityPairTokens() as before, with amountToBurn = 2.06 x 88,000 RPP. The patched function only records lastLpBurnTime: the _recordBurn(uniswapV2Pair, amountToBurn) and pair.sync() that followed are gone. The pair's 1,854,265 RPP stay where they are, so its RPP reserve is not cut and the price is not pushed up for the attacker's next sell."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "Same attack: flash-borrow 1.2M USDT",
+      "text": "start() borrows 1,200,000 USDT from the PancakeSwap V3 USDT/WBNB pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Corner RPP with 1450 fixed-output buys",
+      "text": "The buy loop is unchanged and works the same on the patched token: the pair goes from 14,685 USDT / 146.85M RPP to 1,175,793 USDT / 1,854,265 RPP, and the attacker holds 136.3M RPP with 38,891 USDT left."
+    },
+    {
+      "contract": "0x7d1a69302d2a94620d5185f2d80e065454a35751",
+      "file": "contracts/RichPipToken.sol",
+      "line": 295,
+      "occurrence": 1451,
+      "title": "The first sell still reaches the LP-burn hook",
+      "text": "The router moves 99,999.99 RPP from the attacker to the pair. _transfer() takes the 12% sell fee and, because the recipient is the pair, calls _burnLpsToken(88,000 RPP) as before."
+    },
+    {
+      "contract": "0x7d1a69302d2a94620d5185f2d80e065454a35751",
+      "file": "contracts/RichPipToken.sol",
+      "line": 339,
+      "title": "Fix: nothing is burned from the pair, no sync()",
+      "text": "autoLiquidityPairTokens() no longer burns 2.06x the sold amount out of the pair or calls sync(). The pair simply receives the 88,000 RPP it is paid with, and its constant product holds."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "The sell loop gets far less USDT back",
+      "text": "The 23 sells add 2,024,000 RPP to the pair (1,854,265 to 3,878,265) instead of burning it away. With the reserve growing rather than collapsing, they return only ~612,600 USDT: the attacker holds ~651,497 USDT instead of 1,210,318."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "The flash loan cannot be repaid",
+      "text": "Repaying 1,200,600 USDT (principal + 600 fee) from ~651,497 USDT fails with BEP20: transfer amount exceeds balance. The whole flash loan reverts: the pair keeps its 14,685 USDT and its 146.85M RPP."
+    }
+  ]
+}

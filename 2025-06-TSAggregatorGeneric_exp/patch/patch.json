@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only let swapIn() call owner-approved swap routers",
+  "summary": "`swapIn()` now requires `swapRouter` to be on an allowlist (`allowedSwapRouters`) that only the aggregator's owners can fill through `setSwapRouter()`. The caller can no longer aim the aggregator's low-level `call` at a token such as USDT, so it cannot run `transferFrom` on allowances users granted to the aggregator.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/1278",
+    "note": "No post-mortem, fix commit or patched redeploy was found: the only public report is the defimon alert, and THORSwap's later generic contracts (TSAggregatorGeneric_V1 and TSSwapGeneric_V2 in github.com/thorswap/evm-contracts) still call any caller-chosen router with only the `!= tokenTransferProxy` check. The fix is the write-up's remediation item 1 (an owner-managed router allowlist), the same kind of fix LI.FI shipped for the same bug class. The mapping is appended after the last state variable (slot 5, after tokenTransferProxy), the setter uses the contract's existing isOwner modifier, and swapIn's interface is unchanged. On the fork the allowlist is empty, so every swapIn reverts until an owner adds a router."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb6fa6f1dcd686f4a573fd243a6fabb4ba36ba98c",
+      "chainId": 56,
+      "contractName": "TSAggregatorGeneric",
+      "files": ["src/TSAggregatorGeneric.sol"]
+    }
+  ],
+  "test": "test/TSAggregatorGeneric_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "swap router not allowed",
+    "label": "Reverts with swap router not allowed: no transferFrom runs, the victim keeps its 1,300 USDT"
+  },
+  "fix": {
+    "contract": "0xb6fa6f1dcd686f4a573fd243a6fabb4ba36ba98c",
+    "file": "src/TSAggregatorGeneric.sol",
+    "line": 34,
+    "title": "Fix: swapRouter must be an owner-approved router",
+    "text": "swapIn() now checks allowedSwapRouters[swapRouter] before it pulls, approves or calls anything. The attacker passes the USDT token as swapRouter; no owner ever added it, so the check fails and the whole call reverts before swapRouter.call(data) can run USDT.transferFrom(victim, helper, 1,300 USDT)."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Same attack: forge 'swap' calldata that is really transferFrom",
+      "text": "The helper builds the same payload as in the vulnerable run: USDT.transferFrom(victim, helper, 1,300 USDT), to be passed to the aggregator as swap data."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "Same swapIn call: zero WBNB in, USDT as the swap router",
+      "text": "swapIn is called with token = WBNB, amount = 0, swapRouter = the USDT contract and the forged data, exactly as before."
+    },
+    {
+      "contract": "0xb6fa6f1dcd686f4a573fd243a6fabb4ba36ba98c",
+      "file": "src/TSAggregatorGeneric.sol",
+      "line": 33,
+      "title": "The old guard still passes",
+      "text": "USDT is not the token transfer proxy, so the original check is satisfied, as in the vulnerable run. On its own it never stopped a token from being the call target."
+    },
+    {
+      "contract": "0xb6fa6f1dcd686f4a573fd243a6fabb4ba36ba98c",
+      "file": "src/TSAggregatorGeneric.sol",
+      "line": 34,
+      "title": "Fix: USDT is not an approved swap router",
+      "text": "allowedSwapRouters[USDT] is false, so swapIn reverts with swap router not allowed. The low-level call never runs, no transferFrom happens, and the victim keeps all 1,300 USDT."
+    }
+  ]
+}

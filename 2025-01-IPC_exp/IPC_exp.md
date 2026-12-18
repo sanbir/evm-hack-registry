@@ -367,6 +367,82 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Stop burning the pair's IPC and syncing it on every sell.** `_destroy()` no longer subtracts
+IPC from the IPC/USDT pair's balance and no longer calls `pair.sync()`; it only clears the queued
+`destroyNum`. Because the token holds no balance of its own to destroy, the "reproduce" mint
+(twice the burned amount, to the `pool` address) goes with the burn. This is remediation item 1
+above. No storage variable, external function or constructor changes.
+
+```diff
+     function _destroy(uint256 burnNum) internal {
+         if (burnNum < 1) return;
+-        address pair = IUniswapV2Factory(SWAP_V2_FACTORY).getPair(USDT, address(this));
+-        uint256 pairToken = IERC20(address(this)).balanceOf(pair);
+-        if (pairToken - 10**18 < burnNum) {
+-            burnNum = pairToken - 10**18;
+-        }
+-        balances[pair] -= burnNum;
+-        balances[address(0)] += burnNum;
+-        IUniswapV2Pair(pair).sync();
+-        emit Transfer(pair, address(0), burnNum);
++        // FIX: never burn IPC out of the AMM pair and sync() it. That deletes one side of
++        // the pool with no USDT leaving, so the next sell prices against ~0 IPC and drains
++        // the USDT reserve. The token holds no balance of its own to destroy, so the queued
++        // amount is dropped: nothing is burned from the pair and nothing is re-produced.
+         destroyNum -= burnNum;
+         lastDestroyNum = 0;
+-
+-        //produce -> pool produceNum = burnNum * 2; produceNum 90% -> LP; 10% -> lper's Preaccount
+-        uint256 produceNum = burnNum * 2;
+-        if (totalSupply + produceNum > MAX_TOTAL_SUPPLY) {
+-            produceNum = MAX_TOTAL_SUPPLY - totalSupply;
+-        }
+-        totalSupply += produceNum;
+-        balances[pool] += produceNum;
+-        emit Transfer(address(0), pool, produceNum);
+     }
+```
+
+**Why it stops the exploit.** The attack only pays because each sell first crushes the pair's
+IPC reserve to 1 IPC and then prices the attacker's IPC against it. With the fix the IPC reserve
+moves only by the trades themselves, so the 16 flash-swap-buy / router-sell round trips are
+ordinary trades that pay the 3.5% sell tax and the pool's swap fees each time. Run with the same
+334,079.86 USDT of flash-loaned capital, the loop leaves the attacker 132,927.73 USDT after
+repaying the 77,794.28 USDT DVM loan (about 123,358 USDT of its capital ends up in the pair), so
+the 256,285.58 USDT DPP repayment fails and the whole transaction reverts with
+`flashloan failed`. The pair keeps its 591,936.77 USDT.
+
+**Provenance.** No post-mortem, fix commit or fixed redeploy of AI IPC was found; the
+[TenArmor alert](https://x.com/TenArmorAlert/status/1876663900663370056) and the DeFiHackLabs PoC
+only name the cause (every sell burns the pair's tokens). The patch is ours: it removes that cause
+from `_destroy()` and nothing else. Keeping the mint without the burn would create unbacked
+supply, so it is removed together with the burn.
+
+**Verified with Foundry.** The patched source ([patch/src/Token.sol](patch/src/Token.sol)) is
+compiled with the on-chain contract's exact compiler settings (solc 0.8.6, the on-chain bytecode
+reproduces) and etched over the live token at the fork block
+([patch/runtime/](patch/runtime/0xeab0d46682ac707a06aefb0ac72a91a3fd6fe5d1.hex)).
+[test/IPC_patch.sol](test/IPC_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-01-IPC_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker ends with 591,933.37 USDT; pair USDT 591,936.77 → 3.40 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `flashloan failed`; attacker 0 USDT; pair USDT and IPC unchanged |
+| `test_patched_loopLosesMoney` (the loop alone, patched code) | PASS: 334,079.86 USDT in, 132,927.73 USDT left after the DVM repayment |
+| `test_patched_buyAndSellKeepPoolReserves` (token still trades) | PASS: a 1,000 USDT buy and a sell after the 30-minute lock return 945.86 USDT; the pair's IPC grows by exactly the sold amount net of tax and `k` does not fall |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops in `_destroy()` on the second sell,
+where the queued amount is now only cleared instead of burned from the pair.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

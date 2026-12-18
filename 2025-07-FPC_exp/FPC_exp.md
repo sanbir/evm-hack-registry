@@ -388,6 +388,86 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Stop moving FPC out of the pair and calling `sync()` on every sell.** The sell branch of
+`_update()` no longer calls `burnLpToken()`, and `burnLpToken()` itself is removed. A sell still
+pays its 2% DEAD burn and 3% market fee from the seller's own tokens; nothing else changes (no
+storage layout change, no interface change, the now-unused `PoolBurn` event stays declared).
+
+```diff
+                     super._update(from, marketAddress, marketFee);
+                     uint totalFee = marketFee + burnAmount;
+-                    uint burnPoolAmount = (value * 65) / 100;
+-                    burnLpToken(burnPoolAmount);
++                    // No burn out of the pool: the pair's FPC is never moved to
++                    // treasury/reward and the pair is never sync()ed mid-transfer.
+                     value -= totalFee;
+                     emit Sell(from, to, value, totalFee, burnAmount);
+                 }
+ ...
+         }
+     }
+ 
+-    function burnLpToken(uint256 burnAmount) internal {
+-        if(_isLpStopBurn()){
+-            return;
+-        }
+-        uint poolAmount = this.balanceOf(usdtPool);
+-        if(poolAmount> burnAmount) {
+-            uint256 treasuryAmount = (burnAmount * 10) / 65;
+-            super._update(usdtPool, treasuryAddress, treasuryAmount);
+-            uint256 rewardAmount = (burnAmount * 55) / 65;
+-            super._update(usdtPool, rewardPoolAddress, rewardAmount);
+-            IUniswapV2Pair(usdtPool).sync();
+-            emit PoolBurn(usdtPool, treasuryAmount, rewardAmount);
+-        }
+-    }
+-
+     function isContract(address account) internal view returns (bool) {
+```
+
+**Why it stops the exploit.** The attack's profit comes from step 3: the Helper's 247,441.17 FPC
+sell made `burnLpToken()` pull 160,836.76 FPC (the pool's whole remaining FPC reserve) out of the
+pair and `sync()` it down to dust before the router priced the sale. With the fix the pair keeps
+its 160,836.76 FPC, and the 95% of the sale that arrives lifts the reserve to 395,905.87 FPC. The
+sale then returns 16,426,518.35 USDT instead of ~27.69M, which cannot cover the 23,022,302 USDT
+flash-loan repayment: the transfer reverts with `BEP20: transfer amount exceeds balance`, the
+transaction unwinds, and the pair keeps its 4,673,883.53 USDT and 951,015.73 FPC. The cornering
+swap (step 2, which dodges the max-buy cap through the `isDel` classification) still goes through,
+but on its own it is only a very large trade at the pool's price, and selling back loses money.
+
+**Provenance.** [Verichains' post-mortem](https://blog.verichains.io/p/burned-by-design-the-fatal-flaw-behind)
+names the root cause (FPC burned tokens directly from the pool's balance during sells, then called
+`sync`) and lists "avoid direct token burns from liquidity pools" as its first lesson;
+[Veridise's analysis](https://veridise.com/blog/audit-insights/constant-product-manipulation-future-protocol-exploit/)
+singles out the same burn-then-`sync` step. Neither reports a fix commit or a fixed FPC redeploy,
+and none was found, so the code change is ours. It is remediation item 1 above and nothing more:
+the treasury and reward addresses stop receiving FPC taken from the pool, and the other items
+(trade classification, per-operation caps) are left as they are.
+
+**Verified with Foundry.** The patched source ([patch/src/future/token.sol](patch/src/future/token.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live FPC token
+at the fork block ([patch/runtime/](patch/runtime/0xb192d4a737430aa61cea4ce9bfb6432f7d42592f.hex)).
+[test/FPC_patch.sol](test/FPC_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-07-FPC_exp --match-path test/FPC_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker keeps 4,671,581.53 USDT; the pair's USDT reserve falls from 4,673,883.53 to 0.0077 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; attacker gets 0, pair keeps 4,673,883.53 USDT and 951,015.73 FPC |
+| `test_patched_sellDoesNotDeletePoolReserve` (the attack's sell, measured) | PASS: pair FPC reserve 160,836.76 → 395,905.87; the sell returns 16,426,518.35 USDT against 23,022,302 USDT owed |
+| `test_patched_honestSellStillWorks` (selling still works) | PASS: a 1,000 FPC sell pays 4,652.58 USDT; the pool receives 950 FPC, 20 FPC go to DEAD, `k` does not decrease |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the Helper's sell in `_update()`,
+where the pool burn used to run; the walkthrough ends at the flash-loan repayment that now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

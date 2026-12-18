@@ -1,0 +1,36 @@
+--- a/SlurpyCoin.sol
++++ b/SlurpyCoin.sol
+@@ -788,7 +788,7 @@
+     uint256 private whaleCap = 13 * 10**5 * 10**18;
+     mapping (address => bool) private approvedWhales;
+     bool private presaleEnded = true;
+-    
++    uint256 private _feeTokensToSwap; // FIX: SLURPY this contract earned from the liquidity fee
+     modifier lockTheSwap {
+         inSwapAndLiquify = true;
+         _;
+@@ -1031,6 +1031,7 @@
+         uint256 currentRate =  _getRate();
+         uint256 rLiquidity = tLiquidity.mul(currentRate);
+         _rOwned[address(this)] = _rOwned[address(this)].add(rLiquidity);
++        _feeTokensToSwap = _feeTokensToSwap.add(tLiquidity); // FIX: only fee income can trigger BuyOrSell
+         if(_isExcluded[address(this)])
+             _tOwned[address(this)] = _tOwned[address(this)].add(tLiquidity);
+     }
+@@ -1089,7 +1090,7 @@
+         // tokens that we need to initiate a swap + liquidity lock?
+         // also, don't get caught in a circular liquidity event.
+         // also, don't swap & liquify if sender is uniswap pair.
+-        uint256 contractTokenBalance = balanceOf(address(this));
++        uint256 contractTokenBalance = _feeTokensToSwap; // FIX: was balanceOf(address(this)), which anyone can top up with transfer()
+         
+         if(contractTokenBalance >= _maxTxAmount)
+         {
+@@ -1123,6 +1124,7 @@
+     function BuyOrSell(uint256 contractTokenBalance) private lockTheSwap {
+         if (counter<timeToSlurp) {
+             counter++;
++            _feeTokensToSwap = _feeTokensToSwap.sub(contractTokenBalance); // FIX: the sold fee tokens are spent
+             swapTokensForEth(contractTokenBalance);
+         }
+         else {

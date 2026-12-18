@@ -202,6 +202,62 @@ flowchart TD
 4. **Add a re-entrancy guard on `burn`.** The closing `msg.sender.call.value(tokenToDraw)("")` at line 436 forwards ETH before any post-condition; in this contract it happens to be safe, but combined with a custom ERC-20 it is a latent risk. Use a `nonReentrant` modifier and the checks-effects-interactions ordering.
 5. **Upgrade the compiler and add fuzz tests.** The contract ships on `^0.5.12`; bring it to a current 0.8.x toolchain (which gives overflow protection for free) and add a property test asserting `transferFrom` from an unapproved `from` always reverts.
 
+## Fix
+
+**Spend the owner's allowance to the caller in transferFrom.** `transferFrom(from, to, value)`
+now debits `_allowed[from][msg.sender]` (what the token owner approved the caller for) instead of
+`_allowed[msg.sender][to]` (what the caller approved the recipient for). Only the index on line
+111 changes: the statement order, the storage layout and the interface stay as they were.
+
+```diff
+     function transferFrom(address from, address to, uint256 value) public returns (bool) {
+         _transfer(from, to, value);
+-        _allowed[msg.sender][to] = _allowed[msg.sender][to].sub(value);
++        _allowed[from][msg.sender] = _allowed[from][msg.sender].sub(value);
+         return true;
+     }
+```
+
+**Why it stops the exploit.** The attack relies on `tCDP.approve(attackContract, max)` making the
+debited slot infinite. After the fix the debited slot for `transferFrom(HolderOne, attackContract, …)`
+is `_allowed[HolderOne][attackContract]`, which is 0 because Holder One never approved the attack
+contract. SafeMath `sub` reverts (no reason string), which rolls back the balance move made a line
+earlier, and `run()` reverts with it on the first `transferFrom`: the three holders keep all
+2.112941787257735085 tCDP, nothing is burned and no collateral is redeemed. The fix also repairs
+normal use: on the original code, an approved spender sending the owner's tokens to a third party
+reverts, because it debits the spender's (empty) allowance to the recipient.
+
+**Provenance.** tCDP was an unaudited HackMoney 2020 hackathon project
+([ETHGlobal showcase](https://showcase.ethglobal.com/hackmoney/tcdp)); the incident is known from
+the [Defimon alert](https://t.me/defimon_alerts/932) the PoC cites. No post-mortem, fix commit or
+patched redeploy was found, so the patch is derived: it is Remediation item 1 above, the standard
+ERC-20 slot used by OpenZeppelin's 0.5-era `ERC20.transferFrom`. Unlike the sample there, it keeps
+the debit after `_transfer`; either order is safe because the whole call reverts when the
+allowance is short.
+
+**Verified with Foundry.** The patched source ([patch/src/tCDP.sol](patch/src/tCDP.sol)) is
+compiled with the on-chain contract's exact compiler settings (`v0.5.16`, 200 runs; the unpatched
+source reproduces the on-chain bytecode) and etched over the live tCDP at the fork block
+([patch/runtime/](patch/runtime/0xda4c9ee8373fd1095379a3dd457a0c78968aaf03.hex)).
+[test/tcdp_patch.sol](test/tcdp_patch.sol) runs the same attack against both versions (deployed
+with CREATE2, because the fork state already holds code at the test's first CREATE address):
+
+```bash
+_shared/run_poc.sh 2025-04-tcdp_exp --match-path test/tcdp_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsHolders` (control, original code) | PASS: all three holders drained, supply burned to 0, attacker ends with 2.021777581880702448 ETH from a 0.1 ETH seed |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; holders keep 2.101941787257735085 / 0.01 / 0.001 tCDP, supply stays 2.112941787257735085, no ETH profit |
+| `test_patched_selfApprovalGrantsNothing` | PASS: a self-approved account cannot pull even 1 wei of another holder's tCDP |
+| `test_patched_approvedSpenderTransferFrom` (ERC-20 still works) | PASS: an approved spender moves 0.004 tCDP to a third party, the allowance drops from 0.006 to 0.002, overspending reverts, `transfer` works |
+| `test_vulnerable_approvedSpenderTransferFromReverts` (control) | PASS: the same honest `transferFrom` reverts on the original code |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on line 111, where the first
+`transferFrom` now reverts.
+
 ## How to reproduce
 
 The PoC runs **fully offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed. From the registry root, run:

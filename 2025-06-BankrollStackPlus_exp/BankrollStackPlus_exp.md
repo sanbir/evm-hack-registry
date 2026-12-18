@@ -195,6 +195,63 @@ flowchart TD
 4. **Audit all `transferFrom(_userSuppliedAddress, …)` sites** in any contract of this lineage — `donatePool` (L281) has the same shape and is exploitable for the inverse (forcing donations / state inflation) if a similar missing-auth pattern is reused.
 5. **Force victim accounts to reset their allowances** and redeploy with the fix; existing allowances remain a live attack surface until revoked.
 
+## Fix
+
+**Fund every `buyFor()` purchase from the caller, not from `_customerAddress`.** `buyFor()` now
+pulls the LINK with `transferFrom(msg.sender, address(this), _buy_amount)` and still credits the
+tokens to `_customerAddress`, so anyone can still buy on someone else's behalf, but only with their
+own LINK. One line changes: no storage layout change, no interface change. `buy()` is unaffected
+(it calls `buyFor(msg.sender, …)`).
+
+```diff
+     function buyFor(address _customerAddress, uint _buy_amount) public returns (uint256)  {
+-        require(cToken.transferFrom(_customerAddress, address(this), _buy_amount), "Transferred failed");
++        require(cToken.transferFrom(msg.sender, address(this), _buy_amount), "Transferred failed");
+         totalDeposits += _buy_amount;
+         uint amount = purchaseTokens(_customerAddress, _buy_amount);
+```
+
+**Why it stops the exploit.** The attack needs buys paid from other accounts' standing LINK
+allowances. The attacker's own `buy(5,835 LINK)` still works, because caller and customer are the
+same account, but after the 7,800 LINK swap it spends the last of the 13,635 flash-sourced LINK.
+The first forced buy, `buyFor(0x24DD…, 88.30 LINK)`, now asks LINK to debit the attack contract,
+which holds 0 LINK, so LINK's `transferFrom` fails (empty revert data) and the whole `execute()`
+reverts. None of the six victims' 819.02 LINK moves, no fee reaches `profitPerShare_`, nothing is
+sold or withdrawn: the attacker's profit is 0 LINK instead of 933.93 LINK, and the contract keeps
+its 156.50 LINK.
+
+**Provenance.** We found no post-mortem, fix commit or patched redeploy: per
+[Revoke.cash](https://revoke.cash/exploits/bankroll-network) the Bankroll Network contracts are
+abandoned and will not be fixed or paused, and users were told to revoke their approvals. The
+patch is item 1 of the Remediation above, in the form that keeps `buyFor()`'s gifting use (pull
+from `msg.sender`) instead of `require(msg.sender == _customerAddress)`. It is also how Bankroll's
+later verified `BankrollNetworkStack` deployments on BSC (Solidity 0.6.8) implement `buyFor()`.
+One correction to the Remediation: item 4 says `donatePool` has the same shape, but `donatePool`
+already pulls from `msg.sender` (`cToken.transferFrom(msg.sender, address(this), _amount)`), so it
+cannot spend another account's allowance.
+
+**Verified with Foundry.** The patched source ([patch/src/BankrollNetworkStackPlus.sol](patch/src/BankrollNetworkStackPlus.sol))
+is compiled with the on-chain contract's exact compiler settings (the unpatched source reproduces
+the deployed bytecode) and etched over the live `BankrollNetworkStackPlus` at the fork block
+([patch/runtime/](patch/runtime/0x7b3611b0affc27d212a68293831d3b55354b802f.hex)).
+[test/BankrollStackPlus_patch.sol](test/BankrollStackPlus_patch.sol) runs the PoC's own
+`BankrollStackPlusAttack` against both versions (deployed with CREATE2, because the fork state
+already has code at the test contract's first CREATE address):
+
+```bash
+_shared/run_poc.sh 2025-06-BankrollStackPlus_exp --match-path test/BankrollStackPlus_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_forcedBuysDrainVictims` (control, original code) | PASS: attacker profit 933.928999 LINK; 819.022022 LINK pulled from the six victims |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `execute()` reverts (empty revert data); attacker profit 0, every victim keeps its LINK, the contract keeps 156.500834 LINK, no tokens booked |
+| `test_patched_buyAndBuyForStillWork` (functionality) | PASS: `buy(10)` gives 9 tokens; `buyFor(bob, 10)` paid by alice gives bob 9 tokens; a third party's `buyFor(victim, 547.02 LINK)` against a real open allowance reverts and the victim's LINK is untouched; bob sells and withdraws 8.109045 LINK |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `buyFor()`. "Go to the fix" stops on the first forced buy, where the
+`transferFrom` from the caller fails.
+
 ## How to reproduce
 
 The PoC runs fully **offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed:

@@ -1,0 +1,42 @@
+--- a/ReserveImpl.sol
++++ b/ReserveImpl.sol
+@@ -1607,6 +1607,11 @@
+      * @dev To upgrade state, append additional state variables at the end of this contract
+      */
+     ReserveTypes.State internal _state;
++
++    /**
++     * @notice Timestamp at which each `makerToken`-`takerToken` order was last registered
++     */
++    mapping(address => mapping(address => uint256)) internal _orderRegisteredAt;
+ }
+ 
+ /**
+@@ -1655,6 +1660,7 @@
+      */
+     function _updateOrder(address makerToken, address takerToken, uint256 price, uint256 amount) internal {
+         _state.orders[makerToken][takerToken] = ReserveTypes.Order({price: Decimal.D256({value: price}), amount: amount});
++        _orderRegisteredAt[makerToken][takerToken] = block.timestamp;
+     }
+ 
+     /**
+@@ -2137,6 +2143,11 @@
+     event Swap(address indexed makerToken, address indexed takerToken, uint256 takerAmount, uint256 makerAmount);
+ 
+     /**
++     * @notice Time after registration during which an order can be filled
++     */
++    uint256 private constant ORDER_DURATION = 30 days;
++
++    /**
+      * @notice Sets the `price` and `amount` of the specified `makerToken`-`takerToken` order
+      * @dev Owner only - governance hook
+      * @param makerToken Token that the reserve wishes to sell
+@@ -2167,6 +2178,7 @@
+         require(makerToken != takerToken, "ReserveSwapper: tokens equal");
+ 
+         ReserveTypes.Order memory order = order(makerToken, takerToken);
++        require(block.timestamp <= _orderRegisteredAt[makerToken][takerToken].add(ORDER_DURATION), "ReserveSwapper: order expired");
+         uint256 makerAmount = Decimal.from(takerAmount).div(order.price, "ReserveSwapper: no order").asUint256();
+ 
+         if (order.amount != uint256(-1))

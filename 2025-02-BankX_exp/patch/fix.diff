@@ -1,0 +1,12 @@
+--- a/contracts/UniswapFork/Router.sol
++++ b/contracts/UniswapFork/Router.sol
+@@ -49,8 +49,8 @@
+ 
+     modifier blockDelay(){
+         require(((pid_controller.lastPriceCheck(msg.sender).lastpricecheck+(block_delay)) <= block.number) && (pid_controller.lastPriceCheck(msg.sender).pricecheck), "ROUTER:BLOCKDELAY");
++        pid_controller.setPriceCheck(msg.sender); // consume the price check before the swap body runs
+         _;
+-        pid_controller.setPriceCheck(msg.sender);
+     }
+ 
+     function initialize(address _bankx_address, address _xsd_address,address _XSDWETH_pool, address _BankXWETH_pool,address _collateral_pool,address _reward_manager_address,address _pid_address,address _treasury, address _smartcontract_owner,address _WETH, uint _block_delay) public initializer {

@@ -390,6 +390,76 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop burning KRC out of the pair and syncing it on every transfer into the pair.** In the
+`swap == recipient` branch of `KB._transfer()`, the two `super._transfer(swap, destroy, …)` lines
+and the `IUniswap(swap).sync()` call are removed. A transfer into the pair still costs the sender
+the 10% fee to `hhbTo`, and the other 90% still reaches the pair. Nothing else changes: no storage
+layout, constructor or interface change; the other branches of `_transfer()` are untouched.
+
+```diff
+             }else {
+                 uint256 aaaSum = amount.percentage(100000);
+                 uint256 sum = amount - aaaSum;
+-                if(getKBUSDT() < isSwapPrice && !isSwap){
+-                    super._transfer(swap, destroy, sum.percentage(500000));
+-                }else {
+-                    super._transfer(swap, destroy, sum.percentage(100000));
+-                }
+-                
+-                IUniswap(swap).sync();
++                // FIX: never burn KRC out of the pair's own balance and sync() it: that deletes
++                // one side of the pool's reserves with no USDT leaving, so repeated transfers into
++                // the pair grind the KRC reserve to dust. Only the sender pays the 10% fee.
+                 super._transfer(sender, hhbTo, aaaSum);
+                 super._transfer(sender, recipient, sum);
+             }
+```
+
+**Why it stops the exploit.** The grind works because every transfer into the pair moves KRC
+out of the pair's own balance (10% of the net amount on the branch this attack hits) and
+`sync()` writes the smaller balance into the reserves, with no USDT leaving. With the fix a
+transfer into the pair can only add KRC to it, `skim()` returns exactly what arrived, and the
+17 cycles leave the KRC reserve at 19.45 KRC; each cycle only costs the attacker the 10% fee.
+The final `swap(0, 355,361.93 USDT)` backed by ~2.68 KRC then fails the constant-product check
+with `Pancake: K`, which unwinds both flash loans. The pair keeps its 7,205.81 USDT and the
+attacker gets nothing.
+
+**Provenance.** OpenZeppelin's
+[Notorious Bug Digest #4](https://www.openzeppelin.com/news/notorious-bug-digest-4) attributes the
+drain to KRC's deflationary transfer logic: when the pool receives KRC, part of the amount is
+burned from the pool's own balance, and repeated transfer + `skim()` cycles shrink the pool's KRC
+until a little KRC buys nearly all its stablecoin. It proposes no code fix, and no fixed KB
+redeploy or fix commit was found. The code change is ours: it removes the burn from the pair and
+the `sync()` (remediation items 1 and 2 above). The burn is a share of the transferred amount
+(`sum` is the net 90%), not of the pair's balance; it comes out of the pair's balance, which is
+what breaks the pool.
+
+**Verified with Foundry.** The patched source ([patch/src/KB.sol](patch/src/KB.sol)) is compiled
+with the on-chain contract's exact compiler settings and etched over the live `KB` at the fork
+block ([patch/runtime/](patch/runtime/0x1814a8443f37ddd7930a9d8bc4b48353fe589b58.hex)).
+[test/KRCToken_pair_patch.sol](test/KRCToken_pair_patch.sol) runs the same attack (same flash
+loans, buys, 17 transfer/skim amounts and drain swap) against both versions:
+
+```bash
+_shared/run_poc.sh 2025-05-KRCToken_pair_exp --match-path test/KRCToken_pair_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker profit 7,154.81 USDT; pair USDT 7,205.81 → 1.00 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Pancake: K`; attacker gets 0 USDT; pair keeps its 7,205.81 USDT and its KRC |
+| `test_patched_transferIntoPairKeepsReserve` (functionality) | PASS: a transfer into the pair pays exactly 10% to `hhbTo`, adds 90% to the pair, leaves both reserves unchanged; `skim()` returns the surplus |
+| `test_patched_sellThroughRouterWorks` (functionality) | PASS: a 10 KRC sell through the router pays 67.07 USDT, exactly the constant-product quote for the 9 KRC that arrive |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the inbound-transfer branch, where
+only the sender pays; the walkthrough follows the grind that no longer moves the reserve and ends
+at the `Pancake: K` revert.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

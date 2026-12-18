@@ -1,0 +1,11 @@
+--- a/src/VirtualToken.sol
++++ b/src/VirtualToken.sol
+@@ -93,7 +93,7 @@
+             loanedAmountThisBlock = 0;
+         }
+         require(loanedAmountThisBlock + amount <= MAX_LOAN_PER_BLOCK, "Loan limit per block exceeded");
+-
++        require(IERC20(to).totalSupply() == 0, "Virtual liquidity only seeds a new pool");
+         loanedAmountThisBlock += amount;
+         _mint(to, amount);
+         _increaseDebt(to, amount);

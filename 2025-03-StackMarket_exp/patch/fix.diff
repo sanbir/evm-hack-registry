@@ -1,0 +1,41 @@
+--- a/src/StackMarket.sol
++++ b/src/StackMarket.sol
+@@ -535,13 +535,16 @@
+         if (quote < minTokens) revert StackMarket__InsufficientLiquidity();
+ 
+         uint256 marketBal = this.marketBalance(account);
++        // Sell from the curve only up to the graduation threshold; the rest is refunded.
++        uint256 untilGraduation = _tokensUntilGraduation(account);
++        if (untilGraduation > 0 && untilGraduation < marketBal) marketBal = untilGraduation;
+         if (quote <= marketBal) {
+             tokensReceived = quote;
+             ethUsed = netAmount;
+         } else {
+             tokensReceived = marketBal;
+             ethUsed = BondingCurve.getTokenBuyQuote(getBondingCurveProgression(account), marketBal);
+-            _handleRefund(ethUsed);
++            _handleRefund(netAmount - ethUsed);
+         }
+ 
+         accountStates[account].ethLiquidity += uint96(ethUsed);
+@@ -784,10 +787,18 @@
+     }
+ 
+     /**
++     * @dev Tokens the curve can still sell before progression reaches GRADUATION_THRESHOLD (0 once reached)
++     */
++    function _tokensUntilGraduation(address account) internal view returns (uint256) {
++        uint256 graduationSupply = (TOTAL_SUPPLY * GRADUATION_THRESHOLD) / 100;
++        uint256 progression = getBondingCurveProgression(account);
++        return progression < graduationSupply ? graduationSupply - progression : 0;
++    }
++
++    /**
+      * @dev Handles ETH refunds
+      */
+-    function _handleRefund(uint256 ethUsed) internal {
+-        uint256 refund = msg.value - ethUsed;
++    function _handleRefund(uint256 refund) internal {
+         if (refund > 0) {
+             SafeTransferLib.safeTransferETH(msg.sender, refund);
+         }

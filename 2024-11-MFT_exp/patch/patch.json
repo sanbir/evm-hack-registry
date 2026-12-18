@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop burning MFT out of the pair and calling sync() on every sell",
+  "summary": "The sell branch of `_tokenTransfer()` no longer calls `burnLiquidityPairTokens(tAmount)`. A seller can then no longer delete the pair's MFT reserve (with no USDT leaving) and `sync()` it, so the pool keeps its constant product and the final swap cannot sweep the USDT side.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/1858351609371406617",
+    "note": "No post-mortem, fix commit or patched redeploy of MFT was found; TenArmor's alert reports the loss only, and the DeFiHackLabs PoC names the cause (a sell burns MFT from the pool). Ownership is renounced to 0x…dEaD, so the burn window could never be closed on-chain. The code fix is ours and is remediation item 1 of the write-up: the sell path no longer calls burnLiquidityPairTokens(), so no transfer can destroy the pair's MFT and sync() the reserves. The fee, the fee swap and the time gate on buys are unchanged; the separate burnLiquidityPairToken(fee), callable only by one hardcoded address, is not part of the attack and is left as is. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x29ee4526e3a4078ce37762dc864424a089ebba11",
+      "chainId": 56,
+      "contractName": "MFT",
+      "files": ["MFT.sol"]
+    }
+  ],
+  "test": "test/MFT_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts repaying the third flash loan: the drain swap returns only 13,820,991 of the 27,845,541 USDT put in; the pair keeps its 42,082.05 USDT"
+  },
+  "fix": {
+    "contract": "0x29ee4526e3a4078ce37762dc864424a089ebba11",
+    "file": "MFT.sol",
+    "line": 617,
+    "occurrence": 6,
+    "title": "Fix: the big sell takes its fee and burns nothing from the pair",
+    "text": "This is the sell of 1,802.29 MFT that burned the pair's whole MFT reserve on the original code. The patched _tokenTransfer() sets the 1.5% sell fee and goes on to the normal balance update: there is no burnLiquidityPairTokens() call, so the pair's 1,802.29 MFT are not destroyed and pair.sync() is not called. The pair receives the 1,775.26 MFT net of the fee, its MFT reserve roughly doubles to 3,577.55 instead of collapsing to 22.78, and k is intact."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Same attack: borrow ~27.85M USDT",
+      "text": "transfer2 starts the same chain of three PancakeSwap V3 flash loans (2,975,789 + 10,869,752 + 14,000,000 USDT) as in the vulnerable run."
+    },
+    {
+      "contract": "0x29ee4526e3a4078ce37762dc864424a089ebba11",
+      "file": "MFT.sol",
+      "line": 617,
+      "title": "The small sells only pay the fee",
+      "text": "The first of the five sells (30 MFT) takes the sell branch: _tokenTransfer() sets the 1.5% fee and no longer burns any of the pair's MFT. The pair just receives the sold MFT, like any sell into an AMM."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Pre-load 27.85M USDT into the pair",
+      "text": "The big buy runs as before: 27,845,541 USDT in, 1,189,648 MFT out to the Pledge address. The pair now holds 1,802.29 MFT against 27,887,620.88 USDT."
+    },
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "The sell meant to wipe the MFT reserve",
+      "text": "The exploit sells lpMftBalance - 1 wei (1,802.29 MFT) into the pair. On the original code this burned the pair's MFT down to 22.78 and synced it."
+    },
+    {
+      "contract": "0x29ee4526e3a4078ce37762dc864424a089ebba11",
+      "file": "MFT.sol",
+      "line": 617,
+      "occurrence": 6,
+      "title": "Fix: no burn, no sync()",
+      "text": "The sell takes its fee and nothing else: the pair keeps its 1,802.29 MFT and receives 1,775.26 more, so its MFT reserve doubles to 3,577.55 instead of collapsing."
+    },
+    {
+      "contract": "exploit",
+      "line": 149,
+      "title": "The drain swap gets a fair price",
+      "text": "getAmountsOut quotes the MFT the exploit added against an intact pool: 13,820,991 USDT, about half of the pair's USDT and half of what the exploit put in, instead of the whole 27,887,621."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Repaying the flash loan reverts",
+      "text": "After repaying 10,870,839 USDT to the USDT/USDC pool, the exploit holds about 2.95M USDT but owes 14,007,000 to the USDT/WBNB 0.05% pool. The transfer reverts with \"BEP20: transfer amount exceeds balance\" and the whole attack unwinds; the pair keeps its 42,082.05 USDT."
+    }
+  ]
+}

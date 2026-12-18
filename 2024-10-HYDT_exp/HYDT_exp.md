@@ -319,6 +319,116 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Price minted HYDT at a time-weighted BNB/USD average, not the pair's live reserves.**
+`initialMint()` no longer values `msg.value` with `DataFetcher.quote`, the instantaneous reserve
+ratio of the WBNB/USDT pair. It calls `_quoteBNBInUSD()`, which prices the BNB at a
+time-weighted average price (TWAP) built from the same pair's cumulative price
+(`price1CumulativeLast`, the standard Uniswap V2 oracle) over windows of at least one hour, and
+reverts with `InitialMint: BNB price not ready` while no average exists. The only new state is
+three `uint256` variables declared after the last existing one, so the storage layout is
+unchanged; there are no new immutables and no constructor change. `initialMint()` keeps its
+signature; the contract gains a public `updatePrice()` and a `PRICE_PERIOD` constant.
+
+```diff
+-        uint256 amount = DataFetcher.quote(PANCAKE_FACTORY, msg.value, WBNB, USDT);
++        uint256 amount = _quoteBNBInUSD(msg.value); // time-weighted price, not the pair's live reserves
+```
+
+Appended at the end of the contract:
+
+```diff
++    uint256 public constant PRICE_PERIOD = 1 hours;
++
++    /// @dev Appended after the existing state: the storage layout is unchanged.
++    uint256 private _priceCumulativeLast; // pair's cumulative WBNB price (in USDT) at _priceTimestampLast
++    uint256 private _priceTimestampLast;  // 0 = no observation yet
++    uint256 private _priceAverage;        // UQ112x112 time-weighted USDT per WBNB; 0 = not ready
++
++    function updatePrice() public {
++        uint256 elapsed = block.timestamp - _priceTimestampLast;
++        if (_priceTimestampLast != 0 && elapsed < PRICE_PERIOD) {
++            return;
++        }
++        uint256 priceCumulative = _currentPriceCumulative();
++        if (_priceTimestampLast != 0) {
++            unchecked { _priceAverage = (priceCumulative - _priceCumulativeLast) / elapsed; }
++        }
++        _priceCumulativeLast = priceCumulative;
++        _priceTimestampLast = block.timestamp;
++    }
++
++    function _quoteBNBInUSD(uint256 amountBNB) internal returns (uint256) {
++        updatePrice();
++        require(_priceAverage > 0, "InitialMint: BNB price not ready");
++        return (_priceAverage * amountBNB) >> 112;
++    }
++
++    // UniswapV2OracleLibrary.currentCumulativePrices, WBNB side. Reserves set earlier in this
++    // block (e.g. by a flash-loan swap) are already accounted in the pair's cumulative and count for 0 seconds.
++    function _currentPriceCumulative() internal view returns (uint256 priceCumulative) {
++        IPancakePair pair = IPancakePair(DataFetcher.pairFor(PANCAKE_FACTORY, WBNB, USDT));
++        bool wbnbIs0 = pair.token0() == WBNB;
++        priceCumulative = wbnbIs0 ? pair.price0CumulativeLast() : pair.price1CumulativeLast();
++        (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast) = pair.getReserves();
++        uint32 blockTimestamp = uint32(block.timestamp % 2**32);
++        if (blockTimestampLast != blockTimestamp && reserve0 > 0 && reserve1 > 0) {
++            unchecked {
++                uint256 price = wbnbIs0 ? (uint256(reserve1) << 112) / reserve0 : (uint256(reserve0) << 112) / reserve1;
++                priceCumulative += price * (blockTimestamp - blockTimestampLast);
++            }
++        }
++    }
+```
+
+(Doc comments of the appended functions are trimmed here; see [patch/fix.diff](patch/fix.diff).)
+
+**Why it stops the exploit.** The attack dumps 11,000,000 USDT into the WBNB/USDT pair and mints
+in the same transaction, while the spot price reads 4,932.5 instead of 570.9 USDT per BNB. A V2
+pair adds each price to its cumulative only for the seconds it stood, so the price set by a swap
+earlier in the same block counts for zero seconds in the average, and the mint ignores the dump.
+On the fork state the patched contract has no recorded window yet: `initialMint()` reverts, the
+exploit's low-level call swallows the failure, it then tries to sell 0 HYDT on PancakeSwap V3 and
+the whole flash-loan transaction reverts with `AS`. No HYDT is minted and the attacker gains
+nothing. With a one-hour window recorded first, the same attack mints only 6,280.17 HYDT for its
+11 BNB (instead of 54,257.90), sells them and its WBNB back for 10,980,664.04 USDT, about
+20,436 USDT short of the 11,001,100 USDT repayment, and reverts with
+`BEP20: transfer amount exceeds balance`.
+
+**Provenance.** TenArmor's alert (linked in the PoC) names the cause: `initialMint()` prices BNB
+from the PancakeSwap V2 WBNB/USDT pair. No HYDT post-mortem, fix commit or verified fixed
+redeploy of `InitialMintV2` was found, so the code fix is ours. It follows Remediation item 1
+above with the TWAP option, read from the pair the protocol already uses; a Chainlink BNB/USD
+feed would be an equally valid fix. A freshly deployed (or etched) contract has no price window,
+so minting waits until one is recorded: someone calls `updatePrice()` (or `initialMint()`, which
+calls it) and then at least an hour passes. `Reserve` also calls `DataFetcher.quote`, but only
+for the USD figure in its `In` / `Out` events, so it is not changed.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/InitialMintV2.sol](patch/src/contracts/InitialMintV2.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `InitialMintV2` at the fork block
+([patch/runtime/](patch/runtime/0xa2268fcc2fe7a2bb755fbe5a7b3ac346ddfedb9b.hex)).
+[test/HYDT_patch.sol](test/HYDT_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-10-HYDT_exp --match-path test/HYDT_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_overMintsHYDT` (control, original code) | PASS: 11 BNB mint 54,257.90 HYDT; attacker ends with 5,702.55 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `AS`; 0 HYDT minted, `Reserve` balance unchanged, attacker USDT 0 |
+| `test_patched_exploitBlockedWithReadyPrice` (same attack after a one-hour window) | PASS: reverts with `BEP20: transfer amount exceeds balance`; nothing minted, no profit |
+| `test_patched_dumpDoesNotMoveMintPrice` (the dump alone, then a mint) | PASS: spot moves 570.92 → 4,932.54 USDT/BNB, 11 BNB still mint 6,280.17 HYDT |
+| `test_patched_honestMintAtAveragePrice` (honest mint) | PASS: reverts until a window exists, then 1 BNB mints 570.92 HYDT and goes to `Reserve` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `InitialMintV2`. "Go to the fix" shows the `require` in
+`_quoteBNBInUSD()` that refuses to mint without a time-weighted price.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

@@ -1,0 +1,56 @@
+--- a/test/HenloKart.sol
++++ b/test/HenloKart.sol
+@@ -98,6 +98,7 @@
+     error DuplicateCommitment(bytes32);
+     error InvalidCommitmentPlayer();
+     error CommitmentLocked(uint256);
++    error InvalidEthValue(uint256 amountReceived, uint256 amountRequired); // FIX
+ 
+     // NOTE: this contract is placed via vm.etch-equivalent (`etchAt`), so no
+     // constructor ever runs — no immutables, no constructor-set state. Every
+@@ -111,11 +112,11 @@
+         }
+     }
+ 
+-    // --- Transfers.transferEth, copied verbatim (the bug lives here) --------
++    // --- Transfers.transferEth, patched to the protocol's TransfersV2 split ----
+     function _transferEth(address from, address to, uint256 amount) private {
+-        if (from == msg.sender || from == address(this)) {
+-            // BUG: pays `amount` out of address(this) whenever `from == msg.sender`,
+-            // with NO check that msg.value actually carried that amount.
++        if (from == address(this)) { // FIX: only an outbound payment spends the contract's own ETH
++            // (TransfersV2 splits transferEth / transferEthFrom); a deposit from
++            // msg.sender now takes the msg.value branch below.
+             if (to.code.length == 0) {
+                 payable(to).transfer(amount);
+             } else {
+@@ -167,9 +168,10 @@
+             // the historical attacker had no pre-existing jackpot balance.
+             creditsUsed = 0;
+             uint256 valueOwed = deposit - creditsUsed;
++            if (betToken == address(0) && msg.value != valueOwed) revert InvalidEthValue(msg.value, valueOwed); // FIX
+ 
+-            // BUG: from == msg.sender routes into the send-from-contract branch —
+-            // no msg.value is ever required, so the "deposit" is never actually paid.
++            // FIX: the deposit is collected from msg.value (checked in _transferEth),
++            // never from the contract's own balance.
+             _transferEth(msg.sender, address(this), valueOwed);
+             if (betToken == address(0) && msg.value > valueOwed) {
+                 _transferEth(address(this), msg.sender, msg.value - valueOwed);
+@@ -188,11 +190,11 @@
+         if (rc.player != msg.sender) revert InvalidCommitmentPlayer();
+ 
+         uint256 lockedUntil = $.commitmentLockStart[commitmentHash] + $.commitmentLockPeriod;
+-        // BUG: inverted comparison — should be `block.timestamp < lockedUntil`.
+-        // As written this only blocks cancellation AFTER the lock has expired,
+-        // so cancellation succeeds immediately, while the lock should still be
+-        // active.
+-        if (lockedUntil < block.timestamp) revert CommitmentLocked(lockedUntil);
++        // FIX: comparison corrected (as in HenloKartV1_1). It used to revert
++        // only AFTER the lock had expired, so a fresh commitment could be
++        // cancelled at once; now cancellation is blocked until the lock
++        // period has passed.
++        if (block.timestamp < lockedUntil) revert CommitmentLocked(lockedUntil);
+ 
+         uint256 unusedCount = rc.count;
+         if (rc.betSize != 0) {

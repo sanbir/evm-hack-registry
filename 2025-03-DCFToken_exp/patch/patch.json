@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop burning DCF out of the PancakeSwap pair on every sell",
+  "summary": "`_transfer()` no longer computes `deadAmount` and no longer calls `burnPair()`, which did `_burn(pairAddress, …)` and `pair.sync()`; the now-unused `burnPair()` is removed. A transfer to the pair can no longer delete half its size from the pool's DCF reserve, so the reserve the attacker's direct `swap()` is checked against stays intact and the drain fails the pair's K check.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.quillaudits.com/blog/hack-analysis/dcf-token-hack-transfer-logic-flaw",
+    "note": "No fixed DCF redeploy or fix commit was found (searched the Phalcon thread, QuillAudits, Verichains and SolidityScan analyses). QuillAudits names the burn from the pool as an unnecessary function that drained DCF from the pair; Verichains points at the zero-slippage fee swap, which on its own does not let anyone take the pair's BUSD. The code change is ours: remove the burn of pair-held DCF and the sync() (remediation item 1 of the write-up). Storage layout and the external interface are unchanged; `deadCfg` and `setCfg()` stay but no longer affect transfers."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa7e92345ddf541aa5cf60fee2a0e721c50ca1adb",
+      "chainId": 56,
+      "contractName": "DCF",
+      "files": ["contracts/DCF.sol"]
+    }
+  ],
+  "test": "test/DCFToken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pancake: K",
+    "label": "Reverts with Pancake: K: the DCF/BUSD pair keeps its 698,634 BUSD, the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0xa7e92345ddf541aa5cf60fee2a0e721c50ca1adb",
+    "file": "contracts/DCF.sol",
+    "line": 161,
+    "occurrence": 3,
+    "title": "Fix: the sell reaches the pair, and nothing is burned out of it",
+    "text": "After the 5% fee is sold and the helper adds liquidity, the patched hook ends: there is no `burnPair()` any more, so no DCF is burned out of the pair and no `sync()` shrinks its reserve. The attacker's 78.62 DCF is credited to the pair here and the pair still books a DCF reserve of about 39.31, not the 4.25e-8 the vulnerable burn left behind."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "Same attack: flash-borrow ~110M BUSD",
+      "text": "exploit() starts the same chain of 9 PancakeSwap V3 flash loans and 6 V2 swap-callback loans as in the vulnerable run. Nothing here touches DCF."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Pre-thin the DCF/BUSD pool",
+      "text": "80,435,691 BUSD buys 4,039 DCF out of the pair, leaving about 35.17 DCF against 81.1M BUSD. The fix does not change this step."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Transfer 82.76 DCF to the pair",
+      "text": "The same direct transfer to the pair that triggered the burn. The patched `_transfer()` still takes the 5% fee for the token."
+    },
+    {
+      "contract": "0xa7e92345ddf541aa5cf60fee2a0e721c50ca1adb",
+      "file": "contracts/DCF.sol",
+      "line": 156,
+      "title": "Fee sold and liquidity added, as before",
+      "text": "The 4.14 DCF fee is sold into the pair and the helper adds liquidity to the DCT pool, unchanged. The pair's DCF reserve is now about 39.31. The vulnerable code would burn 39.31 DCF out of the pair right after this line; the patched hook has no burn."
+    },
+    {
+      "contract": "0xa7e92345ddf541aa5cf60fee2a0e721c50ca1adb",
+      "file": "contracts/DCF.sol",
+      "line": 161,
+      "occurrence": 3,
+      "title": "Fix: the pair's reserve is left alone",
+      "text": "The attacker's 78.62 DCF is credited to the pair. The pair's booked DCF reserve is still about 39.31, so the deposit is an ordinary sell against a normal reserve, not against a reserve burned down to dust."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "The direct swap asks for 72.6M BUSD",
+      "text": "The attacker calls `pair.swap()` for 72,612,978.99 BUSD, the whole BUSD side, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x8487f846d59f8fb4f1285c64086b47e2626c01b6",
+      "line": 475,
+      "occurrence": 9,
+      "title": "The pair's K check rejects it",
+      "text": "78.62 DCF in against a 39.31 DCF reserve can buy only about two thirds of the BUSD reserve, so `balance0Adjusted * balance1Adjusted >= reserve0 * reserve1` fails and the swap reverts with `Pancake: K`. The revert unwinds every loan; the pair keeps its 698,634 BUSD."
+    }
+  ]
+}

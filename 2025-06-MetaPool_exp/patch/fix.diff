@@ -1,0 +1,21 @@
+--- a/contracts/Staking.sol
++++ b/contracts/Staking.sol
+@@ -340,6 +340,18 @@
+         IWETH(asset()).withdraw(_assets);
+         _deposit(msg.sender, _receiver, _assets, _shares);
+         return _shares;
++    }
++
++    /// @notice Mint WETH
++    function mint(uint256 _shares, address _receiver) public virtual override returns (uint256) {
++        require(_shares <= maxMint(_receiver), "ERC4626: mint more than max");
++
++        uint256 assets = previewMint(_shares);
++        IERC20Upgradeable(asset()).safeTransferFrom(msg.sender, address(this), assets);
++        IWETH(asset()).withdraw(assets);
++        _deposit(_msgSender(), _receiver, assets, _shares);
++
++        return assets;
+     }
+ 
+     /// @notice Deposit ETH

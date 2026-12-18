@@ -1,0 +1,11 @@
+--- a/Grizzifi.sol
++++ b/Grizzifi.sol
+@@ -617,7 +617,7 @@
+     for (uint8 i = 0; i < 30; i++) {
+         if (upline == address(0)) break;
+ 
+-        if (users[upline].totalInvested >= minInvestForMilestone) {
++        if (i < getUserReferralLevels(upline)) { // FIX: count only on ACTIVE stake, and only as many generations deep as it unlocks
+             if (!users[upline].inTeam[_user]) {
+                 if (i == 0 && !users[_user].inDirect) {
+                     users[_user].inDirect = true;

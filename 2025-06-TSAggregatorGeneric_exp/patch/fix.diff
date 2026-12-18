@@ -1,0 +1,26 @@
+--- a/src/TSAggregatorGeneric.sol
++++ b/src/TSAggregatorGeneric.sol
+@@ -31,6 +31,7 @@
+         uint deadline
+     ) public nonReentrant {
+         require(swapRouter != address(tokenTransferProxy), "no calling ttp");
++        require(allowedSwapRouters[swapRouter], "swap router not allowed");
+         tokenTransferProxy.transferTokens(token, msg.sender, address(this), amount);
+         token.safeApprove(address(swapRouter), 0); // USDT quirk
+         token.safeApprove(address(swapRouter), amount);
+@@ -53,4 +54,15 @@
+         }
+         emit SwapIn(msg.sender, token, amount, out+getFee(out), getFee(out), vault, memo);
+     }
++
++    // DEX routers swapIn may call. Only owners add them, so a caller can no longer aim the
++    // call at a token and spend allowances users granted to this aggregator.
++    event SwapRouterSet(address swapRouter, bool allowed);
++
++    mapping(address => bool) public allowedSwapRouters;
++
++    function setSwapRouter(address swapRouter, bool allowed) external isOwner {
++        allowedSwapRouters[swapRouter] = allowed;
++        emit SwapRouterSet(swapRouter, allowed);
++    }
+ }

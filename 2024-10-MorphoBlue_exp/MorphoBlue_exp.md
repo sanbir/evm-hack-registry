@@ -390,6 +390,106 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Read the token decimals in the oracle constructor instead of trusting hand-passed values.**
+`MorphoChainlinkOracleV2`'s constructor takes the base and quote **tokens** in place of the two
+`uint256` decimals arguments and computes `SCALE_FACTOR` from their on-chain `decimals()`. The
+`SCALE_FACTOR` formula, the feeds, the vaults, the conversion samples and `price()` are unchanged;
+the only interface change is the constructor signature (two decimals become two token addresses),
+plus a three-line `IERC20Decimals` interface at the end of the file.
+
+```diff
+-    /// - Decimals passed as argument are correct.
++    /// - The tokens passed as argument are the ones the feeds price (their decimals are read on-chain).
+ ...
+-    /// @param baseTokenDecimals Base token decimals.
++    /// @param baseToken Base token (the vault's asset if `baseVault` is set). Its decimals are read on-chain.
+ ...
+-    /// @param quoteTokenDecimals Quote token decimals.
++    /// @param quoteToken Quote token (the vault's asset if `quoteVault` is set). Its decimals are read on-chain.
+     /// @dev The base asset should be the collateral token and the quote asset the loan token.
+     constructor(
+         IERC4626 baseVault,
+         uint256 baseVaultConversionSample,
+         AggregatorV3Interface baseFeed1,
+         AggregatorV3Interface baseFeed2,
+-        uint256 baseTokenDecimals,
++        IERC20Decimals baseToken,
+         IERC4626 quoteVault,
+         uint256 quoteVaultConversionSample,
+         AggregatorV3Interface quoteFeed1,
+         AggregatorV3Interface quoteFeed2,
+-        uint256 quoteTokenDecimals
++        IERC20Decimals quoteToken
+     ) {
+ ...
+         SCALE_FACTOR = 10
+             ** (
+-                36 + quoteTokenDecimals + quoteFeed1.getDecimals() + quoteFeed2.getDecimals() - baseTokenDecimals
+-                    - baseFeed1.getDecimals() - baseFeed2.getDecimals()
++                36 + uint256(quoteToken.decimals()) + quoteFeed1.getDecimals() + quoteFeed2.getDecimals()
++                    - uint256(baseToken.decimals()) - baseFeed1.getDecimals() - baseFeed2.getDecimals()
+             ) * quoteVaultConversionSample / baseVaultConversionSample;
+     }
+ ...
++
++/// @dev The token metadata the constructor reads, instead of trusting hand-passed decimals.
++interface IERC20Decimals {
++    function decimals() external view returns (uint8);
++}
+```
+
+**Why it stops the exploit.** The deployed oracle was created with `baseTokenDecimals = 8` and
+`quoteTokenDecimals = 8` (the creation calldata of tx
+[`0x1adb1aa3…4215`](https://etherscan.io/tx/0x1adb1aa3205a2481ef8f9bf4dc026323ad290bcd05fba607f5c7208786b94215)),
+so the token terms cancelled and `SCALE_FACTOR = 10^(36 + 8 + 8 − 8 − 8) = 1e36`. Built from PAXG (18
+decimals) and USDC (6) with the same two 8-decimal feeds, the patched constructor gets
+`10^(36 + 6 + 8 − 18 − 8) = 1e24`. With the same feed prices `price()` drops from
+`2664827614865778262552470359223393982548` to `2664827614865778262552470359`, i.e. 2,664.83 USDC per
+PAXG instead of 2.66e15. The attack's `morphoBorrow` of 230,002.49 USDC against 0.13258 PAXG (worth
+about $353) then fails Morpho Blue's health check with `insufficient collateral`; the whole flash-swap
+transaction reverts, the attacker gets 0 USDC and Morpho's USDC balance is unchanged.
+
+**Provenance.** No code fix was shipped. The market curator's
+[retrospective on the Morpho forum](https://forum.morpho.org/t/retrospective-paxg-usdc-market-oracle-configuration/891)
+says the oracle was set up incorrectly and lists only process changes (more checks during market
+creation and testing); [Omer Goldberg](https://x.com/omeragoldberg/status/1845515843787960661) and
+[Verichains](https://blog.verichains.io/p/morpho-protocol-market-oracle-price) name the cause, wrong
+token decimals in `SCALE_FACTOR`. The oracle was deployed directly from an EOA, not through a factory,
+so the fix belongs in the oracle itself. The code change is ours and follows Remediation item 1: it
+removes the hand-typed decimals the cause depends on. Correction to the sections above: the oracle was
+not deployed with the two decimals swapped (6/18); the creation calldata shows both set to 8, which
+gives the same `1e36`.
+
+**Verified with Foundry.** Patched source:
+[patch/src/src/morpho-chainlink/MorphoChainlinkOracleV2.sol](patch/src/src/morpho-chainlink/MorphoChainlinkOracleV2.sol)
+(its unchanged imports are copied next to it so it compiles; [patch/fix.diff](patch/fix.diff)). The bug is a
+value baked into an immutable at deployment, so the test does not edit the deployed runtime: it deploys
+the patched oracle with the original deployment's arguments (same feeds, no vaults, samples 1, PAXG and
+USDC in place of the two decimals) and places that runtime
+([patch/runtime/0xdd1778f71a4a1c6a0efebd8ae9f8848634ce1101.hex](patch/runtime/0xdd1778f71a4a1c6a0efebd8ae9f8848634ce1101.hex),
+compiled with this folder's Foundry settings, not the on-chain via-IR build) at the market's oracle
+address. [test/MorphoBlue_patch.sol](test/MorphoBlue_patch.sol) runs the PoC's attack, same calls and
+amounts, against both versions:
+
+```bash
+_shared/run_poc.sh 2024-10-MorphoBlue_exp --match-path test/MorphoBlue_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsMarket` (control, original oracle) | PASS: `SCALE_FACTOR` 1e36, `price()` 2.6648e39; the market lends 230,002.49 USDC and the attacker keeps 229,644.22 USDC |
+| `test_patched_exploitBlocked` (same attack, patched oracle) | PASS: `SCALE_FACTOR` 1e24, `price()` 2.6648e27; the borrow reverts with `insufficient collateral`, attacker 0 USDC, Morpho's USDC balance unchanged |
+| `test_patched_runtimeMatchesConstructorBuild` (functionality) | PASS: the patched constructor, given PAXG and USDC, builds `SCALE_FACTOR = 1e24` and exactly the runtime the other tests use |
+| `test_patched_honestBorrowWithinLltv` (functionality) | PASS: the oracle prices 1 PAXG at 2,664.83 USDC; a borrower with 1 PAXG of collateral can borrow 2,000 USDC, and 2,500 USDC (over the 91.5% LLTV) reverts with `insufficient collateral` |
+
+The EVM Playground above has no Patched mode for this page: the fix changes a value the oracle's
+constructor writes into an immutable, which replacing the deployed code cannot reach, and the
+Playground shows no source for the oracle.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

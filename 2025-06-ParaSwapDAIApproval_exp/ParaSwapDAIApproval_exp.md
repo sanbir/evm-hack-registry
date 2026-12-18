@@ -214,6 +214,72 @@ flowchart TD
 5. **Operational hygiene:** periodically have the router revoke / reset unused allowances users granted to `TokenTransferProxy`, and alert users that revoking ParaSwap approvals after use removes this attack surface even before the on-chain fix ships.
 6. **Defence-in-depth:** add a re-entrancy/`callee`-count gas budget and a `nonReentrant`-style reservation so a single `simpleSwap` cannot chain arbitrary state-changing calls.
 
+## Fix
+
+**Reject DAI's move/pull transferFrom aliases in the callee loop.** `SimpleSwap.performCalls()`
+already refuses any callee chunk whose selector is `transferFrom`, so that the router's own
+allowances cannot be spent through `exchangeData`. The patch adds the same check for DAI's two
+aliases of `transferFrom`: `move(address,address,uint256)` (`0xbb35783b`) and
+`pull(address,uint256)` (`0xf2d5d56b`). Nothing else changes: same storage layout, same
+interface, no new immutables.
+
+```diff
+                     selector := mload(add(exchangeData, add(dataOffset, 32)))
+                 }
+                 require(bytes4(selector) != IERC20.transferFrom.selector, "transferFrom not allowed for externalCall");
++                // DAI-style aliases of transferFrom: move(address,address,uint256) and pull(address,uint256)
++                require(bytes4(selector) != 0xbb35783b && bytes4(selector) != 0xf2d5d56b, "move/pull not allowed for externalCall");
+             }
+```
+
+**Why it stops the exploit.** `simpleSwap()` is the router's `SimpleSwap` module
+(`0x66c1…402c`, Etherscan-verified), which `AugustusSwapper` delegatecalls. Its callee loop was
+never fully unrestricted: it rejects calls to the `TokenTransferProxy` and any chunk that starts
+with the `transferFrom` selector. DAI's `move(src, dst, wad)` and `pull(usr, wad)` are thin
+wrappers around `transferFrom(src, dst, wad)`, which checks `allowance[src][msg.sender]`. With
+the router as `msg.sender`, the victim's `uint256` max DAI allowance to the Augustus router
+itself (read from the fork state in the patch test) let the attacker's `DAI.move(victim, router, …)`
+chunks pass the selector check and pull 2,299.037 DAI. In the patched run the first chunk
+(`WETH.transfer`, repaying the flash loan) still passes; the second chunk's selector is
+`0xbb35783b`, so the loop reverts with `move/pull not allowed for externalCall` before DAI is
+called. The revert unwinds `simpleSwap`, the flash-loan callback and the flash loan: the victim
+keeps its 2,299.037211488404869264 DAI and the attacker gets nothing.
+
+**Provenance.** Derived. No ParaSwap post-mortem, fix commit or patched `SimpleSwap` redeploy for
+this incident was found; the only public reference is the DefiMon alert linked below. The fix
+completes the router's own `transferFrom` denylist in the same style and place. A selector
+denylist only covers the pull functions it names; removing the class entirely needs a redesign
+(running arbitrary calls from an executor that holds no user allowances), which is beyond a
+minimal patch. Two corrections to the sections above, checked against the verified source and
+the fork state: the `SimpleSwap` source is verified on Etherscan (it is what the Playground
+shows), and the allowance the attack used was granted to the Augustus router `0xDEF1…FEe57`
+directly, not to the `TokenTransferProxy`; DAI's `move` checks the allowance of its caller, the
+router.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/routers/SimpleSwap.sol](patch/src/contracts/routers/SimpleSwap.sol)) is
+compiled with the on-chain contract's exact settings (solc 0.7.5, optimizer 1,000,000 runs; the
+original source reproduces the deployed bytecode), immutables carried over, and etched over the
+`SimpleSwap` module at the fork block
+([patch/runtime/](patch/runtime/0x66c1c25d7d2bd4a32ed33501e202b275030f402c.hex)).
+[test/ParaSwapDAIApproval_patch.sol](test/ParaSwapDAIApproval_patch.sol) runs the PoC's own
+`ParaSwapDAIApprovalAttack` contract against both versions:
+
+```bash
+_shared/run_poc.sh 2025-06-ParaSwapDAIApproval_exp --match-path test/ParaSwapDAIApproval_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsApprovedDai` (control, original code) | PASS: attacker gains 2,299.037211488404869264 DAI; victim left with 0 DAI |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `move/pull not allowed for externalCall`; victim keeps 2,299.037211488404869264 DAI, attacker 0 DAI, Balancer WETH unchanged |
+| `test_patched_pullAliasBlocked` (the other alias) | PASS: a `DAI.pull(victim, 1e18)` chunk reverts with the same message |
+| `test_patched_honestSwapStillWorks` (functionality) | PASS: a 1 WETH → DAI swap through a pool callee pays the user 2,500 DAI |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `SimpleSwap`. "Go to the fix" jumps to the new check on the loop's
+second iteration, where the `DAI.move` chunk is rejected.
+
 ## How to reproduce
 
 The PoC runs **fully offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed.

@@ -375,6 +375,93 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Trigger `BuyOrSell` only on SLURPY earned from the liquidity fee.** `_transfer` now decides
+whether to run `BuyOrSell` from a new counter, `_feeTokensToSwap`, instead of
+`balanceOf(address(this))`. Only `_takeLiquidity` (the 2% liquidity fee) raises the counter, and
+the sell branch of `BuyOrSell` spends it. The new `uint256` is appended after the last state
+variable (it takes the blank line after `presaleEnded`, so it is the new slot 19). No existing
+variable moves, and the patch adds no immutable, no constructor code and no external function.
+
+```diff
+     bool private presaleEnded = true;
+-    
++    uint256 private _feeTokensToSwap; // FIX: SLURPY this contract earned from the liquidity fee
+     modifier lockTheSwap {
+@@
+         _rOwned[address(this)] = _rOwned[address(this)].add(rLiquidity);
++        _feeTokensToSwap = _feeTokensToSwap.add(tLiquidity); // FIX: only fee income can trigger BuyOrSell
+         if(_isExcluded[address(this)])
+@@
+-        uint256 contractTokenBalance = balanceOf(address(this));
++        uint256 contractTokenBalance = _feeTokensToSwap; // FIX: was balanceOf(address(this)), which anyone can top up with transfer()
+@@
+         if (counter<timeToSlurp) {
+             counter++;
++            _feeTokensToSwap = _feeTokensToSwap.sub(contractTokenBalance); // FIX: the sold fee tokens are spent
+             swapTokensForEth(contractTokenBalance);
+```
+
+**Why it stops the exploit.** At the fork block `counter` is 12, so the attack has to force 188
+self-sells before the next `BuyOrSell` becomes the 28.66 BNB buy-back. It forces each one by
+sending SLURPY straight to the token contract and then making a 1-wei transfer to trip the gate.
+With the fix, donated SLURPY just sits in the contract. After the first corner buy the counter
+holds only that buy's liquidity fee, 26,000 SLURPY. The gate stays shut although the contract's
+balance is exactly 100,000 SLURPY, `counter` stays at 12 and no BNB moves. To force a self-sell
+now, an attacker has to generate 100,000 SLURPY of fee income: about 5M SLURPY of taxed transfers
+at the 2% liquidity fee, so ~940M SLURPY of volume for 188 self-sells. Supply does not cap that,
+because the same tokens can be bought and sold again and again. But every leg also pays the 3%
+reflection fee, which goes mostly to other holders: about 28M SLURPY on top of what the original
+attack's direct top-ups cost, roughly 18 BNB at the fork-block price (16.8M SLURPY against
+10.97 WBNB in the pool). That is more than twice the 7.41 BNB the attack netted, so forcing the
+buy-back no longer pays. This is an estimate; the test replays only the original attack. In the
+replay, the attack's feed loop assumes the contract sold its SLURPY. Its next round computes a zero amount, `transfer(SlurpyCoin, 0)`
+fails `require(amount > 0)` and the whole transaction reverts. The token contract keeps its
+15.09 BNB and the pool its 10.97 WBNB. Honest fee income still triggers the self-sell as before.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of SlurpyCoin was found. The only
+public analysis is [CertiK's alert](https://x.com/CertiKAlert/status/1869580379675590731), and
+DeFiHackLabs lists no post-mortem. The fix is ours. It removes the first root cause above and
+implements remediation item 3: the trigger no longer depends on a balance anyone can top up.
+Making the buy-back owner-only (item 1) would change the tokenomics more than needed, and slippage
+bounds (item 2) would need a price oracle the token does not have. The etched model starts the new
+counter at 0, so the ~36,799 SLURPY of fee income the contract already held at the fork block is
+not counted; a real upgrade would seed the counter with it. That does not change the result:
+seeded, the counter would hold 62,799 SLURPY after the first corner buy, still below
+`numTokensToSell`, so the gate would stay shut. What the fix does not cover: it stops anyone from
+scheduling or speeding up the buy-back, but adds no slippage protection. When `counter` reaches
+200 on its own, the next transfer not sent by the pair (with at least 100,000 SLURPY of fee
+income counted) still swaps all of the contract's BNB with `amountOutMin` 0. `counter` is readable
+from storage, so an attacker can wait for that moment and sandwich the buy-back in one
+transaction: buy, fire the gate with their own transfer, sell. Remediation items 1 and 2 address that
+remaining risk. One correction to the walkthrough
+above: the trace shows 194 self-sells in total, but only 188 of them run before the buy-back
+(`counter` 12 → 200). The rest fire afterwards, during the final sells.
+
+**Verified with Foundry.** The patched source ([patch/src/SlurpyCoin.sol](patch/src/SlurpyCoin.sol))
+is compiled with the on-chain contract's exact compiler settings (Solidity 0.6.12, optimizer 200
+runs, immutables carried over) and etched over the live SlurpyCoin at the fork block
+([patch/runtime/](patch/runtime/0x72c114a1a4abc65be2be3e356eede296dbb8ba4c.hex)).
+[test/SlurpyCoin_patch.sol](test/SlurpyCoin_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-12-SlurpyCoin_exp --match-path test/SlurpyCoin_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsBuybackBnb` (control, original code) | PASS: attacker nets 7.4118 BNB; SlurpyCoin's BNB 15.0897 → 4.4737 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts on the zero transfer in the first feed round; attacker 0 BNB, SlurpyCoin keeps 15.0897 BNB, pool WBNB and `counter` (12) unchanged |
+| `test_patched_donationsDoNotFireBuyOrSell` (the attack's lever) | PASS: three 100,000 SLURPY donations plus 1-wei trips leave 359,566 SLURPY in the contract, with no self-sell, `counter` unchanged and the fee counter unchanged |
+| `test_patched_feeIncomeStillTriggersSelfSell` (functionality) | PASS: honest buys accrue 103,898 SLURPY of fee income, and the next transfer sells 100,000 of it for 0.134 BNB (`counter` +1) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the gate that now reads the fee
+counter, where the 1-wei trip transfer no longer fires `BuyOrSell`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several unrelated

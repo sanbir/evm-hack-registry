@@ -386,6 +386,86 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Make mint() collect the assets it credits.** `Staking` gets its own `mint()` override: it
+prices the shares with `previewMint()`, pulls that much WETH from the caller with
+`safeTransferFrom`, unwraps it to ETH and only then calls `_deposit()`, the same way the
+existing WETH `deposit()` already works. Nothing else changes: no storage layout change, and
+`mint(uint256,address)` keeps its signature. This is the fix Meta Pool shipped after the
+incident ([commit 32084c3](https://github.com/Meta-Pool/metapool-ethereum/commit/32084c34f745d5a83eb7ca7788523ac25d8a789e),
+"Patching & testing mint function.").
+
+```diff
+     function deposit(uint256 _assets, address _receiver) public override returns (uint256) {
+         uint256 _shares = previewDeposit(_assets);
+         IERC20Upgradeable(asset()).safeTransferFrom(msg.sender, address(this), _assets);
+         IWETH(asset()).withdraw(_assets);
+         _deposit(msg.sender, _receiver, _assets, _shares);
+         return _shares;
+     }
+ 
++    /// @notice Mint WETH
++    function mint(uint256 _shares, address _receiver) public virtual override returns (uint256) {
++        require(_shares <= maxMint(_receiver), "ERC4626: mint more than max");
++
++        uint256 assets = previewMint(_shares);
++        IERC20Upgradeable(asset()).safeTransferFrom(msg.sender, address(this), assets);
++        IWETH(asset()).withdraw(assets);
++        _deposit(_msgSender(), _receiver, assets, _shares);
++
++        return assets;
++    }
++
+     /// @notice Deposit ETH
+```
+
+**Why it stops the exploit.** The attack's key step is `mint(97.02 mpETH, self)` with no ETH
+attached, which reached the inherited ERC4626 `mint()` and through it the native-ETH
+`_deposit()`, which collects nothing. With the override, `mint()` first charges
+`previewMint(97.02 mpETH)` (about 107 ETH) in WETH. The exploit never approved WETH to
+`Staking`, so WETH's `transferFrom` fails and the call reverts with
+`SafeERC20: low-level call failed`. The revert unwinds the whole flash-loan transaction: no
+mpETH is minted, `totalUnderlying` is not inflated, the `LiquidUnstakePool` keeps its ETH, and
+the attacker ends with 0 ETH and 0 mpETH. A caller that does pay gets its shares at the fair
+price, so `mint()` can no longer create shares that are not backed by ETH.
+
+**Provenance.** Meta Pool's own post-incident commits in `Meta-Pool/metapool-ethereum`
+(`contracts/Staking.sol`, 20 June 2025:
+[32084c3](https://github.com/Meta-Pool/metapool-ethereum/commit/32084c34f745d5a83eb7ca7788523ac25d8a789e)
+adds the override, [61aefb8](https://github.com/Meta-Pool/metapool-ethereum/commit/61aefb8ff0918fb9ff69836012f5c989c6a7cb1a)
+adds its doc comment), applied verbatim to the verified `Staking` implementation
+`0x3747…111a` that the mpETH proxy used at the exploit block. Meta Pool chose a WETH-paid
+`mint()` rather than item 1's payable `mint()` or disabling `mint()`; the implementation now
+behind the proxy is not verified on Etherscan, so the repository commit is the reference. The
+offline fork state only holds the storage the original exploit touched; the patched `mint()`
+also reads `asset()`, so the test and the Playground fill slot `0x65` of the proxy (the packed
+ERC4626 `_asset` = WETH and `_decimals` = 18) with its real value at block 22,722,910.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Staking.sol](patch/src/contracts/Staking.sol))
+is compiled with the on-chain implementation's exact compiler settings (solc 0.8.4, 200 runs)
+and etched over the `Staking` implementation at the fork block
+([patch/runtime/](patch/runtime/0x3747484567119592ff6841df399cf679955a111a.hex)).
+[test/MetaPool_patch.sol](test/MetaPool_patch.sol) runs the PoC's own `MetaPoolExploit`
+(deployed with CREATE2, because the fork state already has code at the test's first CREATE
+address) against both versions:
+
+```bash
+_shared/run_poc.sh 2025-06-MetaPool_exp --match-path test/MetaPool_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_freeMintProfit` (control, original code) | PASS: attacker gains 8.8918 ETH and keeps 77.79 mpETH; mpETH supply +97.10 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `SafeERC20: low-level call failed`; attacker 0 ETH, 0 mpETH; mpETH supply, `totalUnderlying` and the pool's ETH unchanged |
+| `test_patched_mintPullsWethAndCreditsShares` (functionality) | PASS: a user who approves WETH mints 10 mpETH for 11.0287 WETH (`previewMint`), the ETH arrives in `Staking`/the pool, and `depositETH` still mints |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Staking`. "Go to the fix" jumps to the `safeTransferFrom` in the
+new `mint()`, where the free mint now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

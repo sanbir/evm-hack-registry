@@ -1,0 +1,20 @@
+--- a/contracts/GradientMarketMakerPool.sol
++++ b/contracts/GradientMarketMakerPool.sol
+@@ -152,13 +152,13 @@
+         uint256 lpSharesToMint;
+         if (pool.totalLPShares == 0) {
+             // First liquidity provider gets shares equal to their contribution
+-            lpSharesToMint = tokenAmount + msg.value;
++            lpSharesToMint = msg.value + (tokenAmount * reserveETH) / reserveToken;
+         } else {
+-            // Calculate shares based on proportional contribution
+-            uint256 totalContribution = tokenAmount + msg.value;
++            // Value the deposit and the pool in one unit (wei), pricing tokens at the pair's reserves
++            uint256 totalContribution = msg.value + (tokenAmount * reserveETH) / reserveToken;
+             lpSharesToMint =
+                 (totalContribution * pool.totalLPShares) /
+-                pool.totalLiquidity;
++                (pool.totalEth + (pool.totalToken * reserveETH) / reserveToken);
+         }
+ 
+         mm.ethAmount += msg.value;

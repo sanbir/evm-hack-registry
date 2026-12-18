@@ -1,0 +1,19 @@
+--- a/contracts/RichPipToken.sol
++++ b/contracts/RichPipToken.sol
+@@ -337,11 +337,11 @@
+     
+     function autoLiquidityPairTokens(uint256 amountToBurn) internal lockTheSwap returns (bool) {
+         lastLpBurnTime = block.timestamp;
+-        // pull tokens from pancakePair liquidity and move to dead address permanently
+-        _recordBurn(uniswapV2Pair, amountToBurn);
+-        //sync price since this is not in a swap transaction!
+-        IUniswapV2Pair pair = IUniswapV2Pair(uniswapV2Pair);
+-        pair.sync();
++        // FIX: removed `_recordBurn(uniswapV2Pair, amountToBurn)`: RPP held by the pair is never destroyed.
++        // FIX: removed `IUniswapV2Pair(uniswapV2Pair).sync()`: the token no longer rewrites the pool's reserves.
++        // Burning one side of the pool and syncing cut the RPP reserve with no USDT leaving, so every sell
++        // pushed the RPP price up for whoever still held RPP. The pair's reserves now change only through
++        // its own swap / mint / burn.
+         emit AutoNukeLP();
+         return true;
+     }

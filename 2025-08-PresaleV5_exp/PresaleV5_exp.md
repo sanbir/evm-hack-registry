@@ -197,6 +197,100 @@ flowchart TD
 5. **Cap per-transaction buy size** and add a per-block rate limit so that even a mispriced quote cannot drain the full inventory in one tx.
 6. Optionally, fix the integer precision loss in `((sqrtPriceX96) / (2 ** 96)) ** 2` (full-precision `FullMath.mulDiv` over the `sqrtPrice` to price formula) so that even a legitimate TWAP is not quantized.
 
+## Fix
+
+**Refuse to price the sale when the pool's spot tick has left its 30-minute TWAP.** `getV3Price()`,
+the one function every buy path (`buyWithEth`, `buyWithUSDT`, `buyWithUSDC`, `buyWithETHWert`)
+prices through, now reads the oracle pool's 30-minute time-weighted tick with `observe()` and
+reverts with `Price deviates from TWAP` when the `slot0` tick is more than 200 ticks (~2%) away from
+it. Honest buys are still priced at the `slot0` spot price exactly as before. The patch adds one
+interface function and two constants: no storage layout change, no constructor change, no
+external-interface change.
+
+```diff
++    function observe(uint32[] calldata secondsAgos) external view returns (int56[] memory tickCumulatives, uint160[] memory secondsPerLiquidityCumulativeX128s);
+ }
+...
+     uint256 public percent;
+ 
++    uint32 internal constant TWAP_WINDOW = 1800; // 30 min
++    int56 internal constant MAX_TWAP_DEVIATION_TICKS = 200; // ~2%
++
+...
+     function getV3Price(uint256 _amountOut) public view returns (uint256) {
+         if (V3Pool == address(0)) return 0;
+ 
+-        (uint160 sqrtPriceX96, , , , , , ) = IPoolV3(V3Pool).slot0();
++        (uint160 sqrtPriceX96, int24 spotTick, , , , , ) = IPoolV3(V3Pool).slot0();
++        uint32[] memory secondsAgos = new uint32[](2);
++        secondsAgos[0] = TWAP_WINDOW;
++        (int56[] memory tickCumulatives, ) = IPoolV3(V3Pool).observe(secondsAgos);
++        int56 twapTick = (tickCumulatives[1] - tickCumulatives[0]) / int56(uint56(TWAP_WINDOW));
++        int56 deviation = int56(spotTick) - twapTick;
++        require(deviation <= MAX_TWAP_DEVIATION_TICKS && deviation >= -MAX_TWAP_DEVIATION_TICKS, "Price deviates from TWAP");
+ 
+         uint256 price = ((sqrtPriceX96) / (2 ** 96)) ** 2;
+```
+
+**Why it stops the exploit.** The attack needs `buyWithEth()` to sell at a price the attacker has
+just moved in the same transaction: the dump of the flash-borrowed tokens moves the oracle pool's
+tick from 179,527 to 180,481, and the presale then keeps selling its inventory at the falling spot
+price while the attacker pushes it further down. With the fix the first quote after the dump fails.
+The pool keeps a single observation, and the dump overwrote it in this block, so a 30-minute
+lookback is older than anything the pool remembers and `observe()` reverts with `OLD`. The whole
+transaction rolls back: the presale keeps its 7,815,102,407 sale tokens and the attacker gets 0 ETH.
+With a longer observation history (cardinality raised, 30 minutes passed) the same attack reverts
+with `Price deviates from TWAP` instead: the dump moves the tick about 950 ticks, the bound is 200.
+Within the bound the spot price can sit at most ~2% below the TWAP, less than the 5% `percent`
+surcharge the presale adds, so a manipulation small enough to pass cannot buy below the
+time-weighted price.
+
+**Provenance.** No post-mortem was found; the only public source is the
+[Defimon alert](https://t.me/defimon_alerts/1688). The protocol's response is on-chain: about 1,700
+blocks after the attack (block 23,174,312) the proxy was upgraded to `PresaleV6` (final
+implementation [`0xe64fe6ca…`](https://etherscan.io/address/0xe64fe6ca33923673cd20cb2e7088d4044faa5e8f#code)).
+It appends `staticSaleState` / `staticSalePrice` and, once switched on by the owner or a manager,
+prices buys at that fixed USD price converted with the Chainlink ETH/USD feed; the protocol's
+operator address then called `setStaticDetails(true, 5.5e13)`, i.e. $0.000055 per token, and
+raised it later. That fix lives in
+two new storage slots that are zero at the fork block, so replaying it here would need invented
+state, and the contract's existing fixed-round price cannot stand in for it (`currentStep` is 59,
+equal to the length of `rounds[1]`, so `rounds[1][currentStep]` is out of bounds). The patch above
+is therefore ours (derived): the spot-vs-TWAP bound of Remediation items 1-2. Operational caveat:
+with the pool's single observation the patched contract refuses every buy for 30 minutes after any
+trade in the oracle pool; the protocol should raise the pool's observation cardinality with the
+permissionless `increaseObservationCardinalityNext` when deploying it. The forge test covers both
+cases. Note also that the attack drained 6,376,682,519 sale tokens (6.38e27 raw units) from the
+presale, not ~2.4e25 as stated in the TL;DR.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/ETH/PresaleV2.sol](patch/src/contracts/ETH/PresaleV2.sol)) is compiled with
+the on-chain implementation's exact compiler settings (v0.8.9, optimizer 200 runs; the unpatched
+source reproduces the on-chain bytecode) and etched over the implementation the proxy delegates to
+at the fork block ([patch/runtime/](patch/runtime/0x09c135aacd4a82b08890e930dfdc3143b4578d45.hex)).
+[test/PresaleV5_patch.sol](test/PresaleV5_patch.sol) runs the PoC's own `PresaleV5Attacker`
+against both versions:
+
+```bash
+_shared/run_poc.sh 2025-08-PresaleV5_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPresale` (control, original code) | PASS: attacker +2.315719834682185727 ETH, 6,376,682,519 sale tokens leave the presale |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `OLD`; attacker 0 ETH, the presale keeps 7,815,102,407 sale tokens, `directTotalTokensSold` and the pool tick unchanged |
+| `test_patched_deviationGuardWithObservationHistory` (cardinality raised to 10, 30 minutes later) | PASS: the same attack reverts with `Price deviates from TWAP`; no sale tokens leave the presale |
+| `test_patched_honestBuyStillWorks` (functionality) | PASS: 30 minutes after the last trade a buyer gets 1,000,000 sale tokens for 0.016781714643724197 ETH, exactly the `slot0` price + 5%; the excess is refunded and the split wallet receives the payment |
+
+The PoC's own `testExploit` (in `test/PresaleV5_exp.sol` and its copy `test/2025-08-PresaleV5.sol`)
+currently fails with `CreateCollision` in the offline harness, with or without the patch test: the
+fork state already holds code at the address its plain `new PresaleV5Attacker` deploys to. The
+patch test deploys the same contract with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `getV3Price()`. "Go to the fix" jumps to the `observe()` call, where
+the patched run reverts with `OLD`.
+
 ## How to reproduce
 
 The PoC runs fully **offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed:

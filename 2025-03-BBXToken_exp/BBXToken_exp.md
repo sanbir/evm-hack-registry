@@ -334,6 +334,69 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Advance `lastBurnTime` when the daily pool burn fires.** The burn branch of `_transfer()` now
+sets `lastBurnTime = block.timestamp` before it burns, so the 3% burn of the pair's BBX fires at
+most once per `lastBurnGapTime` (1 day). That one added line is the whole patch: no storage layout
+change, no constructor change, no interface change. This is Remediation item 1 above.
+
+```diff
+     function _transfer(address from, address recipient, uint256 amount) internal override  {
+         if (block.timestamp >= lastBurnTime + lastBurnGapTime) {
++            lastBurnTime = block.timestamp;
+             uint256 totalNum = this.balanceOf(liquidityPool);
+             uint256 burnNum = totalNum * burnRate / 10000;
+             super._transfer(liquidityPool, address(0xdead), burnNum);
+```
+
+**Why it stops the exploit.** The attack needs the burn to fire on every one of its 500
+`transfer(self, 0)` calls, so that the pair's BBX reserve compounds down to dust while its BUSD
+stays put. With the fix, the first transfer of the loop burns 3% of the pair's BBX once
+(9,931.44 → 9,633.49 BBX) and restarts the clock; the other 499 transfers find the gate closed
+and burn nothing. The attacker then sells its 18.48 BBX into a pair that still holds about
+9,600 BBX and, after the 30% sell tax, receives 15.62 BUSD, while its 0.05 BNB seed buy had put
+31.03 BUSD into the pair. The pair ends with 11,660.42 BUSD instead of 2.12 BUSD.
+
+**Provenance.** No fix commit or patched redeploy of `BBXToken` was found. The
+[SolidityScan post-mortem](https://blog.solidityscan.com/bbx-token-hack-analysis-f2e962c00ee5)
+gives no patched code; it recommends stopping forced LP burns, a cooldown between `sync()` calls
+and a minimum-reserve check, and notes that the `lastBurnTime` cooldown did not stop the
+manipulation. The reason it did not is that the constructor is the only place that writes
+`lastBurnTime`. This patch is ours: it adds the missing timer update, so the cooldown works as
+designed and the burn cannot be repeated. It keeps the token's once-a-day pool burn, which remains
+a design risk (Remediation item 2), but one 3% burn per day cannot be compounded into a drain.
+The patched timer is written before the burn and the `sync()` call, so no external call happens
+while the gate is still open. (Correction to the walkthrough table above: after the dump the pair
+holds 2.12 BUSD, not 2,119 BUSD; 11,676.04 − 11,673.92 = 2.12.)
+
+**Verified with Foundry.** The patched source ([patch/src/BBXToken.sol](patch/src/BBXToken.sol))
+is compiled with the on-chain contract's exact compiler settings (Solidity 0.8.26, optimizer off),
+`TOTAL_SUPPLY` immutable carried over, and etched over the live `BBXToken` at the PoC's fork block
+([patch/runtime/](patch/runtime/0x67ca347e7b9387af4e81c36cca4eaf080dcb33e9.hex)).
+[test/BBXToken_patch.sol](test/BBXToken_patch.sol) runs the PoC's attack contract against both
+versions (deployed with CREATE2: the plain CREATE address already has code in the fork state):
+
+```bash
+_shared/run_poc.sh 2025-03-BBXToken_exp --match-path test/BBXToken_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker receives 11,673.92 BUSD; the pair is left with 2.12 BUSD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: one 3% burn during the 500-transfer loop; attacker receives 15.62 BUSD for a seed buy that cost 31.03 BUSD; the pair goes from 11,645.01 to 11,660.42 BUSD |
+| `test_patched_dailyBurnOncePerIntervalAndTrading` (functionality) | PASS: a taxed buy and sell work; the first transfer after a day burns 3% of the pool once (9,905.17 → 9,608.02 BBX) and syncs the pair; 20 more transfers that day burn nothing; the next burn fires exactly one `lastBurnGapTime` later |
+
+The original `testExploit` in this folder fails before and after the patch with `CreateCollision`
+when it deploys `AttackerC` (the fork state already has code at that address).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the added `lastBurnTime` write, which
+runs once on the loop's first transfer; the walkthrough shows the second transfer finding the gate
+closed and the sell paying out less than the seed buy cost.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

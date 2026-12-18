@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reward a pair transfer only for the H2O the buyer paid USDT for",
+  "summary": "transfer() now runs the buy reward through `_calulateOnBuy()`, which rewards only the H2O that the USDT already paid into the pair (its balance above the reserve) buys at the pair's price, capped by the H2O that left the reserve. `skim()` returns only H2O above the reserve and a flash swap repaid in H2O pays no USDT in, so neither mints side tokens or pays H2O out of the contract's reserve; a router buy is rewarded exactly as before.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/unsafe-transfers-leading-to-an-attack",
+    "note": "Verichains' analysis names the cause: H2O's buy reward fires on any transfer sent by the PancakeSwap pair, and skim() produces such a transfer without a buy. No fix, patched redeploy or response from the H2O team was found (Verichains, Olympix and the DeFiHackLabs entry mention none), so the code change is ours. Instead of trusting the sender, the reward is tied to payment: the USDT the pair holds above its reserve is priced like PancakeLibrary.getAmountOut (0.25% fee) and the rewarded H2O is capped by that amount and by the H2O taken out of the reserve. This covers every way to make the pair send H2O without paying for it: skim(), liquidity removal (burn), and a flash swap repaid in H2O inside pancakeCall (a first version of this patch that only compared balances with reserves was bypassed that way with a 1-wei USDT donation; the forge test now covers it). A router buy prepays the USDT and the router computes the output with the same formula, so its reward is unchanged; a flash swap that pays its USDT only in the callback is no longer rewarded. The fix reads the `usdt` state variable (slot 10), which the vulnerable run never read, so the sparse fork dump lacks it; storageOverrides sets it to 0x55d398326f99059fF775485246999027B3197955, the value from the verified source's initializer (Token.sol:405; no function writes it). The fix does not change H2O's reward economics: a real, paid buy still earns the ~5% side-token reward and its H2O bonus, which is larger than the round-trip swap fees, so the attack's one real buy still nets a small amount (605.23 BSC-USD in the Playground replay instead of 22,635.25; 388.91 instead of 22,470.89 in the Foundry run)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe9c4d4f095c7943a9ef5ec01afd1385d011855a1",
+      "chainId": 56,
+      "contractName": "Token",
+      "files": [
+        "Token.sol"
+      ]
+    }
+  ],
+  "test": "test/H2O_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "605231689837963462329",
+    "label": "605.23 BSC-USD instead of 22,635.25: the 50 skim cycles pay nothing; what is left is H2O's ordinary reward on the attack's one paid buy"
+  },
+  "fix": {
+    "contract": "0xe9c4d4f095c7943a9ef5ec01afd1385d011855a1",
+    "file": "Token.sol",
+    "line": 638,
+    "occurrence": 2,
+    "title": "Fix: skim() is not a paid buy, so no reward",
+    "text": "In the first transfer+skim cycle the pair sends the attacker's H2O back, so transfer() calls _calulateOnBuy(). skim() only returns the H2O above the reserve, so the pair's H2O balance is back at its reserve: nothing was bought, and the function returns before _calulate(). No side token is minted and no H2O leaves the contract's reserve, in this cycle or the 49 after it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Same attack: flash-loan 100,000 BSC-USD",
+      "text": "attack() borrows 100,000 BSC-USD from the PancakeSwap V3 pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "Buy H2O from the pair",
+      "text": "The borrowed BSC-USD plus the 300 BSC-USD seed is swapped for H2O. This is a real buy: the router pays the pair in BSC-USD before the pair sends the H2O."
+    },
+    {
+      "contract": "0xe9c4d4f095c7943a9ef5ec01afd1385d011855a1",
+      "file": "Token.sol",
+      "line": 646,
+      "title": "A real buy is still rewarded",
+      "text": "The router paid the pair in BSC-USD before the swap, and the H2O it sends is exactly what that BSC-USD buys at the pair's price, so _calulateOnBuy() passes the full amount to the unchanged reward routine. It mints the usual 5% side tokens and pays H2O's normal buy bonus from the contract's reserve, as it does for any buyer."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Loop transfer(pair, balance) + pair.skim(self) x50",
+      "text": "The attacker sends its whole H2O balance to the pair and skims it back, 50 times. Each skim() still makes the pair call H2O.transfer() with msg.sender == pair."
+    },
+    {
+      "contract": "0xe9c4d4f095c7943a9ef5ec01afd1385d011855a1",
+      "file": "Token.sol",
+      "line": 638,
+      "occurrence": 2,
+      "title": "Fix: the skimmed H2O never left the reserve",
+      "text": "In the first cycle the pair's H2O balance equals its reserve after skim() sends the excess, so _calulateOnBuy() returns. The attacker's H2O balance stays where it was after the buy instead of growing 125%."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Sell the H2O back",
+      "text": "The attacker sells only what it bought plus the one buy bonus, not the ~150M H2O of the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "Repay the loan: 605 BSC-USD instead of 22,635",
+      "text": "After repaying 100,050 BSC-USD the exploit contract is 605.23 BSC-USD above its seed: the buy bonus of the single real buy, less the swap fees. The 50 skim cycles added nothing."
+    }
+  ],
+  "storageOverrides": {
+    "0xe9c4d4f095c7943a9ef5ec01afd1385d011855a1": {
+      "0xa": "0x00000000000000000000000055d398326f99059ff775485246999027b3197955"
+    }
+  }
+}

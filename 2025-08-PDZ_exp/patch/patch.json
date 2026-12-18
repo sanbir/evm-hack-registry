@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Value burned PDZ at the pair's time-weighted average price, not the spot getAmountsOut quote",
+  "summary": "`burnToHolder()` now prices the burned PDZ with a TWAP of the PDZ/WBNB pair (`price0CumulativeLast`, at least one hour between observations, recorded by `updateBurnPrice()`) instead of `uniswapRouter.getAmountsOut()`, which reads the reserves as they are at that instant. Reserves the attacker moved earlier in the same block count for zero seconds in the average, so a flash-loan pump no longer changes the BNB credited for a burn.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/tikkalaresearch/status/1957500585965678828",
+    "note": "The analysis linked from the PoC names the cause: TB Build (TOKENbnb) burnToHolder() values the burn with uniswapRouter.getAmountsOut, the pool's spot quote. No PDZ / TB Build post-mortem, fix commit or patched redeploy was found (web search for the incident, the PoC's @Analysis links; BscScan source lookups are not covered by the free Etherscan key). The fix is ours, remediation item 1 of the write-up: the standard Uniswap V2 cumulative-price TWAP (ExampleOracleSimple / UniswapV2OracleLibrary pattern) over the same PDZ/WBNB pair getAmountsOut reads (its PancakeLibrary.pairFor CREATE2 address, Pancake's init code hash). New state is three variables appended after the last one (invFee's slot is untouched); no immutables, no constructor or interface change apart from new public getters, one constant and the permissionless updateBurnPrice(). A freshly upgraded contract has no average yet, so burns revert \"burn price not ready\" until updateBurnPrice() has been called and an hour has passed. The TWAP is the pool's mid price, so an honest burn is credited without getAmountsOut's 0.25% swap fee and price impact."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x664201579057f50d23820d20558f4b61bd80bdda",
+      "chainId": 56,
+      "contractName": "TOKENbnb",
+      "files": ["TOKENbnb.sol"]
+    }
+  ],
+  "test": "test/PDZ_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "burn price not ready",
+    "label": "Reverts with \"burn price not ready\": TB Build has no price window yet, so the burn credits nothing and the whole flash-loan transaction unwinds; TB Build keeps its BNB"
+  },
+  "fix": {
+    "contract": "0x664201579057f50d23820d20558f4b61bd80bdda",
+    "file": "TOKENbnb.sol",
+    "line": 1425,
+    "title": "Fix: no spot quote, no time-weighted price, no burn",
+    "text": "burnToHolder() no longer asks getAmountsOut() what the PDZ is worth at this instant. _burnValue() needs the pair's time-weighted average price, built from price0CumulativeLast over at least one hour. Right after the upgrade there is no window yet, so the burn reverts instead of guessing a price. Once a window exists, the reserves the attacker pushed in this transaction count for zero seconds in it, so the pump does not change the BNB credited."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/PDZ.sol",
+      "line": 58,
+      "title": "Same attack: flash-borrow 10 WBNB",
+      "text": "run() borrows 10 WBNB from the WBNB pair 0x231d… exactly as in the vulnerable run; pancakeCall() takes over."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/PDZ.sol",
+      "line": 72,
+      "title": "The PDZ/WBNB pool is still pumped",
+      "text": "All 10 WBNB go into the PDZ/WBNB pair, which held only ~0.008 WBNB. Its spot price of PDZ rises over 1,000x, as before."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/PDZ.sol",
+      "line": 83,
+      "title": "Burn 5,467,668,273 PDZ units",
+      "text": "burnToHolder() is called with the same tiny amount. In the vulnerable run getAmountsOut valued it at ~8.37 BNB."
+    },
+    {
+      "contract": "0x664201579057f50d23820d20558f4b61bd80bdda",
+      "file": "TOKENbnb.sol",
+      "line": 1346,
+      "title": "The burn is priced by _burnValue()",
+      "text": "deserved now comes from _burnValue(amount), the pair's time-weighted average price, instead of uniswapRouter.getAmountsOut()."
+    },
+    {
+      "contract": "0x664201579057f50d23820d20558f4b61bd80bdda",
+      "file": "TOKENbnb.sol",
+      "line": 1421,
+      "title": "updateBurnPrice() records the first observation",
+      "text": "TB Build has no price observation yet, so this call only stores the pair's cumulative price as the starting point; an average needs at least one hour between observations."
+    },
+    {
+      "contract": "0x664201579057f50d23820d20558f4b61bd80bdda",
+      "file": "TOKENbnb.sol",
+      "line": 1425,
+      "title": "Fix: no time-weighted price, no burn",
+      "text": "_burnValue() requires an average and never looks at the pumped reserves. With none yet it reverts \"burn price not ready\": the burn, the reward, the swaps and the flash loan all unwind and TB Build keeps its BNB."
+    }
+  ]
+}

@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop exitProgram() from paying out the internal balances",
+  "summary": "exitProgram() no longer calls withdrawAll(), which paid `balance + balanceUSDT + balanceUSDC` in real stablecoin without ever zeroing the two fiat credits. Exiting now only removes the member from the program; fiat credit can only leave through withdrawFiat(), which debits it, so one buy() can no longer be cashed out again and again.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://bscscan.com/address/0xd8791F0C10B831B605C5D48959EB763B266940B9#code",
+    "note": "After the 2025-01-06 exploit Mosca redeployed the contract at 0xd8791F0C10B831B605C5D48959EB763B266940B9 (created at BSC block 45,700,814, 2025-01-12; verified source in the registry folder 2025-01-Mosca2_exp/sources/). Its exitProgram() is this one with the `withdrawAll(msg.sender)` call and its comment deleted (withdrawAll() itself is removed). The patch adopts only that deletion; the redeploy's other changes (admin/feeReceiver roles, removed swap()) do not concern this bug. Verichains' analysis (https://blog.verichains.io/p/mosca-hack-analysis) names the cause: exitProgram() zeroes only user.balance while withdrawAll() pays all three balances."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1962b3356122d6a56f978e112d14f5e23a25037d",
+      "chainId": 56,
+      "contractName": "Mosca",
+      "files": ["Mosca.sol"]
+    }
+  ],
+  "test": "test/Mosca_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts: exitProgram() pays nothing, so the next join() cannot be funded; Mosca keeps its USDC and USDT"
+  },
+  "fix": {
+    "contract": "0x1962b3356122d6a56f978e112d14f5e23a25037d",
+    "file": "Mosca.sol",
+    "line": 819,
+    "title": "Fix: exitProgram() no longer pays anything out",
+    "text": "The withdrawAll(msg.sender) call is gone: exitProgram() finds the caller in the reward queue and goes straight to removing it. The ~985 USDC of balanceUSDC credited by buy() stays a credit, withdrawable only through withdrawFiat(), which subtracts what it pays. No stablecoin leaves Mosca on exit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 56,
+      "title": "Same attack: join Mosca with 30 USDC",
+      "text": "run() joins with its 30 USDC seed exactly as in the vulnerable run, which activates the citizenship that buy() requires."
+    },
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "Flash-borrow 1,000 USDC",
+      "text": "The attacker flash-borrows 1,000 USDC from the PancakeV3 pool, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "buy() credits balanceUSDC",
+      "text": "buy(1,000 USDC, true, 2) pulls the 1,000 USDC into Mosca and credits balanceUSDC with about 985.22 USDC. This part is unchanged: the deposit is real and so is the credit."
+    },
+    {
+      "contract": "0x1962b3356122d6a56f978e112d14f5e23a25037d",
+      "file": "Mosca.sol",
+      "line": 819,
+      "title": "Fix: exitProgram() pays nothing",
+      "text": "exitProgram() removes the attacker from the reward queue without calling withdrawAll(). The vulnerable run received 986.78 USDC here; the patched run receives nothing, and the attacker's USDC balance is now 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "The next join() cannot be paid for",
+      "text": "The loop's first join(30 USDC) asks Mosca to pull 27 USDC from an attacker that holds none. USDC's transferFrom reverts with 'BEP20: transfer amount exceeds balance', and the whole transaction, flash loan included, is rolled back."
+    }
+  ]
+}

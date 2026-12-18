@@ -1,0 +1,14 @@
+--- a/Hold_Safe.sol
++++ b/Hold_Safe.sol
+@@ -425,6 +425,11 @@
+         path[1] = bnbAddress;
+         path[2] = tokenAddress;
+ 
++        // Refuse to quote off HS/WBNB reserves that already moved in this block,
++        // so a same-transaction (flash-loan) swap cannot set the HS price.
++        (, , uint32 pairUpdatedAt) = IPancakePair(0x8720862A4fB7e1CBAcfb42Cb32C9EB4F5E84e403).getReserves();
++        require(pairUpdatedAt != uint32(block.timestamp), "HS price moved this block");
++
+         // Calls the router to calculate the number of tokens
+         uint256[] memory amounts = pancakeRouter.getAmountsOut(value1, path);
+         uint256 AmountValue = (amounts[2] * usdtAmount) / quoteUSDTFactor;

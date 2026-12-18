@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop burning the pair's IPC and syncing it on every sell",
+  "summary": "_destroy() no longer deletes IPC from the IPC/USDT pair's balance and no longer calls pair.sync(); the queued destroy amount is dropped instead. Sells then only move the pool by the trade itself, so the attacker's buy-sell loop just pays fees and cannot repay its flash loans.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/1876663900663370056",
+    "note": "No post-mortem or fixed redeploy of AI IPC was found; TenArmor's alert and the DeFiHackLabs PoC only name the cause (every sell burns the pair's tokens). The fix is ours: remove that cause from _destroy(). The token holds no balance of its own to destroy, so the 'reproduce' mint (2x the burn, to the pool address) goes with the burn. No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xeab0d46682ac707a06aefb0ac72a91a3fd6fe5d1",
+      "chainId": 56,
+      "contractName": "Token",
+      "files": [
+        "Token.sol"
+      ]
+    }
+  ],
+  "test": "test/IPC_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "flashloan failed",
+    "label": "Reverts with 'flashloan failed': the loop loses money to fees, the DODO loan cannot be repaid, the pair keeps its 591,936 USDT"
+  },
+  "fix": {
+    "contract": "0xeab0d46682ac707a06aefb0ac72a91a3fd6fe5d1",
+    "file": "Token.sol",
+    "line": 281,
+    "title": "Fix: the sell no longer burns the pool's IPC",
+    "text": "_destroy() still runs on every sell, but it now only clears the queued destroyNum. It no longer subtracts IPC from the pair's balance and no longer calls pair.sync(), so the pair's IPC reserve stays where trading left it. The attacker's sell is priced against the pool's real IPC reserve, not against 1 IPC, and pays out only a fair, fee-reduced price."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "Same attack: flash-loan the war chest",
+      "text": "run() borrows 256,285.58 USDT from the DODO DPP pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Nest the second flash loan",
+      "text": "The callback borrows another 77,794.28 USDT from the DODO DVM pool: 334,079.86 USDT of working capital."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Flash-swap: buy IPC with all the USDT",
+      "text": "Each loop iteration still flash-swaps IPC out of the pair and pays for it with nearly all of its USDT in pancakeCall. On the patched token this is just a large buy at the pool's price."
+    },
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "The sell is priced against the real reserves",
+      "text": "The router sells the attacker's IPC back into the pair. On the first sell nothing is queued for destruction yet, and on the patched token nothing ever will be burned from the pool, so the trade prices against the pool's real IPC reserve and pays the 3.5% sell tax plus the swap fees."
+    },
+    {
+      "contract": "0xeab0d46682ac707a06aefb0ac72a91a3fd6fe5d1",
+      "file": "Token.sol",
+      "line": 281,
+      "title": "Fix: later sells leave the pool's IPC alone",
+      "text": "From the second sell on, destroyNum holds the amount queued by the previous sell and _destroy(destroyNum) runs. The patched function only clears that queue: no IPC is taken from the pair and pair.sync() is never called, so the IPC reserve is never crushed to 1 token and every round trip keeps losing fees."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "16 rounds later the capital is gone",
+      "text": "After the loop and the 77,794.28 USDT DVM repayment the attacker has about 132,900 USDT left. Roughly 123,000 USDT of its borrowed capital now sits in the pair."
+    },
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "The outer flash loan cannot be repaid",
+      "text": "Repaying the DPP loan needs 256,285.58 USDT, more than the attacker holds. The USDT transfer reverts, the DODO flash loans fail and run() reverts with 'flashloan failed'. The pair keeps all of its 591,936 USDT."
+    }
+  ]
+}

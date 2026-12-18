@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay the referral share on the ETH actually spent, not on msg.value",
+  "summary": "buy() now pays the referrer 22% of `tokensToBuy * TOKEN_PRICE` (the price of the tokens bought) instead of 22% of the gross `msg.value`. The refunded overpayment no longer earns a kickback, so a capped, oversized self-referral buy pays out 550 ETH on a 2,500 ETH purchase instead of 4,060.7 ETH, and the attacker cannot repay its flash loan.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/1854357930382156107",
+    "note": "ChiSale is a 2018 sale contract with no owner response: the only public analysis is TenArmor's alert, and no fixed redeploy or fix commit was found. The patch is remediation item 1 of the write-up: base the revenue share on the settled purchase price (`tokensToBuy * TOKEN_PRICE`, which equals `msg.value - remainder`). One expression on one line changes; no storage, constructor or interface change. Self-referral is left allowed: with the fix it is only a 22% discount paid out of the buyer's own payment, never more than the contract keeps."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x050163597d9905ba66400f7b3ca8f2ef23df702d",
+      "chainId": 1,
+      "contractName": "ChiSale",
+      "files": [
+        "ChiSale.sol"
+      ]
+    }
+  ],
+  "test": "test/ChiSale_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "flashLoan failed",
+    "label": "Reverts with flashLoan failed: the attacker cannot repay the 25,000 WETH loan, ChiSale keeps its ETH"
+  },
+  "fix": {
+    "contract": "0x050163597d9905ba66400f7b3ca8f2ef23df702d",
+    "file": "ChiSale.sol",
+    "line": 262,
+    "occurrence": 3,
+    "title": "Fix: the referral share is 22% of the price paid",
+    "text": "The exploit buy sends 18,457.75 ETH but is capped at 2,500,000 CHI, i.e. 2,500 ETH of tokens. The patched line pays the referrer 22% of tokensToBuy * TOKEN_PRICE = 550 ETH instead of 22% of msg.value = 4,060.71 ETH. The 15,957.75 ETH overpayment is still refunded, but it no longer earns a kickback, so the buy costs the attacker 1,950 ETH instead of draining ChiSale."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 54,
+      "title": "Same attack: borrow 25,000 WETH",
+      "text": "AttackerC asks the Balancer Vault for a 25,000 WETH flash loan (0 fee) for the on-chain attacker contract 0x931b...80eA, whose receiveFlashLoan unwraps it to ETH and runs both buys, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x050163597d9905ba66400f7b3ca8f2ef23df702d",
+      "file": "ChiSale.sol",
+      "line": 189,
+      "title": "Setup buy through the helper",
+      "text": "The helper calls buy{value: 1,993.493 ETH}(referrer = attacker contract). This buy is not capped: tokensSold goes from 6,507 to 2,000,000 and the helper gets 2,456,112 CHI, as before."
+    },
+    {
+      "contract": "0x050163597d9905ba66400f7b3ca8f2ef23df702d",
+      "file": "ChiSale.sol",
+      "line": 262,
+      "occurrence": 1,
+      "title": "Setup buy: share unchanged",
+      "text": "For an uncapped buy the price paid equals msg.value, so the patched line pays the same 22% as before: 438.56846 ETH to the attacker contract. ChiSale keeps the other 78%, 1,554.92 ETH."
+    },
+    {
+      "contract": "0x050163597d9905ba66400f7b3ca8f2ef23df702d",
+      "file": "ChiSale.sol",
+      "line": 215,
+      "occurrence": 2,
+      "title": "Exploit buy is capped",
+      "text": "buy{value: 18,457.75 ETH}(referrer = itself): tokensToBuy (18,457,751) exceeds maxBonusThreshold, so it is capped at 2,500,000 CHI = 2,500 ETH and the remaining 15,957.75 ETH becomes the refund."
+    },
+    {
+      "contract": "0x050163597d9905ba66400f7b3ca8f2ef23df702d",
+      "file": "ChiSale.sol",
+      "line": 262,
+      "occurrence": 3,
+      "title": "Fix: share on the 2,500 ETH paid",
+      "text": "The referral share is now 22% of tokensToBuy * TOKEN_PRICE = 550 ETH, not 22% of msg.value = 4,060.71 ETH. The kickback no longer exceeds what ChiSale keeps."
+    },
+    {
+      "contract": "0x050163597d9905ba66400f7b3ca8f2ef23df702d",
+      "file": "ChiSale.sol",
+      "line": 270,
+      "title": "The overpayment is refunded, nothing more",
+      "text": "msg.sender.transfer(remainder) returns the 15,957.75 ETH overpayment. Over both buys the attacker contract got back 3,504.92 ETH less than it spent, so it is that much short of the 25,000 ETH it borrowed."
+    },
+    {
+      "contract": "exploit",
+      "line": 63,
+      "title": "The flash loan cannot be repaid",
+      "text": "Re-wrapping 25,000 ETH to repay the Vault runs out of funds, receiveFlashLoan reverts, the Vault's flashLoan reverts and AttackerC stops with \"flashLoan failed\". Every buy is rolled back: ChiSale keeps its 5.78 ETH and its 2,488,617 CHI."
+    }
+  ]
+}

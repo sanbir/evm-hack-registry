@@ -1,0 +1,29 @@
+--- a/src/rebalancers/libraries/SwapLogic.sol
++++ b/src/rebalancers/libraries/SwapLogic.sol
+@@ -4,6 +4,7 @@
+  */
+ pragma solidity 0.8.22;
+ 
++import { ArcadiaLogic } from "./ArcadiaLogic.sol";
+ import { ERC20, SafeApprove } from "./SafeApprove.sol";
+ import { ICLPool } from "../interfaces/ICLPool.sol";
+ import { IPool } from "../interfaces/IPool.sol";
+@@ -15,6 +16,9 @@
+ library SwapLogic {
+     using SafeApprove for ERC20;
+ 
++    // Thrown when the router of a custom swap is an Arcadia Account.
++    error InvalidRouter();
++
+     /**
+      * @notice Swaps one token for another to rebalance the Liquidity Position.
+      * @param swapData Arbitrary calldata provided by an initiator for the swap.
+@@ -131,6 +135,8 @@
+     ) internal returns (uint256 balance0, uint256 balance1) {
+         // Decode the swap data.
+         (address router, uint256 amountIn, bytes memory data) = abi.decode(swapData, (address, uint256, bytes));
++        // The router is called with this contract as msg.sender, and this contract is an Asset Manager of Arcadia Accounts.
++        if (ArcadiaLogic.FACTORY.isAccount(router)) revert InvalidRouter();
+ 
+         // Approve token to swap.
+         address tokenToSwap = zeroToOne ? position.token0 : position.token1;

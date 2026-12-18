@@ -1,0 +1,10 @@
+--- a/contracts/WETC.sol
++++ b/contracts/WETC.sol
+@@ -60,6 +60,7 @@
+         require(amount > 0, "transfer amount to small");
+         if(whiteAddress[from] == 1 || whiteAddress[to] == 1){
+             super._transfer(from,to,amount);
++            return;
+         }
+         
+         (uint256 addLP, uint256 removeLP) = _isLiquidity(from, to);

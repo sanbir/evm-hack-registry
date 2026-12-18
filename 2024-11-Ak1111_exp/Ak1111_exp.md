@@ -344,6 +344,61 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Restore the self-call guard on nonblockingLzReceive1.** `OFT.nonblockingLzReceive1()` gets the
+one `require` its LayerZero look-alike `nonblockingLzReceive()` already has: the caller must be the
+contract itself. Nothing else changes: no storage layout, constructor or interface change, and the
+function keeps its selector and signature.
+
+```diff
+     ) public virtual override {
++        require(_msgSender() == address(this), "NonblockingLzApp: caller must be LzApp"); // FIX: only internal transaction, as in nonblockingLzReceive
+         _creditTo(_srcChainId, _srcAddress, _nonce);
+     }
+```
+
+**Why it stops the exploit.** The attack's only privileged step is the call
+`nonblockingLzReceive1(0, attacker, 62,802.55e18, "")`, which on the original code mints the
+pair's whole AK1111 reserve to the attacker for free. AkashaOFT never calls the `1` variant on
+itself (its only self-call, in `_blockingLzReceive`, uses the `nonblockingLzReceive` selector), so
+with the guard no outside caller can reach `_creditTo` → `_mint` through it. The call reverts with
+`NonblockingLzApp: caller must be LzApp`, nothing is minted, the swap never happens and the pair
+keeps its 31,854.80 USDT. New AK1111 can again only come from the authenticated path
+(`lzReceive` from `lzEndpoint` with a trusted remote).
+
+**Provenance.** TenArmor's alert (https://x.com/TenArmorAlert/status/1860554838897197135) reports
+the loss but no code fix; AkashaOFT was a backdoored token, so there is no fix commit or patched
+redeploy. The patch is ours: the guard is copied from `nonblockingLzReceive()` in
+[contracts_lzApp_NonblockingLzApp.sol:61](sources/AkashaOFT_c3B1b4/contracts_lzApp_NonblockingLzApp.sol#L61).
+Deleting the function (remediation item 1 above) closes the same mint path but also removes a
+selector; the guard keeps the interface and the line numbers. It also closes the mint path of the
+hash-gated `retryMessag3`, which calls `nonblockingLzReceive1` internally; the separate
+`retryMessag2` balance sweep is not part of this exploit and is left unchanged.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/token/oft/v1/OFT.sol](patch/src/contracts/token/oft/v1/OFT.sol)) is compiled
+with the on-chain contract's exact compiler settings, immutables carried over, and etched over the
+live AK1111 token at the fork block
+([patch/runtime/](patch/runtime/0xc3b1b45e5784a8efececfc0be2e28247d3f49963.hex)).
+[test/Ak1111_patch.sol](test/Ak1111_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-11-Ak1111_exp --match-path test/Ak1111_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_freeMintDrainsPool` (control, original code) | PASS: 62,802.55 AK1111 minted for free, attacker receives 15,907.47 USDT, pair USDT 31,854.80 → 15,947.33 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `NonblockingLzApp: caller must be LzApp`; pair keeps 31,854.80 USDT, AK1111 supply unchanged at 1,000,001,002, attacker gets nothing |
+| `test_patched_lzReceiveStillMintsAndTransfers` (token still works) | PASS: a `lzReceive` from the endpoint with a trusted remote mints 100 AK1111, which transfer normally; an untrusted remote is still rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the new `require` in
+`nonblockingLzReceive1()`, where the free mint now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

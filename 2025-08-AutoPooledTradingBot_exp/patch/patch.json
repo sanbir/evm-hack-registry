@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Burn the matching shares when withdrawInvestment() pays out",
+  "summary": "withdrawInvestment() now burns the shares worth its payout (rounded up) from `user.shares` and `tradingPool.totalShares`, and takes the payout out of `tradingPool.totalETH`. emergencyWithdrawAll() can then only redeem the shares the user still holds, so the same deposit is no longer paid twice.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/1676",
+    "note": "No post-mortem, fix commit or patched redeploy of AutoPooledTradingBot was found (only the defimon alert, which names the double withdrawal). The fix is remediation item 2 of the write-up: withdrawInvestment() reduces the share side by the value it pays out. The share amount is rounded up in the pool's favour and checked against the caller's shares; no storage layout, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x879e993e2e37de3b47f38c13858e1f337d51448b",
+      "chainId": 1,
+      "contractName": "AutoPooledTradingBot",
+      "files": [
+        "AutoPooledTradingBot.sol"
+      ]
+    }
+  ],
+  "test": "test/AutoPooledTradingBot_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the two payouts no longer cover the flash swap, so nothing is drained and the pool keeps its ETH"
+  },
+  "fix": {
+    "contract": "0x879e993e2e37de3b47f38c13858e1f337d51448b",
+    "file": "AutoPooledTradingBot.sol",
+    "line": 2939,
+    "title": "Fix: the payout burns the shares behind it",
+    "text": "withdrawInvestment() now computes how many shares the 0.1728 ETH payout is worth (rounded up), requires the caller to hold them, and removes them from `user.shares` and `tradingPool.totalShares` while taking 0.1728 ETH out of `tradingPool.totalETH`. Only the shares for the remaining 10% of the deposit stay redeemable."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "Same attack: flash-swap 0.192 WETH",
+      "text": "execute() borrows 0.192 WETH from the WETH-SPX pair exactly as in the vulnerable run. It must repay 0.192 WETH plus the 0.3% fee before the callback ends."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Deposit 0.192 ETH",
+      "text": "The unwrapped ETH is deposited. The patched deposit() is unchanged: it mints shares and credits `user.totalInvested`."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "withdrawInvestment() still pays 90% of the deposit",
+      "text": "The attacker calls withdrawInvestment(0) and receives 0.171936 ETH (90% of 0.192 ETH minus the 0.5% fee), as before."
+    },
+    {
+      "contract": "0x879e993e2e37de3b47f38c13858e1f337d51448b",
+      "file": "AutoPooledTradingBot.sol",
+      "line": 2939,
+      "title": "Fix: the shares behind that payout are burned",
+      "text": "This time the payout also burns the shares it is worth and lowers `tradingPool.totalETH` by 0.1728 ETH. The attacker is left with shares for only 10% of its deposit."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "emergencyWithdrawAll() redeems only what is left",
+      "text": "The emergency exit now redeems the remaining shares, about 0.0192 ETH, and pays 0.01728 ETH after the 10% penalty instead of 0.1728 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "The flash swap cannot be repaid",
+      "text": "The attacker holds about 0.1892 ETH but owes the pair 0.1926 ETH. Wrapping the repayment fails, the whole transaction reverts, and the pool keeps all of its ETH."
+    }
+  ]
+}

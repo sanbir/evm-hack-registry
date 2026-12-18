@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Always debit the spender's allowance in transferFrom",
+  "summary": "transferFrom() now runs `_approve(sender, msgSender, allowance.sub(amount))` for every caller, instead of only when `msg.sender != _taxWallet` (and the recipient is not 0xdead). The tax wallet becomes an ordinary spender, so it can no longer pull the pair's IRYSAI without an approval.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/1925012844052975776",
+    "note": "IRYSAI was a deliberate backdoor (rug pull by the deployer), so there is no protocol fix or redeploy. The TenArmor alert reports the drain; the code fix is ours: make the allowance debit in transferFrom unconditional, as in a standard ERC20 (write-up remediation item 1). This also removes the second exemption in the same condition (transfers to 0xdead skipped the allowance when the sender is not the pair). setTaxWallet() is left unchanged: without the spend bypass the tax wallet only receives fees. No storage layout or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x746727fc8212ed49510a2cb81ab0486ee6954444",
+      "chainId": 56,
+      "contractName": "StandardToken",
+      "files": [
+        "contracts/CA.sol"
+      ]
+    }
+  ],
+  "test": "test/IRYSAI_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds allowance",
+    "label": "Reverts with \"ERC20: transfer amount exceeds allowance\": the pair keeps its IRYSAI and its 107.47 WBNB"
+  },
+  "fix": {
+    "contract": "0x746727fc8212ed49510a2cb81ab0486ee6954444",
+    "file": "contracts/CA.sol",
+    "line": 268,
+    "title": "Fix: the tax wallet must have an allowance too",
+    "text": "transferFrom() now debits `_allowances[pair][helper]` for every caller. The pair never approved the helper contract, so the allowance is 0 and `sub(amount, \"ERC20: transfer amount exceeds allowance\")` reverts. The revert also undoes the balance move `_transfer` made a moment earlier, so no IRYSAI leaves the pair."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 66,
+      "title": "Same attack: the helper is the tax wallet",
+      "text": "As before, addr1 called setTaxWallet(helper) in setup; that function is unchanged. Now addr3 calls the helper's burn(), which looks up the IRYSAI/WBNB pair."
+    },
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "Read the pair's IRYSAI balance",
+      "text": "The helper reads the pair's IRYSAI balance, the amount it wants to take."
+    },
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "transferFrom(pair, helper) with no approval",
+      "text": "The helper calls transferFrom for 99.99% of the pair's IRYSAI. The pair never approved it; on the original code the tax wallet did not need an approval."
+    },
+    {
+      "contract": "0x746727fc8212ed49510a2cb81ab0486ee6954444",
+      "file": "contracts/CA.sol",
+      "line": 268,
+      "title": "Fix: the allowance is checked for every caller",
+      "text": "The `msg.sender != _taxWallet` exemption is gone. The helper's allowance over the pair's tokens is 0, so the subtraction reverts with \"ERC20: transfer amount exceeds allowance\". burn() reverts as a whole: no sync, no swap, and the pair keeps its 107.47 WBNB."
+    }
+  ]
+}

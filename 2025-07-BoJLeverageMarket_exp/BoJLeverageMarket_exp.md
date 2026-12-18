@@ -192,6 +192,137 @@ flowchart TD
 5. **Don't distribute flash fees through the index on near-empty reserves.** Either route `premiumToLP` to `accruedToTreasury` (claimable, not index-moving) when `totalLiquidity` is below threshold, or distribute pro-rata to current scaled balances via an explicit mint rather than an index bump.
 6. **Add a "reserve must be seeded before borrowing against it" invariant** so an asset with zero real liquidity cannot serve as collateral even if its index is manipulated.
 
+## Fix
+
+**Round aToken mints down and burns up, so a supply/withdraw cycle cannot take out more cbBTC than it put in.**
+The BoJ `AToken` implementation (`0x3e72d6c3…`, which every BoJ aToken proxy delegates to) now
+mints `amount.rayDivFloor(index)` shares on supply and burns `amount.rayDivCeil(index)` shares on
+withdraw (capped at the user's scaled balance), instead of rounding both half up. The rounding
+goes through two new virtual hooks in `ScaledBalanceTokenBase` whose default keeps the old
+half-up rounding, so the `VariableDebtToken` that shares that base is unchanged. Treasury mints
+keep half-up division, which turns the Pool's `accruedToTreasury.rayMul(index)` back into exactly
+the accrued shares. `WadRayMath` gains `rayDivFloor` and `rayDivCeil`. No storage, constructor or
+external interface changes; the index math in the Pool's logic libraries is untouched.
+
+```diff
+   ) internal returns (bool) {
+-    uint256 amountScaled = amount.rayDiv(index);
++    uint256 amountScaled = _getMintScaledAmount(onBehalfOf, amount, index);
+     require(amountScaled != 0, Errors.INVALID_MINT_AMOUNT);
+ ...
+   function _burnScaled(address user, address target, uint256 amount, uint256 index) internal {
+-    uint256 amountScaled = amount.rayDiv(index);
++    uint256 amountScaled = _getBurnScaledAmount(user, amount, index);
+     require(amountScaled != 0, Errors.INVALID_BURN_AMOUNT);
+```
+
+```diff
+   // AToken.sol: the AToken's rounding
++  function _getMintScaledAmount(
++    address onBehalfOf,
++    uint256 amount,
++    uint256 index
++  ) internal view override returns (uint256) {
++    return onBehalfOf == _treasury ? amount.rayDiv(index) : amount.rayDivFloor(index);
++  }
++
++  function _getBurnScaledAmount(
++    address user,
++    uint256 amount,
++    uint256 index
++  ) internal view override returns (uint256) {
++    uint256 amountScaled = amount.rayDivCeil(index);
++    uint256 scaledBalance = super.balanceOf(user);
++    return amountScaled > scaledBalance ? scaledBalance : amountScaled;
+   }
+```
+
+```diff
+   // WadRayMath.sol: copied from Aave v3.5
++  function rayDivCeil(uint256 a, uint256 b) internal pure returns (uint256 c) {
++    assembly {
++      // Overflow check: Ensure a * RAY does not exceed uint256 max
++      if or(iszero(b), iszero(iszero(gt(a, div(not(0), RAY))))) {
++        revert(0, 0)
++      }
++      let scaled := mul(a, RAY)
++      c := add(div(scaled, b), iszero(iszero(mod(scaled, b))))
++    }
++  }
++
++  function rayDivFloor(uint256 a, uint256 b) internal pure returns (uint256 c) {
++    assembly {
++      // Overflow check: Ensure a * RAY does not exceed uint256 max
++      if or(iszero(b), iszero(iszero(gt(a, div(not(0), RAY))))) {
++        revert(0, 0)
++      }
++      c := div(mul(a, RAY), b)
++    }
++  }
+```
+
+**Why it stops the exploit.** Inflating the index is not theft on its own. After the 150 flash
+loans the attacker's single cbBTC share is worth 526,644,751 cbBTC wei (5.27 cbBTC), and it is
+still backed by the attacker's own donation and flash-loan fees, so the six borrows taken against
+it are covered. The theft is the recovery helper taking that cbBTC back out while the share stays
+behind as collateral: it supplies 526,644,751 wei (1 share) and withdraws 789,967,125 wei
+(1.4999999972 shares' worth), which half-up rounding burns as 1 share, a 263,322,374-wei profit
+per cycle. On the original code the run ends with the aToken holding 0 cbBTC while the attack
+contract's 1 share still claims 5.27 cbBTC. With the patch the helper's first withdrawal burns
+`ceil(1.4999999972)` = 2 shares, both of its shares; its next 526,644,751-wei supply mints 1
+share, and the following 789,967,125-wei withdrawal exceeds that share's value, so the Pool
+reverts with `32` (`NOT_ENOUGH_AVAILABLE_USER_BALANCE`). The revert unwinds the borrows and both
+flash loans: the attacker gets no WETH, USDC, AERO, MORPHO, DEGEN or VIRTUAL. Rounding the mint
+down closes the mirror route (paying half a share's worth for a whole share): at the inflated
+index that supply now mints 0 shares and reverts with `24` (`INVALID_MINT_AMOUNT`).
+
+**Provenance.** No BoJ post-mortem, fix commit or patched redeploy was found. Upstream Aave fixed
+this rounding class in Aave v3.5, whose aToken mints round down and burns round up
+([`TokenMath.sol`](https://github.com/aave-dao/aave-v3-origin/blob/main/src/contracts/protocol/libraries/helpers/TokenMath.sol));
+`rayDivFloor` and `rayDivCeil` are copied from aave-v3-origin's `WadRayMath`. Two deviations:
+v3.5 burns the whole scaled balance on a withdraw-all inside the Pool's logic library, a separate
+contract here, so the AToken caps the rounded-up burn at the scaled balance; and v3.5 passes
+treasury accruals as a scaled amount, while this Pool passes them as `accruedToTreasury.rayMul(index)`,
+so treasury mints keep half-up division (a floor would turn a 1-share accrual worth just over 1 wei
+into 0 shares and revert). aToken transfers keep their rounding: they move shares, they do not
+create them. The index inflation itself (`cumulateToLiquidityIndex` over a 1-share supply) runs
+in the BoJ Pool's separately linked FlashLoanLogic library, which is not verified on BaseScan, so
+it is not patched here. Aave v3.1 also blocks that path in `ValidationLogic.validateFlashloanSimple`
+([v3.1.0](https://github.com/aave-dao/aave-v3-origin/blob/v3.1.0/src/core/contracts/protocol/libraries/logic/ValidationLogic.sol)),
+which rejects a flash loan larger than the aToken's `totalSupply()`. None of the Remediation items
+above is this patch; items 1, 2 and 5 would also need changes in the unverified logic library.
+Two corrections to the sections above, from the runs below: the local run now passes, and the
+index grows linearly, not by compounding, because the aToken's `totalSupply()` already includes
+the index (150 fees of ~3.51 million cbBTC wei each add up to the 526,644,751-wei share value).
+
+**Verified with Foundry.** The patched sources
+([AToken.sol](patch/src/@aave/core-v3/contracts/protocol/tokenization/AToken.sol),
+[ScaledBalanceTokenBase.sol](patch/src/@aave/core-v3/contracts/protocol/tokenization/base/ScaledBalanceTokenBase.sol),
+[WadRayMath.sol](patch/src/@aave/core-v3/contracts/protocol/libraries/math/WadRayMath.sol))
+are compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the `AToken` implementation `0x3e72d6c3…` at the fork block
+([patch/runtime/](patch/runtime/0x3e72d6c394e212c69b540d4ceef4cdb424670fd6.hex)).
+[test/BoJLeverageMarket_patch.sol](test/BoJLeverageMarket_patch.sol) runs the same attack against
+both versions:
+
+```bash
+_shared/run_poc.sh 2025-07-BoJLeverageMarket_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_borrowsAgainstPhantomShare` (control, original code) | PASS: attacker keeps 3,206.29 AERO and 1,267.77 USDC (plus WETH, MORPHO, DEGEN, VIRTUAL); the cbBTC aToken ends with 0 cbBTC while the attack contract's 1 share claims 5.27 cbBTC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `32`; attacker 0 AERO, 0 USDC, 0 WETH, the cbBTC aToken is unchanged, no cbBTC shares minted, index stays 1e27 |
+| `test_patched_roundingFavorsTheReserve` (rounding at the inflated index) | PASS: with 1 share worth 526,644,751 wei, half a share's worth reverts with `24`, 2 shares' worth mints 2 shares, withdrawing 1.5 shares' worth burns both, and the next 1-share cycle reverts with `32` |
+| `test_patched_supplyAndWithdrawStillWork` (honest supplier) | PASS: 1 cbBTC supplied, grows to 1.00024990 with a flash-loan fee; partial and full withdraw return 1.00024989 cbBTC |
+| `test_patched_mintToTreasuryStillWorks` (treasury accrual) | PASS: on the AERO reserve, 30 days of interest (an honest 100-AERO borrow included) accrue 104,221,807,268,724,133 scaled units to the treasury; minting them (and a 1-share accrual) gives the treasury exactly that many shares |
+
+The PoC's own `testExploit` still passes in the same run.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `AToken`. "Go to the fix" stops on the `rayDivCeil` line where the
+helper's 1.5-shares withdrawal now burns 2 shares.
+
 ## How to reproduce
 
 The PoC is designed to run fully **offline** via the shared anvil harness from the committed `anvil_state.json`:

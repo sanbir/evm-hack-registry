@@ -365,6 +365,68 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Lower the price on every sell, by the same step a buy raises it.** `sell()` now ends with
+`currentPrice = currentPrice.sub(calculatePriceIncrease(requiredUSDT))`, the mirror image of the
+step `handleRatio()` adds after a buy. The added line replaces a whitespace-only line, so no other
+line moves; the storage layout, the constructor, the external interface and the sell quote
+(`currentPrice × 90 / 100`) stay as they were.
+
+```diff
+             emit SellOrderCreated(sellOrderId, uint256(amount), uint256(sellPrice), msg.sender);
+         }
+         buyBack();
+-        
++        currentPrice = currentPrice.sub(calculatePriceIncrease(requiredUSDT));
+     }
+```
+
+**Why it stops the exploit.** The attack depends on the price staying pinned at the peak its own
+buys created. With the fix each sell lowers the price by the same amount a buy of that USDT value
+adds. At this price level `calculatePriceIncrease()` takes its `currentPrice <= 10e18` branch and
+returns `transactionValue / 100,000` (not the `/ 21,000,000` branch described above, which only
+applies above 100 BUSD/LIFE). The 53 buys are unchanged: they cost 109,967.85 BUSD and lift the
+price from 1.58349 to 2.68317. The first sell still pays 2,414.85 BUSD, but it drops the price to
+2.65902, and each further sell lowers it again: the 53rd pays only 1,509.11 BUSD and leaves the
+price at 1.66170. The 53,000 LIFE bring back 102,147.17 BUSD, 7,820.69 BUSD less than they cost.
+The attacker ends the sell loop with 102,179.31 BUSD, cannot return the 110,000 BUSD flash loan,
+and BUSD's `transfer` reverts with `BEP20: transfer amount exceeds balance`, unwinding the whole
+transaction. The 10% sell haircut now works as intended: a round trip leaves the price above
+where it started and costs the trader money.
+
+**Provenance.** Verichains' [analysis of the incident](https://blog.verichains.io/p/life-protocol-hack-analysis)
+names the cause: `sell()` never updates the price (it omits the `handleRatio()` call `buy()`
+makes), so the buy price rises with every buy while the sell price stays put. No fix commit,
+patched redeploy or protocol statement was found, so the code change is ours. Simply calling
+`handleRatio()` from `sell()` would not work, because its `else` branch only ever raises the
+price; the patch reuses `calculatePriceIncrease()` on the USDT value of the sale so that both sides
+move the price by one rule. This is remediation item 1 above (a symmetric curve); items 2–5 are
+broader redesigns and are not part of the patch.
+
+**Verified with Foundry.** The patched source ([patch/src/LifeProtocolContract.sol](patch/src/LifeProtocolContract.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`LifeProtocolContract` at the fork block
+([patch/runtime/](patch/runtime/0x42e2773508e2ae8ff9434bea599812e28449e2cd.hex)).
+[test/Lifeprotocol_patch.sol](test/Lifeprotocol_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-04-Lifeprotocol_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsReserve` (control, original code) | PASS: attacker contract (starting with 0 BUSD) ends with 18,019.21 BUSD, the protocol loses 18,019.21 BUSD, price left at 2.68317 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; attacker gets 0 BUSD, the protocol keeps its 52,702.68 BUSD and its price |
+| `test_patched_roundTripLoses` (same 53 buys + 53 sells with 110,000 BUSD of own capital) | PASS: trader ends with 102,179.31 BUSD (−7,820.69), the protocol's BUSD grows, price ends at 1.66170 |
+| `test_patched_buyAndSellStillWork` (normal use) | PASS: a 1,000 LIFE buy raises the price 1.58349 → 1.59932; a 500 LIFE sell pays 90% of it at once and lowers the price to 1.59213 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `sell()`. "Go to the fix" jumps to the first sell, where the new
+line lowers the price from 2.68317 to 2.65902.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

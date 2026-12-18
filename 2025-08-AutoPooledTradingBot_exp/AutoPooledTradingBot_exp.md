@@ -240,6 +240,71 @@ flowchart TD
 5. **Cap emergency-exit impact / add a timelock between withdrawals.** A per-position cool-down between `withdrawInvestment` and `emergencyWithdrawAll` would prevent same-transaction chaining, though the root fix is still (1)–(2).
 6. **Economic sanity check.** Any single deposit should never be able to withdraw more than ~1.0× its principal in aggregate. Add an invariant `totalWithdrawn <= totalInvested` across both paths and revert otherwise.
 
+## Fix
+
+**Burn the matching shares when withdrawInvestment() pays out.** `withdrawInvestment()` now
+burns the shares its payout is worth (rounded up, in the pool's favour) from `user.shares` and
+`tradingPool.totalShares`, and takes the payout out of `tradingPool.totalETH`, after checking the
+caller holds that many shares. This is remediation item 2 above. Nothing else changes: same
+storage layout, same interface, no new state.
+
+```diff
+         require(amountAfterFee >= minExpected, "Slippage too high");
+         
++        // Burn the shares backing this payout so emergencyWithdrawAll() cannot redeem them again
++        uint256 sharesToBurn = (withdrawableAmount * tradingPool.totalShares + tradingPool.totalETH - 1) / tradingPool.totalETH;
++        require(sharesToBurn <= user.shares, "Insufficient shares");
++        user.shares -= sharesToBurn;
++        tradingPool.totalShares -= sharesToBurn;
++        tradingPool.totalETH -= withdrawableAmount;
+         user.totalWithdrawn += amountAfterFee;
+         
+         payable(msg.sender).transfer(amountAfterFee);
+```
+
+**Why it stops the exploit.** The attack is paid twice for one deposit: `withdrawInvestment()`
+returns 90% of it without touching the shares, then `emergencyWithdrawAll()` redeems all the
+shares again. With the fix, the first payout of 0.1728 ETH burns 90% of the attacker's shares, so
+the emergency exit can only redeem the remaining 10% (0.0192 ETH, 0.01728 ETH after the 10%
+penalty). The attacker ends up with about 0.1892 ETH against a 0.192577 ETH flash-swap
+repayment, wrapping the repayment fails, and the whole transaction reverts: no profit, and the
+pool's 0.1736 ETH balance, `totalETH` and `totalShares` are unchanged. The reverse order is
+closed too: after `emergencyWithdrawAll()` (and its 90-day ban) the user holds no shares, so
+`withdrawInvestment()` reverts with `Insufficient shares` instead of paying another 9% from the pool.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of `AutoPooledTradingBot` was
+found; the only public reference is the [defimon alert](https://t.me/defimon_alerts/1676), which
+names the double withdrawal. The patch is derived: it implements remediation item 2, with the
+burned share amount rounded up so rounding never lowers other depositors' share price.
+
+**Verified with Foundry.** The patched source ([patch/src/AutoPooledTradingBot.sol](patch/src/AutoPooledTradingBot.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+contract at the fork block ([patch/runtime/](patch/runtime/0x879e993e2e37de3b47f38c13858e1f337d51448b.hex)).
+[test/AutoPooledTradingBot_patch.sol](test/AutoPooledTradingBot_patch.sol) runs the same attack
+against both versions:
+
+```bash
+_shared/run_poc.sh 2025-08-AutoPooledTradingBot_exp --match-path test/AutoPooledTradingBot_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_doubleWithdrawalDrainsPool` (control, original code) | PASS: attacker profit 0.152158266800401203 ETH, pool loses 0.1728 ETH (minus 1 wei) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts; attacker 0 ETH, pool balance stays 0.173633956504319561 ETH, `totalETH`/`totalShares` unchanged |
+| `test_patched_withdrawInvestmentStillWorks` (functionality) | PASS: a 1 ETH depositor withdraws 0.8955 ETH, `totalETH` drops by 0.9 ETH, ~10% of the shares remain and are still redeemable |
+| `test_patched_bothExitsPayAtMostTheDeposit` (functionality) | PASS: both exits on a 1 ETH deposit return 0.985499999999999996 ETH in total; other depositors' share price does not drop |
+| `test_patched_reverseOrderPaysNothingExtra` (reverse order) | PASS: emergency exit pays 0.9 ETH; 91 days later `withdrawInvestment()` reverts with `Insufficient shares` |
+
+The test deploys the attack contract with CREATE2 because the fork state already has code at
+the plain CREATE address; for the same reason the original `testExploit()` currently fails with
+`CreateCollision` under `_shared/run_poc.sh`.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `withdrawInvestment()`. "Go to the fix" jumps to the line where the
+payout burns its shares; the walkthrough follows the attack until the flash-swap repayment fails.
+
+---
+
 ## How to reproduce
 
 The PoC runs fully **offline** via the shared anvil harness loaded from the committed `anvil_state.json` (no RPC needed). From the registry root:

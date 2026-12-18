@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price minted HYDT at a time-weighted BNB/USD average, not the pair's live reserves",
+  "summary": "`initialMint()` no longer values the deposited BNB with `DataFetcher.quote`, the WBNB/USDT pair's live reserve ratio. It uses a time-weighted average BNB/USD price built from the pair's cumulative price over windows of at least one hour, and reverts while no average exists. A swap made earlier in the same block counts for zero seconds in that average, so a flash-loan dump no longer changes how much HYDT is minted.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/1844241843518951451",
+    "note": "TenArmor's alert (linked from the PoC) names the cause: InitialMintV2 prices BNB from the Pancake V2 WBNB/USDT pair. No HYDT post-mortem, fix commit or verified fixed redeploy of InitialMintV2 was found (web search for HYDT / Hydt Protocol incident reports; BscScan source lookups are not available with the free Etherscan V2 key). The code fix is ours and follows the write-up's Remediation item 1: the standard Uniswap V2 cumulative-price TWAP (ExampleOracleSimple / UniswapV2OracleLibrary pattern) over the same WBNB/USDT pair the protocol already uses, so no new external dependency. An etched contract cannot seed a price observation, so on the fork state the average is empty and initialMint() reverts with 'InitialMint: BNB price not ready'; the forge test also runs the attack after a one-hour window is recorded, where the mint pays 11 BNB at the averaged ~570.92 USD/BNB and the flash loan cannot be repaid. New state is three uint256 variables declared after the last existing one (slots 9-11); no immutables, no constructor change; initialMint() keeps its signature; one public function (updatePrice) and one constant (PRICE_PERIOD) are added. Reserve.sol also calls DataFetcher.quote, but only for the USD figure in its In/Out events, so it is not changed; the getCurrentPrice() view is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa2268fcc2fe7a2bb755fbe5a7b3ac346ddfedb9b",
+      "chainId": 56,
+      "contractName": "InitialMintV2",
+      "files": [
+        "contracts/InitialMintV2.sol"
+      ]
+    }
+  ],
+  "test": "test/HYDT_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AS",
+    "label": "Reverts with AS: initialMint() refuses to price BNB without a time-weighted average, so no HYDT is minted, the attacker has nothing to sell and the whole 11M USDT flash loan unwinds; no profit"
+  },
+  "fix": {
+    "contract": "0xa2268fcc2fe7a2bb755fbe5a7b3ac346ddfedb9b",
+    "file": "contracts/InitialMintV2.sol",
+    "line": 219,
+    "title": "Fix: no mint without a time-weighted BNB price",
+    "text": "initialMint() now prices msg.value with _quoteBNBInUSD(), which multiplies it by _priceAverage, the WBNB/USDT pair's average price over at least one hour, instead of the reserves at this moment. The patched contract has no recorded window yet, so this require reverts. Once a window exists, the 11M USDT dump earlier in the same block counts for zero seconds in the average, and 11 BNB mint about 6,280 HYDT instead of 54,258."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 33,
+      "title": "Same attack: flash-loan 11M USDT",
+      "text": "pool.flash() borrows 11,000,000 USDT from the PancakeSwap V3 pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 40,
+      "title": "Dump USDT into the WBNB/USDT pair",
+      "text": "Selling all 11M USDT for WBNB still moves the pair's spot price from about 570.9 to 4,932.5 USDT per BNB. The pair records this swap's timestamp, so it is part of the current block."
+    },
+    {
+      "contract": "0xa2268fcc2fe7a2bb755fbe5a7b3ac346ddfedb9b",
+      "file": "contracts/InitialMintV2.sol",
+      "line": 167,
+      "title": "initialMint() asks for the averaged price",
+      "text": "The mint no longer calls DataFetcher.quote() on the live reserves. _quoteBNBInUSD() first updates the time-weighted price from the pair's cumulative price, where the dump counts for zero seconds."
+    },
+    {
+      "contract": "0xa2268fcc2fe7a2bb755fbe5a7b3ac346ddfedb9b",
+      "file": "contracts/InitialMintV2.sol",
+      "line": 219,
+      "title": "Fix: no averaged price, no mint",
+      "text": "No price window has been recorded yet, so _priceAverage is 0 and initialMint() reverts with 'InitialMint: BNB price not ready'. No HYDT is minted and the 11 BNB stay with the attacker."
+    },
+    {
+      "contract": "exploit",
+      "line": 43,
+      "title": "The failure is swallowed, but there is nothing to sell",
+      "text": "The exploit ignores the result of the low-level call and reads its HYDT balance: 0. Half of 0 is approved for the V3 router."
+    },
+    {
+      "contract": "exploit",
+      "line": 55,
+      "title": "Selling zero HYDT reverts the whole attack",
+      "text": "exactInputSingle() with amountIn 0 reverts with AS in the V3 pool. The flash callback fails, the flash loan unwinds, and the attacker ends with nothing."
+    }
+  ]
+}

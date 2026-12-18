@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject an absurd oracle price before inverting it into the exchange rate",
+  "summary": "`_updateExchangeRate()` now reads the oracle price into `priceFromOracle` and reverts with `InvalidOraclePrice()` when it exceeds `1e22`, before computing `1e36 / price`. The inflated ~2e36 share price of the 1-wei vault deposit can no longer truncate the exchange rate to 0, so `borrow()` reverts instead of passing the LTV check.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/resupplyfi/resupply/commit/d84b3bf6319e974980b45b8b126ac93614836500",
+    "note": "Resupply's own post-incident commit d84b3bf ('revert on abnormal price', 7 Jul 2025) adds the `priceFromOracle > 1e22` check to ResupplyPairCore._updateExchangeRate() and the `InvalidOraclePrice()` error to ResupplyPairConstants. Applied verbatim to the verified ResupplyPair source; the same commit's new BorrowLimitController operator contract is not part of this fix and is left out. BasicVaultOracle is unchanged, as in Resupply's commit."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x6e90c85a495d54c6d7e1f3400fef1f6e59f86bd6",
+      "chainId": 1,
+      "contractName": "ResupplyPair",
+      "files": [
+        "src/protocol/pair/ResupplyPairCore.sol",
+        "src/protocol/pair/ResupplyPairConstants.sol"
+      ]
+    }
+  ],
+  "test": "test/ResupplyFi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidOraclePrice()",
+    "label": "Reverts with InvalidOraclePrice(): no reUSD is borrowed, the flash loan unwinds, the attacker ends with 0 USDC"
+  },
+  "fix": {
+    "contract": "0x6e90c85a495d54c6d7e1f3400fef1f6e59f86bd6",
+    "file": "src/protocol/pair/ResupplyPairCore.sol",
+    "line": 576,
+    "title": "Fix: the inflated price is rejected, not inverted",
+    "text": "The oracle returns the vault's `convertToAssets(1e18)`, about 2e36 after the attacker's 1-wei first deposit. That is far above the `1e22` ceiling (normal share prices are around 1e18), so `_updateExchangeRate()` reverts with `InvalidOraclePrice()` before it can compute `1e36 / 2e36 = 0`. No zero exchange rate is stored, the solvency check never sees one, and the revert unwinds the borrow and the whole flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "Same attack: flash-loan 4,000 USDC from Morpho",
+      "text": "run() requests the same 4,000 USDC Morpho flash loan as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "Mint 1 wei of vault shares in the empty vault",
+      "text": "After donating 2,000 crvUSD to the controller, `mint(1)` makes the attacker the first depositor: 1 wei of shares now stands for ~2e18 crvUSD, so `convertToAssets(1e18)` is ~2e36. The patch does not touch the vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "Post the 1 wei share as collateral",
+      "text": "`addCollateralVault(1)` still succeeds: adding collateral does not price it."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Ask to borrow 10,000,000 reUSD",
+      "text": "`borrow()` updates the exchange rate from the oracle before minting, exactly as before."
+    },
+    {
+      "contract": "0x6e90c85a495d54c6d7e1f3400fef1f6e59f86bd6",
+      "file": "src/protocol/pair/ResupplyPairCore.sol",
+      "line": 572,
+      "title": "The oracle still returns the inflated price",
+      "text": "`getPrices()` reads `convertToAssets(1e18)` of the manipulated vault: ~2e36, the same number that produced a zero exchange rate in the vulnerable run."
+    },
+    {
+      "contract": "0x6e90c85a495d54c6d7e1f3400fef1f6e59f86bd6",
+      "file": "src/protocol/pair/ResupplyPairCore.sol",
+      "line": 576,
+      "title": "Fix: the price is above 1e22, so borrow() reverts",
+      "text": "`revert InvalidOraclePrice()`: nothing is minted, and the revert propagates through the flash-loan callback, so the whole attack unwinds and the attacker keeps 0 USDC."
+    }
+  ]
+}

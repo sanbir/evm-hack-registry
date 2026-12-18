@@ -352,6 +352,104 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Value burned PDZ at the pair's time-weighted average price, not the spot getAmountsOut quote.**
+`burnToHolder()` now gets `deserved` from `_burnValue(amount)`: a Uniswap-V2 cumulative-price TWAP of
+the same PDZ/WBNB pair `getAmountsOut` reads, averaged over at least one hour between observations
+that the new, permissionless `updateBurnPrice()` records. Three state variables are appended after the
+last existing one; no existing slot, immutable, constructor or existing function signature changes.
+This is remediation item 1 above.
+
+```diff
+         uint256 deserved = 0;
+-        deserved = uniswapRouter.getAmountsOut(amount, path)[path.length - 1];
++        deserved = _burnValue(amount); // TWAP of the pair, not the spot getAmountsOut quote
+         _burnToken.burnToholder(sender, amount, deserved);
+         _BurnTokenToDead(sender,amount);
+         burnFeeRewards(sender,deserved);
+@@
++    uint32 public constant BURN_PRICE_PERIOD = 1 hours;
++    uint256 public burnPriceCumulativeLast;
++    uint32 public burnPriceTimestampLast;
++    uint256 public burnPriceAverage; // UQ112x112: WETH wei per burn-token unit
++    function updateBurnPrice() public {
++        (uint256 cumulative, uint32 timestamp) = _burnPriceCumulative(address(_burnToken), uniswapRouter.WETH());
++        uint32 elapsed;
++        unchecked { elapsed = timestamp - burnPriceTimestampLast; }
++        if (burnPriceTimestampLast != 0 && elapsed < BURN_PRICE_PERIOD) return;
++        if (burnPriceTimestampLast != 0) {
++            unchecked { burnPriceAverage = (cumulative - burnPriceCumulativeLast) / elapsed; }
++        }
++        burnPriceCumulativeLast = cumulative;
++        burnPriceTimestampLast = timestamp;
++    }
++    function _burnValue(uint256 amount) private returns (uint256) {
++        updateBurnPrice();
++        require(burnPriceAverage > 0, "burn price not ready");
++        return amount.mul(burnPriceAverage) >> 112;
++    }
++    function _burnPriceCumulative(address token, address weth) private view returns (uint256 cumulative, uint32 timestamp) {
++        bool tokenIs0 = token < weth;
++        // the pair getAmountsOut quoted: PancakeLibrary.pairFor (CREATE2 address, Pancake init code hash)
++        IUniswapV2Pair pair = IUniswapV2Pair(address(uint160(uint256(keccak256(abi.encodePacked(hex"ff", uniswapRouter.factory(),
++            keccak256(tokenIs0 ? abi.encodePacked(token, weth) : abi.encodePacked(weth, token)),
++            hex"00fb7f630766e6a796048ea87d01acd3068e8ff67d078148a3fa3f4a84f69bd5"))))));
++        cumulative = tokenIs0 ? pair.price0CumulativeLast() : pair.price1CumulativeLast();
++        timestamp = uint32(block.timestamp % 2**32);
++        (uint112 reserve0, uint112 reserve1, uint32 timestampLast) = pair.getReserves();
++        if (timestampLast != timestamp) {
++            (uint256 rToken, uint256 rWeth) = tokenIs0 ? (uint256(reserve0), uint256(reserve1)) : (uint256(reserve1), uint256(reserve0));
++            unchecked { cumulative += ((rWeth << 112) / rToken) * (timestamp - timestampLast); }
++        }
++    }
+```
+
+**Why it stops the exploit.** The attack buys PDZ with 10 flash-borrowed WBNB in a pair that held
+only ~0.0082 WBNB, then burns 5,467,668,273 PDZ units in the same transaction; `getAmountsOut` valued
+them at ~8.37 BNB and TB Build paid out 3.606 BNB of its own balance through `receiveRewards`. A
+cumulative-price average only weights a price by the seconds it was in force, and a price set earlier
+in the same block has been in force for zero seconds, so the pump cannot reach `deserved`. On the
+fork state the contract has no observation yet, so the burn reverts `burn price not ready` and the
+whole flash-loan transaction unwinds; TB Build keeps its 3.63 BNB. With a one-hour window already in
+place the same burn is credited 0.000034958 BNB (the pre-pump price) instead of 8.37 BNB, the reward
+rounds to zero, and `receiveRewards` reverts on its `amount > 0` check.
+
+**Provenance.** No PDZ / TB Build post-mortem, fix commit or patched redeploy was found; the analysis
+linked from the PoC ([tikkalaresearch](https://x.com/tikkalaresearch/status/1957500585965678828))
+names the spot `getAmountsOut` quote as the cause. The fix is ours: the standard Uniswap-V2
+cumulative-price oracle (the `ExampleOracleSimple` / `UniswapV2OracleLibrary` pattern). It reads the
+pair at its `pairFor` CREATE2 address, exactly as the router does, so it needs no factory lookup. Two
+trade-offs: right after an upgrade burns revert until `updateBurnPrice()` has been called and an hour
+has passed, and an honest burn is now credited at the pool's mid price, without `getAmountsOut`'s
+0.25% fee and price impact. A price held across many blocks still moves a TWAP in proportion to how
+long it is held; that is the usual TWAP limit, and this pool is thin. Note on the sections above: the
+fork does run (`anvil_state.json`), and in it `PDZ.burnToholder` forwards no BNB (its balance is below
+the 8.37 BNB quote); the 3.606 BNB paid out comes from TB Build's own balance.
+
+**Verified with Foundry.** The patched source ([patch/src/TOKENbnb.sol](patch/src/TOKENbnb.sol)) is
+compiled with the on-chain contract's exact compiler settings, immutables carried over, and etched
+over the live TB Build at the fork block
+([patch/runtime/](patch/runtime/0x664201579057f50d23820d20558f4b61bd80bdda.hex)).
+[test/PDZ_patch.sol](test/PDZ_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-08-PDZ_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsTbBuild` (control, original code) | PASS: attacker keeps 3.355988629712248469 BNB; TB Build loses 3.606408757 BNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `burn price not ready`; TB Build keeps 3.630503056723304190 BNB, PDZ keeps its BNB, attacker 0 |
+| `test_patched_exploitBlockedWithPriceWindow` (same attack, one-hour window in place) | PASS: burn credited 34,958,499,898,633 wei; the attack reverts, TB Build keeps its BNB, attacker 0 |
+| `test_patched_burnPricedAtTwap` (honest burn) | PASS: a burn of 1e11 units right after a buy in the same block is credited 0.000639367608881159 BNB (pre-pump price), not the 0.000737694649841140 BNB spot quote; `burnAmount` matches |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `burnToHolder()`. "Go to the fix" jumps to the `burn price not ready`
+check in `_burnValue()`, where the burn now stops.
+
+---
+
 ## How to reproduce
 
 The PoC is a standalone Foundry project (the umbrella DeFiHackLabs repo does not whole-compile):

@@ -404,6 +404,96 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Cap the wUSDM exchange rate the market prices with at a snapshot plus 15% a year.** The
+Playground model's debt market, which stands in for Venus's `ERC4626Oracle`, now prices wUSDM at
+`min(convertToAssets(1e18), cap)`. The cap is a stored snapshot rate that may grow by at most
+15% a year. The vault is unchanged: its `totalAssets()` is still the raw USDM balance, so a
+donation still moves the live rate. The interface and storage layout are unchanged; the snapshot
+values are constants. This is the capped oracle Venus shipped after the attack
+([VenusProtocol/oracle#249](https://github.com/VenusProtocol/oracle/pull/249)), applied to the
+model.
+
+```diff
+ contract MiniDebtMarket {
+     mapping(address => uint256) public debtOf;
+ 
++    // FIX (Venus capped oracle, CorrelatedTokenOracle): the wUSDM rate used for pricing may grow
++    // at most 15% a year from a stored snapshot. Constants here (the shim has no constructor): the
++    // honest rate (2,000,000 USDM / 2,000,000 shares) at the fork block's timestamp.
++    uint256 internal constant SNAPSHOT_MAX_EXCHANGE_RATE = 1 ether;
++    uint256 internal constant SNAPSHOT_TIMESTAMP = 1740627924;
++    uint256 internal constant GROWTH_RATE_PER_SECOND = uint256(0.15 ether) / 365 days;
++
+     function _priceWusdm1e18() internal view returns (uint256) {
+-        // *** THE BUG, continued: the debt market prices wUSDM using the
+-        // vault's live convertToAssets(1e18) with no smoothing, cap, or
+-        // second oracle source - identical to ERC4626Oracle.getPrice(). ***
+-        return IMiniWusdmVault(WUSDM_ADDR).convertToAssets(1 ether); // USDM assumed pegged at $1
++        // FIX: price wUSDM at min(live rate, capped rate), as CorrelatedTokenOracle.getPrice() does.
++        uint256 exchangeRate = IMiniWusdmVault(WUSDM_ADDR).convertToAssets(1 ether); // USDM assumed pegged at $1
++        uint256 maxAllowedExchangeRate = SNAPSHOT_MAX_EXCHANGE_RATE
++            + (SNAPSHOT_MAX_EXCHANGE_RATE * GROWTH_RATE_PER_SECOND * (block.timestamp - SNAPSHOT_TIMESTAMP)) / 1e18;
++        return exchangeRate > maxAllowedExchangeRate ? maxAllowedExchangeRate : exchangeRate;
+     }
+```
+
+**Why it stops the exploit.** The attack only pays because the donation raises the price of the
+attacker's own wUSDM debt, which makes the position liquidatable and inflates the seized
+collateral. With the cap, redeeming 400,000 wUSDM and donating the USDM still lifts the vault's
+live rate from 1.00 to 1.25. At the snapshot time, though, the cap is 1.00, so the market keeps
+pricing wUSDM at $1.00. The attacker's 1,599,000 wUSDM debt stays within the $1,600,000 borrowing
+power, so `liquidateBorrow` reverts with `liquidate: position healthy`. The whole flash-loan
+transaction rolls back and the market keeps its 5,000 WETH; on the original model the same attack
+takes 114.0625 WETH. Real yield below 15% a year still reaches the price: a 10% rise a year later
+is priced at 1.10, uncapped.
+
+**Provenance.** The Venus post-mortem
+([community.venus.io](https://community.venus.io/t/post-mortem-wusdm-donation-attack-on-venus-zksync/5004))
+names the cause, the donatable ERC4626 rate used directly as the price. Its immediate response
+was operational: it paused the market, set the collateral factor to 0, and Mountain restored the
+rate. It also committed to an upside-capped oracle for every yield-bearing asset. Venus shipped
+that as the capped `CorrelatedTokenOracle`
+([#245](https://github.com/VenusProtocol/oracle/pull/245),
+[#249](https://github.com/VenusProtocol/oracle/pull/249), merged 2025-02-28). Its `getPrice()` uses
+`min(rate, snapshotMaxExchangeRate + snapshotMaxExchangeRate * growthRatePerSecond * elapsed / 1e18)`.
+The new zkSync `wUSDM_ERC4626Oracle` ([#281](https://github.com/VenusProtocol/oracle/pull/281))
+was deployed with a 15% annual growth rate, which is the rate used here. The real zkSync contracts
+are EraVM bytecode that cannot run in the Playground, so this patch goes into the model's
+`MiniDebtMarket._priceWusdm1e18()`, its copy of `ERC4626Oracle.getPrice()`. The model's shims are
+installed at the real addresses with no constructor, so the snapshot is held in constants: the
+model's honest rate of 1.00 at the fork block's timestamp. The model also has no `updateSnapshot()`;
+the zkSync deployment never refreshes its snapshot automatically either.
+
+**Verified with Foundry.** The patched model is
+[patch/src/test/2025-02-Venus_ZKSync.sol](patch/src/test/2025-02-Venus_ZKSync.sol). Its debt-market
+runtime ([patch/codeoverride/](patch/codeoverride/0x183de3c349fcf546aae925e1c7f364ea6fb4033c.hex))
+is what the Playground installs at vUSDM. [test/Venus_ZKSync_patch.sol](test/Venus_ZKSync_patch.sol)
+installs the shims at the real addresses and seeds them like the Playground. It then runs the same
+attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-02-Venus_ZKSync_exp --match-path test/Venus_ZKSync_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_donationSelfLiquidationDrainsWeth` (control, original model) | PASS: the attacker gains 114.0625 WETH; the collateral market drops from 5,000 to 4,875.9375 WETH |
+| `test_patched_exploitBlocked` (same attack, patched model) | PASS: reverts with `liquidate: position healthy`; the market keeps 5,000 WETH, the attacker gets 0 |
+| `test_patched_yieldWithinCapStillPricesAndLiquidates` (functionality) | PASS: a year of 10% yield prices wUSDM at 1.10; an underwater borrower is liquidated for exactly 82.5 WETH |
+| `test_patched_donationPricedAtCap` (functionality) | PASS: a donation to 1.25 leaves the position healthy at the snapshot time; a year later it is priced at the ~1.15 cap (86.2499999987 WETH seized instead of 93.75) |
+
+The PoC's original fork test, `test/Venus_ZKSync_exp.sol`, still fails in `setUp()` under stock
+`forge`, with or without the patch, because zkSync Era bytecode cannot execute (see
+**How to reproduce** below).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the capped price. "Go to the fix" lands on the self-liquidation call that now
+reverts; "View the fix" shows the capped `_priceWusdm1e18()`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

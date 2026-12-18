@@ -1,0 +1,49 @@
+--- a/GoldReserve.sol
++++ b/GoldReserve.sol
+@@ -3925,13 +3925,14 @@
+ 
+     function claimProfit() external nonReentrant {
+         uint256 userBalance = _balanceOfAllNFTs(msg.sender);
+-        require(userBalance > 0, "Voce nao possui NFTs");
++        require(userBalance > 0 || settledProfit[msg.sender] > 0, "Voce nao possui NFTs");
+ 
+         uint256 totalEntitlement = (userBalance * accumulatedProfitPerNFT) / 1e18;
+-        uint256 toClaim = totalEntitlement - claimedProfitPerAddress[msg.sender];
++        uint256 toClaim = totalEntitlement - claimedProfitPerAddress[msg.sender] + settledProfit[msg.sender];
+         require(toClaim > 0, "Nada a reclamar");
+ 
+         claimedProfitPerAddress[msg.sender] = totalEntitlement;
++        settledProfit[msg.sender] = 0;
+ 
+         (bool success, ) = payable(msg.sender).call{value: toClaim}("");
+         require(success, "Falha ao enviar fundos");
+@@ -3943,8 +3944,29 @@
+             totalUserBalance += balanceOf(account, i);
+         }
+         return totalUserBalance;
++    }
++
++    // FIX: whenever an address's NFT balance changes (mint, transfer, burn), first settle the
++    // profit it has already earned into settledProfit, then reset its claimedProfitPerAddress
++    // baseline to its new balance. NFTs arriving at an address bring no already-accrued profit.
++    mapping(address => uint256) internal settledProfit;
++
++    function _update(address from, address to, uint256[] memory ids, uint256[] memory values) internal override {
++        if (from != address(0)) _settleProfit(from);
++        if (to != address(0)) _settleProfit(to);
++        super._update(from, to, ids, values);
++        if (from != address(0)) claimedProfitPerAddress[from] = (_balanceOfAllNFTs(from) * accumulatedProfitPerNFT) / 1e18;
++        if (to != address(0)) claimedProfitPerAddress[to] = (_balanceOfAllNFTs(to) * accumulatedProfitPerNFT) / 1e18;
+     }
+ 
++    function _settleProfit(address account) internal {
++        uint256 entitlement = (_balanceOfAllNFTs(account) * accumulatedProfitPerNFT) / 1e18;
++        if (entitlement > claimedProfitPerAddress[account]) {
++            settledProfit[account] += entitlement - claimedProfitPerAddress[account];
++        }
++        claimedProfitPerAddress[account] = entitlement;
++    }
++
+     function setURI(string memory newBaseURI) external onlyOwner {
+         baseURI = newBaseURI;
+     }

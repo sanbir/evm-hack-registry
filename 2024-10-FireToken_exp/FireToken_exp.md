@@ -392,6 +392,76 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop burning sold tokens out of the liquidity pair.** The sell branch of `_transfer` keeps its
+`_maxTxAmount` check and its sell tax, and loses the block that subtracted the sold amount from
+the pair's balance, credited it to the dead address and called `pair.sync()`. This is
+remediation item 1 above, and nothing more: no storage layout change, no interface change, the
+buy path and the `isContract` guard are untouched.
+
+```diff
+             require(amount <= _maxTxAmount, "Exceeds the _maxTxAmount.");
+             taxAmount = amount.mul((_buyCount > _reduceSellTaxAt) ? _finalSellTax : _initialSellTax).div(100);
+             
+-            // Deduct tokens from the liquidity pair and transfer to the dead address
+-            uint256 sellAmount = amount.sub(taxAmount);
+-            if (sellAmount > 0) {
+-                uint256 liquidityPairBalance = balanceOf(uniswapV2Pair);
+-                if (liquidityPairBalance >= sellAmount) {
+-                    _balances[uniswapV2Pair] = _balances[uniswapV2Pair].sub(sellAmount);
+-                    _balances[DEAD_ADDRESS] = _balances[DEAD_ADDRESS].add(sellAmount);
+-                    emit Transfer(uniswapV2Pair, DEAD_ADDRESS, sellAmount);
+-                    
+-                    // Call sync to update the pair
+-                    IUniswapV2Pair(uniswapV2Pair).sync();
+-                }
+-            }
++            // FIX: a sell no longer deletes tokens from the pair or calls sync(); the pair's reserves change only through its own swap/mint/burn
+         }
+```
+
+**Why it stops the exploit.** Each cycle of the attack buys FIRE with 20 WETH, sends the pair's
+whole FIRE balance back to it as a "sell", and relies on that sell to delete most of the pair's
+FIRE reserve before the raw `pair.swap()`. With the fix the sell is an ordinary transfer: in the
+first cycle the pair holds 223.91 FIRE and 29 WETH after the buy, receives 179.13 FIRE (the
+44.78 FIRE sell tax goes to the token contract) and nothing is burned or synced, so the raw swap
+pays only 12.87 WETH for the 20 WETH the cycle spent. The attacker's next `WETH.withdraw(20 ether)`
+then reverts, the revert is outside the `try/catch`, and the flash loan and every swap unwind:
+the attacker gets 0 and the pair keeps its 720 FIRE and 9 WETH.
+
+**Provenance.** FireToken shipped no fix; the team deleted its accounts after the drain. The
+cause is the one named by the [Verichains](https://blog.verichains.io/p/fire-token-incident-analysis)
+and [QuillAudits](https://www.quillaudits.com/blog/hack-analysis/fire-token-exploit) analyses
+(the sell path moves tokens out of the pair and calls `sync()`); QuillAudits recommends a burn
+mechanism that cannot change the pool's balances directly, without code. The patch is our code
+form of that: the burn-from-pair block is deleted rather than reworked, because any one-sided
+change of the pair's balance followed by `sync()` can be exploited the same way. The token keeps
+its sell tax but no longer has the advertised "sold tokens leave the pool" deflation.
+
+**Verified with Foundry.** The patched source ([patch/src/FireToken.sol](patch/src/FireToken.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`FireToken` at the fork block ([patch/runtime/](patch/runtime/0x18775475f50557b96c63e8bbf7d75bfeb412082d.hex)).
+[test/FireToken_patch.sol](test/FireToken_patch.sol) runs the PoC's own `AttackerC` against both
+versions (deployed with CREATE2, because the fork state already has code at the plain CREATE
+address, which is also why the original `testPoC()` currently fails with `CreateCollision`):
+
+```bash
+_shared/run_poc.sh 2024-10-FireToken_exp --match-path test/FireToken_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker ends with 8.455579282353765833 ETH; the pair's WETH falls from 9 to 0.5444 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts; attacker 0 ETH, the pair keeps 720 FIRE and 9 WETH, nothing sent to the dead address |
+| `test_patched_buyAndSellStillWork` (token still trades) | PASS: a 0.1 ETH buy gets 6.3109 FIRE, selling it returns 0.0639 ETH; the sold FIRE stays in the pair and its reserves equal its balances |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the first sell, where only the
+sell tax is taken and nothing is burned out of the pair.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated PoCs

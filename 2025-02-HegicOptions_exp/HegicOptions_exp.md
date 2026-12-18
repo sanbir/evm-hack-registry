@@ -333,6 +333,69 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Restore the tranche-state check in `_withdraw()`.** The commented-out
+`require(t.state == TrancheState.Open);` is active again, so a tranche that has already been
+withdrawn (state `Closed`) cannot be withdrawn a second time. This is the single changed line: no
+storage layout change, no interface change.
+
+```diff
+         //     t.hedged
+         //         ? lockupPeriodForHedgedTranches
+         //         : lockupPeriodForUnhedgedTranches;
+-        // require(t.state == TrancheState.Open);
++        require(t.state == TrancheState.Open);
+         require(_isApprovedOrOwner(_msgSender(), trancheID));
+         require(
+             block.timestamp > t.creationTimestamp + lockupPeriod,
+```
+
+**Why it stops the exploit.** The attack needs `_withdraw()` to run again on tranche #2 after it
+was paid out. At the fork block tranche #2 is already `Closed` (its state slot holds `2`): the
+attacker withdrew it once before Tx1. With the check restored, every one of the 100
+`withdrawWithoutHedge(2)` calls reverts before `amount` is computed from the stale `t.share`, and
+`withdraw(2)` reverts the same way. The attacker gets 0 WBTC instead of 0.25 WBTC; the pool keeps
+its 1.1025 WBTC and `totalShare` / `totalBalance` do not move. `t.share` is still not cleared, but
+nothing can read it for a payout any more.
+
+**Provenance.** The [Verichains post-mortem](https://blog.verichains.io/p/hegic-options-protocol-how-a-deprecated)
+names the cause: the state check is commented out and `t.share` is never updated, so
+`withdrawWithoutHedge` can be repeated on one tranche. Hegic shipped no fix for this pool (an old
+contract deployed in January 2022), so the code change is ours. It is the line Hegic's own V8888
+pool has active in `_withdraw()`
+([Hegic-v8888 HegicPool.sol#L458](https://github.com/hegic/Hegic-v8888/blob/main/contracts/Pool/HegicPool.sol#L458));
+the deployed pool is an early version of Hegic's `hegic-hardcore-beta` code, where the line is
+also commented out. Zeroing `t.share` (remediation item 2 above) would add defence in depth but is not needed to
+stop the attack, and Hegic's V8888 code relies on the state check alone.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/Pool/HegicPool.sol](patch/src/contracts/Pool/HegicPool.sol)) is compiled
+with the on-chain contract's exact compiler settings (solc 0.8.6, 200 runs), immutables carried
+over, and etched over the live `HegicPUT`
+([patch/runtime/](patch/runtime/0x7094e706e75e13d1e0ea237f71a7c4511e9d270b.hex)).
+[test/HegicOptions_patch.sol](test/HegicOptions_patch.sol) runs Tx1's 100 calls against both
+versions:
+
+```bash
+_shared/run_poc.sh 2025-02-HegicOptions_exp --match-path test/HegicOptions_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_closedTrancheDrainsPool` (control, original code) | PASS: 100 calls on the closed tranche pay out 0.25 WBTC; the pool loses 0.25 WBTC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: all 100 `withdrawWithoutHedge(2)` calls and `withdraw(2)` revert; attacker gains 0, pool keeps 1.1025 WBTC, `totalShare` / `totalBalance` unchanged |
+| `test_patched_honestLpWithdrawsOnce` (LP withdrawals still work) | PASS: a new LP deposits 0.1 WBTC, waits out the 30-day lockup, withdraws 0.1 WBTC once; a second withdrawal reverts |
+
+The fork is pinned to block 21,912,423: `anvil_state.json` holds the state before Tx1 and anvil
+serves it at that head block only.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same 100 calls against the fixed pool. "Go to the fix" stops on the restored check, where the
+first call reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

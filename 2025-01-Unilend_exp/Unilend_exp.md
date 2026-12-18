@@ -422,6 +422,88 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Send the withdrawn tokens before checking the position's health.** In `redeemUnderlying()`
+and `redeem()` of `UnilendV2Pool`, the transfer to the receiver and the health-factor check
+swap places in all four withdraw branches, so the check runs on the pool's balance after the
+tokens have left. Nothing else changes: no storage layout, constructor, immutable or interface
+change, and the line count is the same.
+
+```diff
+             _burnLPposition(_nftID, tok_amount0, 0);
+ 
+-            // check if _healthFactorLtv > 1
+-            checkHealthFactorLtv1(_nftID);
+-            
+             transferToUser(token0, payable(_receiver), uint(-_amount));
++            
++            // check if _healthFactorLtv > 1 on the pool balance after the transfer
++            checkHealthFactorLtv1(_nftID);
+             
+             rtAmount = -int(tok_amount0);
+```
+
+That is the USDC branch of `redeemUnderlying()`, the one the attack goes through. The stETH
+branch of `redeemUnderlying()` and both branches of `redeem()` get the same swap (see
+[patch/fix.diff](patch/fix.diff)).
+
+**Why it stops the exploit.** `checkHealthFactorLtv1` reads the position's USDC collateral
+from `userBalanceOftoken0`, which prices lend shares as
+`shares × (USDC.balanceOf(pool) + totalBorrow) / totalLendShare`. In the original code the
+final `redeemUnderlying(-60,000,000 USDC)` burns the 60M USDC of lend shares and then runs the
+check while those 60M USDC are still in the pool. Position #115's leftover shares are worth
+200.000046 USDC, but against the shrunken `totalLendShare` and the still-full balance they are
+priced at roughly 2.16M USDC (fork state: 728.9 USDC in the pool, 4,829.9 USDC borrowed), which
+covers the ~60.67 stETH debt, so the withdrawal goes through. With the fix the 60M USDC has
+already left when the check runs, the leftover shares are priced at their real ~200 USDC, and
+the check fails with `Low Ltv HealthFactor1`. The attack cannot repay its 60M USDC flash loan
+without that withdrawal, so the whole transaction reverts: the pool keeps its 60.67 stETH and
+its 728.9 USDC, and position #115 is left unchanged. The borrow itself is not the bug: with
+60M USDC actually in the position, borrowing 60.67 stETH is healthy.
+
+**Provenance.** The cause is the one named by
+[SlowMist](https://slowmist.medium.com/analysis-of-the-unilend-hack-90022fa35a54) and
+[SolidityScan](https://blog.solidityscan.com/unilend-finance-hack-analysis-5ac7bb71850d):
+`redeemUnderlying()` checks the health factor against a pool balance that still contains the
+amount being withdrawn, and both recommend updating the balance before the check. UniLend
+published no fix and redeployed nothing, so the code change is ours. It also covers `redeem()`,
+which has the same check-before-transfer order. Core's `nonReentrant` guard covers the moved
+transfer, and a failing check still reverts the whole call. This corrects the root-cause and
+remediation sections above on two points. Position #115 held only ~200 USDC of collateral
+before the attack, not a large residual balance; it looked large only because of the stale
+balance. And the check at line 646 (`checkHealthFactorLtv0` when withdrawing stETH) is correct:
+stETH lent is not collateral for a stETH borrow, and the patched pool still runs it.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/pool.sol](patch/src/contracts/pool.sol)) is compiled with the on-chain
+contract's exact compiler settings (it reproduces the deployed bytecode before the change) and
+etched over the `UnilendV2Pool` logic at `0xc86D…330E`, which the USDC/stETH pool clone
+delegatecalls ([patch/runtime/](patch/runtime/0xc86d2555f8c360d3c5e8e4364f42c1f2d169330e.hex)).
+[test/Unilend_patch.sol](test/Unilend_patch.sol) runs the PoC's own `AttackContract` against
+both versions:
+
+```bash
+_shared/run_poc.sh 2025-01-Unilend_exp --match-path test/Unilend_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsStETH` (control, original code) | PASS: attacker gains 60.672854905837671909 stETH; pool stETH 60.6729 → 0.000000000000000001 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Low Ltv HealthFactor1`; pool keeps 60.672854905837671913 stETH and 728.895404 USDC, attacker gets 0, position #115 unchanged (200.000046 USDC lend, no debt) |
+| `test_patched_borrowerCanOnlyWithdrawFreeCollateral` (functionality) | PASS: lend 1M USDC, borrow 5 stETH; withdrawing all the USDC reverts, withdrawing 500k USDC pays exactly 500,000 USDC |
+| `test_patched_lenderCanWithdraw` (functionality) | PASS: a lender with no debt deposits 10 stETH and withdraws it again |
+
+The PoC's own `testExploit()` fails on the local fork state with `CreateCollision` (that state
+already has code at the test's first CREATE address), with or without the patch; the patch test
+deploys the same `AttackContract` with CREATE2 to avoid it.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" jumps to the moved health check in
+`redeemUnderlying()`, where the USDC withdrawal now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC runs in this standalone Foundry project (the umbrella DeFiHackLabs repo does not whole-compile):

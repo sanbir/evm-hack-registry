@@ -1,0 +1,58 @@
+--- a/TokenizedStrategy.sol
++++ b/TokenizedStrategy.sol
+@@ -1693,6 +1693,10 @@
+     /// @notice Seconds per year for max profit unlocking time.
+     uint256 internal constant SECONDS_PER_YEAR = 31_556_952; // 365.2425 days
+ 
++    /// @notice Holder of dead shares minted against assets no shares claim.
++    address internal constant DEAD_ADDRESS =
++        0x000000000000000000000000000000000000dEaD;
++
+     /**
+      * @dev Custom storage slot that will be used to store the
+      * `StrategyData` struct that holds each strategies
+@@ -1822,6 +1826,8 @@
+     ) external nonReentrant returns (uint256 shares) {
+         // Get the storage slot for all following calls.
+         StrategyData storage S = _strategyStorage();
++        // Assets with no shares against them go to dead shares first.
++        _mintDeadShares(S);
+ 
+         // Deposit full balance if using max uint.
+         if (assets == type(uint256).max) {
+@@ -1855,6 +1861,8 @@
+     ) external nonReentrant returns (uint256 assets) {
+         // Get the storage slot for all following calls.
+         StrategyData storage S = _strategyStorage();
++        // Assets with no shares against them go to dead shares first.
++        _mintDeadShares(S);
+ 
+         // Checking max mint will also check if shutdown.
+         require(shares <= _maxMint(S, receiver), "ERC4626: mint more than max");
+@@ -2274,6 +2282,17 @@
+     //////////////////////////////////////////////////////////////*/
+ 
+     /**
++     * @dev If no shares are outstanding but assets are still booked,
++     * mint shares for them to {DEAD_ADDRESS} at PPS = 1. Otherwise the
++     * next shares issued at PPS = 1 would be the only claim on them.
++     */
++    function _mintDeadShares(StrategyData storage S) internal {
++        if (_totalSupply(S) == 0 && _totalAssets(S) != 0) {
++            _mint(S, DEAD_ADDRESS, _totalAssets(S));
++        }
++    }
++
++    /**
+      * @dev Function to be called during {deposit} and {mint}.
+      *
+      * This function handles all logic including transfers,
+@@ -2418,6 +2437,8 @@
+     {
+         // Cache storage pointer since its used repeatedly.
+         StrategyData storage S = _strategyStorage();
++        // Assets with no shares against them go to dead shares first.
++        _mintDeadShares(S);
+ 
+         // Tell the strategy to report the real total assets it has.
+         // It should do all reward selling and redepositing now and

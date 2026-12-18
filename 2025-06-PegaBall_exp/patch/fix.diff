@@ -1,0 +1,16 @@
+--- a/PegaBallV1Implementation.sol
++++ b/PegaBallV1Implementation.sol
+@@ -4767,11 +4767,10 @@
+     modifier hasETHBalance(uint256 _gameAmount){
+         InformationStorage storage $ = _getInformationStorage();
+ 
+-        address _buyer = _msgSender();
+-        uint256 balance = _buyer.balance;
+         uint256 price = $.gamePrice * _gameAmount;
+         
+-        if(balance < price) revert InsufficientBalance();
++        // the buyer must attach the exact ticket price; a wallet balance is not a payment
++        if(msg.value != price) revert IncorrectPaymentAmount();
+ 
+         _;
+     } 

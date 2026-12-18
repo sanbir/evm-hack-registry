@@ -402,6 +402,66 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Never drip more than `dividendBalance_` into `profitPerShare_`.** `distribute()` gets one added
+line that caps the time-based drip at the pool it is drawn from. After any idle period the drip
+can release at most the whole of `dividendBalance_`, so every dividend credited to holders is
+backed by WBNB that is really in the pool. Nothing else changes: no storage layout change, no
+interface change, and a normal drip (smaller than the pool) is computed exactly as before.
+
+```diff
+             uint256 share = dividendBalance_.mul(payoutRate_).div(100).div(24 hours);
+             //divide the profit by seconds in the day
+             uint256 profit = share * now.safeSub(lastPayout);
++            if (profit > dividendBalance_) profit = dividendBalance_; //FIX: never release more than the pool holds
+             //share times the amount of time elapsed
+             dividendBalance_ = dividendBalance_.safeSub(profit);
+```
+
+**Why it stops the exploit.** The attack's profit comes from the overshoot: after 62.79 idle days
+the drip formula asks for 1,279.9 WBNB while the pool holds 1,019.2 WBNB (the 1,000 donation plus
+19.2 of the buy's entry fee), and the original code credits all 1,279.9 to `profitPerShare_`. The
+extra 260.7 WBNB of dividends exists only on paper and is paid out of the honest users' deposits.
+With the clamp, `profitPerShare_` grows by the 1,019.2 WBNB that is in the pool. The attacker's 216
+of about 236.4 shares are credited 931.24 WBNB instead of 1,169.45, less than the 1,000 it donated,
+so `withdraw()` pays 1,125.64 WBNB (dividends plus the 194.4 WBNB sale value) instead of 1,363.85.
+The exploit then holds 1,791.58 WBNB but owes the pair 2,005.2, WBNB's `transfer` reverts, and the
+flash swap unwinds: no profit, and `BankrollNetworkStack` keeps its 29.79 WBNB. A donor can still
+trigger a large stale drip, but it only shares out the pool pro rata, so it costs the donor money.
+
+**Provenance.** We found no post-mortem with a fix, fix commit or patched redeploy for this
+contract (`0xAdEfb902…`, Solidity 0.6.8), only the
+[Phalcon](https://x.com/Phalcon_xyz/status/1943518566831296566) and
+[TenArmor](https://x.com/TenArmorAlert/status/1935618109802459464) alerts. Bankroll's other
+verified Stack deployments in this registry carry the same unclamped `distribute()`. The patch is
+item 1 of the Remediation above, the smallest change that removes unbacked dividends. Items 2–5
+(capping the elapsed time, distributing on `donatePool`, distributing before minting, a separate
+claimable ledger) are design changes and are not needed to stop this theft.
+
+**Verified with Foundry.** The patched source ([patch/src/BankrollNetworkStack.sol](patch/src/BankrollNetworkStack.sol))
+is compiled with the on-chain contract's exact compiler settings (the unpatched source reproduces
+the deployed bytecode) and etched over the live `BankrollNetworkStack` at the fork block
+([patch/runtime/](patch/runtime/0xadefb902cab716b8043c5231ae9a50b8b4ee7c4e.hex)).
+[test/BankrollNetwork_patch.sol](test/BankrollNetwork_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-06-BankrollNetwork_exp --match-path test/BankrollNetwork_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_staleDripDrainsDeposits` (control, original code) | PASS: attacker dividends 1,169.45 WBNB after the buy; profit 24.586313 WBNB; contract WBNB 29.786529 → 0.000216 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: dividends after the buy 931.24 WBNB; 1,791.58 WBNB left against a 2,005.2 WBNB repayment; `run()` reverts (empty revert data); attacker 0 WBNB, contract keeps 29.786529 WBNB, pool and share supply unchanged |
+| `test_patched_staleDripReleasesAtMostThePool` | PASS: on the same 62.79-day-stale clock, a 100 WBNB donation plus a 10 WBNB buy releases exactly the 100.8 WBNB pool; the buyer's 9 shares get their pro-rata 30.86 WBNB |
+| `test_patched_dailyDripAndWithdrawStillWork` (functionality) | PASS: one day later the drip releases exactly 2% of the pool (1.0016 WBNB); the holder sells 90 shares and withdraws 88.33 WBNB |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `distribute()`. "Go to the fix" stops on the clamp inside the
+`buy()` call, where the stale drip is capped at the pool.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

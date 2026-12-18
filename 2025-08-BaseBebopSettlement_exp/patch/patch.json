@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject interactions that call transferFrom from the settlement contract",
+  "summary": "`JamInteraction.runInteractions` (and `runInteractionsM`, which runs hooks) now reverts with `TransferFromNotAllowed()` when an interaction's calldata starts with the `transferFrom(address,address,uint256)` selector. Interactions still run as the settlement contract, but can no longer spend an allowance someone granted to it, so the crafted `transferFrom(holder, attacker, amount)` calls never execute.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/bebop-dex/bebop-jam-contracts",
+    "note": "No post-mortem or fix commit was found: the bebop-jam-contracts repository was last pushed 2025-06-26, before the incident, and the defimon alert only reports the drain. The design intent is stated in the verified JamBalanceManager source: the balance manager exists 'to prevent interaction to the settlement contract draining user funds', i.e. users approve the balance manager and the settlement contract is never meant to hold allowances. Arbitrary solver interactions and the self-taker no-signature path are intended. The patch enforces that invariant where the settlement spends allowances on a caller's behalf: an interaction or hook may not call transferFrom(address,address,uint256) (ERC-20, and ERC-721 shares the selector). The selector is read with a few lines of assembly because the patched JamSettlement must stay under the 24,576-byte EIP-170 limit (24,561 bytes; a plain bytes4() conversion or also blocking Permit2's allowance transferFrom pushed it over). The fix is ours."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xbeb0b0623f66be8ce162ebdfa2ec543a522f4ea6",
+      "chainId": 8453,
+      "contractName": "JamSettlement",
+      "files": [
+        "src/libraries/JamInteraction.sol"
+      ]
+    }
+  ],
+  "test": "test/BaseBebopSettlement_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TransferFromNotAllowed()",
+    "label": "Reverts with TransferFromNotAllowed(): the USDC holder keeps its 1,000 USDC and the victim its ~901.47 uXRP"
+  },
+  "fix": {
+    "contract": "0xbeb0b0623f66be8ce162ebdfa2ec543a522f4ea6",
+    "file": "src/libraries/JamInteraction.sol",
+    "line": 21,
+    "title": "Fix: an interaction may not call transferFrom",
+    "text": "Before running an interaction, runInteractions checks its selector. The first interaction is `transferFrom(USDC holder, attacker, 1,000 USDC)` on USDC, which would spend the holder's allowance to the settlement contract, so settle() reverts with TransferFromNotAllowed() and no token moves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "Same attack: a self-authored, unsigned order",
+      "text": "The exploit builds the same order as before: itself as taker, receiver and executor, empty sell/buy token arrays, no signature."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "Same two transferFrom interactions",
+      "text": "Interaction[0] is transferFrom(USDC holder, exploit, 1,000 USDC) on USDC; interaction[1] is transferFrom(victim, exploit, ~901.47 uXRP) on uXRP. Both rely on allowances the two holders had given the settlement contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "settle() is called as before",
+      "text": "The exploit calls settle() with the order, an empty signature and the two interactions."
+    },
+    {
+      "contract": "0xbeb0b0623f66be8ce162ebdfa2ec543a522f4ea6",
+      "file": "src/JamSettlement.sol",
+      "line": 47,
+      "title": "The order still validates; interactions start",
+      "text": "validateOrder skips the signature for a self-taker order and the empty sell-token transfer moves nothing, exactly as in the vulnerable run. settle() then hands the interactions to runInteractions."
+    },
+    {
+      "contract": "0xbeb0b0623f66be8ce162ebdfa2ec543a522f4ea6",
+      "file": "src/libraries/JamInteraction.sol",
+      "line": 21,
+      "title": "Fix: transferFrom is refused",
+      "text": "The first interaction's selector is 0x23b872dd (transferFrom). runInteractions reverts with TransferFromNotAllowed() before the call is made, so the whole settle() reverts: no USDC and no uXRP leave the holders."
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+--- a/BankrollNetworkStack.sol
++++ b/BankrollNetworkStack.sol
+@@ -886,6 +886,7 @@
+             uint256 share = dividendBalance_.mul(payoutRate_).div(100).div(24 hours);
+             //divide the profit by seconds in the day
+             uint256 profit = share * now.safeSub(lastPayout);
++            if (profit > dividendBalance_) profit = dividendBalance_; //FIX: never release more than the pool holds
+             //share times the amount of time elapsed
+             dividendBalance_ = dividendBalance_.safeSub(profit);
+ 

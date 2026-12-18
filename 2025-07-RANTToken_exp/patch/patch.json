@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop burning RANT out of the liquidity pair on a sell",
+  "summary": "_sellBurnLiquidityPairTokens() no longer moves seller-sized RANT out of the RANT/WBNB pair and sync()s it. A self-transfer then sells into the real reserves at the constant-product price, so the attacker gets back only about half of the WBNB it paid in and cannot repay the flash loan.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/rant-exploit-analysis",
+    "note": "No official RANT post-mortem, fix commit or patched redeploy was found. Verichains' analysis names the cause: _sellBurnLiquidityPairTokens sizes the pool burn by the caller-supplied amount, drains the pair's RANT, and sync()s before the sale. Any burn sized by the sold amount can be repeated until the WBNB side is gone, so the code fix (ours) removes the pool burn from the sell path entirely, as the write-up's Remediation item 1 proposes. The time-gated hourly auto-burn (_autoBurnLiquidityPairTokens) is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc321ac21a07b3d593b269acdace69c3762ca2dd0",
+      "chainId": 56,
+      "contractName": "RANTToken",
+      "files": [
+        "contracts/TEST/RANT.sol"
+      ]
+    }
+  ],
+  "test": "test/RANTToken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the sale pays only 825.85 BNB, the 2,814.05 WBNB flash loan cannot be repaid, and the pair keeps its 311.86 WBNB"
+  },
+  "fix": {
+    "contract": "0xc321ac21a07b3d593b269acdace69c3762ca2dd0",
+    "file": "contracts/TEST/RANT.sol",
+    "line": 1914,
+    "title": "Fix: the self-transfer no longer burns RANT out of the pool",
+    "text": "This is where the self-transfer calls _sellBurnLiquidityPairTokens(amount). The patched function (lines 2045-2051) returns without touching the pair: no 90% of the sold amount to 0xdead, no 10% to rant_node, no sync(). It is now empty enough that the compiler leaves no code for it, so execution goes straight on to the sale. The pair keeps its 10,733,971 RANT and 3,125.63 WBNB, and the sale is priced on the real reserves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "Same attack: flash-loan 2,813.77 WBNB",
+      "text": "start() borrows the same 2,813.77 WBNB from the PancakeV3 pool as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "Buy the pool's RANT down (unchanged)",
+      "text": "The direct pair swap still pays 2,813.77 WBNB for 96,605,739 RANT and leaves the pair at 3,125.63 WBNB / 10,733,971 RANT. The fix does not touch buying."
+    },
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "Self-transfer 10,733,970 RANT to the token",
+      "text": "The attacker sends almost exactly the pair's remaining RANT reserve to the token contract, the trigger for the sell path."
+    },
+    {
+      "contract": "0xc321ac21a07b3d593b269acdace69c3762ca2dd0",
+      "file": "contracts/TEST/RANT.sol",
+      "line": 1914,
+      "title": "Fix: no RANT is burned out of the pair",
+      "text": "The self-transfer reaches the sell-burn call as before, but _sellBurnLiquidityPairTokens() now returns at once. Before the fix this call moved 9,660,573 RANT from the pair to 0xdead and 1,073,397 RANT to rant_node, then sync()ed the pair down to 1 RANT against 3,125.63 WBNB."
+    },
+    {
+      "contract": "0xc321ac21a07b3d593b269acdace69c3762ca2dd0",
+      "file": "contracts/TEST/RANT.sol",
+      "line": 1920,
+      "title": "The sale meets the real reserves",
+      "text": "rant_center.sell_rant() still sells 3,864,229 RANT for the attacker, but into a pair holding 10.73M RANT, not 1. It pays 825.85 BNB instead of 3,125.63 BNB."
+    },
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "The flash loan cannot be repaid",
+      "text": "The attacker holds 825.85 WBNB but owes 2,814.05 WBNB. The WBNB transfer reverts, the flash loan reverts with it, and the pair keeps its 311.86 WBNB."
+    }
+  ]
+}

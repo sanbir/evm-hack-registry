@@ -1,0 +1,33 @@
+--- a/Token.sol
++++ b/Token.sol
+@@ -274,26 +274,12 @@
+ 
+     function _destroy(uint256 burnNum) internal {
+         if (burnNum < 1) return;
+-        address pair = IUniswapV2Factory(SWAP_V2_FACTORY).getPair(USDT, address(this));
+-        uint256 pairToken = IERC20(address(this)).balanceOf(pair);
+-        if (pairToken - 10**18 < burnNum) {
+-            burnNum = pairToken - 10**18;
+-        }
+-        balances[pair] -= burnNum;
+-        balances[address(0)] += burnNum;
+-        IUniswapV2Pair(pair).sync();
+-        emit Transfer(pair, address(0), burnNum);
++        // FIX: never burn IPC out of the AMM pair and sync() it. That deletes one side of
++        // the pool with no USDT leaving, so the next sell prices against ~0 IPC and drains
++        // the USDT reserve. The token holds no balance of its own to destroy, so the queued
++        // amount is dropped: nothing is burned from the pair and nothing is re-produced.
+         destroyNum -= burnNum;
+         lastDestroyNum = 0;
+-
+-        //produce -> pool produceNum = burnNum * 2; produceNum 90% -> LP; 10% -> lper's Preaccount
+-        uint256 produceNum = burnNum * 2;
+-        if (totalSupply + produceNum > MAX_TOTAL_SUPPLY) {
+-            produceNum = MAX_TOTAL_SUPPLY - totalSupply;
+-        }
+-        totalSupply += produceNum;
+-        balances[pool] += produceNum;
+-        emit Transfer(address(0), pool, produceNum);
+     }
+ 
+     function _isAddLP(address pair) internal view returns(bool) {

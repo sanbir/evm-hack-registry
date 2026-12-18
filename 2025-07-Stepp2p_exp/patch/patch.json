@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to modify a sale order that is no longer active",
+  "summary": "`modifySaleOrder()` now requires `sales[_saleId].active`, the same check `purchase()` already makes. A cancelled order keeps its stale `remaining`, but it can no longer be shrunk, so the escrow that `cancelSaleOrder()` already refunded cannot be paid out a second time.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/1946887946877149520",
+    "note": "No post-mortem, fix commit or patched redeploy of Stepp2p was found (the DeFiHackLabs entry lists the post-mortem as N/A; only the TenArmor alert exists). The fix is remediation item 2 of the write-up: the `require(sale.active)` guard every other fund-moving path already has, added to `modifySaleOrder()`. One guard in the one unguarded path also covers the bulk-cancel helpers, which leave `remaining` stale the same way. No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x99855380e5f48db0a6babeae312b80885a816dce",
+      "chainId": 56,
+      "contractName": "Stepp2p",
+      "files": ["contracts/Stepp2p.sol"]
+    }
+  ],
+  "test": "test/Stepp2p_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Sale inactive",
+    "label": "Reverts with \"Sale inactive\": the second refund is refused, the flash loan unwinds and Stepp2p keeps its 43,782.41 USDT"
+  },
+  "fix": {
+    "contract": "0x99855380e5f48db0a6babeae312b80885a816dce",
+    "file": "contracts/Stepp2p.sol",
+    "line": 108,
+    "title": "Fix: a cancelled order cannot be modified",
+    "text": "modifySaleOrder() now checks `sales[_saleId].active` right after the seller check. cancelSaleOrder() set `active = false` a moment ago, so the call reverts with \"Sale inactive\" before it reaches the refund. The stale `remaining` of 43,782.41 USDT is never paid out again, and the revert unwinds the whole flash-loan callback."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "Same attack: flash-loan 50,000 USDT",
+      "text": "run() borrows 50,000 USDT from the PancakeSwap V3 USDC/USDT pool exactly as in the vulnerable run; the callback does the rest."
+    },
+    {
+      "contract": "exploit",
+      "line": 53,
+      "title": "Deposit a sale order the size of the escrow",
+      "text": "createSaleOrder(43,782.41 USDT) is unchanged by the fix: the order is stored with `remaining` = 43,782.41 and `active` = true."
+    },
+    {
+      "contract": "0x99855380e5f48db0a6babeae312b80885a816dce",
+      "file": "contracts/Stepp2p.sol",
+      "line": 164,
+      "title": "Cancel the order: the one legitimate refund",
+      "text": "cancelSaleOrder() returns the 43,782.41 USDT deposit and sets `active = false`. `remaining` is still left at 43,782.41, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 56,
+      "title": "Try to shrink the cancelled order",
+      "text": "The exploit calls modifySaleOrder(saleId, 43,782.41, false) on the same order to be refunded a second time."
+    },
+    {
+      "contract": "0x99855380e5f48db0a6babeae312b80885a816dce",
+      "file": "contracts/Stepp2p.sol",
+      "line": 108,
+      "title": "Fix: the inactive order is refused",
+      "text": "require(sales[_saleId].active) fails with \"Sale inactive\". The revert unwinds the cancel, the deposit and the flash loan: the attacker gains nothing and Stepp2p keeps all 43,782.41 USDT of other sellers' escrow."
+    }
+  ]
+}

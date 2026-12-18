@@ -2,16 +2,75 @@
   "schema": 1,
   "kind": "etch",
   "title": "Stop burning sold tokens out of the liquidity pair",
-  "summary": "placeholder",
-  "provenance": { "type": "postmortem", "url": "https://blog.verichains.io/p/fire-token-incident-analysis", "note": "placeholder" },
+  "summary": "On a sell, `_transfer` no longer subtracts the sold amount from the Uniswap pair's balance, credits it to the dead address and calls `pair.sync()`. The pair's FIRE reserve then changes only through the pair's own swaps, so nobody can shrink it from outside while its WETH stays put, and each buy-sell cycle loses WETH instead of draining the pool.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/fire-token-incident-analysis",
+    "note": "Verichains and QuillAudits (https://www.quillaudits.com/blog/hack-analysis/fire-token-exploit) both name the cause: the sell branch of _transfer moves tokens out of the pair to the dead address and calls sync(), lowering the pair's FIRE reserve. FireToken shipped no fix (the team deleted its accounts after the drain), and the post-mortems give no code. This patch is our code form of QuillAudits' recommendation of a burn mechanism that cannot change the pool's balances directly: the 13-line burn-from-pair block is removed, nothing else. Storage layout, interface and constructor are unchanged; DEAD_ADDRESS stays as an unused constant."
+  },
   "targets": [
-    { "kind": "etch", "address": "0x18775475f50557b96c63e8bbf7d75bfeb412082d", "chainId": 1, "contractName": "FireToken", "files": ["FireToken.sol"] }
+    {
+      "kind": "etch",
+      "address": "0x18775475f50557b96c63e8bbf7d75bfeb412082d",
+      "chainId": 1,
+      "contractName": "FireToken",
+      "files": ["FireToken.sol"]
+    }
   ],
   "test": "test/FireToken_patch.sol",
-  "outcome": { "type": "revert", "revertReason": "", "label": "placeholder" },
-  "fix": { "contract": "0x18775475f50557b96c63e8bbf7d75bfeb412082d", "file": "FireToken.sol", "line": 263, "title": "Fix: placeholder", "text": "placeholder" },
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the first buy-sell cycle returns only 12.87 of its 20 WETH, the next WETH.withdraw(20) fails and the flash loan unwinds; the pair keeps its 720 FIRE and 9 WETH"
+  },
+  "fix": {
+    "contract": "0x18775475f50557b96c63e8bbf7d75bfeb412082d",
+    "file": "FireToken.sol",
+    "line": 263,
+    "title": "Fix: a sell only takes the sell tax, nothing is burned out of the pair",
+    "text": "AttackerC2 sends 223.91 FIRE to the pair. The sell branch computes the 20% sell tax (44.78 FIRE) and stops there: the old code would now have deleted 179.13 FIRE from the pair's own balance, sent it to the dead address and called sync(), cutting the pair's FIRE reserve from 223.91 to 44.78 while its 29 WETH stayed. Without that block the reserve stays at 223.91 FIRE and the pair is priced honestly."
+  },
   "story": [
-    { "contract": "exploit", "line": 45, "title": "a", "text": "a" },
-    { "contract": "0x18775475f50557b96c63e8bbf7d75bfeb412082d", "file": "FireToken.sol", "line": 263, "title": "b", "text": "b" }
+    {
+      "contract": "exploit",
+      "line": 45,
+      "title": "Same attack: flash-loan 20 WETH",
+      "text": "AttackerC borrows 20 WETH from the Aave V3 pool with zero premium, exactly as in the vulnerable run. executeOperation starts the loop: unwrap 20 WETH and deploy a fresh AttackerC2 with the 20 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "First AttackerC2: buy FIRE with 20 WETH",
+      "text": "The helper's constructor wraps the 20 ETH and buys through the router: 496.09 FIRE leave the pair (396.87 reach AttackerC2 after the 20% buy tax). The pair now holds 223.91 FIRE and 29 WETH. Buying is not touched by the fix."
+    },
+    {
+      "contract": "0x18775475f50557b96c63e8bbf7d75bfeb412082d",
+      "file": "FireToken.sol",
+      "line": 254,
+      "title": "The isContract buy guard still passes",
+      "text": "The buyer is a contract under construction, so extcodesize is 0 and require(!isContract(to)) passes, as before. The patch leaves this weak guard alone: it is not what made the drain possible."
+    },
+    {
+      "contract": "0x18775475f50557b96c63e8bbf7d75bfeb412082d",
+      "file": "FireToken.sol",
+      "line": 263,
+      "title": "Fix: the sell takes its tax and burns nothing from the pair",
+      "text": "AttackerC2 transfers 223.91 FIRE (the pair's whole balance) to the pair. The sell tax is 44.78 FIRE. The removed block would now have burned 179.13 FIRE out of the pair and synced it down to 44.78 FIRE; with the fix the pair's balance and reserve are left alone."
+    },
+    {
+      "contract": "0x18775475f50557b96c63e8bbf7d75bfeb412082d",
+      "file": "FireToken.sol",
+      "line": 283,
+      "occurrence": 6,
+      "title": "The pair is credited the sold FIRE, like any sell",
+      "text": "The pair receives 179.13 FIRE on top of its 223.91 FIRE reserve. AttackerC2's raw pair.swap for that surplus is now an ordinary sale at honest reserves and pays out 12.87 WETH, less than the 20 WETH the buy cost."
+    },
+    {
+      "contract": "exploit",
+      "line": 66,
+      "occurrence": 4,
+      "title": "The loop runs out of WETH and the whole attack reverts",
+      "text": "AttackerC got back only 12.87 WETH, so the next WETH.withdraw(20 ether) reverts. The revert is outside the try/catch, so executeOperation, the flash loan and every swap unwind: the attacker gets nothing and the pair keeps its 720 FIRE and 9 WETH."
+    }
   ]
 }

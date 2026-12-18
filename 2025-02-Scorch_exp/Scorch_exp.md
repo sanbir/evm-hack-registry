@@ -192,6 +192,65 @@ flowchart TD
 5. **Add a slippage / fair-value check.** Before paying, compare `getAmountsOut` to an independent reference (TWAP or external oracle) and revert if they diverge by more than a few percent. This catches flash-loan-scale skew directly.
 6. **Separate pricing from payout.** Compute the burn reward, then require the caller to claim it a block (or an hour) later, by which point any manipulation has reverted. A commit/claim pattern breaks the atomicity the attack depends on.
 
+## Fix
+
+**Refuse to price a burn against pair reserves that moved in the same block.** `scorch()` now
+reads the OTC/WETH pair's `blockTimestampLast` and reverts if the reserves were updated in the
+current block. Uniswap V2 sets that field to `block.timestamp` on every swap, mint, burn and
+`sync()`, so the `getAmountsOut` quote can only come from reserves fixed in an earlier block.
+Three lines are added to `scorch()`; storage layout, constructor and external interface are unchanged.
+
+```diff
+     function scorch(uint256 amount) public returns (bool) {
+         require(balanceOf(_msgSender()) >= amount, "not enough funds to burn");
++        // price only against reserves that were not moved in this block
++        (, , uint32 pairUpdatedAt) = IUniswapV2Pair(uniswapPair).getReserves();
++        require(pairUpdatedAt != uint32(block.timestamp), "pair reserves moved this block");
+ 
+         address[] memory path = new address[](2);
+         path[0] = address(this);
+```
+
+**Why it stops the exploit.** The attack only pays because the 4 WETH buy and the burns happen
+in one transaction: the buy raises the OTC price in the pair, and `scorch()` then pays ETH at that
+raised price for every burned OTC. The buy also writes the current timestamp into the pair's
+`blockTimestampLast`, so with the fix the first `scorch()` of the loop reverts with
+`pair reserves moved this block`. The revert unwinds the swap and the flash loan. In the fork test
+the Scorch treasury keeps all 0.744138875436286005 ETH and the attacker contract ends with 0 ETH;
+on the original code the same attack leaves the treasury with 0.219307727694026866 ETH and the
+attacker with 0.137084911822203131 ETH.
+
+**Provenance.** No post-mortem, fix commit or redeploy by the Scorch team was found; the
+[Defimon alert](https://t.me/defimon_alerts/451) names the cause (a flash-loaned swap inflates
+the `getAmountsOut()` price that `scorch()` pays at). The patch is ours: it implements
+remediation item 2 above without any new state, by reading the timestamp the pair already
+stores. Moving the price across a block boundary means holding the skewed pool through a block,
+without a flash loan and open to arbitrage; a TWAP (item 1) would also resist that, but needs
+new state and an initialization step. One correction to the sections above: the WETH→OTC buy
+raises the OTC price in the pair (fewer OTC per WETH), it does not collapse it; that is why the
+burns redeem so little OTC for each 0.097 ETH.
+
+**Verified with Foundry.** The patched source ([patch/src/Scorch.sol](patch/src/Scorch.sol)) is
+compiled with the on-chain contract's exact compiler settings, immutables carried over, and etched
+over the live `Scorch` at the fork block
+([patch/runtime/](patch/runtime/0xa3d0e72c8a2fe9127a77412bf34bee5e4945bd49.hex)).
+[test/Scorch_patch.sol](test/Scorch_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-02-Scorch_exp --match-path test/Scorch_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_treasuryDrained` (control, original code) | PASS: Scorch ETH 0.744139 → 0.219308, attacker profit 0.137085 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `pair reserves moved this block`; Scorch keeps 0.744139 ETH, attacker 0 ETH, nothing burned, pair reserves unchanged |
+| `test_patched_burnPaysQuote` (burn still works) | PASS: a holder burns 50,000 OTC and receives the quoted 0.054066 ETH |
+| `test_patched_burnAfterTradeWaitsOneBlock` (trade, then burn) | PASS: a burn in the same block as the holder's buy reverts; one block later it pays the quoted 0.047736 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `scorch()`. "Go to the fix" jumps to the new `require`, where the
+first burn after the attacker's swap reverts.
+
 ## How to reproduce
 
 The PoC runs **fully offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed.

@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let only the contract's own swap() call transferTokens()",
+  "summary": "`transferTokens()` now starts with `require(msg.sender == address(this), \"LOP: only self\")`. Its one legitimate caller, `swap()`, reaches it through the self-call `this.transferTokens(...)`, so that path still works; any outside caller, the attacker included, reverts before the proxy spends a maker's allowance.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://basescan.org/address/0x67da4e3c3d0a5af261adbcf624f7271cc64006f0#code",
+    "note": "OpenOcean upgraded the Base proxy 0xb5486f71… to a rewritten implementation (0x67da4e3c…, verified, Solidity 0.8.20; the proxy's EIP-1967 implementation slot points to it). That version has no transferTokens(): swap() pulls the maker's token itself with safeTransferFrom(order.from, address(this), order.amountIn) after checking the maker's EIP-712 signature, and the one function still reached through an external self-call (swap(), via this.swap from batchSwap) is guarded by `if (msg.sender != address(this)) revert SwapErrors.OnlySelf()`. We adopt only that self-call guard, applied to the self-called helper of this version, so the patch is one added line on the verified 0.8.10 source: no storage, interface or swap() changes. The rewrite's other changes (signed orders, consumedOrders, pause, fee receiver) are outside this bug and not ported. No public post-mortem was found; the incident was reported by Defimon (https://t.me/defimon_alerts/447)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xce8d7cd4ddb3fd50baae0cc59dbfd786a7f0e44e",
+      "chainId": 8453,
+      "contractName": "LimitOrderProtocol",
+      "files": ["contracts/LimitOrderProtocol.sol"]
+    }
+  ],
+  "test": "test/LimitOrderProtocol_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "LOP: only self",
+    "label": "Reverts with \"LOP: only self\": the victim keeps all 2,800,000 BRAINS and the 1e27 allowance is untouched"
+  },
+  "fix": {
+    "contract": "0xce8d7cd4ddb3fd50baae0cc59dbfd786a7f0e44e",
+    "file": "contracts/LimitOrderProtocol.sol",
+    "line": 109,
+    "title": "Fix: only the contract itself may call transferTokens()",
+    "text": "The helper now checks `msg.sender == address(this)` before anything else. Inside swap() the self-call `this.transferTokens(...)` comes from the proxy itself (the implementation runs by delegatecall, so `address(this)` is the proxy), and the check passes. The attacker's EOA calls it from outside, so the check fails with \"LOP: only self\" before safeTransferFrom ever runs."
+  },
+  "story": [
+    {
+      "contract": "0xce8d7cd4ddb3fd50baae0cc59dbfd786a7f0e44e",
+      "file": "contracts/LimitOrderProtocol.sol",
+      "line": 108,
+      "title": "Same attack: the attacker calls transferTokens() on the proxy",
+      "text": "The attacker EOA, which holds no operator role, calls transferTokens(BRAINS, victim, attacker, 2,800,000e18) on the proxy exactly as before. The proxy delegatecalls the patched implementation."
+    },
+    {
+      "contract": "0xce8d7cd4ddb3fd50baae0cc59dbfd786a7f0e44e",
+      "file": "contracts/LimitOrderProtocol.sol",
+      "line": 109,
+      "title": "Fix: the caller is not the contract, so it reverts",
+      "text": "msg.sender is the attacker, not the proxy, so `require(msg.sender == address(this))` reverts with \"LOP: only self\". safeTransferFrom never runs: the victim keeps all 2,800,000 BRAINS and the proxy's 1e27 allowance is not spent."
+    }
+  ]
+}

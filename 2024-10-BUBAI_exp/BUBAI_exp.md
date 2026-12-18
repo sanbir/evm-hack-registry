@@ -308,6 +308,71 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Let stuckToken() grant the tax wallet an allowance only over the token's own balance.**
+`stuckToken(_stuck)` now requires `_stuck == address(this)`, so the allowance it writes for
+`_oracex` can only cover ORAAI stuck in the token contract itself, never the Uniswap pair's or any
+other holder's balance. One line is added; the storage layout, constructor and external interface
+are unchanged.
+
+```diff
+     function stuckToken(address _stuck) external {
++        require(_stuck == address(this), "stuckToken: only the token's own balance");
+         _allowances[_stuck][_oracex] = _maxTxAmount;
+     }
+```
+
+**Why it stops the exploit.** The drain needs `_allowances[pair][_oracex]`, which only
+`stuckToken(pair)` can create. On the patched token that call reverts with
+`stuckToken: only the token's own balance`, so the allowance stays 0. The drain's
+`transferFrom(pair, …, pairBal - 100)` then reverts with
+`ERC20: transfer amount exceeds allowance`, `sync()` never runs, and the pool keeps its
+94,697,708.62 ORAAI and 45.93 WETH. Adding only `onlyOwner` (remediation item 1) would not be
+enough: whoever holds ownership could still call `stuckToken(pair)` before renouncing it.
+
+**Provenance.** TenArmor's alert ([x.com/TenArmorAlert](https://x.com/TenArmorAlert/status/1851445795918118927))
+lists the ORAAI drain as a **rug pull**, not an outside attack, and gives no code fix; the token
+was abandoned, so there is no fix commit or redeploy. The token's Etherscan transaction list shows
+how the backdoor was used: the deployer renounced ownership at block 21,073,522, then called the
+unprotected `stuckToken(pair)` itself at block 21,074,057; the drain at block 21,074,245 was sent by
+the attacker EOA to `_oracex` (`0xD15E…959b`), an unverified contract whose bytecode calls
+`balanceOf`, `transferFrom`, `sync()` and the router's fee-on-transfer swap. So `_oracex`, the
+address hard-coded into the token at deployment, was the drainer's own contract: a deliberate
+backdoor rather than an outsider exploiting a forgotten modifier, as this write-up's title and root
+cause frame it. The code fix is ours: it removes the cause named above (a
+token writing allowances over other holders' balances, remediation item 2) while keeping the
+function's one legitimate use, rescuing tokens stuck in the contract.
+
+**Verified with Foundry.** The patched source ([patch/src/ORAAI.sol](patch/src/ORAAI.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live token at
+the fork block ([patch/runtime/](patch/runtime/0xb0f34ba1617bb7c2528e570070b8770e544b003e.hex)).
+The original PoC never calls `stuckToken()` (it pranks the pair into approving the attack
+contract), so [test/BUBAI_patch.sol](test/BUBAI_patch.sol) runs the real grant instead: the PoC's
+`AttackerC` is written into ORAAI's `_oracex` slot (standing in for the attacker's contract at
+`_oracex`), an unprivileged address calls `stuckToken(pair)`, then the unchanged `attack()` runs.
+
+```bash
+_shared/run_poc.sh 2024-10-BUBAI_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainViaStuckToken` (control, original code) | PASS: `stuckToken(pair)` grants 1,000,000,000 ORAAI of allowance; pair WETH 45.932621 → 0.000000000000049639; attacker +45.932621470124403964 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `stuckToken(pair)` reverts, `attack()` reverts with `ERC20: transfer amount exceeds allowance`; pair keeps 94,697,708.622913085 ORAAI and 45.932621470124453603 WETH; attacker gains nothing |
+| `test_patched_stuckTokenRescuesOwnBalance` (functionality) | PASS: `stuckToken(address(token))` still grants `_oracex` the rescue allowance and `_oracex` pulls stuck ORAAI out of the token contract |
+| `test_patched_transfersApprovalsAndBuysStillWork` (functionality) | PASS: approve/transferFrom with the 1% tax, and a 0.1 ETH buy through the router (203,051.85 ORAAI) |
+
+The PoC's own `testPoC()` (in `test/BUBAI_exp.sol` and `test/2024-10-BUBAI.sol`) fails in this
+offline harness before and after the patch: deploying `AttackerC` hits `CreateCollision`. The patch
+test deploys it with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+attack with the real `stuckToken(pair)` call first. "Go to the fix" jumps to the new `require`,
+where the grant over the pair is refused; the drain's `transferFrom` then reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

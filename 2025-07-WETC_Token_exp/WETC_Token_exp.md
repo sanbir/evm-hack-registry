@@ -340,6 +340,69 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Return after the whitelisted transfer so it is not processed a second time.** `_transfer`
+gets one added line: `return;` at the end of the whitelist branch. A transfer from or to a
+whitelisted address is then moved once, by `super._transfer`, and no longer also runs the
+liquidity/buy/sell path below it. Nothing else changes: no storage layout, constructor or
+interface change, and the tax configuration is left as it was.
+
+```diff
+         require(amount > 0, "transfer amount to small");
+         if(whiteAddress[from] == 1 || whiteAddress[to] == 1){
+             super._transfer(from,to,amount);
++            return;
+         }
+         
+         (uint256 addLP, uint256 removeLP) = _isLiquidity(from, to);
+```
+
+**Why it stops the exploit.** The skim recipient `0xB213…6691fc` is whitelisted in WETC
+(`whiteAddress = 1` at the fork block). In the original run, `skim()`'s
+`WETC.transfer(0xB213…, 2,826,628 WETC)` takes the whitelist branch, which moves the full
+2,826,628 WETC to `0xB213…`, then falls through into `transferBuy`, which moves the same
+2,826,628 out of the pair again to the two fee wallets (2,543,965 + 282,663). The pair is
+debited twice, its WETC balance drops from 5,676,052 to 22,795 while `reserve1` still says
+2,849,424, and `sync()` writes the crashed balance into the reserve. With the `return`, the
+pair loses exactly the excess, its balance equals its reserve again and `sync()` has nothing
+to change: both rounds leave the WETC reserve at 2,849,424 instead of 22,795 and then 912.
+The final dump of 3.43M WETC then cannot buy 351,495 USDT from the pool, so `swap()` reverts
+with `Pancake: K` and the whole flash loan unwinds. The pool keeps its 101,588.97 USDT and
+9,844,031.52 WETC.
+
+**Provenance.** Verichains' post-mortem
+([The WETC Double-Spend](https://blog.verichains.io/p/the-wetc-double-spend)) names this as
+the root cause: the transfer runs twice when the sender or recipient is whitelisted, and the
+attacker `skim()`s to a whitelisted address. No fix commit or fixed redeploy of WETC was
+found, so the one-line code change is ours; it is item 4 of the Remediation above. This
+corrects the analysis earlier in this write-up: the whitelist fall-through *is* on the
+exploited path (the skim recipient is whitelisted, and the trace shows the full excess going
+to `0xB213…` *and* to the fee wallets). The 100% buy tax alone would not desync the pair: a
+tax-only `skim()` removes exactly the excess, leaving the balance equal to the reserve.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/WETC.sol](patch/src/contracts/WETC.sol))
+is compiled with the on-chain contract's exact compiler settings (Solidity 0.8.17, optimizer
+200 runs) and etched over the live WETC at the fork block
+([patch/runtime/](patch/runtime/0xe7f12b72bfd6e83c237318b89512b418e7f6d7a7.hex)).
+[test/WETC_Token_patch.sol](test/WETC_Token_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-07-WETC_Token_exp --match-path test/WETC_Token_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_skimSyncDrainsPool` (control, original code) | PASS: attacker nets 101,395.40 USDT; pair USDT 101,588.97 → 93.57 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Pancake: K`; attacker holds 0 USDT; pair reserves stay 101,588.97 USDT / 9,844,031.52 WETC |
+| `test_patched_whitelistedTransferMovesAmountOnce` (functionality) | PASS: `skim()` to the whitelisted address delivers the whole 800 WETC excess and leaves balance = reserve, `sync()` changes nothing; a whitelisted sender is debited once; a plain transfer is unchanged |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed WETC. "Go to the fix" stops on the whitelisted transfer inside the
+first `skim()`, which now returns instead of running the buy tax on top.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several unrelated

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make mint() collect the assets it credits",
+  "summary": "`Staking` now overrides the inherited ERC4626 `mint()`: it computes `assets = previewMint(shares)`, pulls that much WETH from the caller with `safeTransferFrom`, unwraps it to ETH and only then calls `_deposit`, exactly like the existing WETH `deposit()`. A `mint()` that sends no assets now reverts instead of minting mpETH for free.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Meta-Pool/metapool-ethereum/commit/32084c34f745d5a83eb7ca7788523ac25d8a789e",
+    "note": "Meta Pool's own post-incident commits 'Patching & testing mint function.' of 20 Jun 2025 (32084c3, plus 61aefb8 which adds the `/// @notice Mint WETH` comment) in Meta-Pool/metapool-ethereum, contracts/Staking.sol. The override is applied verbatim to the verified Staking implementation 0x3747…111a that the proxy used at the exploit block; nothing else in the file changes. The redeployed implementation behind the mpETH proxy is not verified on Etherscan, so the public repository commit is the source of the fix. storageOverrides: slot 0x65 of the mpETH proxy holds ERC4626Upgradeable's packed `_asset` (WETH) and `_decimals` (18); the vulnerable run never reads it, so the sparse fork dump lacks it, but the patched mint() calls asset(). The value is the real one at block 22,722,910 (eth_getStorageAt on two archive RPCs: 0x…12c02aaa39b223fe8d0a0e5c4f27ead9083c756cc2)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x3747484567119592ff6841df399cf679955a111a",
+      "chainId": 1,
+      "contractName": "Staking",
+      "files": [
+        "contracts/Staking.sol"
+      ]
+    }
+  ],
+  "storageOverrides": {
+    "0x48afbbd342f64ef8a9ab1c143719b63c2ad81710": {
+      "0x65": "0x000000000000000000000012c02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+    }
+  },
+  "test": "test/MetaPool_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SafeERC20: low-level call failed",
+    "label": "Reverts in mint(): the attacker never approved ~107 WETH to Staking, so no free mpETH is minted and the flash loan unwinds with nothing taken"
+  },
+  "fix": {
+    "contract": "0x3747484567119592ff6841df399cf679955a111a",
+    "file": "contracts/Staking.sol",
+    "line": 350,
+    "title": "Fix: mint() pulls the WETH it credits",
+    "text": "The patched mint() takes `assets = previewMint(shares)` (~107 ETH for 97.02 mpETH) from the caller with safeTransferFrom before calling _deposit. The exploit sends no ETH and never approved WETH to Staking, so WETH's transferFrom fails and SafeERC20 reverts with \"SafeERC20: low-level call failed\". No mpETH is minted, totalUnderlying is not inflated, and the revert unwinds the whole flash-loan transaction."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "Same attack: flash-loan 200 WETH",
+      "text": "The exploit borrows 200 WETH from the Balancer Vault, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "The honest deposit still works",
+      "text": "depositETH{value: 107 ether} goes through the unchanged deposit path and returns 97.02 mpETH, paid for with real ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "The free mint: mint(97.02 mpETH) with no ETH attached",
+      "text": "The exploit asks for the same number of shares again through mint(). On the original code this reached the inherited ERC4626 mint() and minted 97.02 mpETH for nothing."
+    },
+    {
+      "contract": "0x3747484567119592ff6841df399cf679955a111a",
+      "file": "contracts/Staking.sol",
+      "line": 349,
+      "title": "mint() is now Staking's own override",
+      "text": "The call lands in the patched mint(), which prices the shares with previewMint(): about 107 ETH worth of WETH is owed."
+    },
+    {
+      "contract": "0x3747484567119592ff6841df399cf679955a111a",
+      "file": "contracts/Staking.sol",
+      "line": 350,
+      "title": "Fix: the WETH must be paid first, and it is not",
+      "text": "safeTransferFrom(msg.sender, Staking, assets) fails because the exploit never approved WETH to Staking. mint() reverts before _deposit runs, so nothing is minted and the whole transaction unwinds: the attacker ends with no ETH and no mpETH."
+    }
+  ]
+}

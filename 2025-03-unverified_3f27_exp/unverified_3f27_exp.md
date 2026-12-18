@@ -165,6 +165,38 @@ flowchart TD
 4. **Verify contract source before listing.** An unverified token with a burn entrypoint should never be paired in an AMM. Indexers/frontends should flag tokens whose `burn`-style selectors accept an `address` argument.
 5. **Re-audit any token that exposes supply-mutating functions** (`burn`, `mint`, `transferAndCall`-with-fee, reflection/tax) before adding liquidity; the Uniswap-V2 pair model assumes only the pair mutates its own balances.
 
+## Fix
+
+**Make burn() spend the caller's allowance when it burns another account's tokens.** `burn(address account, uint256 value)` keeps its signature but, when `account` is not the caller, first calls OpenZeppelin's `_spendAllowance(account, _msgSender(), value)`, the same check `ERC20Burnable.burnFrom` makes. Holders still burn their own tokens without approval. Nothing else changes: no storage, no immutables, no interface change.
+
+```diff
+     function burn(address account, uint256 value) external {
++        if (account != _msgSender()) _spendAllowance(account, _msgSender(), value);
+         _burn(account, value);
+     }
+```
+
+**Why it stops the exploit.** The attack contract buys 10 SWT and then calls `swt.burn(pair, pairSwtBalance - 1)`. The pair never approved it, so the patched `burn` reverts with `ERC20InsufficientAllowance(attack, 0, 64111800.974775763642140489 SWT)` before any SWT is burned, `sync()` never runs, and the whole deployment reverts. The pair keeps its 0.395666623240713065 WAVAX and 64,111,810.97 SWT, its reserves are unchanged, and the attacker is left with only the 0.5 AVAX seed.
+
+**Provenance.** Derived. There is no post-mortem or fix: the incident is known only from the [DeFiMon alert](https://t.me/defimon_alerts/624), and no protocol response turned up. The fix applies this write-up's Remediation #1 (a `burnFrom`-style allowance check) inside the existing signature. Correction to the sections above: SWT is **not** unverified. It is [verified on Snowtrace](https://snowtrace.io/address/0x3f274117f86808D7682BB313Fa31a1583c5028Aa/contract/43114/code) (Routescan) as `MyOFT`, a LayerZero OFT compiled with solc 0.8.20, though not on Etherscan's Snowscan. Its verified source reproduces the on-chain runtime, and the real function is `function burn(address account, uint256 value) external { _burn(account, value); }`, so the reconstruction above is accurate in substance. Because the Playground's source data comes from Etherscan, this page has no Patched mode: the fix is verified with Foundry only.
+
+**Verified with Foundry.** Patched source: [patch/src/contracts/MyOFT.sol](patch/src/contracts/MyOFT.sol). [patch/build-runtime.mjs](patch/build-runtime.mjs) fetches the verified standard-JSON input, checks it reproduces the on-chain runtime (metadata and immutables aside), compiles the patched file with the same settings and copies the on-chain immutables (`endpoint`, `decimalConversionRate`) into `patch/runtime/0x3f27…28aa.hex`. [test/unverified_3f27_patch.sol](test/unverified_3f27_patch.sol) etches that runtime over SWT and replays the attack contract with CREATE2, because a plain `new` hits `CreateCollision` in this fork state.
+
+```bash
+_shared/run_poc.sh 2025-03-unverified_3f27_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_burnSyncDrainsPair` (control, original code) | PASS: pair WAVAX 0.395666623240713065 → 1 wei, attacker profit 0.395666623240713064 AVAX |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20InsufficientAllowance`; pair WAVAX, SWT, reserves and SWT supply unchanged; attacker holds only the 0.5 AVAX seed |
+| `test_patched_holderBurnsOwnTokens` (functionality) | PASS: a buyer swaps 0.5 WAVAX for 10 SWT through the pair and burns 4 of their own SWT; balance 6 SWT, supply down 4 SWT |
+| `test_patched_approvedSpenderBurnsWithinAllowance` (functionality) | PASS: a spender approved for 3 SWT burns 3 SWT of the holder's balance; a further 1-wei burn reverts with `ERC20InsufficientAllowance` |
+
+The original `testExploit()` in `test/unverified_3f27_exp.sol` fails on this fork state with `CreateCollision` when it deploys `BurnSyncExploit`, whether or not the patch test is included. This failure predates the patch.
+
+The EVM Playground on this page has no **Patched** mode: SWT has no source view in the Playground's data, because the Etherscan source it uses does not have SWT's verified code.
+
 ## How to reproduce
 
 The PoC runs fully **offline** via the shared anvil harness, replaying from the committed fork state — no RPC needed:

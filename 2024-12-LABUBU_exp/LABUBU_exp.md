@@ -324,6 +324,68 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Read the recipient's balance after the sender has been debited.** `_transfer()` no longer
+snapshots `_balances[recipient]` at the top of the function; it reads it right after the
+sender's new balance has been written. One line moves inside `_transfer()`; the conditional
+writes, the `16` dust floor, the storage layout and the external interface are unchanged.
+
+```diff
+     uint256 senderBalance = _balances[sender];
+-    uint256 recipientBalance = _balances[recipient];
+ 
+     uint256 newSenderBalance = SafeMath.sub(senderBalance, amount);
+     if (newSenderBalance != senderBalance) {
+         _balances[sender] = newSenderBalance;
+     }
+ 
++    uint256 recipientBalance = _balances[recipient]; // read after the debit: same slot when sender == recipient
+     uint256 newRecipientBalance = recipientBalance.add(amount);
+     if (newRecipientBalance != recipientBalance) {
+         _balances[recipient] = newRecipientBalance;
+```
+
+**Why it stops the exploit.** The mint came from the credit being computed from a balance read
+before the debit. With the read moved, a `transfer(self, amount)` debits the slot to
+`B - amount`, reads that value back and credits it to `B`: the balance is unchanged, as in a
+standard ERC20. The attacker's 30 self-transfers therefore leave it holding only the
+415,636,276,381,601,458 raw LABUBU it borrowed, and repaying `amount0 + fee0 =
+416,675,367,072,555,462` reverts with `SafeMath: subtraction overflow`. The revert unwinds the
+flash loan: no LABUBU is sold, and the VOVO/wBNB pair keeps its 20.69 wBNB.
+
+**Provenance.** No project statement, fix commit or patched redeploy exists for this ownerless
+token (`getOwner()` returns `address(0)`). QuillAudits' analysis
+(https://www.quillaudits.com/blog/hack-analysis/labubu-token-exploit-transfer-logic-flaw)
+blames `_transfer()` for allowing `sender == recipient` and recommends rejecting same-address
+transfers. This patch removes the stale read instead (remediation item 2 above, kept in the
+token's own conditional-write style), so self-transfers stay valid and balance-neutral rather
+than reverting.
+
+**Verified with Foundry.** The patched source ([patch/src/LABUBU.sol](patch/src/LABUBU.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `LABUBU`
+at the fork block ([patch/runtime/](patch/runtime/0x2ff960f1d9af1a6368c2866f79080c1e0b253997.hex)).
+[test/LABUBU_patch.sol](test/LABUBU_patch.sol) runs the PoC's `AttackerC` against both
+versions (deployed with CREATE2, because the PoC's own `new AttackerC()` address already holds
+code in the fork state):
+
+```bash
+_shared/run_poc.sh 2024-12-LABUBU_exp --match-path test/LABUBU_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_selfTransferMintDrainsPools` (control, original code) | PASS: attacker gains 17.403082890323102166 BNB, the VOVO/wBNB pair loses the same in wBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `SafeMath: subtraction overflow`; attacker 0 BNB and 0 LABUBU, V3 pool still holds 415636276381601458 LABUBU, both pools' VOVO and wBNB unchanged |
+| `test_patched_selfTransferIsNoOp` (functionality) | PASS: 30 self-transfers and a self `transferFrom` leave the balance unchanged; a self-transfer above the balance reverts |
+| `test_patched_transfersBetweenAccountsStillWork` (functionality) | PASS: `transfer` and `transferFrom` between two accounts move exactly the amount and conserve the sum |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_transfer()`. "Go to the fix" stops at the first self-transfer,
+where the recipient balance is now read after the debit.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has

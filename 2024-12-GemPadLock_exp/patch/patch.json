@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Guard collectFees and the lock functions with nonReentrant",
+  "summary": "GempadLock gets the `nonReentrant` modifier GemPad shipped after the hack (a `_status` slot appended after the last state variable) on `collectFees`, `multipleLock`, `multipleVestingLock`, `lockLpV3`, `unlock`, `editLock`, the two V3 liquidity functions and the two edit functions. A fee token that calls back into `multipleLock` from inside `collectFees` now reverts, so no lock can be created inside `collectFees`' balance-delta window.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x5d5c5d5898b486ad907c9fbad610324f45d29fad#code",
+    "note": "GemPad upgraded the proxy 0x10B5…774C three times after the attack: 0x3f73f94d… (block 21421557, unverified), 0xe050ab4f… (verified; a rescue build with removeTOwner) and 0x5d5c5d58… (block 21587581, verified, the current GempadLock). Diffing the pre-fix implementation 0xc25c516e… against 0x5d5c5d58… shows the reentrancy part of the fix: the NOT_ENTERED/ENTERED constants, a `_status` slot after `isAvailableNFT`, the `ReentrancyGuardReentrantCall` error, the `nonReentrant` modifier with its two helpers, and `nonReentrant` on the same ten external functions. We adopt that part verbatim with one deviation: `_status` is declared without the `= NOT_ENTERED` initializer, because an etched runtime never runs constructor code (behaviour is identical on the proxy, whose slot was never initialized either; it is 0 at the fork block and 0 != ENTERED). The same release also made `collectFees` collect straight to the lock owner (dropping the balance-delta refund and its return values) and made several unrelated changes (fee caps, over-payment refund, fee-on-transfer accounting in `_multipleLock`/`editLock`, removal of `unlockAllAvailable` and `getLocksForToken`, `withdrawETH`); those are left out to keep the patch to one change with the original interface."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc25c516eb7d86b5ec38c07182f4a2f73ac81eead",
+      "chainId": 1,
+      "contractName": "GempadLock",
+      "files": [
+        "contracts/Lock/GempadLock.sol"
+      ]
+    }
+  ],
+  "test": "test/GemPadLock_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TF",
+    "label": "exploit_it() reverts with TF: the re-entrant multipleLock hits the guard, no free lock is minted and GemPad keeps its 37,947.331 FOMO–WETH LP. The follow-up unlock() has nothing to unlock and only hands back the 12 ETH seed, which is the 12 ETH shown as profit."
+  },
+  "fix": {
+    "contract": "0xc25c516eb7d86b5ec38c07182f4a2f73ac81eead",
+    "file": "contracts/Lock/GempadLock.sol",
+    "line": 153,
+    "occurrence": 1,
+    "title": "Fix: multipleLock refuses to run inside collectFees",
+    "text": "collectFees set `_status = ENTERED` on entry. When the malicious fee token's transfer() calls multipleLock, the guard sees ENTERED and reverts with ReentrancyGuardReentrantCall. The pool's transfer fails (TF), collect() and collectFees() revert with it, and exploit_it() unwinds: no LP is pulled in, no free lockId exists, nothing is refunded."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 232,
+      "title": "Same attack: build the malicious fee position",
+      "text": "exploit_it() mints a UniV3 position pairing the malicious token with FOMO–WETH LP, locks the NFT in GemPad with lockLpV3 and mints the FOMO–WETH LP it wants to free-lock, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 260,
+      "title": "Trigger collectFees on the locked NFT",
+      "text": "After a tiny swap accrues fees on the locked position, gempad.collectFees(lock_id) enters the patched implementation."
+    },
+    {
+      "contract": "0xc25c516eb7d86b5ec38c07182f4a2f73ac81eead",
+      "file": "contracts/Lock/GempadLock.sol",
+      "line": 144,
+      "occurrence": 3,
+      "title": "collectFees takes the lock",
+      "text": "The new nonReentrant modifier runs after isLockOwner and validLockLPv3 and before collectFees' body: `_nonReentrantBefore()` finds `_status` not ENTERED and sets it to ENTERED. (Occurrences 1-2 of this line were the earlier lockLpV3 call, which released the lock on exit.)"
+    },
+    {
+      "contract": "0xc25c516eb7d86b5ec38c07182f4a2f73ac81eead",
+      "file": "contracts/Lock/GempadLock.sol",
+      "line": 984,
+      "title": "NPM.collect hands control to the fee token",
+      "text": "collect() makes the pool transfer the accrued fees into GemPad. Token0 is the attacker's contract, so its transfer() runs attacker code in the middle of collectFees, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 288,
+      "title": "The fee token re-enters multipleLock",
+      "text": "transfer() sees 499,999 units landing on GemPad and calls multipleLock over its whole FOMO–WETH LP balance, the call that minted a free lockId on the original code."
+    },
+    {
+      "contract": "0xc25c516eb7d86b5ec38c07182f4a2f73ac81eead",
+      "file": "contracts/Lock/GempadLock.sol",
+      "line": 153,
+      "title": "Fix: the guard reverts the re-entrant call",
+      "text": "`_status` is still ENTERED, so multipleLock reverts with ReentrancyGuardReentrantCall before it pulls any LP or registers a lock. The revert travels up through the pool (TF), collect() and collectFees(), and exploit_it() reverts."
+    }
+  ]
+}

@@ -238,6 +238,72 @@ flowchart TD
 
 5. **Separate the dividend payout reserve from the contract's general token balance**, and fund withdrawals only from accrued yield, never from freshly deposited or donated principal that has not yet vested.
 
+## Fix
+
+**Never credit more dividends than the drip pool holds.** `distribute()` now caps the time-scaled
+`profit` at `dividendBalance_` before adding it to `profitPerShare_`. The change replaces a comment
+line, so no line moves; storage layout, constructor and external interface are unchanged.
+
+```diff
+             uint256 share = dividendBalance_.mul(payoutRate_).div(100).div(24 hours);
+             //divide the profit by seconds in the day
+             uint256 profit = share * now.safeSub(lastPayout);
+-            //share times the amount of time elapsed
++            if (profit > dividendBalance_) profit = dividendBalance_; //never credit more than the pool holds
+             dividendBalance_ = dividendBalance_.safeSub(profit);
+```
+
+**Why it stops the exploit.** At the fork, `lastPayout` is 2023-07-02 (storage slot 11 =
+`0x64a1fbf4`), about 718 days before the attack. The `distribute()` call at the end of the
+attacker's `buy()` therefore computes `profit = dividendBalance_ * 2% per day * 718 days`, about
+162,800 ZOMBIE against a pool of about 11,341 ZOMBIE (14.4x). `safeSub` floors `dividendBalance_`
+at 0, but the vulnerable code still adds the full 162,800 to `profitPerShare_`. With 13,770 of the
+37,346 shares (37%), the attacker's `withdraw()` pays 72,419.6 ZOMBIE out of a contract balance of
+72,628.6, mostly other holders' deposits. The donation only helps because this multiplier turns
+10,000 donated ZOMBIE into ~143,500 of credited dividends. With the cap, at most the 11,341 ZOMBIE
+in the pool is spread over the shares (most of it the attacker's own donation and entry fee), so
+`withdraw()` pays 16,574.6 ZOMBIE. The attack contract then holds about 16,381 ZOMBIE but has to
+send 28,828.8 ZOMBIE to the pair to settle the flash swap; ZOMBIE's `transfer` reverts with
+`SafeMath: subtraction overflow` and the whole transaction unwinds: no WBNB leaves the pair, and
+the contract keeps its 48,593.6 ZOMBIE.
+
+**Provenance.** Derived. No post-mortem, fix commit or patched redeploy of `SinstakeNetworkZombie`
+was found; the only public reference is the defimon alert. The patch is item 3 of the
+Remediation above (bound what one `distribute()` call can pay out), reduced to its minimum: no
+payout may exceed the pool that funds it. The trace shows this, not the same-transaction donation
+by itself, is what lets the attacker take out more than was put in: without the uncapped multiplier
+a donor gets back only its pro-rata share of its own donation and loses money (see the third test
+below). A sniping buyer can still share in a backlog that built up before it bought (`buyFor()`
+runs `distribute()` after minting), but only up to the pool that exists, not other holders'
+principal.
+
+**Verified with Foundry.** The patched source
+([patch/src/SinstakeNetworkZombie.sol](patch/src/SinstakeNetworkZombie.sol)) is compiled with the
+on-chain contract's exact compiler settings (solc 0.6.12, optimizer 200 runs; the unpatched source
+reproduces the on-chain bytecode) and etched over the live contract at the fork block
+([patch/runtime/](patch/runtime/0x7314729d691fd074dbba03ca3c6ef3be61b31d34.hex)).
+[test/SinstakeZombie_patch.sol](test/SinstakeZombie_patch.sol) runs the unchanged
+`SinstakeZombieAttack` against both versions:
+
+```bash
+_shared/run_poc.sh 2025-06-SinstakeZombie_exp --match-path test/SinstakeZombie_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker gains 1.101663174078554953 WBNB; the contract's ZOMBIE falls from 48,593.6 to 208.9 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `SafeMath: subtraction overflow`; attacker WBNB, pair WBNB and the contract's 48,593.6 ZOMBIE unchanged |
+| `test_patched_donateBuySellWithdrawLosesMoney` (same steps without the flash swap) | PASS: the idle-gap drip empties the pool and no more; the donate/buy/sell/withdraw loop costs the caller 9,470.1 ZOMBIE |
+| `test_patched_dripAndWithdrawStillWork` (functionality) | PASS: a 1-hour drip follows the original 2%-per-day formula exactly; the holder sells and withdraws 817.3 ZOMBIE |
+
+The PoC's own `testExploit()` fails in the offline harness with `CreateCollision` (the dumped state
+already has code at the test's first CREATE address), with or without the patch test; the patch
+test deploys the same attack contract with CREATE2 to avoid it.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" jumps to the cap inside `distribute()`,
+which runs during the attacker's `buy()`.
+
 ## How to reproduce
 
 The PoC runs **fully offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed.

@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Lower the price on every sell, by the same step a buy raises it",
+  "summary": "sell() now ends with `currentPrice = currentPrice.sub(calculatePriceIncrease(requiredUSDT))`, the mirror image of the step handleRatio() adds on a buy. Each sell walks the price back down, so a position pumped up with many small buys can no longer be dumped at a flat 90% of the peak.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/life-protocol-hack-analysis",
+    "note": "Verichains' analysis names the cause: sell() never updates the price (it omits the handleRatio() call buy() makes), so the buy price climbs with every buy while the sell price stays put. No fix commit, patched redeploy or protocol statement was found. The code fix is ours: sell() subtracts calculatePriceIncrease(requiredUSDT), the same function and the same USDT-value basis buy() uses, so the price moves symmetrically. Calling handleRatio() itself in sell() would not do: its else branch only ever raises the price. The new line replaces a whitespace-only line, so no other line moves; no storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x42e2773508e2ae8ff9434bea599812e28449e2cd",
+      "chainId": 56,
+      "contractName": "LifeProtocolContract",
+      "files": [
+        "LifeProtocolContract.sol"
+      ]
+    }
+  ],
+  "test": "test/Lifeprotocol_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts with BEP20: transfer amount exceeds balance: the sells return only 102,147 BUSD for 109,968 BUSD of buys, the 110,000 BUSD flash loan cannot be repaid, and the protocol keeps its reserve"
+  },
+  "fix": {
+    "contract": "0x42e2773508e2ae8ff9434bea599812e28449e2cd",
+    "file": "LifeProtocolContract.sol",
+    "line": 1224,
+    "title": "Fix: every sell lowers the price",
+    "text": "The last line of sell() now lowers currentPrice by calculatePriceIncrease(requiredUSDT), the same step a buy of the same USDT value adds. The first of the attacker's 53 sells still pays the pumped 0.9 x 2.68317 = 2,414.85 BUSD, but it drops the price to 2.65902, so the next sell pays less. Selling the 53,000 LIFE walks the price back down to 1.66170 instead of leaving it pinned at the peak."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 51,
+      "title": "Same attack: flash-borrow 110,000 BUSD",
+      "text": "run() takes the same 0-fee 110,000 BUSD flash loan from the DODO DPP pool. It must be repaid before the transaction ends."
+    },
+    {
+      "contract": "exploit",
+      "line": 56,
+      "title": "53 buys pump the price as before",
+      "text": "The buy side is unchanged: 53 calls to buy(1000 LIFE) cost 109,967.85 BUSD in total and lift currentPrice from 1.58349 to 2.68317 BUSD/LIFE, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 60,
+      "title": "Same dump: sell the 53,000 LIFE back",
+      "text": "The attacker starts the sell loop exactly as before: 53 calls to sell(1000 LIFE), meant to cash every token at 90% of the pumped peak."
+    },
+    {
+      "contract": "0x42e2773508e2ae8ff9434bea599812e28449e2cd",
+      "file": "LifeProtocolContract.sol",
+      "line": 1177,
+      "title": "The first sell is still priced at the peak",
+      "text": "sell() quotes 90% of currentPrice, so the first sell(1000 LIFE) still pays 2,414.85 BUSD. The fix does not touch the quote; it changes what happens to the price afterwards."
+    },
+    {
+      "contract": "0x42e2773508e2ae8ff9434bea599812e28449e2cd",
+      "file": "LifeProtocolContract.sol",
+      "line": 1224,
+      "title": "Fix: the sell lowers the price",
+      "text": "The new last line of sell() subtracts calculatePriceIncrease(2,414.85 BUSD) = 0.02415 from currentPrice, the same step a buy of that value adds. The price is now 2.65902, so the next sell pays less. Every later sell lowers it again: the 53rd pays only 1,509.11 BUSD and leaves the price at 1.66170."
+    },
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "The flash loan cannot be repaid",
+      "text": "The 53 sells bring in 102,147.17 BUSD, 7,820.69 BUSD less than the buys cost, so the attacker holds 102,179.31 BUSD but must return 110,000. BUSD's transfer reverts with \"BEP20: transfer amount exceeds balance\", which unwinds the whole transaction: no profit, and the protocol's BUSD reserve and price are untouched."
+    }
+  ]
+}

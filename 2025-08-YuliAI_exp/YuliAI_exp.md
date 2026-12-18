@@ -342,6 +342,133 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Refuse to settle at a spot price that is more than ~2% away from the pool's 30-minute TWAP.**
+`sellToken()` and `buyToken()` each get one changed line: before pricing the trade with
+`QuoterV2`, they call a new internal `_requireSpotNearTwap()`. It finds the YULIAI/USDT pool
+(from `QuoterV2.deployer()` and the desk's own `ERC20Token`, `USDTAddress` and `feeRate`, as
+PancakeSwap's `PoolAddress.computeAddress` does), reads the spot tick from `slot0()` and the
+30-minute average tick from `observe()`, and reverts unless the two are within 200 ticks
+(1.0001^200 ≈ 2%). The quote and the payout code are unchanged, no storage slot is added (the
+new values are constants), and no external function changes.
+
+```diff
+-        // token -> u
++        _requireSpotNearTwap(); // token -> u, only at a price close to the pool's TWAP
+         uint256 tokenUSDTAmount = getPairPrice(
+...
+-        // u -> token
++        _requireSpotNearTwap(); // u -> token, only at a price close to the pool's TWAP
+         uint256 tokenAmount = getPairPrice(
+...
++    /* ========== PRICE GUARD ========== */
++    // The quoter prices at the pool's spot price, which one large swap moves within the
++    // same transaction. Settle only when the spot tick is within MAX_TICK_DEVIATION
++    // (~2%) of the pool's TWAP_WINDOW time-weighted average tick.
++    uint32 internal constant TWAP_WINDOW = 30 minutes;
++    int56 internal constant MAX_TICK_DEVIATION = 200; // 1.0001^200 = ~2.02%
++    bytes32 internal constant POOL_INIT_CODE_HASH = 0x6ce8eb472fa82df5469c6ab6d485f17c3ad13c8cd7af59b3d4a8026c5ce0f7e2;
++
++    function _requireSpotNearTwap() internal view {
++        (address token0, address token1) = ERC20Token < USDTAddress ? (ERC20Token, USDTAddress) : (USDTAddress, ERC20Token);
++        IPancakeV3PoolOracle pool = IPancakeV3PoolOracle(address(uint160(uint256(keccak256(abi.encodePacked(
++            hex"ff", IQuoterV2Deployer(quoterV2Address).deployer(), keccak256(abi.encode(token0, token1, feeRate)), POOL_INIT_CODE_HASH
++        ))))));
++        (, int24 spotTick, , , , , ) = pool.slot0();
++        uint32[] memory secondsAgos = new uint32[](2);
++        secondsAgos[0] = TWAP_WINDOW;
++        (int56[] memory tickCumulatives, ) = pool.observe(secondsAgos); // reverts "OLD" without TWAP_WINDOW of history
++        int56 deviation = int56(spotTick) - (tickCumulatives[1] - tickCumulatives[0]) / int56(uint56(TWAP_WINDOW));
++        require(deviation <= MAX_TICK_DEVIATION && deviation >= -MAX_TICK_DEVIATION, "Spot price deviates from TWAP");
++    }
+```
+
+(plus two small interfaces, `IQuoterV2Deployer` and `IPancakeV3PoolOracle`, after the contract;
+full diff in [patch/fix.diff](patch/fix.diff)).
+
+**Why it stops the exploit.** The attack's 200,000 USDT buy moves the pool from tick 56,487 to
+34,929, about 21,500 ticks (the ~8.6× price jump), inside the same transaction, and every
+`sellToken()` then priced off that tick. With the guard, no sale can settle at that price:
+
+- In the fork state as it was, the pool keeps a single oracle observation (cardinality 1). The
+  pump overwrites it with the current block, so `observe(1800)` has no 30-minute history and
+  reverts `OLD`: the guard fails closed. Every `sellToken()` in the attack's loop reverts, its
+  `try/catch` breaks out, it dumps its YULIAI back into the pool at a loss and cannot repay the
+  200,000 USDT flash loan, so the whole transaction reverts. The desk keeps its 101,443.78 USDT
+  float, the fee recipient gets nothing and the attacker gains 0, against +78,799.93 USDT on the
+  original code (where the float ends at 1,605.75 USDT).
+- With the pool's observation buffer grown (`increaseObservationCardinalityNext`, a permissionless
+  pool call), `observe()` has a real 30-minute history and the deviation check itself rejects the
+  pumped price: `sellToken()` reverts with `Spot price deviates from TWAP`, and the full attack
+  reverts the same way.
+
+**Growing the observation buffer is required, not optional.** With the pool's single
+observation, `observe()` cannot average anything: when it works it extrapolates both cumulatives
+from the current `slot0` tick, so the "TWAP" always equals the spot price and the deviation is
+always 0. In that state the guard only means "no swap in this pool in the last 30 minutes". The
+honest sale in the fork state passes only because the pool's last swap was about 2h12m before the
+fork block. After **any** swap in the pool, including an ordinary 100 USDT buy, every
+`sellToken()` and `buyToken()` reverts `OLD` for 30 minutes (tested on `sellToken()`, which reverts 5
+minutes after the swap and settles 31 minutes after it; `buyToken()` runs the same guard first). So the fix works as a TWAP check, and keeps the desk usable,
+only after `increaseObservationCardinalityNext` has grown the buffer enough that its oldest
+observation is at least 30 minutes old under normal trading (at worst one slot per block that
+contains a swap). With a grown buffer (64 slots in the test), 5 minutes after an ordinary swap the
+30-minute TWAP tick is 56,483 against a spot tick of 56,468, and an honest sale settles at 95% of
+the quote.
+
+**Provenance.** Derived. No post-mortem or fixed redeploy was found: the PoC lists no
+post-mortem, the only public report is the
+[TenArmor alert](https://x.com/TenArmorAlert/status/1955817707808432584), and a search found no
+statement from the project. The guard is Remediation items 1 and 3 above (price against a pool
+TWAP; revert when the spot price deviates from it), built on the pool's own oracle so it needs no
+new storage, constructor change or external price feed. It must be deployed together with a grown
+pool observation buffer, as explained above. Two corrections to the sections above: the buyback has no
+BscScan-verified source, but its source **is** verified on
+[Sourcify](https://sourcify.dev/server/v2/contract/56/0x8262325Bf1d8c3bE83EB99f5a74b8458Ebb96282)
+(`YULIAISWAPV2`, exact match), so the "reconstructed" `sellToken` above can be checked against
+[patch/verified/contracts/YULIAI_SWAP_V2.sol](patch/verified/contracts/YULIAI_SWAP_V2.sol): the
+pricing bug is as described, but the real function also takes a fixed `0.00025` BNB ticket
+(`msg.value == ticketExchangeNFTPrice`), quotes at the owner-set `feeRate` (10,000 at the fork
+block), sends the YULIAI to `receiver` and pays with `safeTransfer`, and it has a symmetric
+`buyToken()` priced the same way, which the fix also guards. The desk's USDT float before the
+attack was 101,443.78 USDT, not ≈95k (94,846.13 went to the attacker and 4,991.90 to the fee
+recipient).
+
+**Verified with Foundry.** The Sourcify source is kept in [patch/verified/](patch/verified/).
+[patch/build-runtime.py](patch/build-runtime.py) recompiles it with solc 0.8.26, the optimizer at
+1,000 runs and EVM `cancun`, and gets the on-chain runtime byte for byte apart from the metadata
+hash (the contract has no immutables); it then compiles the patched
+[patch/src/contracts/YULIAI_SWAP_V2.sol](patch/src/contracts/YULIAI_SWAP_V2.sol) into
+[patch/runtime/0x8262325bf1d8c3be83eb99f5a74b8458ebb96282.hex](patch/runtime/0x8262325bf1d8c3be83eb99f5a74b8458ebb96282.hex),
+which [test/YuliAI_patch.sol](test/YuliAI_patch.sol) etches over the desk at the fork block
+before running the same attack.
+
+```bash
+python3 patch/build-runtime.py
+_shared/run_poc.sh 2025-08-YuliAI_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_spotPriceDrainsBuyback` (control, original code) | PASS: attacker nets 78,799.932076881681340252 USDT; desk float 101,443.78 → 1,605.75 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack reverts; desk keeps 101,443.78 USDT and its YULIAI, fee recipient and attacker unchanged; after the same pump, `sellToken()` reverts `OLD` |
+| `test_patched_twapGuardRejectsPumpedPrice` (observation buffer grown) | PASS: the attack reverts; after the pump (tick 56,487 → 34,929) `sellToken()` reverts `Spot price deviates from TWAP` |
+| `test_patched_honestSellAtSpotPrice` (functionality, buffer as deployed) | PASS: last pool swap ~2h12m earlier; selling the attack's 95,638.81 YULIAI without a pump pays 315.84 USDT, 95% of the unchanged quote (vs 2,709.89 at the pumped price) |
+| `test_patched_honestBuyStillWorks` (functionality) | PASS: `buyToken(100 USDT)` delivers the quoted 28,074.90 YULIAI |
+| `test_patched_cardinality1BlocksTradesForThirtyMinutesAfterAnySwap` (liveness, buffer as deployed) | PASS: after an ordinary 100 USDT swap, an honest `sellToken()` reverts `OLD` 5 minutes later; 31 minutes after the swap it settles (316.46 USDT, 95% of the quote) |
+| `test_patched_grownBufferHonestSellAfterOrdinarySwap` (functionality, buffer grown to 64) | PASS: 5 minutes after an ordinary 100 USDT swap, TWAP tick 56,483 vs spot tick 56,468; an honest sale settles at 95% of the quote (316.46 USDT) |
+
+The folder's two original `testExploit()` tests fail before and after this patch with
+`CreateCollision`: the fork state already holds the recorded run's `AttackContract` at the test
+contract's first `CREATE` address. The patch test deploys its copy of the attack with `CREATE2`.
+
+The EVM Playground on this page has no **Patched** mode: its bundle has no source for the
+buyback desk (it has no BscScan-verified source, which is what the Playground's source fetcher
+uses), so the patch is verified with Foundry only.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

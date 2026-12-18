@@ -1,0 +1,10 @@
+--- a/RewardsChain.sol
++++ b/RewardsChain.sol
+@@ -475,6 +475,7 @@ contract RewardsChain is IBEP20, Auth {
+     modifier swapping() { inSwap = true; _; inSwap = false; }
+ 
+     function initialize ( address _dexRouter ) public {
++        require(_totalSupply == 0, "ALREADY_INITIALIZED"); // initialize() is the only writer of _totalSupply
+         initializeOwner(msg.sender);
+         //WBNB = 0xae13d989daC2f0dEbFf460aC112a837C89BAa7cd; //testnet
+         WBNB = 0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c; //mainnet

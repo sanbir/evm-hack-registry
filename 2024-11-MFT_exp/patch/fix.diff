@@ -1,0 +1,15 @@
+--- a/MFT.sol
++++ b/MFT.sol
+@@ -615,9 +615,9 @@
+             uint256 swapFee;
+             if (isSell) {
+                 swapFee = _sellFundFee;
+-                if(block.timestamp < _startTime1){
+-                    burnLiquidityPairTokens(tAmount);
+-                }
++                // FIX: removed `if (block.timestamp < _startTime1) burnLiquidityPairTokens(tAmount);`
++                // A sell no longer burns MFT out of the pair and no longer calls pair.sync(), so the
++                // pool's reserves change only through the pair's own swap / mint / burn.
+             } else {
+                 if (!_feeWhiteList[sender] && !_feeWhiteList[recipient]) {
+                     require(block.timestamp > _startTime2, "time error");

@@ -337,6 +337,78 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop the BASIC action from making the Settler call `transferFrom`.** Just before the external
+call, `basicSellToPool()` now reverts with the contract's existing `ConfusedDeputy()` error when the
+calldata it is about to forward to `pool` starts with the `transferFrom(address,address,uint256)`
+selector. Two lines are added; nothing else changes (no storage, no immutables, no interface change).
+
+```diff
+             if (address(sellToken) != pool) {
+                 sellToken.safeApproveIfBelow(pool, amount);
+             }
+         }
++        // Settler holds no allowances by design: never let it spend one (checked after any `data` patching)
++        if (bytes4(data) == IERC20.transferFrom.selector) revert ConfusedDeputy();
+         (success, returnData) = payable(pool).call{value: value}(data);
+         success.maybeRevert(returnData);
+         // forbid sending data to EOAs
+```
+
+**Why it stops the exploit.** The attack needs the Settler, an approved spender of the victim's
+USDT, to send `transferFrom(victim, attacker, 3,008 USDT)` to USDT. With the fix, the `address(0)`
+branch still passes `data` through untouched, but the new check sees selector `0x23b872dd` and
+reverts with `ConfusedDeputy()` before USDT is ever called. The whole `execute()` call unwinds: the
+victim keeps its 3,008 USDT and its allowance, the attacker gets nothing. The check sits after all
+three branches rather than inside the `address(0)` branch because the ETH and token branches write
+an amount into `data` at a caller-chosen `offset`; with `offset = 0` that write replaces the
+selector word, and the token branch's amount comes from the Settler's balance of a caller-chosen
+`sellToken`. So removing or guarding only the `address(0)` branch (remediation item 1) would leave
+the same theft reachable through the other branches. Ordinary BASIC calls (swaps, a `transfer`
+out of the Settler) are unaffected.
+
+**Provenance.** Derived; 0x did not change the code. Its position is that Settler holds no
+allowances: the [0x-settler README](https://github.com/0xProject/0x-settler/blob/master/README.md)
+says Settler "can be more lax with the calls that it makes to other contracts because it does not
+hold TVL or allowances", and 0x's response to the later Coinbase fee-wallet loss through the same
+pattern was "Never set allowances on Settler" ([rekt.news](https://rekt.news/drained-by-design)).
+The current `Basic.sol` on master still has the same `address(0)` branch and the same deny-list.
+The patch turns that design rule into a check: the Settler refuses to issue the one ERC-20 call
+that spends an allowance. It is a deny-list of one selector, not an allow-list of pools (items 2
+and 3 above), so it does not cover other allowance-spending functions such as DAI's
+`pull`/`move` or ERC-721 `safeTransferFrom`; it does cover every ERC-20 and ERC-721 `transferFrom`. Note that `MainnetSettler`'s
+`_isRestrictedTarget` blocks both Permit2 and AllowanceHolder, not only Permit2.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/flat/MainnetTakerSubmittedFlat.sol](patch/src/src/flat/MainnetTakerSubmittedFlat.sol))
+is compiled with the on-chain contract's exact settings (solc 0.8.25, via-IR, optimizer 2000
+runs, cancun; the original source reproduces the deployed bytecode), the `USDC_basis` immutable is
+carried over, and the result is etched over the live Settler at the fork block
+([patch/runtime/](patch/runtime/0x0d0e364aa7852291883c162b22d6d81f6355428f.hex)).
+[test/ZeroExSettler_patch.sol](test/ZeroExSettler_patch.sol) runs the PoC's `SettlerExploit`
+attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-03-ZeroExSettler_exp --match-path test/ZeroExSettler_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_allowanceDrained` (control, original code) | PASS: victim loses 3,008 USDT, attacker gains 3,008 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ConfusedDeputy()`; victim still holds 3,008 USDT, attacker 0, allowance unchanged |
+| `test_patched_basicActionStillForwards` (functionality) | PASS: a BASIC call with `sellToken = pool = USDT` still forwards the Settler's 1,000 USDT to a recipient via `transfer` |
+
+The test contracts are deployed with CREATE2 because the fork state already has code at the test
+contract's first CREATE address; for the same reason the original `testExploit` currently fails
+with `CreateCollision` when run offline.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `basicSellToPool()`. "Go to the fix" stops on the new selector check,
+the step where the Settler reverts instead of calling USDT.
+
+---
+
 ## How to reproduce
 
 ```bash

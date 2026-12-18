@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Send the withdrawn tokens before checking the position's health",
+  "summary": "In `redeemUnderlying()` and `redeem()` the pool now transfers the withdrawn tokens first and runs the health-factor check afterwards. The check values the remaining lend shares with `balanceOf(pool)`, so it must see the balance after the withdrawal; checked before the transfer, the 60M USDC still sitting in the pool made the attacker's few remaining USDC lend shares look worth millions.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://slowmist.medium.com/analysis-of-the-unilend-hack-90022fa35a54",
+    "note": "SlowMist and SolidityScan (https://blog.solidityscan.com/unilend-finance-hack-analysis-5ac7bb71850d) name the cause: redeemUnderlying() burns the lend shares, checks the health factor with userBalanceOftoken0/1 (which price lend shares from the pool's live token balance), and only then transfers the tokens out, so the check runs on a stale balance that still includes the amount being withdrawn. Both recommend updating the balance before the health check. UniLend published no fix and redeployed nothing (V2 TVL went to ~0); the code fix is ours: the transfer and the check swap places in the four withdraw branches of redeem() and redeemUnderlying(). Core's nonReentrant guard covers the transfer, and a failing check still reverts the whole call. No storage, constructor, immutable or interface change; line count unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc86d2555f8c360d3c5e8e4364f42c1f2d169330e",
+      "chainId": 1,
+      "contractName": "UnilendV2Pool",
+      "files": ["/contracts/pool.sol"]
+    }
+  ],
+  "test": "test/Unilend_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Low Ltv HealthFactor1",
+    "label": "Reverts with \"Low Ltv HealthFactor1\": the USDC withdrawal is refused, the whole flash-loan transaction unwinds and the pool keeps its 60.67 stETH"
+  },
+  "fix": {
+    "contract": "0xc86d2555f8c360d3c5e8e4364f42c1f2d169330e",
+    "file": "/contracts/pool.sol",
+    "line": 625,
+    "title": "Fix: the health check sees the pool after the USDC has left",
+    "text": "redeemUnderlying() has already sent the 60M USDC back when it runs `checkHealthFactorLtv1`. `userBalanceOftoken0` now prices the position's remaining USDC lend shares against the pool's real USDC balance, so they are worth a few hundred USDC, not millions. That cannot cover ~60.67 stETH of debt, the check fails with \"Low Ltv HealthFactor1\", and the revert unwinds the borrow, both flash loans and the whole attack."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "Same attack: flash-loan 60M USDC",
+      "text": "attack() starts exactly as in the vulnerable run: a Morpho flash loan of 60,000,000 USDC, then a second flash loan of wstETH that is unwrapped to stETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Lend the flash-loaned USDC as collateral",
+      "text": "Core.lend(pool, -60,000,000 USDC) mints USDC lend shares to position #115. lend() is not touched by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Borrow the pool's entire stETH balance",
+      "text": "Core.borrow(pool, +60.67 stETH) still succeeds: with 60M USDC of real collateral in the position the borrow is genuinely healthy. The fix does not change borrow()."
+    },
+    {
+      "contract": "0xc86d2555f8c360d3c5e8e4364f42c1f2d169330e",
+      "file": "/contracts/pool.sol",
+      "line": 648,
+      "title": "The stETH lend comes back, then the check runs",
+      "text": "redeemUnderlying(+54.5 stETH) now transfers the stETH first and checks afterwards. The position has no USDC debt, so `checkHealthFactorLtv0` passes, as it should: stETH lent is not collateral for a stETH borrow."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Try to take the 60M USDC collateral back",
+      "text": "redeemUnderlying(-60,000,000 USDC) burns the matching lend shares and sends the USDC, leaving position #115 with its small pre-attack USDC lend and ~60.67 stETH of debt."
+    },
+    {
+      "contract": "0xc86d2555f8c360d3c5e8e4364f42c1f2d169330e",
+      "file": "/contracts/pool.sol",
+      "line": 625,
+      "title": "Fix: the check sees the real balance and reverts",
+      "text": "`checkHealthFactorLtv1` runs after the transfer. The remaining USDC lend is priced from the pool's actual USDC balance, far below the stETH debt, so it reverts with \"Low Ltv HealthFactor1\" and the whole transaction unwinds."
+    }
+  ]
+}

@@ -355,6 +355,71 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Never drip more than `dripPoolBalance` into `profitPerShare_`.** `distribute()` now clamps the
+time-based drip to the pool it is drawn from, so after a long idle period it releases at most the
+whole pool, and every dividend credited to stakers is backed by BTCB that is really in
+`dripPoolBalance`. This is Remediation item 2 above and nothing more: one added line, no storage
+layout change, no interface change, no constructor change. A drip smaller than the pool (under
+~33 idle days at 3%/day) is unchanged.
+
+```diff
+             // Calculate shares and profits...
+             uint256 share = dripPoolBalance.mul(dripRate).div(100).div(24 hours);
+             uint256 profit = share * _currentTimestamp.safeSub(lastPayout);
++            if (profit > dripPoolBalance) profit = dripPoolBalance; // FIX: never release more than the pool holds
+             
+             // Subtract from drip pool balance and add to all user earnings
+             dripPoolBalance = dripPoolBalance.safeSub(profit);
+```
+
+**Why it stops the exploit.** At the fork block `lastPayout` is 26,100,425 s (302.09 days) old,
+so the `distribute()` run by the attacker's `depositTo()` computes `share × elapsed` = 9.074 BTCB
+against a pool of only 1.0013 BTCB (the 1.0 BTCB donation plus 0.0012576 BTCB of the deposit
+fee). The original code floors `dripPoolBalance` at 0 but still adds the full 9.074 BTCB to
+`profitPerShare_`; the attacker's 0.014148 of 0.1105 shares (12.8%) are credited about 1.16 BTCB
+of it, paid out of the other stakers' BTCB. With the clamp only the real 1.0013 BTCB is released,
+so the attacker's share of its own donation is about 0.128 BTCB and `harvest()` pays it 0.1409
+BTCB in total instead of 1.1742. It then holds 0.1452 BTCB but owes the pair 1.022652, so the
+repayment reverts with `BEP20: transfer amount exceeds balance` and the whole flash swap unwinds;
+`TokenVault` keeps its 0.1588 BTCB.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of this `TokenVault` was found:
+the DeFiHackLabs entry cites only a [Defimon alert](https://t.me/defimon_alerts/1323), and no
+Gangster Finance incident report turned up. The patch is derived: it is the same one-line clamp
+used for the BankrollNetworkStack stale-drip incidents of the same week. The other Remediation
+items (capping the catch-up time, vesting donations, a holding period) target just-in-time capture
+of an honest drip pool, a separate design question this minimal fix leaves as it is. Note that the
+profit does not come from the donated pool being released early, as the TL;DR and Root cause
+sections suggest: releasing exactly the 1.0013 BTCB pool would give the attacker back only 12.8%
+of its own donation. It comes from the unclamped 9.074 BTCB `profitPerShare_` credit (step 3a of
+the walkthrough), of which ~8.07 BTCB is not backed by anything in the pool.
+
+**Verified with Foundry.** The patched source ([patch/src/TokenVault.sol](patch/src/TokenVault.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.5.17, optimizer off) and
+etched over the live `TokenVault` at the fork block
+([patch/runtime/](patch/runtime/0xe968d2e4adc89609773571301abec3399d163c3b.hex)).
+[test/Gangsterfinance_patch.sol](test/Gangsterfinance_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2025-06-Gangsterfinance_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVault` (control, original code) | PASS: attacker harvests 1.174166 BTCB, profit 0.155793689603387541 BTCB; vault BTCB 0.158778 → 0.000332 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; attacker 0 BTCB, vault keeps 0.158778100854484792 BTCB, pool and `lastPayout` unchanged |
+| `test_patched_selfFundedAttackLoses` (same vault steps, own 1.02 BTCB) | PASS: harvests 0.140889 BTCB, ends with 0.145169 BTCB (0.877483 short of the repayment); vault ends with 1.033609 BTCB |
+| `test_patched_depositDripAndHarvestStillWork` (vault still works) | PASS: a 1-day drip releases exactly 3% of the pool, harvest pays the dividends, unstaking returns 0.81 BTCB of principal for 0.9 shares |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `distribute()`. "Go to the fix" jumps to the clamp, where the 9.074
+BTCB stale drip is cut to the 1.0013 BTCB pool.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

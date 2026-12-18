@@ -1,0 +1,10 @@
+--- a/contracts/MyOFT.sol
++++ b/contracts/MyOFT.sol
+@@ -17,6 +17,7 @@
+     }
+ 
+     function burn(address account, uint256 value) external {
++        if (account != _msgSender()) _spendAllowance(account, _msgSender(), value);
+         _burn(account, value);
+     }
+ }

@@ -213,6 +213,181 @@ flowchart TD
 5. **Bound LP minting by a deposit-to-supply ratio check.** As defense-in-depth, reject deposits that would mint more than e.g. `X%` of the existing LP supply in a single call, or require a minimum deposit proportional to current reserves.
 6. **Decouple the pair token's transfer gate from `tx.origin`.** The allowlist-at-slot-6 / `tx.origin` gate on the unverified pair token is a separate centralization/permissioning hazard; use `msg.sender`-based allowances and remove hardcoded allowlists.
 
+## Fix
+
+**Remove `flashSwap()` so no caller code runs while the pool's assets are out.** The patched
+`contracts/BIFKN314.sol` no longer has `flashSwap()`, the only function that pays AVAX and tokens
+out and then calls back into the caller (`BIFKN314CALL`) before checking repayment. This is the
+change the BIFKN314 deployer shipped after the attack (see Provenance). Nothing else changes:
+`addLiquidity`, `removeLiquidity`, both swaps, the storage layout and every other function are
+as deployed; two doc comments that mention flash swaps are updated in the same way as in the
+redeploy.
+
+```diff
+         amounts[0] = tokensSold;
+         amounts[1] = nativeBought;
+         emit Swap(sender, tokensSold, 0, 0, nativeBought, false);
+-    }
+-
+-    /**
+-     * @dev Executes a flash swap transaction.
+-     * @param recipient The address of the recipient of the flash swap.
+-     * @param amountNativeOut The amount of native currency to be sent to the recipient.
+-     * @param amountTokenOut The amount of tokens to be sent to the recipient.
+-     * @param data Additional data to be passed to the recipient.
+-     */
+-    function flashSwap(
+-        address recipient,
+-        uint256 amountNativeOut,
+-        uint256 amountTokenOut,
+-        bytes calldata data
+-    ) external preventAutoSwap {
+-        if (!isInitialized) revert ContractIsNotInitialized();
+-        if (!tradingEnabled) revert SwapNotEnabled();
+-
+-        if (amountNativeOut == 0 && amountTokenOut == 0)
+-            revert AmountMustBeGreaterThanZero();
+-
+-        if (recipient == address(0) || recipient == address(this))
+-            revert InvalidRecipient();
+-
+-        (uint256 nativeReserve, uint256 tokenReserve) = getReserves();
+-
+-        if (amountNativeOut > nativeReserve || amountTokenOut > tokenReserve)
+-            revert InsufficientLiquidity();
+-
+-        address sender = _msgSender();
+-
+-        if (amountNativeOut > 0) {
+-            // Sending native currency
+-            _transferNative(recipient, amountNativeOut);
+-        }
+-        if (amountTokenOut > 0) {
+-            // Sending token
+-            _checkMaxWallet(recipient, amountTokenOut);
+-            super._transfer(address(this), recipient, amountTokenOut);
+-        }
+-
+-        IBIFKN314CALLEE(recipient).BIFKN314CALL(
+-            sender,
+-            amountNativeOut,
+-            amountTokenOut,
+-            data
+-        );
+-
+-        (uint256 nativeReserveAfter, uint256 tokenReserveAfter) = getReserves();
+-
+-        uint amountNativeIn = nativeReserveAfter > nativeReserve
+-            ? nativeReserveAfter - nativeReserve
+-            : 0;
+-        uint amountTokenIn = tokenReserveAfter > tokenReserve
+-            ? tokenReserveAfter - tokenReserve
+-            : 0;
+-
+-        if (amountNativeIn == 0 && amountTokenIn == 0) {
+-            revert TokenRepaymentFailed();
+-        }
+-
+-        {
+-            uint256 totalFees = factory.getBaseSwapRate(address(this)) +
+-                tradingFeeRate;
+-
+-            uint256 nativeReserveAdjusted = (nativeReserveAfter *
+-                SCALE_FACTOR) - (amountNativeIn * totalFees);
+-            uint256 tokenReserveAdjusted = (tokenReserveAfter * SCALE_FACTOR) -
+-                (amountTokenIn * totalFees);
+-
+-            if (
+-                nativeReserveAdjusted * tokenReserveAdjusted <
+-                nativeReserve * tokenReserve * (SCALE_FACTOR ** 2)
+-            ) {
+-                revert DecreasesK();
+-            }
+-        }
+-
+-        (, , uint256 protocolFeeNative) = factory.getFees(
+-            address(this),
+-            amountNativeIn
+-        );
+-        (, , uint256 protocolFeeToken) = factory.getFees(
+-            address(this),
+-            amountTokenIn
+-        );
+-
+-        uint256 tradingFeeNative = _calculateTradingFee(amountNativeIn);
+-        uint256 tradingFeeToken = _calculateTradingFee(amountTokenIn);
+-
+-        accruedNativeTradingFees += tradingFeeNative;
+-        accruedTokenTradingFees += tradingFeeToken;
+-
+-        _handleFactoryFees(protocolFeeNative, true);
+-        _handleFactoryFees(protocolFeeToken, false);
+-
+-        _updatePrices();
+-
+-        emit Swap(
+-            sender,
+-            amountTokenIn,
+-            amountNativeIn,
+-            amountTokenOut,
+-            amountNativeOut,
+-            true
+-        );
+     }
+ 
+     /**
+```
+
+**Why it stops the exploit.** The attack needs `addLiquidity()` to run while ~92.90 AVAX and
+~2,444.78 tokens have left the pair and before `flashSwap()` checks repayment: the live-balance
+reserves are then nearly empty, so a 0.0929 AVAX deposit mints ~4.43e37 LP. With the fix the
+exploit's `flashSwap(...)` call has no function to reach (the pair only has `receive()`, no
+`fallback`), so it reverts with empty data before anything is paid out, and the revert unwinds
+the RadioShack flash swap and the Aave flash loan. The pair keeps its 92.93 AVAX and 2,445.47
+tokens, the LP supply is unchanged and the attacker gains 0 AVAX (91.1486 AVAX on the original
+code). Outside a flash swap, `addLiquidity()` prices deposits against the real reserves and
+mints the pro-rata share.
+
+**Provenance.** No public post-mortem was found. The deployer of the victim pair
+(`0x5568938b…4b1e`) verified a new BIFKN314
+([`0xcffb8622…63dd`](https://snowtrace.io/address/0xcffb862299f971121e731422090e318f529363dd#code))
+at block 66,199,542, about 18,500 blocks after the attack. Its `contracts/BIFKN314.sol` is the
+victim's file with `flashSwap()` and the two flash-swap doc comments removed, plus one unrelated
+change to fee rounding in `getAmountOut` (`factoryFee = protocolFee`), which this patch leaves
+out. The `BIFKN314Mintable` contracts the same deployer verified in October 2025 (e.g.
+[`0x8360944a…7cD1`](https://snowtrace.io/address/0x8360944a284e10fc6d79e65bd6c1c39c85e47cd1#code))
+have no `flashSwap()` either. An earlier BIFKN314 release on Ethereum
+([`0xba8deefe…5bc9`](https://etherscan.io/address/0xba8deefe84adbfbad2278665e90237a819795bc9#code),
+June 2024) kept `flashSwap()` but declared it `nonReentrant`, which would also have made the
+`addLiquidity()` call inside the callback revert; this Avalanche version had dropped that
+modifier. Remediation item 2 above (a flash-swap lock on the liquidity functions) is the same
+idea. Remediation item 4 does not apply: during `addLiquidity()` the live balance already
+includes `msg.value`, so `nativeReserve - msg.value` is the pre-deposit reserve, not a double
+subtraction; the small denominator comes from the flash-swap outflow alone.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/BIFKN314.sol](patch/src/contracts/BIFKN314.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live pair at
+the fork block ([patch/runtime/](patch/runtime/0x5b5913eec2031c9d8383e3afcfd269217e481ce1.hex)).
+[test/AvaxBIFKNPair_patch.sol](test/AvaxBIFKNPair_patch.sol) runs the PoC's `AvaxBIFKNPairExploit`
+against both versions (deployed with CREATE2, because the fork state already has code at the
+plain CREATE address; that collision also makes the original `testExploit` fail under this
+harness):
+
+```bash
+_shared/run_poc.sh 2025-07-AvaxBIFKNPair_exp --match-path test/AvaxBIFKNPair_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker gains 91.148601593744546787 AVAX; pair AVAX 92.9315 → 0.000000000000000992 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `execute()` reverts with empty data; attacker gains 0; pair keeps 92.9315 AVAX and 2,445.4728 tokens; LP supply unchanged |
+| `test_patched_flashSwapRemoved` | PASS: a direct `flashSwap` call reverts and moves nothing |
+| `test_patched_liquidityAndSwapsStillWork` (AMM still works) | PASS: 1 AVAX buys 26.0278 tokens; a 0.5 AVAX deposit mints exactly `deposit * supply / reserve` LP; removing it returns 0.4999… AVAX; selling the tokens back returns 0.9994 AVAX |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pair. "Go to the fix" stops on the exploit's `flashSwap` call,
+which now reverts.
+
 ## How to reproduce
 
 The PoC runs **fully offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed.

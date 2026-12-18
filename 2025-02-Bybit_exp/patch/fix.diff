@@ -1,0 +1,11 @@
+--- a/GnosisSafe.sol
++++ b/GnosisSafe.sol
+@@ -799,6 +799,8 @@
+             txHash = keccak256(txHashData);
+             checkSignatures(txHash, txHashData, signatures, true);
+         }
++        // DelegateCall runs `to` in this Safe's storage: only the canonical MultiSend library may be the target
++        require(operation != Enum.Operation.DelegateCall || to == 0x8D29bE29923b68abfDD21e541b9374737B49cdAD, "This call is restricted");
+         require(gasleft() >= safeTxGas, "Not enough gas to execute safe transaction");
+         // Use scope here to limit variable lifetime and prevent `stack too deep` errors
+         {

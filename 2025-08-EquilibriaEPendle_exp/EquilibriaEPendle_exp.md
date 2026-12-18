@@ -232,6 +232,85 @@ flowchart TD
 4. **Cap or snapshot `rewardPerTokenStored` interactions per block / per fresh account**, and add a re-entrancy guard over the *whole* transfer+claim path (the `nonReentrant` on `getReward` alone is insufficient when shares can be moved in and out between claims).
 5. **Monitoring**: alert on any sequence where the same share balance is transferred to many freshly-created accounts within one tx, and on `RewardPaid` events to contracts younger than the current block.
 
+## Fix
+
+**Make stk-ePendle shares non-transferable.** `VaultEPendle` overrides OpenZeppelin's
+`_beforeTokenTransfer` hook and reverts any balance change whose sender and recipient are both
+non-zero. Mints (`deposit`) and burns (`withdraw`) still pass; plain `transfer`/`transferFrom`
+of shares revert. Nothing else changes: same storage layout, same external interface, and the
+vulnerable lines keep their numbers (the hook is added before `receive()`). This is the change
+Equilibria shipped in the upgraded stk-ePendle implementation
+([`0xcf0946eb…0d85`](https://etherscan.io/address/0xcf0946eb559e4fa469cebaeef628121151520d85#code)),
+applied verbatim to the exploited implementation's verified source.
+
+```diff
+         return
+             ependle.balanceOf(address(this)) +
+             ePendleRewardPool.balanceOf(address(this));
++    }
++
++    function _beforeTokenTransfer(
++        address from,
++        address to,
++        uint256 amount
++    ) internal override {
++        if (from != address(0) && to != address(0)) {
++            revert("VaultEPendle: transfer not allowed");
++        }
+     }
+ 
+     receive() external payable {}
+```
+
+**Why it stops the exploit.** The drain needs a fresh account to *hold* shares it never
+deposited, so that `earned()` multiplies its balance by the whole `rewardPerTokenStored` against
+a `userRewardPerTokenPaid` of 0. With the hook, the only ways to gain or lose shares are
+`deposit` and `withdraw`, and both run `updateReward(msg.sender, …)` before `_mint`/`_burn`, so
+every holder is checkpointed before its balance changes. In the replay the seed, harvest, flash
+loan and `depositAll()` (a mint) run as before; the first `transfer(receiver, shareAmount)`
+reverts with `VaultEPendle: transfer not allowed`, which unwinds the flash loan and the whole
+call. No `getReward(receiver)` runs: the attacker gains nothing and the vault keeps its
+13.603353927190515249 ETH (the original code pays out 13.288906791252396040 ETH).
+
+**Provenance.** After the incident Equilibria upgraded the stk-ePendle proxy
+`0xd30d…8059` from `0x615b…C956` to `0xcf0946eb…0d85` (verified on Etherscan). Diffing the
+two `VaultEPendle.sol` files gives exactly two changes: this `_beforeTokenTransfer` override, and
+a `PausableUpgradeable` base with `pause`/`unpause` and `whenNotPaused` on `deposit`, `withdraw`,
+`harvest`, `queueNewRewards` and `getReward`. Only the transfer block is adopted here: it
+removes the root cause, while the pause switch is an emergency control that leaves the reward
+accounting as it was. The shipped fix keeps `getReward(address)` public (Remediation item 2 is
+not what Equilibria did); with shares non-transferable, claiming for another account only pays
+that account its own correctly checkpointed reward.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/Tools/VaultEPendle.sol](patch/src/contracts/Tools/VaultEPendle.sol))
+compiles with the on-chain implementation's exact settings (solc 0.8.17, optimizer 1000 runs;
+the original source reproduces the deployed bytecode) and is etched over the implementation
+`0x615b…C956` that the proxy delegatecalls into
+([patch/runtime/](patch/runtime/0x615b0b54e585ab83ba1c94a734cd4499dec1c956.hex)).
+[test/EquilibriaEPendle_patch.sol](test/EquilibriaEPendle_patch.sol) runs the Playground's
+exploit contract ([test/2025-08-EquilibriaEPendle.sol](test/2025-08-EquilibriaEPendle.sol))
+against both versions at the PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2025-08-EquilibriaEPendle_exp --match-path test/EquilibriaEPendle_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_freshReceiversDrainNativeRewards` (control, original code) | PASS: the attacker receives 13.288906791252396040 ETH; the vault's ETH falls from 13.603353927190515249 to 0.314447135938119209 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `VaultEPendle: transfer not allowed`; attacker and vault ETH balances and stk-ePendle `totalSupply` unchanged |
+| `test_patched_depositWithdrawAndRewardsStillWork` (functionality) | PASS: a 1,000 ePendle deposit mints 833.104469405762587284 shares with no back-dated reward, earns and claims 0.833104469405762587 ETH of newly queued ETH rewards, and `withdrawAll` returns 999.999999999999999998 ePendle |
+| `test_patched_shareTransfersRevert` (functionality) | PASS: `transfer` and `transferFrom` of shares revert; balances stay put |
+
+The PoC's own `testExploit` fails on this fork state with `CreateCollision` (the snapshot already
+has code at the address its pranked `new` deploys to); it fails the same way without the patch
+test, and the control test above reproduces the drain with the Playground's exploit contract.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed implementation. "Go to the fix" jumps to the `revert` in
+`_beforeTokenTransfer` on the first share transfer to a fresh `RewardReceiver`.
+
 ## How to reproduce
 
 The PoC runs **fully offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed:

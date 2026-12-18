@@ -1,0 +1,10 @@
+--- a/TokenVault.sol
++++ b/TokenVault.sol
+@@ -498,6 +498,7 @@
+             // Calculate shares and profits...
+             uint256 share = dripPoolBalance.mul(dripRate).div(100).div(24 hours);
+             uint256 profit = share * _currentTimestamp.safeSub(lastPayout);
++            if (profit > dripPoolBalance) profit = dripPoolBalance; // FIX: never release more than the pool holds
+             
+             // Subtract from drip pool balance and add to all user earnings
+             dripPoolBalance = dripPoolBalance.safeSub(profit);

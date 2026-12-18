@@ -1,0 +1,29 @@
+--- a/contracts/core/OrderBook.sol
++++ b/contracts/core/OrderBook.sol
+@@ -872,7 +872,7 @@
+ 
+         // transfer released collateral to user
+         if (order.collateralToken == weth) {
+-            _transferOutETH(amountOut, payable(order.account));
++            _transferOutETHWithGasLimitFallbackToWeth(amountOut, payable(order.account));
+         } else {
+             IERC20(order.collateralToken).safeTransfer(order.account, amountOut);
+         }
+@@ -955,6 +955,17 @@
+         _receiver.sendValue(_amountOut);
+     }
+ 
++    // executeDecreaseOrder runs while PositionManager holds the Vault's leverage window open:
++    // pay the account with the 2300-gas stipend so it cannot call back into the Vault, and
++    // pay WETH instead if the account cannot take ETH within that limit
++    function _transferOutETHWithGasLimitFallbackToWeth(uint256 _amountOut, address payable _receiver) private {
++        IWETH(weth).withdraw(_amountOut);
++        if (!_receiver.send(_amountOut)) {
++            IWETH(weth).deposit{value: _amountOut}();
++            IERC20(weth).safeTransfer(_receiver, _amountOut);
++        }
++    }
++
+     function _swap(address[] memory _path, uint256 _minOut, address _receiver) private returns (uint256) {
+         if (_path.length == 2) {
+             return _vaultSwap(_path[0], _path[1], _minOut, _receiver);

@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop triggering the buy-back bot from inside YB transfers",
+  "summary": "`_tokenTransfer()` no longer calls `bot.swapbuy()` on every sell and `bot.swapsell()` on every buy. The bot traded at the pair's spot price with no slippage limit, inside the caller's own transaction, so an attacker could pump the price and then sell into the BUSD the bot spent buying YB back; without the hook the bot never trades in the attacker's transaction.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/yb-token-hack-analysis",
+    "note": "Verichains: the root cause is the lack of slippage protection on the bot swaps that YB's _tokenTransfer triggers automatically (swapBuy on sells, swapSell on buys); it recommends slippage protection and avoiding automatic buy/sell logic in the contract. No fixed YB redeploy was found. The bot (0x113F16…) is unverified, so its swap cannot be patched; the code fix is ours: remove the automatic bot trigger from YB's transfer hook (the bot can still be run by its operator in separate transactions with its own slippage limits). Storage layout and external interface are unchanged (bot, botBuy, botSell and swapping stay; setBot/setBuyAndSell still exist)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x04227350eda8cb8b1cfb84c727906cb3ccbff547",
+      "chainId": 56,
+      "contractName": "YB",
+      "files": ["YB.sol"]
+    }
+  ],
+  "test": "test/YBToken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts at the flash-loan repayment: without the bot's buy-backs the round trip loses BUSD, so nothing is drained"
+  },
+  "fix": {
+    "contract": "0x04227350eda8cb8b1cfb84c727906cb3ccbff547",
+    "file": "YB.sol",
+    "line": 782,
+    "occurrence": 91,
+    "title": "Fix: the sell completes without the bot buying YB back",
+    "text": "This is the attacker's first sell. The sell tax and the fund swap in swapTokenForFund() ran as before; on the original token the next step was bot.swapbuy(), which spent the bot's BUSD buying YB at the price the attacker had just pumped, right before the attacker's YB reached the pair. That call is gone, so the transfer simply credits the attacker's YB to the pair. The attacker can only sell into BUSD that its own buys put there."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 40,
+      "title": "Same attack: flash-borrow the war chest",
+      "text": "attack() flash-borrows 6,400 BUSD from the PancakeSwap V3 pool, exactly as in the vulnerable run (the Playground's 22-leg version of the 66-leg original)."
+    },
+    {
+      "contract": "exploit",
+      "line": 55,
+      "title": "Buy legs pump the YB price",
+      "text": "Each leg sends 290.9 BUSD to the pair and swaps out YB to a fresh child contract. These buys work as before; they push YB's price up step by step."
+    },
+    {
+      "contract": "exploit",
+      "line": 65,
+      "title": "First sell: YB goes to the pair",
+      "text": "The attacker starts selling its YB back, one slice per leg. On the original token, this transfer is what made the bot buy YB at the pumped price."
+    },
+    {
+      "contract": "0x04227350eda8cb8b1cfb84c727906cb3ccbff547",
+      "file": "YB.sol",
+      "line": 779,
+      "title": "The sell tax still runs",
+      "text": "The sell is taxed and swapTokenForFund() still sells the fund's YB and burns from the pair as before. The patch does not touch this path."
+    },
+    {
+      "contract": "0x04227350eda8cb8b1cfb84c727906cb3ccbff547",
+      "file": "YB.sol",
+      "line": 782,
+      "occurrence": 91,
+      "title": "Fix: no bot buy-back inside the transfer",
+      "text": "The transfer completes without calling the bot. Its BUSD stays out of the pair, so there is no fresh buy for the attacker to sell into."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Repayment fails: the transaction reverts",
+      "text": "With no bot to sell into, the buy-and-sell round trip returns less BUSD than was borrowed. The repayment transfer reverts with \"BEP20: transfer amount exceeds balance\" and the whole attack is rolled back: the pair and the bot keep their BUSD."
+    }
+  ]
+}

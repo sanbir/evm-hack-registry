@@ -172,6 +172,66 @@ flowchart TD
 4. **Add real slippage parameters.** Replace the hard-coded `0, 0` minimums with computed minimums so LP cannot be seeded at a manipulated ratio.
 5. **Re-check every other `public`/`external` function in the contract.** The same template also exposes `swapTokensForTokens`-style helpers indirectly; audit the whole fee machinery for missing access control, not just this one function.
 
+## Fix
+
+**Make addLiquidity() internal so only swapAndLiquify() can spend the contract's tokens.**
+`addLiquidity(uint256,uint256)` changes from `public` to `internal`. This is remediation item 1
+above and nothing more: the internal `swapAndLiquify()` still calls it with the amounts it
+computes itself, the router approvals, slippage settings and storage layout are unchanged, and
+the only interface change is that the `addLiquidity(uint256,uint256)` selector is no longer
+callable from outside.
+
+```diff
+-    function addLiquidity(uint256 tokenAmount, uint256 usdtAmount) public {
++    function addLiquidity(uint256 tokenAmount, uint256 usdtAmount) internal {
+         // add the liquidity
+ 
+         uniswapV2Router.addLiquidity(
+```
+
+**Why it stops the exploit.** The attack's key step is the outside call
+`ptm.addLiquidity(contractPtm, contractUsdt)`, which makes the router pull the PTM contract's own
+fee PTM and its 2,922.57 USDT into the pair after the 70,000 USDT pump. In the patched PTM no
+function matches that selector and the contract has no fallback, so the call reverts with empty
+data. The revert unwinds the flash-loan callback and the flash loan, and the attack contract's
+`run()` stops at `require(success, "flash failed")`. The attacker gains nothing (vs. +552.07 USDT
+on the original code), and the PTM contract keeps its 2,922.57 USDT and its fee PTM.
+
+**Provenance.** No official post-mortem, fix commit or patched redeploy of PTM was found; the only
+public analysis is the [defimon alert](https://t.me/defimon_alerts/556), which names the public
+`addLiquidity()` as the cause. The fix is derived: `internal` matches the function's only
+legitimate caller. Scoping the router approvals and adding slippage minimums (items 3 and 4) are
+hardening on top; they are not needed to close this path. A correction to the sections above:
+at the fork block, before the attack, the PTM contract held about 87.6M PTM (8.76e25 wei) and
+2,922.57 USDT; the 3.048e27 PTM the attacker passes to `addLiquidity()` is that balance plus the
+0.5% liquidity fee taken on the attacker's own 70,000 USDT buy.
+
+**Verified with Foundry.** The patched source ([patch/src/PTM.sol](patch/src/PTM.sol)) is compiled
+with the on-chain contract's exact compiler settings, immutables carried over, and etched over the
+live PTM at the fork block
+([patch/runtime/](patch/runtime/0x2e13771622b967e9afbf0dc6c7736c6b7544b0b7.hex)).
+[test/PTM_patch.sol](test/PTM_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-03-PTM_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: attacker nets 552.073 USDT; the PTM contract's USDT goes 2,922.57 → 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `flash failed`; attacker 0 USDT; PTM keeps 2,922.57 USDT and its fee PTM; pair balances and `lpRec`'s LP unchanged; a direct `addLiquidity(1, 1)` call reverts |
+| `test_patched_sellStillAddsFeeLiquidity` (fee liquidity still works) | PASS: a 5,000 USDT buy and a sell of half the PTM trigger `swapAndLiquify()`, which calls the internal `addLiquidity()` and mints 88,235.72 LP to `lpRec`; the seller receives USDT |
+
+The functionality test sets `swapAndLiquifyEnabled` (slot 10) to `true`, the constructor's value
+and the value the slot holds on chain today: the attack never reads that slot, so the sparse fork
+state does not hold it.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed PTM. "Go to the fix" jumps to the `addLiquidity` call in the attack
+contract, which now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC runs **fully offline** via the shared anvil harness driven by the committed [`anvil_state.json`](anvil_state.json) — no RPC needed. From the registry root run:

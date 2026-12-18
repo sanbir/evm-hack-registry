@@ -376,6 +376,103 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Reject interactions that call transferFrom from the settlement contract.**
+`JamInteraction.runInteractions` (solver interactions) and `runInteractionsM` (hooks) now revert
+with `TransferFromNotAllowed()` when an interaction's calldata starts with the
+`transferFrom(address,address,uint256)` selector (`0x23b872dd`, shared by ERC-20 and ERC-721).
+Interactions still run as the settlement contract with any target and calldata, so solvers keep
+routing swaps; they just can no longer spend an allowance someone granted to the settlement. Only
+`src/libraries/JamInteraction.sol` changes: no storage, interface or constructor change.
+
+```diff
+     function runInteractions(Data[] calldata interactions, IJamBalanceManager balanceManager) internal returns (bool) {
+         for (uint i; i < interactions.length; ++i) {
+             Data calldata interaction = interactions[i];
+             require(interaction.to != address(balanceManager), CallToBalanceManagerNotAllowed());
++            require(!isTransferFrom(interaction.data), TransferFromNotAllowed());
+             (bool execResult,) = payable(interaction.to).call{ value: interaction.value }(interaction.data);
+             if (!execResult && interaction.result) return false;
+         }
+@@
+         for (uint i; i < interactions.length; ++i) {
+             Data memory interaction = interactions[i];
+             require(interaction.to != address(balanceManager), CallToBalanceManagerNotAllowed());
++            require(!isTransferFromM(interaction.data), TransferFromNotAllowed());
+             (bool execResult,) = payable(interaction.to).call{ value: interaction.value }(interaction.data);
+             if (!execResult && interaction.result) return false;
+         }
+         return true;
+     }
+-}
++
++    /// @dev Interactions run with the settlement as msg.sender, so they must never spend an allowance granted to it:
++    /// user tokens are pulled only through balanceManager. 0x23b872dd = transferFrom(address,address,uint256).
++    function isTransferFrom(bytes calldata data) private pure returns (bool r) {
++        assembly ("memory-safe") {
++            r := and(gt(data.length, 3), eq(shr(224, calldataload(data.offset)), 0x23b872dd))
++        }
++    }
++
++    function isTransferFromM(bytes memory data) private pure returns (bool r) {
++        assembly ("memory-safe") {
++            r := and(gt(mload(data), 3), eq(shr(224, mload(add(data, 32))), 0x23b872dd))
++        }
++    }
++}
++
++/// @notice Thrown when an interaction tries to pull tokens with an allowance granted to the settlement contract
++error TransferFromNotAllowed();
+```
+
+**Why it stops the exploit.** The attack needs the settlement contract to call
+`USDC.transferFrom(victim, attacker, amount)` on the attacker's behalf, which spends the allowance
+each victim had granted to `JamSettlement`. With the fix the order still validates (self-taker, no
+signature, empty token arrays), but the first interaction's selector is `transferFrom`, so
+`runInteractions` reverts with `TransferFromNotAllowed()` before the call is made and the whole
+`settle()` reverts. Victim 1 keeps its 20,068.560783 USDC, victim 2 its 1.0 USDC, both allowances
+stay unspent, and the attacker gets nothing. The same call placed in a `beforeSettle` hook is
+refused by `runInteractionsM`.
+
+**Provenance.** No Bebop post-mortem or fix commit for this incident was found: the public
+[bebop-jam-contracts](https://github.com/bebop-dex/bebop-jam-contracts) repository was last pushed
+on 2025-06-26, before the attack, and the analysis the PoC links is an X thread. The patch is
+ours. It enforces the invariant the verified `JamBalanceManager` source states (the balance
+manager exists "to prevent interaction to the settlement contract draining user funds"): user
+tokens come in only through the balance manager, so the settlement contract must never act as a
+spender. This is the first item of the Remediation above; arbitrary solver interactions and the
+signature-free self-taker path are left alone because they are intended features, and closing only
+the latter would not help (an attacker can sign its own empty order). The check is written in
+assembly to keep the patched runtime under the 24,576-byte EIP-170 limit (24,561 bytes, was
+24,439); for the same reason Permit2's allowance `transferFrom` is not blocked as well. It is the
+same patch as on the Base deployment of this contract (2025-08 BaseBebopSettlement).
+
+**Verified with Foundry.** The patched source
+([patch/src/src/libraries/JamInteraction.sol](patch/src/src/libraries/JamInteraction.sol)) is
+compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `JamSettlement` at the fork block
+([patch/runtime/](patch/runtime/0xbeb0b0623f66be8ce162ebdfa2ec543a522f4ea6.hex)).
+[test/Bebop_dex_patch.sol](test/Bebop_dex_patch.sol) runs the original attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2025-08-Bebop_dex_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsApprovals` (control, original code) | PASS: attacker gains 20,069.560783 USDC; victims lose 20,068.560783 and 1.0 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `TransferFromNotAllowed()`; attacker gains 0, victim 1 keeps 32,524.908855 USDC, allowances still live |
+| `test_patched_hookTransferFromBlocked` (same theft through a hook) | PASS: reverts with `TransferFromNotAllowed()`, no USDC moves |
+| `test_patched_swapThroughBalanceManagerStillWorks` (honest swap) | PASS: taker's 100 USDC comes in through `JamBalanceManager`, solver interactions pay a market maker, taker receives the buy token |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed settlement contract. "Go to the fix" jumps to the new check in
+`runInteractions`, where the first `transferFrom` interaction is refused.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo fails to

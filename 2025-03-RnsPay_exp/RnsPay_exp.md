@@ -221,6 +221,67 @@ flowchart TD
 5. **Revoke all existing user allowances.** Because every prior approval of RnsPay is now a live vulnerability, notify users and have them call `USDC.approve(RnsPay, 0)`. Any redeployment should use a fresh contract address so old allowances point at nothing.
 6. **Cap the post-condition by delta, not by absolute floor.** Even with a real token, require `balanceAfter >= balanceBefore + payTokenAmountIn` (the protocol must end up holding *more* of the pay token than it started with, since the user deposited), rather than merely `>= balanceBefore`.
 
+## Fix
+
+**Only call exchanges the owner has approved.** `_convert()` now starts by checking the
+`exchanges` allow-list that RnsPay already had but never read, and reverts with a new
+`ExchangeNotApproved()` error for any other target. This is remediation item 1 above, and nothing
+more: no storage layout change, no interface change, the calldata is still forwarded as before.
+
+```diff
+   // Custom errors
+   error PaymentDeadlineReached();
+   error WrongAmountPaidIn();
++  error ExchangeNotApproved();
+   error ExchangeCallMissing();
+   error ExchangeCallFailed();
+...
+   function _convert(IRnsPay.Payment calldata payment) internal {
++    if(!exchanges[payment.dexRouterContractAddress]) {
++      revert ExchangeNotApproved();
++    }
+  
+     bool success;
+     if(payment.payTokenContractAddress == NATIVE) {
+```
+
+**Why it stops the exploit.** The attack needs RnsPay to call the USDC contract itself, so that
+`transferFrom(victim, attacker, 1,050 USDC)` runs with RnsPay as `msg.sender` and spends the
+victim's allowance. The owner only enables DEX routers; USDC was never enabled (`exchanges(USDC)`
+is `false` at the fork block), so `pay()` now reverts in `_convert()` before the low-level call.
+The fake token still blinds the balance checks, but the arbitrary call it was covering never
+happens: the victim keeps its 76,558.295557 USDC and its 1,050 USDC allowance, and the attacker
+gets nothing to swap. An approved router only pulls from its caller, which is RnsPay itself,
+and the post-condition checks stop RnsPay from ending up with less of the pay or receipt token.
+
+**Provenance.** No RnsPay post-mortem, fix commit or patched redeploy was found; the only public
+analysis is the defimon alert. RnsPay is a fork of DePay Router V2 (same `Payment` flow, same
+pre/post balance checks, same `exchanges` mapping and owner-only `enable()`), and DePay's
+`_convert()` begins with exactly this check
+([DePayRouterV2.sol](https://github.com/DePayFi/depay-evm-router/blob/8f01bd84b1e2f2d0aaa5e78f466620feacbbdcd8/contracts/DePayRouterV2.sol#L226-L229)).
+RnsPay dropped it. The patch restores DePay's check and error, with RnsPay's field name.
+
+**Verified with Foundry.** The patched source ([patch/src/Rnspay.sol](patch/src/Rnspay.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live RnsPay at
+the fork block ([patch/runtime/](patch/runtime/0x4c7f92d77b331ea74092e2e347c9fd026faa1c3f.hex)).
+[test/RnsPay_patch.sol](test/RnsPay_patch.sol) runs the PoC's own `RnsPayExploit` against both
+versions (deployed with CREATE2, because the fork snapshot already has code at the test
+contract's first CREATE address):
+
+```bash
+_shared/run_poc.sh 2025-03-RnsPay_exp --match-path test/RnsPay_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsApprovedUsdc` (control, original code) | PASS: victim loses 1,050 USDC, attacker gains 0.462620204920669558 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `ExchangeNotApproved()`; victim keeps 76,558.295557 USDC and its 1,050 USDC allowance, attacker gains nothing |
+| `test_patched_paymentThroughApprovedExchange` (payments still work) | PASS: with Uniswap V2 enabled by the owner, a 1,000 USDC payment is swapped and pays the merchant 0.436186832533452850 WETH and the fee receiver 0.004405927601348008 WETH; after `enable(router, false)` the same payment reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_convert()`. "Go to the fix" stops on the allow-list check that
+rejects USDC as an exchange.
+
 ## How to reproduce
 
 The PoC runs fully **offline** via the shared anvil harness committed in `anvil_state.json` — no RPC needed. From the registry root, run:

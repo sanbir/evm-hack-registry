@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Book the split before paying the fee and refunding the caller",
+  "summary": "splitLock() now reduces the source lock and writes the new lock before it calls `_feeHandler`, whose ETH refund hands control to the caller (Checks-Effects-Interactions). A `withdrawLock` re-entered from the refund then sees the already-reduced source lock and can only withdraw what is left in it.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/1872857132363645205",
+    "note": "No post-mortem or fix from Bizness was found: the TenArmor alert (linked) only reports the incident, a web search found no write-up, and the Locker proxy 0x80b9…0654 still points at the vulnerable implementation 0xd6a7…0693 today (EIP-1967 slot read on Base), so no patched redeploy exists. The fix is the write-up's Remediation #1, the standard Checks-Effects-Interactions reorder of splitLock(): the `_feeHandler(_whitelist)` call moves from before the lock updates to after them. No storage, interface or other function changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd6a7cfa86a41b8f40b8dfeb987582a479eb10693",
+      "chainId": 8453,
+      "contractName": "Locker",
+      "files": [
+        "src/Locker.sol"
+      ]
+    }
+  ],
+  "test": "test/Bizness_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "1",
+    "label": "1 wei of BIZNESS: the re-entrant withdrawLock(11) only gets the 1 wei left in lock 11; the other 4.41M BIZNESS stay locked in the new lock 12"
+  },
+  "fix": {
+    "contract": "0xd6a7cfa86a41b8f40b8dfeb987582a479eb10693",
+    "file": "src/Locker.sol",
+    "line": 118,
+    "title": "Fix: the source lock shrinks before any ETH leaves",
+    "text": "splitLock() subtracts the split amount from lock 11 first: its amount drops from 4,412,545.597 BIZNESS to 1 wei, and lock 12 is written with the rest. Only after that does `_feeHandler` pay the fee and refund the 0.001 ETH overpayment. When the refund re-enters `withdrawLock(11)`, it pays out the 1 wei that lock 11 still holds, not the full balance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 23,
+      "title": "Same attack: split with an overpaid fee",
+      "text": "testExploit() calls splitLock{value: 0.011 ether}(11, amount-1, 1735353747) exactly as in the vulnerable run: 0.01 ETH fee plus 0.001 ETH extra to force a refund callback."
+    },
+    {
+      "contract": "0xd6a7cfa86a41b8f40b8dfeb987582a479eb10693",
+      "file": "src/Locker.sol",
+      "line": 118,
+      "title": "Fix: lock 11 is reduced first",
+      "text": "_lock.amount -= _newAmount runs before any external call. Lock 11 now holds 1 wei."
+    },
+    {
+      "contract": "0xd6a7cfa86a41b8f40b8dfeb987582a479eb10693",
+      "file": "src/Locker.sol",
+      "line": 121,
+      "title": "The new lock is booked",
+      "text": "Lock 12 is written with amount-1 (4,412,545.597 BIZNESS) for the same beneficiary. The 4.41M BIZNESS in the vault are now split across locks 11 and 12, as a split should."
+    },
+    {
+      "contract": "0xd6a7cfa86a41b8f40b8dfeb987582a479eb10693",
+      "file": "src/Locker.sol",
+      "line": 159,
+      "title": "The refund still calls the attacker",
+      "text": "_feeHandler, now the last step, pays the 0.01 ETH fee and refunds 0.001 ETH with a raw call. The attacker's receive() runs, but the split is already booked."
+    },
+    {
+      "contract": "exploit",
+      "line": 40,
+      "title": "Re-entry finds a 1-wei lock",
+      "text": "receive() re-enters withdrawLock(11). The checks pass as before, but lock 11 holds only 1 wei, so that is all safeTransfer sends."
+    },
+    {
+      "contract": "exploit",
+      "line": 29,
+      "title": "Outcome: no double claim",
+      "text": "splitLock returns lock 12. The attacker has 1 wei of BIZNESS in hand and lock 12 for the other 4,412,545.597 BIZNESS: its own position, counted once. The rest of the vault is untouched."
+    }
+  ]
+}

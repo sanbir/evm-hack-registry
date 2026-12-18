@@ -1,0 +1,10 @@
+--- a/VistaFinance.sol
++++ b/VistaFinance.sol
+@@ -4053,6 +4053,7 @@
+         internal
+         override(ERC20, ERC20Votes)
+     {
++        require(getFreeBalance(account) >= amount, 'Tokens are Staked');
+         super._burn(account, amount);
+     }
+ 

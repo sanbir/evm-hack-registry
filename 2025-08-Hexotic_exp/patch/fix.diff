@@ -1,0 +1,18 @@
+--- a/hex-otc.sol
++++ b/hex-otc.sol
+@@ -48,6 +48,7 @@
+     ERC20 hexInterface;
+     address constant hexAddress = 0x2b591e99afE9f32eAA6214f7B7629768c40Eeb39;
+     uint constant hexDecimals = 8;
++    uint constant MAX_OFFER_AGE = 30 days; //an offer older than this can no longer be taken, only cancelled
+     uint public last_offer_id;
+ 
+     mapping (uint => OfferInfo) public offers;
+@@ -65,6 +66,7 @@
+ 
+     modifier can_buy(uint id) {
+         require(isActive(id), "cannot buy, offer ID not active");
++        require(now <= offers[id].timestamp + MAX_OFFER_AGE, "cannot buy, offer expired");
+         _;
+     }
+ 

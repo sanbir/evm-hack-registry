@@ -1,0 +1,134 @@
+--- a/contracts/Lock/GempadLock.sol
++++ b/contracts/Lock/GempadLock.sol
+@@ -78,6 +78,12 @@
+     mapping(address => bool) public isExcludedFromFee;
+     mapping(address => Project) private projects;
+     mapping(address => bool) public isAvailableNFT;
++    uint256 private constant NOT_ENTERED = 1;
++    uint256 private constant ENTERED = 2;
++
++    uint256 private _status;
++
++    error ReentrancyGuardReentrantCall();
+     
+     event LockAdded(
+         uint256 indexed id,
+@@ -135,7 +141,28 @@
+         require(userLock.nftManager != address(0), "No V3 LP lock");
+         _;
+     }
++    modifier nonReentrant() {
++        _nonReentrantBefore();
++        _;
++        _nonReentrantAfter();
++    }
+ 
++    function _nonReentrantBefore() private {
++        // On the first call to nonReentrant, _status will be NOT_ENTERED
++        if (_status == ENTERED) {
++            revert ReentrancyGuardReentrantCall();
++        }
++
++        // Any calls to nonReentrant after this point will fail
++        _status = ENTERED;
++    }
++
++    function _nonReentrantAfter() private {
++        // By storing the original value once again, a refund is triggered (see
++        // https://eips.ethereum.org/EIPS/eip-2200)
++        _status = NOT_ENTERED;
++    }
++
+     function updateAvailabilityForNFT(address nft, bool isAvailable) external onlyOwner {
+         require(isAvailableNFT[nft] != isAvailable, "the same");
+         isAvailableNFT[nft] = isAvailable;
+@@ -200,7 +227,7 @@
+         string memory metaData,
+         address projectToken,
+         address referrer
+-    ) external payable override returns (uint256[] memory) {
++    ) external payable override nonReentrant returns (uint256[] memory) {
+         _payFee(projectToken, false, isLpToken);       
+         return
+             _multipleLock(
+@@ -229,7 +256,7 @@
+         string memory metaData,
+         address projectToken,
+         address referrer
+-    ) external payable override returns (uint256[] memory) {
++    ) external payable override nonReentrant returns (uint256[] memory) {
+         _payFee(projectToken, true, isLpToken);
+         {
+             require(cycle > 0, "Invalid cycle");
+@@ -266,7 +293,7 @@
+         string memory metaData,
+         address projectToken,
+         address referrer
+-    ) external payable override validNFT(nftManager) returns (uint256 id) {
++    ) external payable override nonReentrant validNFT(nftManager) returns (uint256 id) {
+         _payFee(projectToken, false, true);
+         {            
+             require(nftManager != address(0), "Invalid V3 LP manager");
+@@ -590,7 +617,7 @@
+         _locks.push(newLock);
+     }
+ 
+-    function unlock(uint256 lockId) external override validLock(lockId) isLockOwner(lockId) {
++    function unlock(uint256 lockId) external override validLock(lockId) nonReentrant isLockOwner(lockId) {
+         Lock storage userLock = _locks[lockId];
+        
+         if (userLock.tgeBps > 0) {
+@@ -772,7 +799,7 @@
+         uint256 lockId,
+         uint256 additionalAmount,
+         uint40 newUnlockDate
+-    ) external override validLock(lockId) isLockOwner(lockId) {
++    ) external override validLock(lockId) nonReentrant isLockOwner(lockId) {
+         Lock storage userLock = _locks[lockId];
+         require(userLock.unlockedAmount == 0, "Lock was unlocked");
+ 
+@@ -807,7 +834,7 @@
+         uint256 lockId,
+         uint256 amount0ToAdd,
+         uint256 amount1ToAdd
+-    ) external validLock(lockId) isLockOwner(lockId) validLockLPv3(lockId) returns (uint128 liquidity, uint256 amount0, uint256 amount1) {
++    ) external validLock(lockId) isLockOwner(lockId) validLockLPv3(lockId) nonReentrant returns (uint128 liquidity, uint256 amount0, uint256 amount1) {
+         Lock storage userLock = _locks[lockId];
+         require(userLock.unlockedAmount == 0, "Lock was unlocked");
+         (
+@@ -867,7 +894,7 @@
+     function decreaseLiquidityCurrentRange(
+         uint256 lockId,
+         uint128 liquidity
+-    ) external validLock(lockId) isLockOwner(lockId) validLockLPv3(lockId) returns (uint256 amount0, uint256 amount1) {
++    ) external validLock(lockId) isLockOwner(lockId) validLockLPv3(lockId) nonReentrant returns (uint256 amount0, uint256 amount1) {
+         Lock storage userLock = _locks[lockId];
+         require(block.timestamp >= userLock.tgeDate, "Not unlocked yet");
+         require(userLock.amount >= liquidity, "More then Locked");
+@@ -924,7 +951,7 @@
+ 
+     function collectFees(
+         uint256 lockId
+-    ) external isLockOwner(lockId) validLockLPv3(lockId) returns (uint256 amount0, uint256 amount1) {
++    ) external isLockOwner(lockId) validLockLPv3(lockId) nonReentrant returns (uint256 amount0, uint256 amount1) {
+         Lock storage userLock = _locks[lockId];
+         // set amount0Max and amount1Max to uint256.max to collect all fees
+         // alternatively can set recipient to msg.sender and avoid another transaction in `sendToOwner`
+@@ -964,7 +991,7 @@
+     function editLockDescription(
+         uint256 lockId,
+         string memory description
+-    ) external validLock(lockId) isLockOwner(lockId) {
++    ) external validLock(lockId) nonReentrant isLockOwner(lockId) {
+         Lock storage userLock = _locks[lockId];
+         userLock.description = description;
+         emit LockDescriptionChanged(lockId, description);
+@@ -973,7 +1000,7 @@
+     function editProjectTokenMetaData(
+         address token,
+         string memory metaData
+-    ) external {
++    ) external nonReentrant {
+         require(
+             projects[token].owner == msg.sender,
+             "You are not the owner of this project"

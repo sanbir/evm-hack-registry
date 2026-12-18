@@ -368,6 +368,71 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Value the deposit and the pool in ETH before minting LP shares.** `provideLiquidity()` converts
+the deposited tokens to wei at the Uniswap reserves it already reads for its ratio check, adds
+`msg.value`, and mints shares against the pool's ETH value (`totalEth` plus `totalToken` at the
+same price) instead of the mixed `totalLiquidity`. Only the share-mint lines change: no storage
+layout change, no interface change, and `withdrawLiquidity()` is untouched.
+
+```diff
+         uint256 lpSharesToMint;
+         if (pool.totalLPShares == 0) {
+             // First liquidity provider gets shares equal to their contribution
+-            lpSharesToMint = tokenAmount + msg.value;
++            lpSharesToMint = msg.value + (tokenAmount * reserveETH) / reserveToken;
+         } else {
+-            // Calculate shares based on proportional contribution
+-            uint256 totalContribution = tokenAmount + msg.value;
++            // Value the deposit and the pool in one unit (wei), pricing tokens at the pair's reserves
++            uint256 totalContribution = msg.value + (tokenAmount * reserveETH) / reserveToken;
+             lpSharesToMint =
+                 (totalContribution * pool.totalLPShares) /
+-                pool.totalLiquidity;
++                (pool.totalEth + (pool.totalToken * reserveETH) / reserveToken);
+         }
+```
+
+**Why it stops the exploit.** The attack needs 950 GRAY to count as 950 ETH. With the fix they
+count as about 0.632 ETH, so the deposit is worth about 1.264 ETH against a pool worth 3.02 ETH: it
+mints 940.95 shares (29.5% of the pool) instead of 707,569 (99.7%). Withdrawing them pays out
+1.0778 ETH and 280.16 GRAY, the same value that went in. The PoC then holds about 1.446 ETH and
+cannot re-wrap the fixed 4.0109 ETH it needs to repay the flash loan, so the whole transaction
+reverts and the pool keeps its ETH. Run on its own, the same deposit and full withdrawal returns
+exactly the ETH value deposited.
+
+**Provenance.** The only incident report is the DEFIMON alert; Gradient published no post-mortem,
+fix commit or patched redeploy of this contract. Its next pool
+([GradientDevelopment/Gradient commit e0ce3c2](https://github.com/GradientDevelopment/Gradient/commit/e0ce3c28d46e4266368216bd245fa2c89123ffb0),
+July 2025) dropped the mixed sum by giving the ETH side and the token side separate LP shares
+(remediation item 3), a new storage layout that cannot be placed over the deployed pool. This patch
+removes the same root cause inside the existing layout, as in remediation item 1. Like the
+contract's existing ratio check, it prices the token at the pair's spot reserves.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/GradientMarketMakerPool.sol](patch/src/contracts/GradientMarketMakerPool.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live pool at
+the fork block ([patch/runtime/](patch/runtime/0x37ea5f691bce8459c66ffceeb9cf34ffa32fdadc.hex)).
+[test/GradientMakerPool_patch.sol](test/GradientMakerPool_patch.sol) runs the PoC's attack against
+both versions:
+
+```bash
+_shared/run_poc.sh 2025-06-GradientMakerPool_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker profit 2.346098 WETH, the pool loses 3.010899 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts (the 4.0109 ETH re-wrap runs out of funds); pool ETH stays 3.027810 ETH, attacker keeps only its 0.2 WETH |
+| `test_patched_attackDepositWithdrawIsValueNeutral` (the deposit and withdrawal alone) | PASS: 950 GRAY + 0.632 ETH mint 941.35 shares (29.49%); withdrawal returns 1.0782 ETH + 280.25 GRAY, value out 1.264720 ETH = value in |
+| `test_patched_honestLiquidityProviderRoundTrip` (pool still works) | PASS: an honest LP deposits, withdraws half, then the rest, and gets back its 0.397177 ETH of value |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the share mint that now values the
+950 GRAY in ETH.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

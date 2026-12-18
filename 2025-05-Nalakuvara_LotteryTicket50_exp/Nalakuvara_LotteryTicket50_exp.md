@@ -349,6 +349,89 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse ticket deposits and redemptions once the pair has traded in the same block.**
+`transferToken()` and `DestructionOfLotteryTickets()` get a `poolNotTradedThisBlock` modifier
+that reads the NATA/USDC pair's `blockTimestampLast` and reverts when it equals
+`block.timestamp`. The modifier is declared at the end of the contract, so the two function
+bodies keep their line numbers. Nothing else changes: no storage, constructor or interface change.
+
+```diff
+-    function transferToken(uint  amount) public returns (bool) {
++    function transferToken(uint  amount) public poolNotTradedThisBlock returns (bool) {
+         IUniswapV2Router02  swapRouter = IUniswapV2Router02(ROUTER_ADDRESS);
+@@
+-    function DestructionOfLotteryTickets(uint  _amountTickets) public returns(bool){
++    function DestructionOfLotteryTickets(uint  _amountTickets) public poolNotTradedThisBlock returns(bool){
+         IUniswapV2Router02  swapRouter = IUniswapV2Router02(ROUTER_ADDRESS);
+@@
+         IERC20(coinAddr).transfer(msg.sender,amount);
+     }
+ 
++    // FIX: both functions swap and add/remove liquidity at the pair's spot price with no
++    // slippage bound (min amounts = 1). Refuse to run once the pair has already traded in
++    // this block, so a same-transaction (flash-loan) price manipulation cannot set that price.
++    modifier poolNotTradedThisBlock() {
++        (,, uint32 lastTrade) = IUniswapV2Pair(pairAddress).getReserves();
++        require(lastTrade != uint32(block.timestamp), "Pair already traded in this block");
++        _;
++    }
++
+ }
+```
+
+**Why it stops the exploit.** The attacker's gain is made around `transferToken()`. After the
+2,800,000 USDC swap the pair prices NATA about 110 times higher than at the start of the block,
+and `transferToken(130,000 USDC)` then sells 65,000 USDC for NATA and adds 64,805 USDC of
+liquidity at that price, with minimum amounts of 1. Selling the 71.5e27 NATA back returns
+2,908,000 USDC, 108,000 more than the attacker paid; the 130 redemptions only turn the 2,600
+tickets back into 129,220 USDC at the fixed ticket value, paid out of the contract's pooled LP.
+With the fix, the attacker's own swap has just set the pair's `blockTimestampLast` to the current
+block, so `transferToken()` reverts with `Pair already traded in this block`. The revert unwinds
+the flash loan: the attacker ends with 0 USDC, no tickets are minted, and `LotteryTicketSwap50`
+keeps all 99.4156 of its LP tokens (the original code loses 37.2714 of them). An honest deposit
+or redemption only has to land in a block where the pair has not traded yet; a second one in the
+same block waits one block. The guard does not replace a real price oracle: it removes the
+atomic, flash-loan form of the attack, and a manipulation that has to hold the price across a
+block boundary needs the attacker's own capital and is open to arbitrage.
+
+**Provenance.** TenArmor's analysis ([alert](https://x.com/TenArmorAlert/status/1921046572353417560))
+names the root cause: the fixed value of a lottery ticket and the missing slippage protection
+when `transferToken()` swaps and adds liquidity, after a flash-loan move of the NATA price. No
+fixed redeploy, fix commit or post-mortem from the project was found, so the code fix is ours.
+The system has no price oracle, and a TWAP check would need stored price observations that do
+not exist on chain, so the patch guards the price the trades run at (the price the block
+started with) instead. `DestructionOfLotteryTickets()` gets the same guard because it also sizes
+its LP removal and its NATA sale from the live reserves. One correction to the sections above:
+`flag1` is `true` at the fork block. The trace shows `transferToken()` calling `addLiquidity`
+(64,805 USDC + 1.53e26 NATA), and that liquidity, added at the skewed price, is part of what the
+attacker's sell-back recovers.
+
+**Verified with Foundry.** The patched source ([patch/src/LotteryTicketSwap50.sol](patch/src/LotteryTicketSwap50.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`LotteryTicketSwap50` at the fork block
+([patch/runtime/](patch/runtime/0x172119155a48de766b126de95c2cb331d3a5c7c2.hex)).
+[test/Nalakuvara_LotteryTicket50_patch.sol](test/Nalakuvara_LotteryTicket50_patch.sol) runs the
+same attack against both versions (deployed with CREATE2, because the fork state already has code
+at the attacker's CREATE address):
+
+```bash
+_shared/run_poc.sh 2025-05-Nalakuvara_LotteryTicket50_exp --match-path test/Nalakuvara_LotteryTicket50_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_attackProfits105470Usdc` (control, original code) | PASS: attacker ends with 105,470 USDC; `LotteryTicketSwap50` LP 99.4156 → 62.1442 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Pair already traded in this block`; attacker 0 USDC; LP, contract USDC, pair reserves and ticket supply unchanged |
+| `test_patched_depositAndRedeemStillWork` (functionality) | PASS: a 100 USDC deposit mints 2 tickets and adds liquidity; a second deposit in the same block reverts and succeeds one block later; redeeming the 2 tickets pays 99.4 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" jumps to the new check in the modifier,
+where `transferToken()` stops the attack.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

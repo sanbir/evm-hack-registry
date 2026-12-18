@@ -424,6 +424,61 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Check the token transfer in `deposit()`'s non-stablecoin branch with `safeTransferFrom`.**
+The bare `IERC20(tokenAddress).transferFrom(...)` at `Staking.sol:129`, whose `bool` result was
+thrown away, becomes `safeTransferFrom` from the `SafeERC20` library the contract already imports
+and attaches to `IERC20` (`using SafeERC20 for IERC20`). That one line is the whole patch: no
+storage layout change, no constructor change, no interface change.
+
+```diff
+             _transferToCompound(tokenAddress, amount);
+         } else {
+-            IERC20(tokenAddress).transferFrom(msg.sender, address(this), amount);
++            IERC20(tokenAddress).safeTransferFrom(msg.sender, address(this), amount);
+         }
+ 
+         if (referrer != address(0)) {
+```
+
+**Why it stops the exploit.** The attack needs `deposit(cUSDC, 128,657,759,164,064, 0)` to credit
+`balances[attacker][cUSDC]` although the attacker holds 0 cUSDC. cUSDC's `transferFrom` is rejected
+by the Comptroller and returns `false` instead of reverting. `safeTransferFrom` decodes that `false`
+and reverts with `SafeERC20: ERC20 operation did not succeed`, so `deposit()` never reaches the
+credit at line 136. Without a recorded balance, `emergencyWithdraw(cUSDC)` has nothing to pay out,
+and the revert unwinds the attacker's whole transaction. The vault keeps all 1,286,577.59 cUSDC and
+the attacker ends with 0.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of `Staking` was found (the
+DeFiHackLabs PoC lists the post-mortem as N/A). The patch is Remediation item 1 above. It makes the
+non-stablecoin branch reject any transfer that does not succeed, which is the root cause the
+attack relies on. Items 2-5 (measuring the inflow, a token allow-list, a solvency check in
+`emergencyWithdraw`) would add hardening, but none of them is needed to stop this attack.
+
+**Verified with Foundry.** The patched source ([patch/src/Staking.sol](patch/src/Staking.sol)) is
+compiled with the on-chain contract's exact compiler settings (Solidity 0.7.6, optimizer 200 runs)
+and etched over the live `Staking` at the fork block
+([patch/runtime/](patch/runtime/0x245a551ee0f55005e510b239c917fa34b41b3461.hex)).
+[test/SWAPPStaking_patch.sol](test/SWAPPStaking_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-07-SWAPPStaking_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVault` (control, original code) | PASS: attacker 0 → 1,286,577.59164064 cUSDC; vault 1,286,577.59164064 → 0 cUSDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `SafeERC20: ERC20 operation did not succeed`; vault keeps 1,286,577.59164064 cUSDC, attacker holds 0, no staking balance recorded |
+| `test_patched_tokenDepositAndWithdrawStillWork` (functionality) | PASS: a 1,000-token deposit of a standard ERC20 is pulled into the vault and credited; `withdraw()` returns all of it |
+| `test_patched_falseReturningTokenNotCredited` (functionality) | PASS: a cUSDC `deposit()` by an account holding no cUSDC reverts and credits nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `deposit()`. "Go to the fix" jumps to the `safeTransferFrom` line,
+where the phantom deposit reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

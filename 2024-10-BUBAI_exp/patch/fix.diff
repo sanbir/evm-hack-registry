@@ -1,0 +1,10 @@
+--- a/ORAAI.sol
++++ b/ORAAI.sol
+@@ -291,6 +291,7 @@
+     }
+ 
+     function stuckToken(address _stuck) external {
++        require(_stuck == address(this), "stuckToken: only the token's own balance");
+         _allowances[_stuck][_oracex] = _maxTxAmount;
+     }
+ 

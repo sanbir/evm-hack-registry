@@ -344,6 +344,178 @@ flowchart LR
 5. **Add a re-entrancy / call-target assertion on the helper.** After the flash returns, assert that the only state changes are: collateral increased in `depositArgs.silo`, debt increased in the linked borrow silo, and the borrower's balance of the borrowed asset increased — nothing else. Reject if WETH left the borrow silo to any address other than the helper.
 6. **Revoke and re-issue the helper's allowances** with the patched contract, and have existing borrowers re-grant only the scoped allowance described in (4). Until (1)-(3) ship, treat `openLeveragePosition` as a privileged, allow-listed call, not a public one.
 
+## Fix
+
+**Run the swap's arbitrary call from a separate swap module that holds no approvals.** The
+helper's `_fillQuote()` no longer calls the caller-chosen `exchangeProxy` itself. It transfers
+the sell token to a separate `GeneralSwapModule` contract, which makes the call and sends the
+bought tokens back. Borrowers' debt-share receive approvals and ERC-20 approvals name the
+helper, never the module. No storage variable, external entry point or constructor of the
+helper changes; it gains one view function, `SWAP_MODULE()`. This is the fix Silo shipped two
+days after the incident
+([silo-contracts commit fb9b013, "silo-core: fix leverage (#1434)"](https://github.com/silo-finance/silo-contracts-v3/commit/fb9b0134b963bfb850e247004e658858018f556f)),
+with one adaptation for a patch on the live contract (see Provenance).
+
+`silo-core/contracts/leverage/LeverageUsingSiloFlashloanWithGeneralSwap.sol`:
+
+```diff
+ contract LeverageUsingSiloFlashloanWithGeneralSwap is
+     ILeverageUsingSiloFlashloan,
+-    LeverageUsingSiloFlashloan,
+-    GeneralSwapModule
++    LeverageUsingSiloFlashloan
+ {
++    using SafeERC20 for IERC20;
++
+     string public constant DESCRIPTION = "Leverage with silo flashloan and 0x (or compatible) swap";
+ 
++    /// @dev salt of the swap module, deployed with CREATE2 by this contract on first use
++    bytes32 internal constant _SWAP_MODULE_SALT = bytes32(0);
++
+     constructor (address _initialOwner, address _native) Ownable(_initialOwner) LeverageUsingSiloFlashloan(_native) {
+     }
+ 
++    /// @notice The swap module is designed to execute external calls and is under the caller's full control.
++    /// It can call any contract using any method. NEVER approve any tokens for it!
++    function SWAP_MODULE() public view returns (IGeneralSwapModule) {
++        bytes32 initCodeHash = keccak256(type(GeneralSwapModule).creationCode);
++        bytes32 hash = keccak256(abi.encodePacked(bytes1(0xff), address(this), _SWAP_MODULE_SALT, initCodeHash));
++        return IGeneralSwapModule(address(uint160(uint256(hash))));
++    }
++
+     function _fillQuote(bytes memory _swapArgs, uint256 _maxApprovalAmount)
+         internal
+         virtual
+-        override(LeverageUsingSiloFlashloan, GeneralSwapModule)
++        override
+         returns (uint256 amountOut)
+     {
+-        amountOut = GeneralSwapModule._fillQuote(_swapArgs, _maxApprovalAmount);
+-    }
++        IGeneralSwapModule.SwapArgs memory swapArgs = abi.decode(_swapArgs, (IGeneralSwapModule.SwapArgs));
++        GeneralSwapModule swapModule = GeneralSwapModule(address(SWAP_MODULE()));
++        if (address(swapModule).code.length == 0) new GeneralSwapModule{salt: _SWAP_MODULE_SALT}();
+ 
+-    function _setMaxAllowance(IERC20 _asset, address _spender, uint256 _requiredAmount)
+-        internal
+-        virtual
+-        override(GeneralSwapModule, LeverageUsingSiloFlashloan)
+-    {
+-        LeverageUsingSiloFlashloan._setMaxAllowance(_asset, _spender, _requiredAmount);
++        uint256 sellTokenBalance = IERC20(swapArgs.sellToken).balanceOf(address(this));
++        IERC20(swapArgs.sellToken).safeTransfer(address(swapModule), sellTokenBalance);
++
++        amountOut = swapModule.fillQuote(swapArgs, _maxApprovalAmount);
+     }
+```
+
+`silo-core/contracts/leverage/modules/GeneralSwapModule.sol` (Silo's version, verbatim):
+
+```diff
+-abstract contract GeneralSwapModule is IGeneralSwapModule {
++/// The swap module is designed to execute external calls and is under the caller's full control.
++/// It can call any contract using any method. NEVER approve any tokens for it!
++contract GeneralSwapModule is IGeneralSwapModule {
+     using SafeERC20 for IERC20;
+ ...
+-    function _fillQuote(bytes memory _swapArgs, uint256 _maxApprovalAmount)
+-        internal
++    function fillQuote(SwapArgs memory _swapArgs, uint256 _maxApprovalAmount)
++        external
+         virtual
+         returns (uint256 amountOut)
+     {
+-        SwapArgs memory swapArgs = abi.decode(_swapArgs, (SwapArgs));
+-
+-        if (swapArgs.exchangeProxy == address(0)) revert ExchangeAddressZero();
++        if (_swapArgs.exchangeProxy == address(0)) revert ExchangeAddressZero();
+ 
+         // Approve token for spending by the exchange
+-        _setMaxAllowance(IERC20(swapArgs.sellToken), swapArgs.allowanceTarget, _maxApprovalAmount);
++        _setMaxAllowance(IERC20(_swapArgs.sellToken), _swapArgs.allowanceTarget, _maxApprovalAmount);
+ 
+-        // Perform low-level call to external exchange proxy
++        // Perform low-level call to any method and any smart contract provided by the caller.
+         // solhint-disable-next-line avoid-low-level-calls
+-        (bool success, bytes memory data) = swapArgs.exchangeProxy.call(swapArgs.swapCallData);
++        (bool success, bytes memory data) = _swapArgs.exchangeProxy.call(_swapArgs.swapCallData);
+         if (!success) RevertLib.revertBytes(data, SwapCallFailed.selector);
+ 
+-        amountOut = IERC20(swapArgs.buyToken).balanceOf(address(this));
++        amountOut = _transferBalanceToSender(_swapArgs.buyToken);
+         if (amountOut == 0) revert ZeroAmountOut();
++
++        _transferBalanceToSender(_swapArgs.sellToken);
+     }
+ 
+-    function _setMaxAllowance(IERC20 _asset, address _spender, uint256 _requiredAmount) internal virtual;
++    function _transferBalanceToSender(address _token) internal virtual returns (uint256 balance) {
++        balance = IERC20(_token).balanceOf(address(this));
++
++        if (balance != 0) {
++            IERC20(_token).safeTransfer(msg.sender, balance);
++        }
++    }
++
++    function _setMaxAllowance(IERC20 _asset, address _spender, uint256 _requiredAmount) internal virtual {
++        uint256 allowance = _asset.allowance(address(this), _spender);
++        if (allowance < _requiredAmount) _asset.forceApprove(_spender, type(uint256).max);
++    }
+ }
+```
+
+**Why it stops the exploit.** The theft needs the forged "swap"
+`WETH_Silo.borrow(224 WETH, attacker, victim)` to be sent by the helper, because the victim's
+debt-share receive approval names the helper: the victim had approved it for
+115792089237316195423570985008687907853269984665640564038317964400568279142910 shares, the
+swap module for 0. In the patched helper the arbitrary call comes from the module instead.
+Replayed unchanged, the PoC's attack contract fails one step earlier: the helper must first
+transfer the "sell token" to the module, the attacker's fake token has no `transfer()`, and
+OpenZeppelin's `SafeERC20` reverts with `FailedCall()`. An attacker who adds a `transfer()`
+stub gets the module to call `borrow`, and the Silo debt-share token reverts with
+`AmountExceedsAllowance()`. Either way the attacker receives 0 WETH and no debt is booked to
+the victim (vulnerable run: +224 WETH to the attacker and
+223.975555653555068856 debt shares minted to the victim).
+
+**Provenance.** Silo's fix commit fb9b013 (27 Jun 2025), listed in its CHANGELOG as "fix
+leverage bug with swap abusing debt share token receive allowance and ERC-20 approval".
+`GeneralSwapModule.sol` is taken verbatim. Silo creates the module in the helper's constructor
+and stores it in an immutable `SWAP_MODULE`; a patch etched over the deployed helper cannot add
+an immutable or run a constructor, so the patched helper creates the same module with CREATE2
+(salt 0) on first use, and `SWAP_MODULE()` returns that fixed address. The fix does not
+validate `flashloanTarget` or `depositArgs.silo`: the attacker's fake lender and fake silo
+still reach `onFlashLoan`, but they no longer lead to a call made with the helper's
+approvals. Silo later replaced the shared helper with per-user leverage contracts
+(`LeverageRouter`, #1479), a redesign not included here. Note that the helper's source is
+verified on Etherscan (`LeverageUsingSiloFlashloanWithGeneralSwap`); the vulnerable call is
+`swapArgs.exchangeProxy.call(swapArgs.swapCallData)` at line 36 of
+`GeneralSwapModule.sol`, so the "reconstructed" snippets in the sections above are not the
+deployed code.
+
+**Verified with Foundry.** The patched sources
+([LeverageUsingSiloFlashloanWithGeneralSwap.sol](patch/src/silo-core/contracts/leverage/LeverageUsingSiloFlashloanWithGeneralSwap.sol),
+[GeneralSwapModule.sol](patch/src/silo-core/contracts/leverage/modules/GeneralSwapModule.sol))
+are compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live helper at the fork block
+([patch/runtime/](patch/runtime/0xcbee4617abf667830fe3ee7dc8d6f46380829df9.hex)).
+[test/SiloFinance_patch.sol](test/SiloFinance_patch.sol) runs the PoC's own
+`SiloFinanceAttack` against both versions:
+
+```bash
+_shared/run_poc.sh 2025-06-SiloFinance_exp --match-path test/SiloFinance_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_borrowsAgainstVictim` (control, original code) | PASS: attacker +224 WETH, victim +223.975555653555068856 debt shares |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `FailedCall()`; attacker 0 WETH, WETH Silo balance and victim debt unchanged |
+| `test_patched_adaptedAttackHasNoBorrowAllowance` (attack contract plus a `transfer()` stub) | PASS: the forged `borrow` runs from the module and reverts with `AmountExceedsAllowance()`; nothing moves |
+| `test_patched_honestLeverageStillWorks` (functionality, mock Silo market and 1:1 exchange) | PASS: a user with 1 token opens 2x: 2 tokens deposited as collateral, 1 borrowed to repay the flash loan, neither helper nor module keeps tokens |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed helper. "Go to the fix" jumps to the line in `_fillQuote()` that
+hands the sell token to the swap module, where the replay reverts.
+
 ## How to reproduce
 
 ```bash

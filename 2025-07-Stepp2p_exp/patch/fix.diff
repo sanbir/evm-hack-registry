@@ -1,0 +1,10 @@
+--- a/contracts/Stepp2p.sol
++++ b/contracts/Stepp2p.sol
+@@ -105,6 +105,7 @@
+     ) external nonReentrant {
+         require(_modifyAmount > 0, "Amount must be greater than 0");
+         require(sales[_saleId].seller == msg.sender);
++        require(sales[_saleId].active, "Sale inactive");
+ 
+         uint256 feeAmount = sellFee > 0 ? (_modifyAmount * sellFee) / 1000 : 0;
+ 

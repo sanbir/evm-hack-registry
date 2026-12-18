@@ -1,0 +1,26 @@
+--- a/test/2025-02-Venus_ZKSync.sol
++++ b/test/2025-02-Venus_ZKSync.sol
+@@ -223,11 +223,19 @@
+ contract MiniDebtMarket {
+     mapping(address => uint256) public debtOf;
+ 
++    // FIX (Venus capped oracle, CorrelatedTokenOracle): the wUSDM rate used for pricing may grow
++    // at most 15% a year from a stored snapshot. Constants here (the shim has no constructor): the
++    // honest rate (2,000,000 USDM / 2,000,000 shares) at the fork block's timestamp.
++    uint256 internal constant SNAPSHOT_MAX_EXCHANGE_RATE = 1 ether;
++    uint256 internal constant SNAPSHOT_TIMESTAMP = 1740627924;
++    uint256 internal constant GROWTH_RATE_PER_SECOND = uint256(0.15 ether) / 365 days;
++
+     function _priceWusdm1e18() internal view returns (uint256) {
+-        // *** THE BUG, continued: the debt market prices wUSDM using the
+-        // vault's live convertToAssets(1e18) with no smoothing, cap, or
+-        // second oracle source - identical to ERC4626Oracle.getPrice(). ***
+-        return IMiniWusdmVault(WUSDM_ADDR).convertToAssets(1 ether); // USDM assumed pegged at $1
++        // FIX: price wUSDM at min(live rate, capped rate), as CorrelatedTokenOracle.getPrice() does.
++        uint256 exchangeRate = IMiniWusdmVault(WUSDM_ADDR).convertToAssets(1 ether); // USDM assumed pegged at $1
++        uint256 maxAllowedExchangeRate = SNAPSHOT_MAX_EXCHANGE_RATE
++            + (SNAPSHOT_MAX_EXCHANGE_RATE * GROWTH_RATE_PER_SECOND * (block.timestamp - SNAPSHOT_TIMESTAMP)) / 1e18;
++        return exchangeRate > maxAllowedExchangeRate ? maxAllowedExchangeRate : exchangeRate;
+     }
+ 
+     function _debtValueUsd(address user) internal view returns (uint256) {

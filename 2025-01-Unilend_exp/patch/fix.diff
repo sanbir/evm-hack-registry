@@ -1,0 +1,59 @@
+--- a//contracts/pool.sol
++++ b//contracts/pool.sol
+@@ -567,10 +567,10 @@
+             
+             _burnLPposition(_nftID, uint(-tok_amount), 0);
+ 
+-            // check if _healthFactorLtv > 1
+-            checkHealthFactorLtv1(_nftID);
+-            
+             transferToUser(token0, payable(_receiver), poolAmount);
++            
++            // check if _healthFactorLtv > 1 on the pool balance after the transfer
++            checkHealthFactorLtv1(_nftID);
+ 
+             emit Redeem(token0, _nftID, uint(-tok_amount), poolAmount);
+         }
+@@ -590,10 +590,10 @@
+             
+             _burnLPposition(_nftID, 0, uint(tok_amount));
+ 
+-            // check if _healthFactorLtv > 1
+-            checkHealthFactorLtv0(_nftID);
+-            
+             transferToUser(token1, payable(_receiver), poolAmount);
++            
++            // check if _healthFactorLtv > 1 on the pool balance after the transfer
++            checkHealthFactorLtv0(_nftID);
+ 
+             emit Redeem(token1, _nftID, uint(tok_amount), poolAmount);
+         }
+@@ -619,10 +619,10 @@
+             
+             _burnLPposition(_nftID, tok_amount0, 0);
+ 
+-            // check if _healthFactorLtv > 1
+-            checkHealthFactorLtv1(_nftID);
+-            
+             transferToUser(token0, payable(_receiver), uint(-_amount));
++            
++            // check if _healthFactorLtv > 1 on the pool balance after the transfer
++            checkHealthFactorLtv1(_nftID);
+             
+             rtAmount = -int(tok_amount0);
+ 
+@@ -642,11 +642,11 @@
+             
+             _burnLPposition(_nftID, 0, tok_amount1);
+ 
+-            // check if _healthFactorLtv > 1
+-            checkHealthFactorLtv0(_nftID);
+-            
+             transferToUser(token1, payable(_receiver), uint(_amount));
+             
++            // check if _healthFactorLtv > 1 on the pool balance after the transfer
++            checkHealthFactorLtv0(_nftID);
++            
+             rtAmount = int(tok_amount1);
+ 
+             emit Redeem(token1, _nftID, tok_amount1, uint(_amount));

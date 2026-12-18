@@ -1,0 +1,21 @@
+--- a/MultiTransferSwap.sol
++++ b/MultiTransferSwap.sol
+@@ -301,15 +301,16 @@
+         returns (uint[] memory amounts)
+     {
+         require(path[0] == WETH, 'UniswapV2Router: INVALID_PATH');
+-
++        uint spent; // total ETH actually spent, summed over every iteration
+         for (uint i; i < times; i++){
+             amounts = UniswapV2Library.getAmountsIn(factory, amountOut, path);
+             require(amounts[0] <= msg.value.div(times), 'UniswapV2Router: EXCESSIVE_INPUT_AMOUNT');
+             IWETH(WETH).deposit{value: amounts[0]}();
++            spent = spent.add(amounts[0]);
+             assert(IWETH(WETH).transfer(UniswapV2Library.pairFor(factory, path[0], path[1]), amounts[0]));
+             _swap(amounts, path, to);
+         }
+         // refund dust eth, if any
+-        if (msg.value > amounts[0].mul(times)) TransferHelper.safeTransferETH(msg.sender, msg.value - amounts[0].mul(times));
++        if (msg.value > spent) TransferHelper.safeTransferETH(msg.sender, msg.value - spent);
+     }
+ }

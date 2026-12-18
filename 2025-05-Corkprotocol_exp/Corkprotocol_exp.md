@@ -366,6 +366,72 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Let only the Uniswap V4 PoolManager call `CorkHook.beforeSwap`.** `beforeSwap()` gets the
+`onlyPoolManager` modifier that the hook's own `SafeCallback` base already defines (the same check
+already guards `unlockCallback()`). That one line is the whole change: no storage, interface or
+constructor change, and normal swaps, which always reach the hook through the PoolManager, behave
+as before.
+
+```diff
+         PoolKey calldata key,
+         IPoolManager.SwapParams calldata params,
+         bytes calldata hookData
+-    ) external override returns (bytes4, BeforeSwapDelta delta, uint24) {
++    ) external override onlyPoolManager returns (bytes4, BeforeSwapDelta delta, uint24) {
+         PoolState storage self = pool[toAmmId(Currency.unwrap(key.currency0), Currency.unwrap(key.currency1))];
+```
+
+**Why it stops the exploit.** The attacker gets the live market's CT from the AMM, but it still needs
+the same amount of the live market's DS for the 1:1 `returnRaWithCtDs`. It got that DS by calling
+`CorkHook.beforeSwap()` directly (inside its own PoolManager unlock, `test/Corkprotocol_exp.sol:168-178`)
+with forged `hookData`, so the hook called the FlashSwapRouter's `CorkCall`, which deposited the router's
+DS reserve into the attacker's proxy market and paid out ~3,761 DS. On the patched hook that call
+reverts with `NotPoolManager()`. The exploit ignores the failed call, but the rest of its unlock callback
+then fails and is rolled back, so it reaches the final redemption with 3,760.885 CT and only 0.002 DS,
+and the DS burn reverts with `ERC20InsufficientBalance`. The attacker's wstETH stays at 0.9966 and
+`ModuleCore` keeps all 3,795.356 wstETH.
+
+**Provenance.** Cork's [post-mortem](https://www.cork.tech/blog/post-mortem) names two root causes: the
+rollover (HIYA) pricing near expiry, which let the attacker buy ~3,760.88 CT for a few micro-wstETH, and
+missing access control in the Cork Hook, which was built on a January 2025 v4-periphery `BaseHook` from
+before the upstream change that makes every hook entry point PoolManager-only
+([Uniswap/v4-periphery#438](https://github.com/Uniswap/v4-periphery/commit/fc37d17f0ce3)). The CT alone
+cannot be redeemed, so this patch fixes the second cause; the CT purchase in the PoC still succeeds on the
+patched code. Cork drafted a fix but did not publish it (the public Cork-Hook repository has no commit after
+the incident), so the code change is ours: the `onlyPoolManager` modifier, as upstream applies it. The
+post-mortem also states that market creation is permissionless by design ("anyone can deploy their own
+markets with any parameters"), so the missing `onlyManager` on `CorkConfig.initializeModuleCore` /
+`issueNewDs` described above is not the root cause Cork names, and this patch leaves `CorkConfig` unchanged.
+
+**Verified with Foundry.** The patched source ([patch/src/lib/Cork-Hook/src/CorkHook.sol](patch/src/lib/Cork-Hook/src/CorkHook.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and etched over
+the live `CorkHook` at the fork block
+([patch/runtime/](patch/runtime/0x5287e8915445aee78e10190559d8dd21e0e9ea88.hex)).
+[test/Corkprotocol_patch.sol](test/Corkprotocol_patch.sol) runs the PoC's `AttackerC` against both versions.
+Its `setUp()` clears the 1-byte placeholder code that `anvil_state.json` holds at the five addresses the
+attack creates (they had no code at the fork block), and it deploys `AttackerC` with `CREATE2`; without
+that the attack's `CREATE`s fail with `CreateCollision`. The original `testPoC` fails offline the same way
+(`CreateCollision` when it deploys `AttackerC`), with or without the patch test.
+
+```bash
+_shared/run_poc.sh 2025-05-Corkprotocol_exp --match-path test/Corkprotocol_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPsm` (control, original code) | PASS: attacker 0.9966 → 3,761.878 wstETH; `ModuleCore` loses 3,760.881 wstETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20InsufficientBalance(attacker, 0.002 DS, 3,760.885 needed)`; attacker stays at 0.9966 wstETH, `ModuleCore` keeps 3,795.356 wstETH |
+| `test_patched_directBeforeSwapRejected` (the fixed entry point) | PASS: a direct `beforeSwap()` call from inside a PoolManager unlock reverts with `NotPoolManager()` |
+| `test_patched_swapThroughPoolManagerStillWorks` (AMM still works) | PASS: an honest `CorkHook.swap()` buys 1 CT for the quoted 78,925 wei of wstETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same
+attack against the fixed hook. "Go to the fix" stops on the `onlyPoolManager` check rejecting the exploit's
+direct `beforeSwap()` call.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not whole-compile):

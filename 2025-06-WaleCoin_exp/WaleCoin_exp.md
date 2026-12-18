@@ -213,6 +213,67 @@ flowchart TD
 4. **In `Auth.initializeOwner`, deauthorize the previous owner** (`authorizations[oldOwner] = false`) before reassigning — defense in depth, so a re-init cannot leave two authorized actors.
 5. **For the proxy itself**, expose only intended function selectors and keep `initialize` out of the public ABI once configured; or use an immutable/non-upgradeable token if no genuine upgrade need exists.
 
+## Fix
+
+**Refuse to run initialize() on a proxy that is already initialized.** `initialize()` now starts
+with `require(_totalSupply == 0, "ALREADY_INITIALIZED")`. `initialize()` is the only code that
+writes `_totalSupply`, so the check passes exactly once per proxy and every later call reverts.
+Nothing else changes: no new storage, no interface change, `triggerZeusBuyback`, `Auth` and the
+rest of the token are untouched.
+
+```diff
+     function initialize ( address _dexRouter ) public {
++        require(_totalSupply == 0, "ALREADY_INITIALIZED"); // initialize() is the only writer of _totalSupply
+         initializeOwner(msg.sender);
+         //WBNB = 0xae13d989daC2f0dEbFf460aC112a837C89BAa7cd; //testnet
+         WBNB = 0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c; //mainnet
+```
+
+**Why it stops the exploit.** The whole attack rests on the second `initialize(attackContract)`
+call: it is what makes the attack contract `owner`, `authorized` and `router`. On the live proxy
+`_totalSupply` already holds the 1,000,000,000,000,000 tokens the original initialization
+minted, so with the fix that call reverts with `ALREADY_INITIALIZED` and `execute()` unwinds
+before `triggerZeusBuyback` is reached. The proxy keeps its 1.415367204023272901 BNB, `owner`,
+`router` and the supply are unchanged, the attacker gets 0 BNB, and the attack contract stays
+unauthorized (calling `triggerZeusBuyback` from it reverts with `!AUTHORIZED`).
+
+**Provenance.** No post-mortem or fix was published (the only public report is the
+[defimon alert](https://t.me/defimon_alerts/1279)), and the proxy's EIP-1967 implementation slot
+on BSC still points to the vulnerable `0x904d8c8a…` implementation, so this fix is ours. It
+implements remediation item 1 above with one deviation, which also corrects that item: a new
+`bool initialized` flag with the `DividendDistributor`-style modifier does **not** close the
+exploit on the live deployment. The flag would read `false` on the deployed proxy (its original
+`initialize()` never set it), so the next caller, the attacker, would still get through once and
+only then lock everyone else out. Keying the one-time check on `_totalSupply`, which is already
+set on the deployed token, closes it with no new storage.
+
+**Verified with Foundry.** Patched source: [RewardsChain.sol](patch/src/RewardsChain.sol), built
+into `patch/runtime/` by [build-runtime.py](patch/build-runtime.py), which first checks that the
+verified source (solc 0.8.0, optimizer 200 runs) reproduces the deployed implementation byte for
+byte with its two metadata blocks masked. [WaleCoin_patch.sol](test/WaleCoin_patch.sol) runs the
+PoC's own `WaleCoinAttack` against both versions, etching the patched runtime over the
+implementation. Offline, the dumped fork state stores two accounts the historical attack created
+with one STOP byte of code instead of none, so a `CREATE` to them collides; the test deploys the
+attack contract with `CREATE2` and resets the empty code of the address where the re-run
+`initialize()` creates its new `DividendDistributor` (the Playground state already has it empty).
+The same collision makes the original `testExploit()` in `test/WaleCoin_exp.sol` fail offline.
+
+```bash
+python3 patch/build-runtime.py                # from the PoC folder
+_shared/run_poc.sh 2025-06-WaleCoin_exp -vv   # from the registry root
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reinitializeDrainsBnb` (control, original code) | PASS: the proxy's 1.415367204023272901 BNB go to the attacker; `owner` and `router` become the attack contract |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `execute()` reverts with `ALREADY_INITIALIZED`; the proxy keeps 1.415367204023272901 BNB, attacker 0 BNB, `owner`/`router`/supply unchanged, attack contract not authorized |
+| `test_patched_firstInitializeStillWorks` (functionality) | PASS: a fresh proxy of the patched implementation initializes once (deployer is owner, holds the full supply), a second `initialize()` reverts |
+| `test_patched_ownerAdminStillWorks` (functionality) | PASS: on the live proxy the real owner authorizes an operator, who updates the fee receivers |
+
+The Playground on this page has no Patched mode: the page has no source view for the
+RewardsChain implementation (its bytecode does not match the site's verified-source pipeline), so
+there is nothing to show the patched code in.
+
 ## How to reproduce
 
 The PoC runs fully **OFFLINE** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed:

@@ -1,0 +1,11 @@
+--- a/factory.sol
++++ b/factory.sol
+@@ -353,7 +353,7 @@
+             token0 = token1Raw;
+             token1 = token0Raw;
+         }
+-
++        require(token1 == WETH, "token1 is not WETH"); // FIX: only real WETH fees are paid out
+         address creator = IToken(token0).creator();
+         require(msg.sender == creator || msg.sender == platformController, "Not authorized");
+ 

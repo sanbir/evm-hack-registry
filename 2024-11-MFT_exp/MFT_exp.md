@@ -371,6 +371,68 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Stop burning MFT out of the pair and calling sync() on every sell.** The sell branch of
+`_tokenTransfer()` no longer calls `burnLiquidityPairTokens(tAmount)`. The sell still pays the
+1.5% fee; nothing else changes: no storage layout change, no interface change, no constructor
+change, and the three removed lines are replaced by three comment lines so the line numbers stay.
+
+```diff
+             uint256 swapFee;
+             if (isSell) {
+                 swapFee = _sellFundFee;
+-                if(block.timestamp < _startTime1){
+-                    burnLiquidityPairTokens(tAmount);
+-                }
++                // FIX: removed `if (block.timestamp < _startTime1) burnLiquidityPairTokens(tAmount);`
++                // A sell no longer burns MFT out of the pair and no longer calls pair.sync(), so the
++                // pool's reserves change only through the pair's own swap / mint / burn.
+             } else {
+```
+
+**Why it stops the exploit.** The attack needs one sell that burns the pair's MFT and syncs the
+reserve while the USDT side stays full. After the 27,845,541 USDT buy the pair holds
+1,802.29 MFT against 27,887,620.88 USDT; on the original code the exploit's sell of 1,802.29 MFT
+burned the MFT reserve down to 22.78 MFT. With the fix the same sell burns nothing: the pair keeps
+its 1,802.29 MFT and receives the 1,775.26 MFT net of the fee, so its MFT reserve rises to
+3,577.55. The drain swap is then quoted against an intact pool and pays only 13,820,991 USDT,
+about half of what the exploit put in. After repaying 10,870,839 USDT to the USDT/USDC pool the
+exploit holds about 2.95M USDT but owes 14,007,000 USDT to the USDT/WBNB 0.05% pool, so the
+repayment reverts with `BEP20: transfer amount exceeds balance` and the whole transaction unwinds.
+The pair keeps its 42,082.05 USDT and 1,191,389.79 MFT.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of MFT was found:
+[TenArmor's alert](https://x.com/TenArmorAlert/status/1858351609371406617) reports the loss only,
+and with ownership renounced to `0x…dEaD` the burn window could never be closed on-chain. The patch
+is ours: remediation item 1 above, applied to the only place where a transfer triggers the pool
+burn. The separate `burnLiquidityPairToken(fee)`, callable only by one hardcoded address, is not
+used by the attack and is left unchanged.
+
+**Verified with Foundry.** The patched source ([patch/src/MFT.sol](patch/src/MFT.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `MFT` at
+the fork block ([patch/runtime/](patch/runtime/0x29ee4526e3a4078ce37762dc864424a089ebba11.hex)).
+[test/MFT_patch.sol](test/MFT_patch.sol) runs the PoC's `AttackContract` against both versions
+(deployed with CREATE2: offline, the fork state already has code at the test's first CREATE
+address, which is also why the original `testExploit()` fails with `CreateCollision` under
+`run_poc.sh`):
+
+```bash
+_shared/run_poc.sh 2024-11-MFT_exp --match-path test/MFT_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsPairUsdt` (control, original code) | PASS: attacker profit 33,695.36 USDT; pair USDT 42,082.05 → 0.00036 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; pair keeps 42,082.05 USDT and 1,191,389.79 MFT, attacker gains nothing |
+| `test_patched_sellStillWorks` (selling still works) | PASS: a holder sells 1,000 MFT through the router for 34.67 USDT; no MFT burned from the pair, reserves match balances |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `MFT`. "Go to the fix" stops on the big sell that no longer burns the
+pair's MFT; the walkthrough ends at the flash-loan repayment that reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

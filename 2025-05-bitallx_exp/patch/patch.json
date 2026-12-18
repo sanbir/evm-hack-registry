@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Require the payout amounts to add up to the amount pulled from the caller",
+  "summary": "BitallxPayOut() now sums `amount[]` and requires the total to equal `totalSendAmount` before anything moves, and requires the `transferFrom` that pulls `totalSendAmount` from the caller to succeed. Every payout is then funded by the caller's own deposit, so `totalSendAmount = 0` with a non-zero `amount[]` reverts instead of paying out the contract's treasury.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/1065",
+    "note": "No post-mortem, fix commit or fixed redeploy of BitallxSC was found (searched the web, rekt/DeFiHackLabs-style trackers; the only public reference is the Defimon alert linked in the PoC). The fix is the write-up's remediation item 1 (bound the payout by the deposit, checked before the transferFrom) plus item 5 for the pull only (its return value is now required, so a token that returns false cannot make the treasury fund the payout). No storage, constructor or interface change; access control is left as it was, since the function is meant as an open deposit-then-distribute helper."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa5f3728767f834c591ee99c8c5854b752f39c385",
+      "chainId": 56,
+      "contractName": "BitallxSC",
+      "files": ["BitallxSC.sol"]
+    }
+  ],
+  "test": "test/bitallx_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Payout must equal totalSendAmount",
+    "label": "Reverts with \"Payout must equal totalSendAmount\": nothing paid out, BitallxSC keeps its 2,029.47 USDT"
+  },
+  "fix": {
+    "contract": "0xa5f3728767f834c591ee99c8c5854b752f39c385",
+    "file": "BitallxSC.sol",
+    "line": 99,
+    "title": "Fix: the payout must equal what the caller deposits",
+    "text": "BitallxPayOut() first adds up `amount[]` and requires the sum to equal `totalSendAmount`, the amount it then pulls from the caller. Here `amount[]` sums to the contract's whole 2,029.47 USDT balance while `totalSendAmount` is 0, so the call reverts before any allowance check, `transferFrom` or payout runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 52,
+      "title": "Same attack: read the victim's USDT balance",
+      "text": "run() reads BitallxSC's USDT balance (2,029.47 USDT), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Payout amount = the victim's whole balance",
+      "text": "amounts[0] is set to BitallxSC's entire USDT balance and wallets[0] to the exploit contract itself."
+    },
+    {
+      "contract": "exploit",
+      "line": 60,
+      "title": "Call BitallxPayOut with totalSendAmount = 0",
+      "text": "The exploit calls BitallxPayOut(USDT, [self], [2,029.47 USDT], 0), hoping to deposit nothing and be paid the treasury."
+    },
+    {
+      "contract": "0xa5f3728767f834c591ee99c8c5854b752f39c385",
+      "file": "BitallxSC.sol",
+      "line": 97,
+      "title": "The patched function adds up the payouts first",
+      "text": "Before any token call, BitallxPayOut() sums `amount[]`: 2,029.47 USDT in total."
+    },
+    {
+      "contract": "0xa5f3728767f834c591ee99c8c5854b752f39c385",
+      "file": "BitallxSC.sol",
+      "line": 99,
+      "title": "Fix: payout total must equal the deposit",
+      "text": "2,029.47 USDT is not equal to the declared deposit of 0, so the call reverts with \"Payout must equal totalSendAmount\". No USDT leaves BitallxSC and the whole attack transaction is rolled back."
+    }
+  ]
+}

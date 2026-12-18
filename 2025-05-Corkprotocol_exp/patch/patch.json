@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let only the Uniswap V4 PoolManager call CorkHook.beforeSwap",
+  "summary": "`CorkHook.beforeSwap()` gets the `onlyPoolManager` modifier its own SafeCallback base already defines. A direct call with forged `hookData` now reverts with `NotPoolManager()`, so the attacker can no longer drive the FlashSwapRouter's `CorkCall` into handing it the live market's DS, and has no DS to pair with the CT it bought.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.cork.tech/blog/post-mortem",
+    "note": "Cork's post-mortem names two root causes: the rollover (HIYA) pricing that let the attacker buy ~3,760.88 CT for a fee, and missing access control in the Cork Hook, built on a January 2025 v4-periphery BaseHook that predates the upstream commit adding the PoolManager-only check (Uniswap/v4-periphery fc37d17, PR #438). Without the second flaw the attacker cannot obtain the matching DS, so it is the one this patch fixes. Cork drafted a fix PR but never published the code (the public Cork-Hook repo has no post-incident commit), so the code change is ours: the `onlyPoolManager` modifier from the hook's own SafeCallback base, as upstream applies it to every hook entry point. The post-mortem states that market creation is permissionless by design, so CorkConfig.initializeModuleCore is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x5287e8915445aee78e10190559d8dd21e0e9ea88",
+      "chainId": 1,
+      "contractName": "CorkHook",
+      "files": [
+        "lib/Cork-Hook/src/CorkHook.sol"
+      ]
+    }
+  ],
+  "test": "test/Corkprotocol_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts with ERC20InsufficientBalance: the attacker holds 3,760.88 CT but only 0.002 DS, so the 1:1 redemption fails and the PSM keeps its wstETH"
+  },
+  "fix": {
+    "contract": "0x5287e8915445aee78e10190559d8dd21e0e9ea88",
+    "file": "lib/Cork-Hook/lib/v4-periphery/src/base/SafeCallback.sol",
+    "line": 18,
+    "occurrence": 7,
+    "title": "Fix: beforeSwap rejects any caller but the PoolManager",
+    "text": "The exploit calls `CorkHook.beforeSwap()` itself, from inside its own PoolManager unlock, with forged `hookData` that names the FlashSwapRouter and the attacker's proxy market. The `onlyPoolManager` modifier now on `beforeSwap()` runs this check: `msg.sender` is the exploit, not the PoolManager, so the call reverts with `NotPoolManager()`. The flash-swap branch that called the router's `CorkCall` never runs, and the router's DS reserve is never deposited for the attacker."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "Same attack: buy the market's CT for a fee",
+      "text": "The exploit swaps wstETH for the live market's CT through `CorkHook.swap()`. This goes through the PoolManager, so the patched `beforeSwap()` accepts it: the near-expiry pricing (the other flaw in Cork's post-mortem) still hands over ~3,760.88 CT for a few micro-wstETH."
+    },
+    {
+      "contract": "0xf0da8927df8d759d5ba6d3d714b1452135d99cfc",
+      "line": 254,
+      "title": "A proxy market whose RA is the live market's DS",
+      "text": "`initializeModuleCore()` registers the attacker's market with the live market's DS as its redemption asset and the exploit as its rate provider. Cork's post-mortem says market creation is permissionless by design, so this still succeeds."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "Unlock the PoolManager",
+      "text": "The exploit opens a Uniswap V4 unlock. Inside its `unlockCallback()` it is about to call the hook directly, outside any real swap."
+    },
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "Forged beforeSwap() call",
+      "text": "The exploit calls `CorkHook.beforeSwap()` with itself as the pool's hook and `hookData` naming the FlashSwapRouter and the proxy market. On the original hook this made the router deposit its DS reserve and send the attacker ~3,761 of the live market's DS."
+    },
+    {
+      "contract": "0x5287e8915445aee78e10190559d8dd21e0e9ea88",
+      "file": "lib/Cork-Hook/lib/v4-periphery/src/base/SafeCallback.sol",
+      "line": 18,
+      "occurrence": 7,
+      "title": "Fix: NotPoolManager()",
+      "text": "`msg.sender` is the exploit, not the PoolManager, so `beforeSwap()` reverts with `NotPoolManager()`. The exploit ignores the failed call, but the rest of its callback fails too and the whole unlock is rolled back: no DS is minted for it."
+    },
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "The 1:1 redemption has no DS to burn",
+      "text": "`returnRaWithCtDs()` on the live market needs as much DS as CT. The attacker holds ~3,760.88 CT but only 0.002 DS, so burning the DS reverts with `ERC20InsufficientBalance` and the transaction unwinds. The PSM keeps its wstETH."
+    }
+  ]
+}

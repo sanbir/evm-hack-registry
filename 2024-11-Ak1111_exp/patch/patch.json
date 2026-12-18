@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restore the self-call guard on nonblockingLzReceive1",
+  "summary": "`OFT.nonblockingLzReceive1()` now starts with the same `require(_msgSender() == address(this))` that guards the real `nonblockingLzReceive()`. The contract never calls the `1` variant on itself, so no outside caller can reach `_creditTo` → `_mint` through it any more; new AK1111 can again only come from the authenticated LayerZero receive path.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/1860554838897197135",
+    "note": "TenArmor's alert reports the AK1111 loss (~$31.5K on BSC) and gives no code-level fix; AkashaOFT was a backdoored token, so there is no fix commit or patched redeploy, and none can be expected. The root cause, visible in the verified source, is that the look-alike nonblockingLzReceive1() is public with no caller check and forwards its _nonce argument to _creditTo (an unconditional _mint). The code fix is ours: one require, copied from the sibling nonblockingLzReceive() in NonblockingLzApp.sol (line 61), so the function becomes reachable only by the contract itself, which never calls it (the only self-call, in _blockingLzReceive, uses the nonblockingLzReceive selector). Deleting the function (the write-up's remediation item 1) removes the same mint path but also removes a selector; the guard keeps the interface and the line numbers. No storage, constructor, immutable or interface change. The separate hash-gated retryMessag2/retryMessag3 backdoors in NonblockingLzApp.sol are not part of this exploit and are left unchanged (retryMessag3 calls nonblockingLzReceive1 internally, so the guard also closes that mint path)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc3b1b45e5784a8efececfc0be2e28247d3f49963",
+      "chainId": 56,
+      "contractName": "AkashaOFT",
+      "files": [
+        "contracts/token/oft/v1/OFT.sol"
+      ]
+    }
+  ],
+  "test": "test/Ak1111_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NonblockingLzApp: caller must be LzApp",
+    "label": "Reverts with \"NonblockingLzApp: caller must be LzApp\": no AK1111 minted, the AK1111/USDT pair keeps its 31,854.80 USDT"
+  },
+  "fix": {
+    "contract": "0xc3b1b45e5784a8efececfc0be2e28247d3f49963",
+    "file": "contracts/token/oft/v1/OFT.sol",
+    "line": 32,
+    "title": "Fix: the backdoor only accepts the contract itself as caller",
+    "text": "nonblockingLzReceive1() now first requires `_msgSender() == address(this)`, the guard its real LayerZero sibling nonblockingLzReceive() always had. The caller here is the attack contract, so the call reverts before `_creditTo` runs: the 62,802.55 AK1111 are never minted, and the revert unwinds the whole attack before any swap."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 33,
+      "title": "Same attack: exploit entry point",
+      "text": "testExploit() runs as the attacker contract, exactly as in the vulnerable run. It plans to mint, for free, as much AK1111 as the pool holds and dump it for USDT."
+    },
+    {
+      "contract": "exploit",
+      "line": 35,
+      "title": "Read the mint size from the pool",
+      "text": "ak1111.balanceOf(CAKE_LP) still returns 62,802.55 AK1111, the pair's whole AK1111 reserve. The patch changes nothing about reading balances."
+    },
+    {
+      "contract": "exploit",
+      "line": 38,
+      "title": "Call the backdoor as before",
+      "text": "nonblockingLzReceive1(0, attacker, 62802.55e18, \"\") is sent to AK1111 with the pool's reserve as the `_nonce` (the mint amount)."
+    },
+    {
+      "contract": "0xc3b1b45e5784a8efececfc0be2e28247d3f49963",
+      "file": "contracts/token/oft/v1/OFT.sol",
+      "line": 26,
+      "title": "The function is still there",
+      "text": "The patched AK1111 keeps the nonblockingLzReceive1 selector and signature; only its body changed."
+    },
+    {
+      "contract": "0xc3b1b45e5784a8efececfc0be2e28247d3f49963",
+      "file": "contracts/token/oft/v1/OFT.sol",
+      "line": 32,
+      "title": "Fix: an outside caller is rejected",
+      "text": "require(_msgSender() == address(this)) fails: the caller is the attack contract. The call reverts with \"NonblockingLzApp: caller must be LzApp\" before _creditTo can mint, so the attacker gets no AK1111, the swap never happens and the pair keeps its 31,854.80 USDT."
+    }
+  ]
+}

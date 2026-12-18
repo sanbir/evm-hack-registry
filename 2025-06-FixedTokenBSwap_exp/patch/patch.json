@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accept only WETH as payment in swap(), priced by the canonical WETH/RTV pair",
+  "summary": "`swap()` now requires `path == [WETH, tokenB]` instead of any path that ends in `tokenB`. The caller can no longer choose the payment token or the pool that prices it, so a fake token with a no-op `transferFrom` and a self-seeded pricing pair cannot buy RTV.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy was found (the only public report is the Defimon alert https://t.me/defimon_alerts/1280; a web search for FixedTokenBSwap/RTV found nothing else). The fix applies the write-up's remediation 2(a) and 4: accept only tokenA = WETH (the contract's existing immutable, already used by swapWithETH) over the single hop WETH/RTV. An allowlist of input tokens (remediation 1) would need new state and an owner setter, and on its own still lets a multi-hop path route an allowed token through an attacker-made pair, so the hop restriction is needed anyway. One line changes; no storage, constructor, immutable or interface change. The getAmountIn() view is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x746b3d7e9953cdaa8c4d4fd3ee24fe133f459f32",
+      "chainId": 1,
+      "contractName": "FixedTokenBSwap",
+      "files": ["FixedTokenBSwap.sol"]
+    }
+  ],
+  "test": "test/FixedTokenBSwap_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Invalid path",
+    "label": "Reverts with Invalid path: the first fake-token swap is refused, FixedTokenBSwap keeps all 7,010 RTV"
+  },
+  "fix": {
+    "contract": "0x746b3d7e9953cdaa8c4d4fd3ee24fe133f459f32",
+    "file": "FixedTokenBSwap.sol",
+    "line": 959,
+    "title": "Fix: swap() only accepts the path [WETH, RTV]",
+    "text": "The first helper calls swap([FakeToken, RTV], max). The patched check requires path[0] to be WETH and the path to be a single hop, so the call reverts with Invalid path before getAmountsIn() reads the fake pair and before the fake token's no-op transferFrom() is called. No RTV leaves the contract; the revert unwinds the helper's deployment and the whole run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "Same attack: buy seed RTV with the funded ETH",
+      "text": "run() swaps its 0.01 ETH for about 10.87 RTV on the real WETH/RTV pair, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "Deploy the FakeToken",
+      "text": "FakeToken still deploys: balanceOf() answers 100 ether and transferFrom() returns true without moving anything. The fix does not depend on how the token behaves."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Seed and sync the fake pricing pair",
+      "text": "The attacker's FakeToken/RTV pair is created, filled with the seed RTV and synced. In the vulnerable run this pair is the price FixedTokenBSwap trusts."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "The first single-use helper is deployed",
+      "text": "Its constructor calls swap([FakeToken, RTV], type(uint256).max), the call that paid out 10 RTV for nothing in the vulnerable run."
+    },
+    {
+      "contract": "0x746b3d7e9953cdaa8c4d4fd3ee24fe133f459f32",
+      "file": "FixedTokenBSwap.sol",
+      "line": 959,
+      "title": "Fix: the fake-token path is rejected",
+      "text": "path[0] is the FakeToken, not WETH, so swap() reverts with Invalid path. The revert unwinds the helper and all of run(): no RTV is paid out and FixedTokenBSwap keeps its 7,010 RTV."
+    }
+  ]
+}

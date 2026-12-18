@@ -1,0 +1,35 @@
+--- a/future/token.sol
++++ b/future/token.sol
+@@ -162,8 +162,8 @@
+                     }
+                     super._update(from, marketAddress, marketFee);
+                     uint totalFee = marketFee + burnAmount;
+-                    uint burnPoolAmount = (value * 65) / 100;
+-                    burnLpToken(burnPoolAmount);
++                    // No burn out of the pool: the pair's FPC is never moved to
++                    // treasury/reward and the pair is never sync()ed mid-transfer.
+                     value -= totalFee;
+                     emit Sell(from, to, value, totalFee, burnAmount);
+                 }
+@@ -199,21 +199,6 @@
+         }
+     }
+ 
+-    function burnLpToken(uint256 burnAmount) internal {
+-        if(_isLpStopBurn()){
+-            return;
+-        }
+-        uint poolAmount = this.balanceOf(usdtPool);
+-        if(poolAmount> burnAmount) {
+-            uint256 treasuryAmount = (burnAmount * 10) / 65;
+-            super._update(usdtPool, treasuryAddress, treasuryAmount);
+-            uint256 rewardAmount = (burnAmount * 55) / 65;
+-            super._update(usdtPool, rewardPoolAddress, rewardAmount);
+-            IUniswapV2Pair(usdtPool).sync();
+-            emit PoolBurn(usdtPool, treasuryAmount, rewardAmount);
+-        }
+-    }
+-
+     function isContract(address account) internal view returns (bool) {
+         uint32 size;
+         assembly {

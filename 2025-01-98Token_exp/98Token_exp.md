@@ -323,6 +323,75 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Make Main's router wrappers internal.** `swapTokensForTokens` and its sibling `addLiquidity`
+change from `public` to `internal`, which is remediation item 1 above. Both spend `Main`'s own
+pre-approved tokens and are only ever called from inside `Main` (`buyCar`, `addLiquidityUsdt`)
+with the fixed `burnAddr` recipient, so those callers keep working. Nothing else changes: same
+storage layout, same constructor, no new modifier; the two wrappers simply leave the public ABI.
+
+```diff
+-    function swapTokensForTokens(address[] memory path, uint256 tokenAmount,uint256 tokenOutMin, address to) public {
++    function swapTokensForTokens(address[] memory path, uint256 tokenAmount,uint256 tokenOutMin, address to) internal {
+         _IPancakeRouter.swapExactTokensForTokensSupportingFeeOnTransferTokens(
+             tokenAmount,
+             tokenOutMin, 
+             path,
+             to,
+             block.timestamp + 60
+         );
+     }
+ 
+-    function addLiquidity(address tokenA, address tokenB, uint256 amountADesired, uint256 amountBDesired, uint256 amountAMin, uint256 amountBMin, address to) public {
++    function addLiquidity(address tokenA, address tokenB, uint256 amountADesired, uint256 amountBDesired, uint256 amountAMin, uint256 amountBMin, address to) internal {
+         _IPancakeRouter.addLiquidity(
+             tokenA,
+```
+
+**Why it stops the exploit.** The whole attack is one external call to
+`swapTokensForTokens([98#, USDT], balanceOf(Main), 0, attacker)`. With the wrapper `internal`,
+`Main`'s dispatcher has no function for that selector and `Main` has no fallback, so the call
+reverts with empty data before the router is ever called. `Main` keeps all 97,555,900,794.95 98#
+and the pair keeps its 28,098.40 USDT; the attacker gets nothing (vulnerable run: 27,995.39 USDT).
+The same call to `addLiquidity` (which would have let anyone add `Main`'s tokens as liquidity and
+take the LP tokens) reverts the same way.
+
+**Provenance.** The only public report is TenArmor's alert
+(<https://x.com/TenArmorAlert/status/1875462686353363435>, cause "unprotected public function");
+no post-mortem, fix commit or patched redeploy of `Main` was found, so this fix is ours. It
+restores the visibility the wrappers were evidently meant to have, rather than adding an owner
+check (the infinite router approvals and the zero `tokenOutMin` of the internal callers are left
+as they are). One correction to the Key info table: `Main` was compiled with the optimizer
+enabled at **200 runs**, not 1 run (the verified settings, which reproduce the on-chain bytecode
+exactly).
+
+**Verified with Foundry.** The patched source ([patch/src/Main.sol](patch/src/Main.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `Main` at
+the fork block ([patch/runtime/](patch/runtime/0xb040d88e61ea79a1289507d56938a6ad9955349c.hex)).
+[test/98Token_patch.sol](test/98Token_patch.sol) runs the same call against both versions:
+
+```bash
+_shared/run_poc.sh 2025-01-98Token_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsPairUsdt` (control, original code) | PASS: attacker gets 27,995.39 USDT, pair USDT 28,098.40 → 103.01, `Main`'s 98# inventory gone |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: call reverts with empty data; attacker 0 USDT, `Main` keeps 97,555,900,794.95 98#, pair keeps 28,098.40 USDT |
+| `test_patched_addLiquidityWrapperNotCallable` (sibling wrapper) | PASS: external `addLiquidity` reverts, `Main`'s 98# unchanged |
+| `test_patched_buyCarStillSwapsToBurn` (game still works) | PASS: a player buys car type 1 for 100 USDT, gets 1,277,523.04 98#; the internal swap sends 50 USDT into the pair and 634,445.56 98# to `burnAddr`; 50 USDT goes to `receiverAddress` |
+
+The functionality test writes ten storage slots the exploit never touched (so `anvil_state.json`
+lacks them) with their real values at block 45,462,897, read from a BSC archive node; the 98#
+reward it gets matches the same flow run against the live chain.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Main`. "Go to the fix" stops on `Main`'s dispatcher, where the call
+finds no public `swapTokensForTokens` and reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

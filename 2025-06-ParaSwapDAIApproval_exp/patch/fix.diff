@@ -1,0 +1,11 @@
+--- a/contracts/routers/SimpleSwap.sol
++++ b/contracts/routers/SimpleSwap.sol
+@@ -243,6 +243,8 @@
+                     selector := mload(add(exchangeData, add(dataOffset, 32)))
+                 }
+                 require(bytes4(selector) != IERC20.transferFrom.selector, "transferFrom not allowed for externalCall");
++                // DAI-style aliases of transferFrom: move(address,address,uint256) and pull(address,uint256)
++                require(bytes4(selector) != 0xbb35783b && bytes4(selector) != 0xf2d5d56b, "move/pull not allowed for externalCall");
+             }
+ 
+             bool result = externalCall(

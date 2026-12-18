@@ -150,6 +150,81 @@ sequenceDiagram
 
 ---
 
+## Fix
+
+**Refuse a custom-swap router that is an Arcadia Account.** `SwapLogic._swapViaRouter()` asks the
+Arcadia Factory whether the router decoded from `swapData` is an Account and reverts with
+`InvalidRouter()` if it is, before approving or calling it. Only `SwapLogic.sol` changes: an import,
+the error and the check. No storage, constructor or interface change; the Factory address is the
+existing `ArcadiaLogic.FACTORY` constant.
+
+```diff
++import { ArcadiaLogic } from "./ArcadiaLogic.sol";
+ import { ERC20, SafeApprove } from "./SafeApprove.sol";
+@@
+ library SwapLogic {
+     using SafeApprove for ERC20;
+ 
++    // Thrown when the router of a custom swap is an Arcadia Account.
++    error InvalidRouter();
++
+@@
+     ) internal returns (uint256 balance0, uint256 balance1) {
+         // Decode the swap data.
+         (address router, uint256 amountIn, bytes memory data) = abi.decode(swapData, (address, uint256, bytes));
++        // The router is called with this contract as msg.sender, and this contract is an Asset Manager of Arcadia Accounts.
++        if (ArcadiaLogic.FACTORY.isAccount(router)) revert InvalidRouter();
+ 
+         // Approve token to swap.
+         address tokenToSwap = zeroToOne ? position.token0 : position.token1;
+```
+
+**Why it stops the exploit.** The attack needs `router.call(data)` to reach the victim Account
+`0x9529…` with `RebalancerSpot` as `msg.sender`, because the Account trusts `RebalancerSpot` as its
+Asset Manager and lets it run `flashAction`. The Accounts that granted `RebalancerSpot` this role are
+the only contracts that give it any authority, so refusing every Account as a router removes the
+privilege the attack borrows. In the replay, `isAccount(router)` is true for the victim, the
+rebalance reverts with `InvalidRouter()`, and the revert unwinds the whole transaction (flash loans,
+debt repayment, dummy position): the victim keeps its 15,777.16 USDC, 964.51 AERO and 821.76 USDS and
+the attack contract gains no WETH (vulnerable run: all three drained, 197.72 WETH to the attacker).
+
+**Provenance.** Arcadia's [post-mortem](https://arcadiafinance.notion.site/Arcadia-Post-Mortem-15-07-2025-23104482afa780fdb291cd3f41b7fc99)
+gives the root cause (the initiator could hijack the Asset Manager's `msg.sender` to call a victim
+Account that had enabled it) and two mitigations: check that the router is not an Arcadia Account, or,
+better, make the router call from an intermediate contract with no permissions on Arcadia. This patch
+is the first, applied in place. Arcadia shipped the second in Asset Managers v2.1
+([Additional Security Measures](https://arcadiafinance.notion.site/Additional-Security-Measures-23804482afa780b9a703f0ba928127da),
+[commit 31f7709](https://github.com/arcadia-finance/asset-managers/commit/31f77095956b80d76ebbbbd9956dc770dbe5ada1)):
+the rebalancer sends `tokenIn` to a `RouterTrampoline`, which approves and calls the router and sends
+both tokens back. That needs a new contract and a constructor immutable pointing to it, which a patch
+etched over the deployed `RebalancerSpot` cannot add. The Remediation section's router allowlist
+(item 1) is not what Arcadia did; its v2.1 notes explicitly chose the trampoline over white- and
+blacklists of router addresses.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/rebalancers/libraries/SwapLogic.sol](patch/src/src/rebalancers/libraries/SwapLogic.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and etched
+over the live `RebalancerSpot` at the fork block
+([patch/runtime/](patch/runtime/0xc729213b9b72694f202feb9cf40fe8ba5f5a4509.hex)).
+[test/ArcadiaRebalancer_patch.sol](test/ArcadiaRebalancer_patch.sol) replays the live attack call
+against both versions:
+
+```bash
+_shared/run_poc.sh 2025-07-ArcadiaRebalancer_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_victimAccountDrained` (control, original code) | PASS: victim USDC 15,777.16 → 0 (AERO, USDS → 0); attack contract gains 197.72 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `InvalidRouter()`; victim keeps 15,777.16 USDC, 964.51 AERO, 821.76 USDS; attacker gains 0 WETH |
+| `test_patched_rebalanceViaRouterStillWorks` (functionality) | PASS: an honest initiator rebalances a USDC/cbBTC position held in an Account through a non-Account router (1,773.46 USDC swapped for 0.0153 cbBTC); new position 19403402 with liquidity 3,115,317,579 goes back to the Account |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same
+attack against the fixed `RebalancerSpot`. "Go to the fix" jumps to the `isAccount` check in
+`_swapViaRouter()` where the replay reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

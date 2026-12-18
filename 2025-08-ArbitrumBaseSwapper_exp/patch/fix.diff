@@ -1,0 +1,51 @@
+--- a/contracts/ichain/swapper/BaseSwapperUniswapV3.sol
++++ b/contracts/ichain/swapper/BaseSwapperUniswapV3.sol
+@@ -68,7 +68,7 @@
+     //================================================================================
+ 
+     function swapExactTokensForTokens(address recipient, address token1, address token2, uint256 amount1, uint256 amount2)
+-    external payable returns (uint256 result1, uint256 result2)
++    external payable _onlySwapper_ returns (uint256 result1, uint256 result2)
+     {
+         if (amount1 == 0) return (0, 0);
+ 
+@@ -95,7 +95,7 @@
+     }
+ 
+     function swapTokensForExactTokens(address recipient, address token1, address token2, uint256 amount1, uint256 amount2)
+-    external payable returns (uint256 result1, uint256 result2)
++    external payable _onlySwapper_ returns (uint256 result1, uint256 result2)
+     {
+         if (amount1 == 0 || amount2 == 0) return (0, 0);
+ 
+@@ -122,9 +122,9 @@
+ 
+         if (token1 == tokenWETH) {
+             router.refundETH();
+-            _sendETH(recipient, address(this).balance);
++            _sendETH(recipient, amount1 - amountIn);
+         } else {
+-            IERC20(token1).safeTransfer(recipient, IERC20(token1).balanceOf(address(this)));
++            IERC20(token1).safeTransfer(recipient, amount1 - amountIn);
+         }
+     }
+ 
+@@ -133,6 +133,18 @@
+         require(success, 'Send ETH fail');
+     }
+ 
++    // The Deri Swapper that funds every swap; only it may spend this contract's balance
++    address public swapper;
++
++    modifier _onlySwapper_() {
++        require(msg.sender == swapper, 'Only swapper');
++        _;
++    }
++
++    function setSwapper(address swapper_) external _onlyAdmin_ {
++        swapper = swapper_;
++    }
++
+ }
+ 
+ interface IUniswapV3Factory {

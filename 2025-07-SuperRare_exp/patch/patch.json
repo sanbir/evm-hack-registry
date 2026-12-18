@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject updateMerkleRoot() callers that are neither the owner nor the keeper",
+  "summary": "The guard on `updateMerkleRoot()` now reverts with `NotAuthorized()` only when the caller is not the owner AND not the whitelisted keeper (`!= && !=`), instead of the tautological `!= || !=` that passed for everyone. A stranger can no longer replace `currentClaimRoot`, so the forged single-leaf root never exists and the empty-proof claim has nothing to match.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xfcaa7fbb6f6bf16aa546fe81261f590288fc21a1#code",
+    "note": "SuperRare published no code post-mortem. About 3,400 blocks after the attack (block 23,019,871, tx 0x65f37e4b1ec995adadd3f264a77f67b6bcbb52f16f29cf3302c9bf90396aa67e) the staking proxy was upgraded to the verified implementation 0xfcaa7fbb6f6bf16aa546fe81261f590288fc21a1, whose updateMerkleRoot() uses `if (msg.sender != owner() && msg.sender != 0xc2F3...) revert NotAuthorized();` and whose IRareStaking declares `error NotAuthorized()`. The patch applies exactly that guard and that error declaration. The same upgrade also moved reward payouts to safeTransferFrom(_rewardsWallet, ...) with a new storage variable and initializer argument; that is a separate design change (rewards no longer held in the staking contract), not the fix for this bug, so it is left out."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xffb512b9176d527c5d32189c3e310ed4ab2bb9ec",
+      "chainId": 1,
+      "contractName": "RareStakingV1",
+      "files": ["src/RareStakingV1.sol", "src/interfaces/IRareStaking.sol"]
+    }
+  ],
+  "test": "test/SuperRare_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NotAuthorized()",
+    "label": "Reverts with NotAuthorized(): the root is never replaced, the staking proxy keeps its 11,907,874.71 RARE"
+  },
+  "fix": {
+    "contract": "0xffb512b9176d527c5d32189c3e310ed4ab2bb9ec",
+    "file": "src/RareStakingV1.sol",
+    "line": 183,
+    "title": "Fix: a stranger cannot replace the Merkle root",
+    "text": "The guard now reads `msg.sender != owner() && msg.sender != 0xc2F3...`: it is true only for a caller that is neither the owner nor the keeper. The attack contract is neither, so updateMerkleRoot() reverts with NotAuthorized() before currentClaimRoot is touched. The revert unwinds attack(), so claim() never runs and the staking proxy keeps all 11,907,874.71 RARE."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "Same attack: point at the staking proxy",
+      "text": "attack() targets the SuperRare staking proxy exactly as in the vulnerable run: no flash loan, no capital, no staked balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Try to overwrite the Merkle root",
+      "text": "attack() calls updateMerkleRoot() with the forged single-leaf root keccak256(attacker, fullBalance). The proxy delegatecalls into the patched RareStakingV1."
+    },
+    {
+      "contract": "0xffb512b9176d527c5d32189c3e310ed4ab2bb9ec",
+      "file": "src/RareStakingV1.sol",
+      "line": 183,
+      "title": "Fix: NotAuthorized()",
+      "text": "The caller is neither owner() (0x860a...) nor the keeper (0xc2F3...), so `!= owner() && != keeper` is true and the call reverts with NotAuthorized(). currentClaimRoot stays 0x9bdd... and currentRound stays 2; the empty-proof claim() is never reached and the staking proxy keeps its 11,907,874.71 RARE."
+    }
+  ]
+}

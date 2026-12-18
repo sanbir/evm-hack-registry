@@ -1,0 +1,10 @@
+--- a/contracts/FortuneWheel/FortuneWheel.sol
++++ b/contracts/FortuneWheel/FortuneWheel.sol
+@@ -735,6 +735,7 @@
+      * @dev swaps profit fees of casinos into BNBP
+      */
+     function swapProfitFees() external {
++        onlyOwner();
+         IPancakeRouter02 router = IPancakeRouter02(pancakeRouterAddr);
+         address[] memory path = new address[](2);
+         uint256 totalBNBForGame;

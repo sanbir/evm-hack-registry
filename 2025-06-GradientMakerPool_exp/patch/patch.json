@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Value the deposit and the pool in ETH before minting LP shares",
+  "summary": "provideLiquidity() now converts the deposited tokens to wei at the Uniswap reserves it already reads, and mints shares against the pool's ETH value (`totalEth` plus `totalToken` at the same price) instead of the mixed `tokenAmount + msg.value` sum. 950 GRAY now counts as ~0.632 ETH, not 950 ETH, so the deposit buys a fair share and withdrawing it returns about what was put in.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/1340",
+    "note": "The only incident report is the DEFIMON alert; no post-mortem, fix commit or patched redeploy of this contract was published. Gradient's next pool (https://github.com/GradientDevelopment/Gradient/commit/e0ce3c28d46e4266368216bd245fa2c89123ffb0, 2 July 2025) dropped the mixed sum by giving the ETH side and the token side separate LP shares, a new storage layout that cannot be etched over the deployed pool. This patch removes the same root cause inside the existing layout: deposit and pool are both counted in wei, pricing tokens at the Uniswap reserves provideLiquidity() already reads for its ratio check (remediation item 1 of the write-up). Like that ratio check, the valuation uses spot reserves."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x37ea5f691bce8459c66ffceeb9cf34ffa32fdadc",
+      "chainId": 1,
+      "contractName": "GradientMarketMakerPool",
+      "files": [
+        "contracts/GradientMarketMakerPool.sol"
+      ]
+    }
+  ],
+  "test": "test/GradientMakerPool_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the pool pays back only ~1.078 ETH for the deposit, so the PoC cannot re-wrap the 4.0109 ETH it planned; the pool keeps its 3.03 ETH"
+  },
+  "fix": {
+    "contract": "0x37ea5f691bce8459c66ffceeb9cf34ffa32fdadc",
+    "file": "contracts/GradientMarketMakerPool.sol",
+    "line": 158,
+    "title": "Fix: the deposit is valued in ETH before shares are minted",
+    "text": "provideLiquidity() now prices the 950 GRAY at the pair's reserves it already read for the ratio check (~0.632 ETH) and adds that to msg.value, so the deposit counts as ~1.264 ETH instead of 950.632 mixed units. The denominator is the pool's ETH value (totalEth + totalToken at the same price, 3.02 ETH here), not the mixed totalLiquidity. The attacker gets ~941 shares (29.5% of the pool) instead of 707,569 (99.7%)."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Same attack: flash-loan 3 WETH from Morpho Blue",
+      "text": "run() borrows 3 WETH with zero fee, exactly as in the vulnerable run. The whole attack runs inside onMorphoFlashLoan."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "Buy GRAY on Uniswap",
+      "text": "swapTokensForExactTokens buys 1000 GRAY for ~0.665 WETH; GRAY's 5% buy tax leaves 950 GRAY in the exploit."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "provideLiquidity(GRAY, 950e18) with 0.632 ETH",
+      "text": "The deposit passes the pool's \u00b11% ratio check as before: 950 GRAY and 0.632 ETH are worth the same at the pair's reserves."
+    },
+    {
+      "contract": "0x37ea5f691bce8459c66ffceeb9cf34ffa32fdadc",
+      "file": "contracts/GradientMarketMakerPool.sol",
+      "line": 158,
+      "title": "Fix: 950 GRAY counted as ~0.632 ETH",
+      "text": "The patched mint converts the tokens to wei at the pair's reserves before adding msg.value, and divides by the pool's ETH value instead of the mixed totalLiquidity. The deposit is worth ~1.264 ETH against a 3.02 ETH pool: ~941 shares, 29.5% of the pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "withdrawLiquidity(GRAY, 10000) returns a fair share",
+      "text": "Burning those shares pays out 29.5% of the pool: ~1.078 ETH and ~280 GRAY, the same ~1.264 ETH of value that went in. The honest LPs' ETH stays in the pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "The re-wrap fails and the attack reverts",
+      "text": "The PoC re-wraps a fixed 4.0109 ETH, but it holds only ~1.446 ETH. The deposit call fails, the whole flash loan reverts and nothing leaves the pool."
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop moving FPC out of the pair and calling sync() on every sell",
+  "summary": "The sell branch of `_update()` still charges the seller its 2% DEAD burn and 3% market fee, but no longer calls `burnLpToken()`, which is removed: FPC is never moved out of the FPC/USDT pair and the pair is never `sync()`ed in the middle of a transfer. A sell can no longer delete the pool's FPC reserve before the router prices it.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/burned-by-design-the-fatal-flaw-behind",
+    "note": "Verichains' post-mortem names the root cause (FPC burned tokens directly from the pool's balance during sells, then immediately called sync) and its first lesson is to avoid direct token burns from liquidity pools; Veridise's analysis (https://veridise.com/blog/audit-insights/constant-product-manipulation-future-protocol-exploit/) describes the same burn-then-sync step as the fault. Neither reports a fix commit or a fixed FPC redeploy, and none was found. The code fix is ours: remove the pool-side burn (the burnLpToken() call and the function itself), which is remediation item 1 of the write-up. The seller-side 2% burn and 3% market fee are unchanged, so treasuryAddress and rewardPoolAddress simply stop receiving pool FPC. No storage, interface (the unused PoolBurn event stays declared) or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb192d4a737430aa61cea4ce9bfb6432f7d42592f",
+      "chainId": 56,
+      "contractName": "Token",
+      "files": [
+        "future/token.sol"
+      ]
+    }
+  ],
+  "test": "test/FPC_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts: the dump returns only ~16.43M USDT, too little to repay the 23.02M USDT flash loan; the pair keeps its 4,673,883.53 USDT and 951,015.73 FPC"
+  },
+  "fix": {
+    "contract": "0xb192d4a737430aa61cea4ce9bfb6432f7d42592f",
+    "file": "future/token.sol",
+    "line": 167,
+    "title": "Fix: the sell pays its fees, the pool is not touched",
+    "text": "This is the Helper's 247,441.17 FPC sell. The 2% DEAD burn and the 3% market fee are still taken from the seller, but the patched sell branch no longer calls `burnLpToken()`: no FPC is moved out of the pair to treasury/reward and `sync()` is not called. The pair's FPC reserve stays at 160,836.76 instead of being synced down to dust, and the remaining 95% of the sale is added on top of it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 55,
+      "title": "Same attack: flash-borrow 23.02M USDT",
+      "text": "run() borrows 23,020,000 USDT from the PancakeV3 pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "Corner the pool's FPC",
+      "text": "The raw pair swap pays the borrowed USDT in and takes out ~790,179 FPC, leaving the pair at ~27.69M USDT and 160,836.76 FPC. The patch does not change this step: it is a large but ordinary trade at the pool's price."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "The Helper sells 247,441.17 FPC",
+      "text": "A fresh Helper sells its FPC through the router, as before. On the original code 65% of this amount (160,836.76 FPC, the whole remaining reserve) was pulled out of the pair and synced away before the router priced the sale."
+    },
+    {
+      "contract": "0xb192d4a737430aa61cea4ce9bfb6432f7d42592f",
+      "file": "future/token.sol",
+      "line": 167,
+      "title": "Fix: no burn out of the pool",
+      "text": "The sell branch takes only the 2% burn and 3% market fee from the seller. Nothing leaves the pair and nothing is synced, so the pair's FPC reserve goes up from 160,836.76 to 395,905.87 FPC with the 95% that arrives."
+    },
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "Repaying the flash loan reverts",
+      "text": "Against an intact reserve the sale returns ~16.43M USDT, not ~27.69M. Repaying 23,022,302 USDT fails with `BEP20: transfer amount exceeds balance`, the whole transaction unwinds and the pair keeps all its USDT."
+    }
+  ]
+}

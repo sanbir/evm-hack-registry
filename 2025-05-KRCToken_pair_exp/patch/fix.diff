@@ -1,0 +1,19 @@
+--- a/KB.sol
++++ b/KB.sol
+@@ -4697,13 +4697,9 @@
+             }else {
+                 uint256 aaaSum = amount.percentage(100000);
+                 uint256 sum = amount - aaaSum;
+-                if(getKBUSDT() < isSwapPrice && !isSwap){
+-                    super._transfer(swap, destroy, sum.percentage(500000));
+-                }else {
+-                    super._transfer(swap, destroy, sum.percentage(100000));
+-                }
+-                
+-                IUniswap(swap).sync();
++                // FIX: never burn KRC out of the pair's own balance and sync() it: that deletes
++                // one side of the pool's reserves with no USDT leaving, so repeated transfers into
++                // the pair grind the KRC reserve to dust. Only the sender pays the 10% fee.
+                 super._transfer(sender, hhbTo, aaaSum);
+                 super._transfer(sender, recipient, sum);
+             }

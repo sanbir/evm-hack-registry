@@ -361,6 +361,62 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Pay the referral share on the ETH actually spent, not on msg.value.** `buy()` pays the
+referrer 22% of `tokensToBuy * TOKEN_PRICE`, the price of the tokens actually bought (after the
+cap), instead of 22% of the gross `msg.value`. This is remediation item 1 above and nothing more:
+one expression on one line changes; no storage layout, constructor or interface change.
+
+```diff
+             referralAddress.send(
+-                msg.value * REVENUE_SHARE_PERCENTAGE / 100
++                tokensToBuy * TOKEN_PRICE * REVENUE_SHARE_PERCENTAGE / 100
+             );
+```
+
+**Why it stops the exploit.** The exploit buy sends 18,457.75 ETH, is capped at 2,500,000 CHI
+(2,500 ETH of tokens) and is refunded the 15,957.75 ETH overpayment. On the original code it also
+receives 22% of the whole 18,457.75 ETH (4,060.71 ETH) as its own referrer, more than the
+2,500 ETH ChiSale keeps. With the fix the share is 22% of 2,500 ETH = 550 ETH, so the buy costs the
+attacker 1,950 ETH. The setup buy is not capped and pays the same 438.57 ETH share as before. Over
+both buys the attacker contract ends 3,504.92 ETH short of the 25,000 ETH it borrowed, its
+re-wrap of 25,000 ETH runs out of funds, the Balancer flash loan reverts and `AttackerC.flashLoan()`
+reverts with `flashLoan failed`. ChiSale keeps its 5.78 ETH and its 2,488,617 CHI.
+
+**Provenance.** No fix exists: ChiSale is an abandoned 2018 sale contract, the only public
+analysis is [TenArmor's alert](https://x.com/TenArmorAlert/status/1854357930382156107), and no
+fixed redeploy or fix commit was found. The patch is our minimal fix of the root cause.
+`tokensToBuy * TOKEN_PRICE` equals `msg.value - remainder` on both branches of `buy()`. Self-referral
+(item 2) is left allowed: with the fix it is only a 22% discount out of the buyer's own payment,
+always less than the 78% ChiSale keeps.
+
+**Verified with Foundry.** The patched source ([patch/src/ChiSale.sol](patch/src/ChiSale.sol)) is
+compiled with the on-chain contract's exact compiler settings (v0.4.21, optimizer off) and etched
+over the live `ChiSale` at the fork block
+([patch/runtime/](patch/runtime/0x050163597d9905ba66400f7b3ca8f2ef23df702d.hex)).
+[test/ChiSale_patch.sol](test/ChiSale_patch.sol) runs the PoC's `AttackerC` against both versions
+(deployed with CREATE2: the offline fork state already holds code at the test contract's first
+CREATE address, so `testPoC()` itself currently stops with `CreateCollision` when run offline):
+
+```bash
+_shared/run_poc.sh 2024-11-ChiSale_exp --match-path test/ChiSale_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_selfReferralDrainsChiSale` (control, original code) | PASS: ChiSale 5.78078 ETH → 0.000000000000000012 ETH; attacker EOA +5.780779999999999987 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `flashLoan failed`; ChiSale keeps 5.78078 ETH and 2,488,617 CHI, `tokensSold` stays 6,507, attacker EOA +0 |
+| `test_patched_selfReferralBuysAreUnprofitable` (the two buys by a funded EOA) | PASS: the capped self-referral buy costs the buyer 1,950 ETH; ChiSale gains 3,504.92454 ETH over both buys |
+| `test_patched_referralShareOnPricePaid` (referral still works) | PASS: a 1.0005 ETH buy pays the referrer exactly 0.22 ETH, refunds the 0.0005 ETH change, and the buyer gets 1,750 CHI (1,000 + bonus) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `buy()`. "Go to the fix" jumps to the exploit buy's referral payout,
+now 550 ETH instead of 4,060.71 ETH; the walkthrough follows the attack to the failed flash-loan
+repayment.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

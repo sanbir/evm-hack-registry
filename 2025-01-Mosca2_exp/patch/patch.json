@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Credit join() from the new deposit only, not from the member's existing balance",
+  "summary": "`join()` now computes the credit as `baseAmount = amount * 1000 / 1015` instead of `(amount + diff) * 1000 / 1015`, where `diff` was the caller's own existing `balance` above 127. A repeat join adds about what was paid in, so the `balance` that `withdrawFiat()` checks can no longer be doubled for free, and the over-sized withdrawal reverts with `Insufficient balance`.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/unveiling-the-flawed-logic-in-the",
+    "note": "Verichains' analysis of this second Mosca exploit names the cause: join() let a member's balance grow from its previous balance on every call, and withdrawFiat() paid real USDT/USDC against that inflated balance. It describes no code fix, and no fix commit or patched redeploy of Mosca was found. The code fix is ours and is remediation item 1 of the write-up: remove the `diff` (existing balance) term from the credit so it is a pure function of the new `amount`. One line changes; storage layout, constructor and interface are untouched. `diff` itself is kept, because the enterprise-upgrade branch still uses it to charge the upgrade tax and fee out of the existing balance; such an upgrade now credits only the newly sent `amount` (an upgrade whose `amount` is below the enterprise fee reverts on the `baseAmount - ENTERPRISE_JOIN_FEE` underflow instead of re-crediting the old balance)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd8791f0c10b831b605c5d48959eb763b266940b9",
+      "chainId": 56,
+      "contractName": "Mosca",
+      "files": [
+        "Mosca.sol"
+      ]
+    }
+  ],
+  "test": "test/Mosca2_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Insufficient balance",
+    "label": "Reverts with \"Insufficient balance\": 7 joins credit only 6,700.55, so the 18,671 withdrawal fails and Mosca keeps its 11,458 USDT and 26,254 USDC"
+  },
+  "fix": {
+    "contract": "0xd8791f0c10b831b605c5d48959eb763b266940b9",
+    "file": "Mosca.sol",
+    "line": 345,
+    "title": "Fix: join() credits only the new deposit",
+    "text": "baseAmount is now amount * 1000 / 1015. The caller's existing balance (diff) is no longer added back in, so each 1,000 USDT join credits 985.22 - 28 = 957.22, whatever the balance already is. Seven joins leave the attacker with 6,700.55 of balance instead of 109,451."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 50,
+      "title": "Same attack: flash-borrow 7,000 USDT from DODO",
+      "text": "run() takes the same DODO DPP flash loan of 7,000 USDT as working capital. Nothing about the loan changes."
+    },
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "Join Mosca 7 times",
+      "text": "The callback calls join(1000e18, 0, 1, false) seven times, each paying 991 USDT to Mosca plus a 9 USDT fee, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xd8791f0c10b831b605c5d48959eb763b266940b9",
+      "file": "Mosca.sol",
+      "line": 345,
+      "title": "Fix: the credit no longer includes the old balance",
+      "text": "baseAmount = amount * 1000 / 1015 = 985.22. The vulnerable line added diff (the balance above 127) and so roughly doubled the balance on every join; now every join adds the same 957.22."
+    },
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "The attacker asks for 18,671 USDT",
+      "text": "withdrawFiat(18,671.18e18, false, 1) is the same call as before, sized to empty Mosca's USDT. It needs a balance of at least 18,699.18 (amount + the 28 limit)."
+    },
+    {
+      "contract": "0xd8791f0c10b831b605c5d48959eb763b266940b9",
+      "file": "Mosca.sol",
+      "line": 815,
+      "title": "withdrawFiat reverts: Insufficient balance",
+      "text": "The attacker's balance is only 6,700.55, so require(amount <= balance - limit) fails. The revert unwinds the joins and the flash loan: no USDT or USDC leaves Mosca."
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "SWT (0x3f274117f86808d7682bb313fa31a1583c5028aa) is verified on Snowtrace/Routescan (contract MyOFT) but not on Etherscan's Snowscan, so the Playground bundle has no source view for it and build-poc-patch.mjs (Etherscan source fetch) cannot compile it or build an overlay. patch/build-runtime.mjs compiles the Routescan standard-JSON input, checks it reproduces the on-chain runtime (metadata and immutables aside), compiles the patched MyOFT.sol with the same settings and carries the on-chain immutables over; the Foundry test etches that runtime.",
+  "title": "Make burn() spend the caller's allowance when it burns another account's tokens",
+  "summary": "`burn(address account, uint256 value)` now calls `_spendAllowance(account, _msgSender(), value)` when `account` is not the caller, as OpenZeppelin's `ERC20Burnable.burnFrom` does. Holders still burn their own tokens freely, but nobody can burn the SWT/WAVAX pair's balance without its approval, so the burn-then-`sync()` reserve collapse is no longer possible.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://snowtrace.io/address/0x3f274117f86808D7682BB313Fa31a1583c5028Aa/contract/43114/code",
+    "note": "No post-mortem or fix exists: the incident is known only from the DeFiMon alert (https://t.me/defimon_alerts/624) and a web search found no protocol response. The verified MyOFT source shows the root cause directly: `burn(address account, uint256 value) external { _burn(account, value); }` with no check on `account`. The fix applies the write-up's own Remediation #1 (burnFrom with an allowance check) inside the existing signature, using OpenZeppelin v5's `_spendAllowance`, so the interface, storage layout and immutables are unchanged. Restricting burn() to the owner would also stop the attack, but nothing in the source suggests burn() was meant to be admin-only."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x3f274117f86808d7682bb313fa31a1583c5028aa",
+      "chainId": 43114,
+      "contractName": "MyOFT",
+      "files": ["contracts/MyOFT.sol"],
+      "runtime": "patch/runtime/0x3f274117f86808d7682bb313fa31a1583c5028aa.hex"
+    }
+  ],
+  "test": "test/unverified_3f27_patch.sol"
+}

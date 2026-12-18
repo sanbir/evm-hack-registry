@@ -1,0 +1,17 @@
+--- a/src/liquidator/DexSwap.sol
++++ b/src/liquidator/DexSwap.sol
+@@ -212,6 +212,14 @@
+     function _swapGenericRoute(bytes memory data) internal {
+         GenericRouteParams memory params = abi.decode(data, (GenericRouteParams));
+ 
++        // Only the DEX routers this contract was deployed with may be called, never a token or any other contract
++        if (
++            params.router != address(oneInchAggregator) && params.router != address(unoswapRouter)
++                && params.router != address(uniswapV2Router) && params.router != address(uniswapV3Router)
++        ) {
++            revert Errors.INVALID_ADDRESS(params.router);
++        }
++
+         // Approve router to spend collateral token
+         IERC20(params.tokenIn).forceApprove(params.router, type(uint256).max);
+ 

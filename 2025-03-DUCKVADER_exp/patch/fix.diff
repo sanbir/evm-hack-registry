@@ -1,0 +1,16 @@
+--- a/Contract.sol
++++ b/Contract.sol
+@@ -698,11 +698,9 @@
+         excludedFees[_address] = permission;
+     }
+     function buyTokens(uint256 amount) external payable {
+-    require(msg.value >= amount * 1 ether); // Ensure sufficient ETH is sent
++    require(amount > 0 && msg.value >= amount * 1 ether, "Contract: payment required"); // FIX: no zero-amount, unpaid buy
+ 
+-    if (_balances[msg.sender] == 0){
+-        _mint(msg.sender, (maxSupply * LIQUID_RATE) / MAX_PERCENTAGE);
+-    }
++    // FIX: removed the free mint of the whole maxSupply to any address whose (shadow) _balances entry is 0
+     
+     uint256 newBalance = _balances[msg.sender]; 
+     newBalance += amount; 

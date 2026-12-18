@@ -211,6 +211,93 @@ flowchart TD
 
 5. **Add a re-entrancy / callback review and unit tests** asserting that `balanceOf(swapper)` cannot decrease as a result of an unprivileged call. The same flaw (full-balance sweep to a caller address) would also apply to the ETH branch (`_sendETH(recipient, address(this).balance)` at line 125) whenever `token1 == tokenWETH`.
 
+## Fix
+
+**Let only the Deri Swapper call the swaps, and refund only the unspent input.** Both swap
+functions get an `_onlySwapper_` check: `swapper` is a new address variable, appended after
+`paths`, that the admin sets with `setSwapper()`. `swapTokensForExactTokens()` now refunds
+`amount1 - amountIn`, the unspent part of the call's own input, instead of the contract's whole
+balance. The constructor, the immutables, the existing storage slots and the swap signatures do
+not change.
+
+```diff
+     function swapExactTokensForTokens(address recipient, address token1, address token2, uint256 amount1, uint256 amount2)
+-    external payable returns (uint256 result1, uint256 result2)
++    external payable _onlySwapper_ returns (uint256 result1, uint256 result2)
+...
+     function swapTokensForExactTokens(address recipient, address token1, address token2, uint256 amount1, uint256 amount2)
+-    external payable returns (uint256 result1, uint256 result2)
++    external payable _onlySwapper_ returns (uint256 result1, uint256 result2)
+...
+         if (token1 == tokenWETH) {
+             router.refundETH();
+-            _sendETH(recipient, address(this).balance);
++            _sendETH(recipient, amount1 - amountIn);
+         } else {
+-            IERC20(token1).safeTransfer(recipient, IERC20(token1).balanceOf(address(this)));
++            IERC20(token1).safeTransfer(recipient, amount1 - amountIn);
+         }
+     }
+...
++    // The Deri Swapper that funds every swap; only it may spend this contract's balance
++    address public swapper;
++
++    modifier _onlySwapper_() {
++        require(msg.sender == swapper, 'Only swapper');
++        _;
++    }
++
++    function setSwapper(address swapper_) external _onlyAdmin_ {
++        swapper = swapper_;
++    }
+```
+
+**Why it stops the exploit.** The attack calls `swapTokensForExactTokens()` directly, naming the
+swapper's whole 472,997.6 DERI balance as `amount1`. The patched function checks its caller
+first; the attack contract is not the configured Swapper, so the call reverts with
+`Only swapper` before the router pulls anything. The swapper keeps all 472,997.6 DERI and the
+attacker ends with 0 ETH instead of 0.0485 ETH. Both changes are needed. In Deri's design the
+`Swapper` (`SwapperImplementation.sol`) moves the input into the base swapper and then calls it,
+and the `Swapper`'s own swap functions are public. With only the caller check, anyone could route
+a small exact-output swap through the `Swapper` and still get the standing balance from the
+full-balance refund. With only the delta refund, a direct call that names the whole balance as
+`amount1` would still get it back as "unspent input".
+
+**Provenance.** Derived; this is our fix. Deri Protocol published no post-mortem or fix.
+[`BaseSwapperUniswapV3.sol`](https://github.com/deri-protocol/deriprotocol-v4/blob/main/contracts/ichain/swapper/BaseSwapperUniswapV3.sol)
+has a single commit (Dec 2023), the `BaseSwapperEtherex.sol` that Deri added in Sept 2025
+repeats the full-balance refund, and Deri gateways kept calling the exploited contract after the
+attack. The Remediation's `_onlyAdmin_` would not work as a fix: the swaps' legitimate caller is
+the `Swapper` contract, while `admin` is a separate multisig contract
+(`0x716Ca912728505438eeb118Db014104CC74E6f0d`). Hence the new `swapper` role. Two corrections to
+the sections above: the victim token is DERI, a plain bridged `StandardArbERC20` and not a
+deflationary token. Its 472,997.6 DERI balance is what was left in the swapper when a Deri
+liquidation (block 359,243,492) moved 549,000 DERI in and the router used 76,002 of it. Also,
+the PoC now passes locally (see the table below), so the "NOT PASSED locally" note in *How to
+reproduce* is out of date.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/ichain/swapper/BaseSwapperUniswapV3.sol](patch/src/contracts/ichain/swapper/BaseSwapperUniswapV3.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live contract at the fork block
+([patch/runtime/](patch/runtime/0xb5eff2a863c9b42d823919368a467f26a2648559.hex)).
+[test/ArbitrumBaseSwapper_patch.sol](test/ArbitrumBaseSwapper_patch.sol) runs the PoC's own
+`BaseSwapperAttack` against both versions:
+
+```bash
+_shared/run_poc.sh 2025-08-ArbitrumBaseSwapper_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsSwapper` (control, original code) | PASS: swapper DERI 472,997.613 → 0, attacker gets 0.048470 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Only swapper`; swapper keeps 472,997.613 DERI, attacker 0 ETH; still reverts after the admin sets a Swapper |
+| `test_patched_swapperFlowRefundsOnlyUnspentInput` (Deri's flow still works) | PASS: the configured Swapper deposits 1,000 DERI for exactly 100 USDC units, 0.019976 DERI is spent and 999.980024 DERI goes back to the user; 10 USDC deposited for an exact-input swap gives 1,932.86 DERI; the standing 472,997.6 DERI is never touched |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" jumps to the `_onlySwapper_` check
+where the attack's swap call reverts.
+
 ## How to reproduce
 
 The PoC is designed to run **fully offline** via the shared anvil harness, replaying the committed [anvil_state.json](anvil_state.json) fork snapshot of **Arbitrum at block 366,279,193**:

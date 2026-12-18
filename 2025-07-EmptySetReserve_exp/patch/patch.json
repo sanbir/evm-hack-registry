@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Expire reserve orders 30 days after governance registers them",
+  "summary": "`_updateOrder` now records when each order was registered, and `swap()` refuses to fill an order more than `ORDER_DURATION` (30 days) after that. A fixed-price order can no longer outlive the market it was priced for: governance has to re-register it, at a current price, to keep it open.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, protocol response or targeted fix was found (searched the Telegram alert, the web, Empty Set governance on Tally; the proxy was only upgraded again in July/Sept 2026, to unrelated L1Migrator/FiatReserve implementations without an order book). The COMP/ESS order was registered by Empty Set governance proposal 8 (OrderRegistered in block 20,735,090, 12 Sep 2024) and was still fillable at that price in July 2025. The fix is the write-up's remediation item 2 (a freshness bound on each order) in its smallest form: a registration timestamp kept in a new mapping appended to ReserveState (as the contract's own comment prescribes for state upgrades; existing slots unchanged), set in _updateOrder(), a private 30-day constant, and one require in swap(). No interface or constructor change. Orders registered before the upgrade have no timestamp and must be re-registered by governance. The 30-day window is our choice."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x363af3acffed0b7181c2e3c56c00922e142100a8",
+      "chainId": 1,
+      "contractName": "ReserveImpl",
+      "files": [
+        "ReserveImpl.sol"
+      ]
+    }
+  ],
+  "test": "test/EmptySetReserve_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ReserveSwapper: order expired",
+    "label": "Reverts with \"ReserveSwapper: order expired\": no COMP leaves the reserve and the flash loan unwinds"
+  },
+  "fix": {
+    "contract": "0x363af3acffed0b7181c2e3c56c00922e142100a8",
+    "file": "ReserveImpl.sol",
+    "line": 2181,
+    "title": "Fix: swap() refuses an order older than 30 days",
+    "text": "Before pricing the fill, swap() checks that the COMP/ESS order was registered within the last 30 days. Governance registered it on 12 Sep 2024 (block 20,735,090) and never refreshed it, about 10 months before the attack; in this replay the patched code has no registration time for it at all (it predates the upgrade, so the recorded time is 0). Either way the check fails and the call reverts with \"ReserveSwapper: order expired\": no ESS is taken, no COMP is sent, and the revert unwinds the whole flash-loan callback."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Same attack: flash-account 10,000 USDC via Uniswap v4",
+      "text": "execute() opens a Uniswap v4 unlock() callback and takes 10,000 USDC, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Build the ESS position as before",
+      "text": "USDC is wrapped into DSU through TwoWayBatcher and swapped for ESS on Uniswap V2. None of this touches the Reserve."
+    },
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "Top up ESS via Uniswap V3",
+      "text": "USDC is routed to WETH and then to ESS on Uniswap V3, giving the attacker the ~11.1M ESS it plans to pay the Reserve."
+    },
+    {
+      "contract": "exploit",
+      "line": 166,
+      "title": "Try to buy COMP from the old order",
+      "text": "The attacker calls RESERVE.swap(COMP, ESS, ...) with the same ESS amount as in the vulnerable run."
+    },
+    {
+      "contract": "0x363af3acffed0b7181c2e3c56c00922e142100a8",
+      "file": "ReserveImpl.sol",
+      "line": 2181,
+      "title": "Fix: the order has expired",
+      "text": "swap() compares the order's registration time with the 30-day window. The COMP/ESS order is far older than that, so the call reverts with \"ReserveSwapper: order expired\" before any amount is computed or any token moves. The revert unwinds the callback and the flash loan: the Reserve keeps all 41.58 COMP."
+    }
+  ]
+}

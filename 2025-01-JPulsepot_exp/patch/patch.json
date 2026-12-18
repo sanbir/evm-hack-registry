@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restrict swapProfitFees() to the owner",
+  "summary": "swapProfitFees() now starts with the contract's own `onlyOwner()` check, as `resetRound()` and the other maintenance setters already do. An attacker can no longer trigger the fee conversion from inside a flash-loan callback, right after cornering the WBNB/LINK pool that `getTokenAmountForLink()` reads.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/CertiKAlert/status/1877662352834793639",
+    "note": "No post-mortem, fix commit or patched redeploy of FortuneWheel was found (searched the CertiK alert, DeFiHackLabs, and web searches for JPulsepot / Pulsepot / BNBP / FortuneWheel). The fix is the write-up's remediation item 1: gate swapProfitFees() with the contract's existing internal onlyOwner() check (the same pattern resetRound() uses). It adds one line, no state, no new modifier and no interface change. Replacing the spot-price sizing with an oracle and adding slippage bounds (items 2-3) would also help but needs new state and an external price feed. Storage override: FortuneWheel slot 0x10 (`owner`; slot 0 is the inherited ReentrancyGuard `_status`) is not in the sparse fork dump because the original attack never reads it; it is set to its real value at block 45,640,245, 0xa30f2b0174d2caeac945a3da146d9d0ee7d6edb4 (`cast storage 0x384b9fb6e42dab87f3023d87ea1575499a69998e 16 --block 45640245` on an archive BSC RPC, matching `owner()`)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x384b9fb6e42dab87f3023d87ea1575499a69998e",
+      "chainId": 56,
+      "contractName": "FortuneWheel",
+      "files": [
+        "contracts/FortuneWheel/FortuneWheel.sol"
+      ]
+    }
+  ],
+  "test": "test/JPulsepot_patch.sol",
+  "storageOverrides": {
+    "0x384b9fb6e42dab87f3023d87ea1575499a69998e": {
+      "0x10": "0x000000000000000000000000a30f2b0174d2caeac945a3da146d9d0ee7d6edb4"
+    }
+  },
+  "outcome": {
+    "type": "revert",
+    "revertReason": "owner",
+    "label": "Reverts with owner: swapProfitFees() is owner-only, the flash loan unwinds and FortuneWheel keeps its BNBP"
+  },
+  "fix": {
+    "contract": "0x384b9fb6e42dab87f3023d87ea1575499a69998e",
+    "file": "contracts/FortuneWheel/FortuneWheel.sol",
+    "line": 738,
+    "title": "Fix: only the owner may run the fee conversion",
+    "text": "swapProfitFees() first calls onlyOwner(). The caller here is the attacker's contract, in the middle of its flash-loan callback, so the call reverts with 'owner' before getTokenAmountForLink() ever reads the manipulated WBNB/LINK price. The revert unwinds the flash loan and the attacker's swap with it; the casino sells no BNBP and buys no LINK."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Same attack: flash-loan 4,300 WBNB",
+      "text": "run() borrows 4,300 WBNB from the PancakeV3 WBNB/USDT pool exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "Corner the WBNB/LINK pool",
+      "text": "The flash-loaned WBNB is still dumped into the WBNB/LINK pair, inflating LINK's price about 72x. Nothing in FortuneWheel has run yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "Trigger the fee conversion",
+      "text": "The attacker calls swapProfitFees() from inside the flash-loan callback, hoping the casino sizes its BNBP sale from the manipulated price."
+    },
+    {
+      "contract": "0x384b9fb6e42dab87f3023d87ea1575499a69998e",
+      "file": "contracts/FortuneWheel/FortuneWheel.sol",
+      "line": 738,
+      "title": "Fix: owner check comes first",
+      "text": "The patched swapProfitFees() calls onlyOwner() before it touches any casino or price. The caller is the exploit contract, not the owner."
+    },
+    {
+      "contract": "0x384b9fb6e42dab87f3023d87ea1575499a69998e",
+      "file": "contracts/FortuneWheel/FortuneWheel.sol",
+      "line": 145,
+      "title": "Reverts with 'owner'",
+      "text": "require(msg.sender == owner, 'owner') fails. The revert propagates through the flash-loan callback and undoes the whole transaction: no BNBP is sold, no WBNB reaches the cornered pool, and the attacker keeps nothing."
+    }
+  ]
+}

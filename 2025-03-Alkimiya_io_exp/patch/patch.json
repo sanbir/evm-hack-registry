@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Use checked SafeCast downcasts when recording minted shares and collateral",
+  "summary": "`_collateralizedMint()` now records `shares.toUint128()` and `collateral.toUint128()` instead of the raw `uint128(...)` casts. A `shares` value above `type(uint128).max` reverts instead of wrapping, so `sharesMinted` can no longer fall below the ERC-1155 supply that redemptions are paid against.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/alkimiya-hack-analysis",
+    "note": "Verichains' analysis names the cause: the unsafe cast at SilicaPools.sol line 837 that records 2^128 + 1 shares as 1. No Alkimiya post-mortem, fix commit or patched redeploy of SilicaPools was found (searched the web, Alkimiya's Zellic audit pages, GitHub). The code fix is ours: it applies the OpenZeppelin SafeCast library the contract already imports and `using`s (lines 18, 32) to the two downcasts in _collateralizedMint(). This is item 1 of the write-up's Remediation. No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf3f84ce038442ae4c4dcb6a8ca8bacd7f28c9bde",
+      "chainId": 1,
+      "contractName": "SilicaPools",
+      "files": [
+        "contracts/SilicaPools.sol"
+      ]
+    }
+  ],
+  "test": "test/Alkimiya_io_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SafeCastOverflowedUintDowncast(128, 340282366920938463463374607431768211457)",
+    "label": "Reverts with SafeCastOverflowedUintDowncast: no shares are minted, the flash loan unwinds and Silica Pools keeps its WBTC"
+  },
+  "fix": {
+    "contract": "0xf3f84ce038442ae4c4dcb6a8ca8bacd7f28c9bde",
+    "file": "contracts/SilicaPools.sol",
+    "line": 837,
+    "title": "Fix: an oversized share count reverts instead of wrapping",
+    "text": "`sState.sharesMinted += shares.toUint128()` checks that `shares` fits in 128 bits. The attacker's `shares = 2^128 + 1` does not, so the mint reverts with SafeCastOverflowedUintDowncast(128, 2^128 + 1) instead of recording 1 share while minting 2^128 + 1 long and short tokens."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 44,
+      "title": "Same attack: flash-loan 10 WBTC from Morpho",
+      "text": "attack() approves Silica Pools and Morpho, then flash-borrows 1e9 WBTC units (10 WBTC) from Morpho, exactly as in the vulnerable run. Morpho calls back into onMorphoFlashLoan()."
+    },
+    {
+      "contract": "exploit",
+      "line": 63,
+      "title": "Mint with shares = 2^128 + 1 and a fake index",
+      "text": "After seeding the pool with 56,125,794 WBTC units, the callback calls collateralizedMint() with shares = type(uint128).max + 2 and poolParams.index pointed at the exploit contract."
+    },
+    {
+      "contract": "0xf3f84ce038442ae4c4dcb6a8ca8bacd7f28c9bde",
+      "file": "contracts/SilicaPools.sol",
+      "line": 824,
+      "title": "The collateral is still sized off the fake decimals()",
+      "text": "index.decimals() returns 31, so the collateral comes to divUp(5 * (2^128 + 1), 10^31) = 170,141,184 units. This value fits in 128 bits, so the checked cast on line 826 passes."
+    },
+    {
+      "contract": "0xf3f84ce038442ae4c4dcb6a8ca8bacd7f28c9bde",
+      "file": "contracts/SilicaPools.sol",
+      "line": 837,
+      "title": "Fix: shares.toUint128() reverts",
+      "text": "The share count 2^128 + 1 does not fit in a uint128. The old raw cast stored it as 1; the checked cast reverts with SafeCastOverflowedUintDowncast(128, 340282366920938463463374607431768211457). No long or short tokens are minted, the revert unwinds Morpho's flash loan, and startPool, endPool and redeemShort never run."
+    }
+  ]
+}

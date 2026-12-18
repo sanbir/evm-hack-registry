@@ -359,6 +359,83 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop triggering the buy-back bot from inside YB transfers.** `_tokenTransfer()` no longer calls
+`bot.swapbuy()` on every sell and `bot.swapsell()` on every buy. Nothing else changes: the sell
+tax, `swapTokenForFund()` and its pool burn, the storage layout (`bot`, `botBuy`, `botSell`,
+`swapping` stay) and the external interface (`setBot` / `setBuyAndSell` still exist) are untouched.
+
+```diff
+                 swapTokenForFund(numTokensSellToFund, contractSellAmount);
+             }
+-            if (
+-                _swapPairList[recipient] && botBuy && !_feeWhiteList[sender] && !swapping
+-            ) {
+-                uint256 botUsdtBalance = IERC20(_usdt).balanceOf(address(bot));
+-                if (botUsdtBalance > 0) {
+-                    swapping = true;
+-                    bot.swapbuy(tAmount - feeAmount);
+-                    swapping = false;
+-                }
+-            }
+-            if (_swapPairList[sender] && botSell && !_feeWhiteList[recipient] && !swapping) {
+-                swapping = true;
+-                bot.swapsell(tAmount - feeAmount);
+-                swapping = false;
+-            }
+         }
+         _takeTransfer(sender, recipient, tAmount - feeAmount);
+     }
+```
+
+**Why it stops the exploit.** In the trace, every attacker sell makes YB call the bot
+(`0x113F16…`, the PoC header's "vulnerable contract") *before* the attacker's YB is credited to the
+pair. The bot buys YB back at the pair's current price with no slippage limit: on the first sell it
+spends 674.8 BUSD of its own. The attacker had already pumped that price with its 66 buys, and then
+swaps BUSD out of the pair right after the bot's buy. Over the 66 sells the bot's 27,647.63 BUSD
+goes to 0 and the attacker keeps 15,261.68 BUSD. With the hook removed the bot never trades inside
+the attacker's transaction. The same 66 buys + 66 sells are then a plain round trip through a taxed
+pair that loses 1,947.23 BUSD, so the 19,209.6 BUSD flash-loan repayment reverts with
+`BEP20: transfer amount exceeds balance` and nothing is drained.
+
+**Provenance.** Verichains' post-mortem ([YB token hack analysis](https://blog.verichains.io/p/yb-token-hack-analysis))
+gives the root cause as the missing slippage protection on the bot swaps that YB's
+`_tokenTransfer` triggers automatically, and recommends slippage protection and avoiding automatic
+buy/sell logic in the contract. No fixed YB redeploy was found, and the bot is unverified, so its
+swap cannot be given a minimum output; the code change is ours: YB stops firing the bot from its
+transfer hook (an operator can still run the bot in its own transactions, with its own limits).
+This corrects the root cause given above: the uncompensated burn-from-pool + `sync()` in
+`swapTokenForFund` is left in place by this patch and, on its own, does not make the attack
+profitable (the round trip loses 1,947.23 BUSD); the BUSD the attacker took came from the bot, not
+from the pool's LPs (the pair's BUSD reserve ends the original attack at 24,708.90, up from
+17,364.37).
+
+**Verified with Foundry.** The patched source ([patch/src/YB.sol](patch/src/YB.sol)) is compiled
+with the on-chain contract's exact compiler settings, immutables carried over, and etched over the
+live `YB` at the fork block ([patch/runtime/](patch/runtime/0x04227350eda8cb8b1cfb84c727906cb3ccbff547.hex)).
+[test/YBToken_patch.sol](test/YBToken_patch.sol) runs the PoC's attack (deployed with CREATE2,
+because the PoC's own CREATE address already holds code in the recorded fork state) against both
+versions:
+
+```bash
+_shared/run_poc.sh 2025-04-YBToken_exp --match-path test/YBToken_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_botSandwichedForProfit` (control, original code) | PASS: attacker profit 15,261.68 BUSD; bot BUSD 27,647.63 → 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; attacker 0 BUSD, bot and pair keep their BUSD |
+| `test_patched_roundTripLosesMoney` (same buys and sells, loan handed over) | PASS: the round trip loses 1,947.23 BUSD; the bot does not trade |
+| `test_patched_routerBuyAndSellStillWork` (functionality) | PASS: a router buy (60 BUSD → 0.9538 YB) and a taxed sell of half (→ 26.98 BUSD) work; the bot stays idle |
+
+The PoC's own `testPoC()` fails before the attack with `CreateCollision` (its attack contract's
+CREATE address already has code in `anvil_state.json`), with or without the patch test.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the attacker's first sell, where the
+transfer now completes without the bot buying YB back.
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

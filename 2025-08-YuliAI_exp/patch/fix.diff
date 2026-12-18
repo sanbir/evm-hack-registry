@@ -1,0 +1,56 @@
+--- a/contracts/YULIAI_SWAP_V2.sol
++++ b/contracts/YULIAI_SWAP_V2.sol
+@@ -164,7 +164,7 @@
+             );
+         }
+ 
+-        // token -> u
++        _requireSpotNearTwap(); // token -> u, only at a price close to the pool's TWAP
+         uint256 tokenUSDTAmount = getPairPrice(
+             ERC20Token,
+             USDTAddress,
+@@ -214,7 +214,7 @@
+             );
+         }
+ 
+-        // u -> token
++        _requireSpotNearTwap(); // u -> token, only at a price close to the pool's TWAP
+         uint256 tokenAmount = getPairPrice(
+             USDTAddress,
+             ERC20Token,
+@@ -307,5 +307,35 @@
+     function setQuoterV2Address(address _new) external onlyOwner {
+         require(_new != address(0), "zero address");
+         quoterV2Address = _new;
++    }
++
++    /* ========== PRICE GUARD ========== */
++    // The quoter prices at the pool's spot price, which one large swap moves within the
++    // same transaction. Settle only when the spot tick is within MAX_TICK_DEVIATION
++    // (~2%) of the pool's TWAP_WINDOW time-weighted average tick.
++    uint32 internal constant TWAP_WINDOW = 30 minutes;
++    int56 internal constant MAX_TICK_DEVIATION = 200; // 1.0001^200 = ~2.02%
++    bytes32 internal constant POOL_INIT_CODE_HASH = 0x6ce8eb472fa82df5469c6ab6d485f17c3ad13c8cd7af59b3d4a8026c5ce0f7e2;
++
++    function _requireSpotNearTwap() internal view {
++        (address token0, address token1) = ERC20Token < USDTAddress ? (ERC20Token, USDTAddress) : (USDTAddress, ERC20Token);
++        IPancakeV3PoolOracle pool = IPancakeV3PoolOracle(address(uint160(uint256(keccak256(abi.encodePacked(
++            hex"ff", IQuoterV2Deployer(quoterV2Address).deployer(), keccak256(abi.encode(token0, token1, feeRate)), POOL_INIT_CODE_HASH
++        ))))));
++        (, int24 spotTick, , , , , ) = pool.slot0();
++        uint32[] memory secondsAgos = new uint32[](2);
++        secondsAgos[0] = TWAP_WINDOW;
++        (int56[] memory tickCumulatives, ) = pool.observe(secondsAgos); // reverts "OLD" without TWAP_WINDOW of history
++        int56 deviation = int56(spotTick) - (tickCumulatives[1] - tickCumulatives[0]) / int56(uint56(TWAP_WINDOW));
++        require(deviation <= MAX_TICK_DEVIATION && deviation >= -MAX_TICK_DEVIATION, "Spot price deviates from TWAP");
+     }
+ }
++
++interface IQuoterV2Deployer {
++    function deployer() external view returns (address);
++}
++
++interface IPancakeV3PoolOracle {
++    function slot0() external view returns (uint160, int24, uint16, uint16, uint16, uint32, bool);
++    function observe(uint32[] calldata secondsAgos) external view returns (int56[] memory, uint160[] memory);
++}

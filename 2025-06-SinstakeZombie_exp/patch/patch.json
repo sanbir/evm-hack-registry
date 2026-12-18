@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Never credit more dividends than the drip pool holds",
+  "summary": "`distribute()` now caps the time-scaled `profit` at `dividendBalance_` before adding it to `profitPerShare_`. After a long idle gap the uncapped `profit` was many times the pool and the excess was paid out of other holders' deposited ZOMBIE; with the cap a buyer can only share in the pool that exists, so the flash-loaned donate/buy/sell/withdraw loop returns less ZOMBIE than it borrowed.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy of SinstakeNetworkZombie was found (the only public reference is a defimon Telegram alert). The trace shows the real cause: lastPayout was 2023-07-02 (slot 11 = 0x64a1fbf4), so at the attack timestamp distribute() computed profit = dividendBalance_ * 2% per day * ~718 days, about 14x the ~11,341 ZOMBIE pool; safeSub floored dividendBalance_ at 0 but the full uncapped profit still went into profitPerShare_, and the attacker withdrew 72,419.6 ZOMBIE of the contract's 72,628.6. The fix is the one-line cap on that profit (the write-up's Remediation item 3), written on the former comment line 655 so no line moves. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7314729d691fd074dbba03ca3c6ef3be61b31d34",
+      "chainId": 56,
+      "contractName": "SinstakeNetworkZombie",
+      "files": ["SinstakeNetworkZombie.sol"]
+    }
+  ],
+  "test": "test/SinstakeZombie_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SafeMath: subtraction overflow",
+    "label": "Reverts with SafeMath: subtraction overflow: withdraw() pays only 16,574.6 ZOMBIE, too little to repay the 28,828.8 ZOMBIE flash swap; no WBNB leaves the pair and the holders' ZOMBIE stays in the contract"
+  },
+  "fix": {
+    "contract": "0x7314729d691fd074dbba03ca3c6ef3be61b31d34",
+    "file": "SinstakeNetworkZombie.sol",
+    "line": 655,
+    "title": "Fix: the drip payout is capped at the pool",
+    "text": "The last payout was ~718 days ago, so `share * (now - lastPayout)` comes to about 14x `dividendBalance_`. The vulnerable code still credited that whole amount to profitPerShare_, paying dividends out of the holders' deposits. Now `profit` is cut down to `dividendBalance_` (~11,341 ZOMBIE, most of it the attacker's own donation and fee), so the attacker's 37% of the shares earns only its share of the real pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Same attack: flash-borrow 27,300 ZOMBIE",
+      "text": "execute() calls swap() on the ZOMBIE/WBNB pair and receives the borrowed ZOMBIE (25,935 after ZOMBIE's 5% transfer fee) in the BSCswapCall callback, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "Donate 10,000 ZOMBIE to the drip pool",
+      "text": "donatePool() still accepts the donation and adds 10,000 to dividendBalance_. The fix does not touch donations."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "Buy 13,770 pool shares with 15,300 ZOMBIE",
+      "text": "buy() mints 13,770 shares (about 37% of the 37,346 total) and then runs distribute() for the ~718 days since the last payout."
+    },
+    {
+      "contract": "0x7314729d691fd074dbba03ca3c6ef3be61b31d34",
+      "file": "SinstakeNetworkZombie.sol",
+      "line": 655,
+      "title": "Fix: the payout cannot exceed the pool",
+      "text": "The time-scaled profit is about 14x dividendBalance_. It is capped at dividendBalance_, so only the pool that exists is spread over the shares, instead of ~162,800 ZOMBIE of dividends (~151,460 more than the pool holds)."
+    },
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "withdraw() pays 16,574.6 ZOMBIE instead of 72,419.6",
+      "text": "After sell(), withdraw() pays the sale value plus the attacker's share of the real pool: 16,574.6 ZOMBIE (15,745.9 arrive after the transfer fee). In the vulnerable run it paid 72,419.6, almost the whole contract balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "The flash swap cannot be repaid: revert",
+      "text": "The attacker holds about 16,381 ZOMBIE but must send 28,828.8 to the pair. ZOMBIE's transfer reverts with SafeMath: subtraction overflow, unwinding the whole transaction: no WBNB leaves the pair and the holders' ZOMBIE stays in SinstakeNetworkZombie."
+    }
+  ]
+}

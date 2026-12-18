@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Trigger BuyOrSell only on SLURPY earned from the liquidity fee",
+  "summary": "`_transfer` now compares `numTokensToSell` with a new `_feeTokensToSwap` counter, which only `_takeLiquidity` raises and the sell branch of `BuyOrSell` spends, instead of `balanceOf(address(this))`. SLURPY sent straight to the token contract no longer fires a self-sell, so an attacker cannot wind `counter` up to the buy-back-and-burn and choose when it spends the contract's BNB.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/CertiKAlert/status/1869580379675590731",
+    "note": "No post-mortem, fix commit or patched redeploy of SlurpyCoin was found: the only public analysis is CertiK's alert (the attacker used the buy-back mechanism to inflate the price), and DeFiHackLabs lists no post-mortem. The fix is ours and removes the write-up's first root cause, also its remediation item 3: the BuyOrSell trigger reads the contract's own balance, which anyone can raise with transfer(). The patch counts only liquidity-fee income instead. It appends one uint256 after the last state variable (slot 19, zero on-chain because no variable used it), adds no immutable, no constructor code and no external function. In the etched model the counter starts at 0, so the ~36,799 SLURPY of fee income the contract already held at the fork block is not counted; a real upgrade would seed the counter with it. Seeded, it would hold 62,799 SLURPY after the first corner buy, still below numTokensToSell, so the outcome does not depend on the counter starting at 0. What the fix does not cover: it stops anyone from scheduling or speeding up the buy-back, but adds no slippage protection. When counter reaches 200 on its own, the buy-back still swaps all of the contract's BNB with amountOutMin 0 inside a user's transfer, and since counter is readable from storage an attacker can wait for that moment and sandwich it. Remediation items 1 and 2 of the write-up address that. Approaches not taken: making the buy-back owner-only (changes the tokenomics more than needed) and slippage limits on the self-swaps (needs a price oracle the token does not have)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x72c114a1a4abc65be2be3e356eede296dbb8ba4c",
+      "chainId": 56,
+      "contractName": "SlurpyCoin",
+      "files": ["SlurpyCoin.sol"]
+    }
+  ],
+  "test": "test/SlurpyCoin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts in the first feed round: the donated SLURPY fires no self-sell, the token contract keeps its 15.09 BNB and `counter` stays at 12"
+  },
+  "fix": {
+    "contract": "0x72c114a1a4abc65be2be3e356eede296dbb8ba4c",
+    "file": "SlurpyCoin.sol",
+    "line": 1093,
+    "occurrence": 3,
+    "title": "Fix: the gate counts only fee income",
+    "text": "The attacker's 1-wei transfer reaches the BuyOrSell gate. The vulnerable code read balanceOf(address(this)), which the attacker had just topped up to exactly 100,000 SLURPY, and sold 100k SLURPY for BNB. The patched gate reads _feeTokensToSwap instead: only the 26,000 SLURPY liquidity fee from the attacker's buy, below numTokensToSell. BuyOrSell does not run, counter stays at 12 and no BNB moves. Repeating donations cannot change that. Only fee income counts, so forcing the 188 self-sells the attack needs would mean paying the transfer fee on ~940M SLURPY of trades, which costs more than the attack earned."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 21,
+      "title": "Same attack: flash-borrow 40 WBNB",
+      "text": "testExploit() borrows 40 WBNB from DODO's DPP pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 40,
+      "title": "First corner buy: 1.3M SLURPY",
+      "text": "The attacker buys 1.3M SLURPY for 0.922 WBNB. The 5% transfer fee still applies; its 2% liquidity part, 26,000 SLURPY, goes to the token contract and is now also counted in _feeTokensToSwap."
+    },
+    {
+      "contract": "exploit",
+      "line": 53,
+      "title": "Top the token contract up to 100,000 SLURPY",
+      "text": "The attacker sends 37,200.88 SLURPY straight to the token contract, bringing its balance to exactly numTokensToSell. On the original code this is the lever that arms a self-sell."
+    },
+    {
+      "contract": "exploit",
+      "line": 55,
+      "title": "Trip the gate with a 1-wei transfer",
+      "text": "A 1-wei transfer to itself runs _transfer, which checks whether the token contract should swap."
+    },
+    {
+      "contract": "0x72c114a1a4abc65be2be3e356eede296dbb8ba4c",
+      "file": "SlurpyCoin.sol",
+      "line": 1093,
+      "occurrence": 3,
+      "title": "Fix: donations do not count",
+      "text": "The gate reads _feeTokensToSwap (26,000 SLURPY of fee income), not the 100,000 SLURPY balance. That is below numTokensToSell, so BuyOrSell does not run: no self-sell, no BNB for the contract, counter stays at 12."
+    },
+    {
+      "contract": "exploit",
+      "line": 53,
+      "occurrence": 7,
+      "title": "The feed loop runs into its own assumption",
+      "text": "The next round expects the contract to have sold its SLURPY. It still holds exactly 100,000, so `amount - slurpyBal` is 0 and the attacker calls transfer(SlurpyCoin, 0)."
+    },
+    {
+      "contract": "0x72c114a1a4abc65be2be3e356eede296dbb8ba4c",
+      "file": "SlurpyCoin.sol",
+      "line": 1085,
+      "occurrence": 4,
+      "title": "Zero transfer reverts, nothing is drained",
+      "text": "require(amount > 0) rejects the zero transfer and the whole transaction unwinds: the token contract keeps its 15.09 BNB and the pool its 10.97 WBNB. On the original code the attack would have gone on to force 188 self-sells, fire the 28.66 BNB buy-back and take 7.41 BNB."
+    }
+  ]
+}

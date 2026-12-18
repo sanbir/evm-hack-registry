@@ -310,6 +310,86 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Always debit the spender's allowance in transferFrom.** `transferFrom()` now runs the
+allowance debit `_approve(sender, msgSender, allowance.sub(amount))` for every caller, instead of
+only when `msg.sender != _taxWallet` (and, outside the pair, when the recipient is not `0xdead`).
+Nothing else changes: same storage layout, same interface, and `setTaxWallet()` is left as it is.
+
+```diff
+     ) public override returns (bool) {
+         _transfer(sender, recipient, amount);
+ 
+-        if (
+-            msg.sender != _taxWallet &&
+-            (sender == uniswapV2Pair || recipient != address(0xdead))
+-        )
+-            _approve(
+-                sender,
+-                _msgSender(),
+-                _allowances[sender][_msgSender()].sub(
+-                    amount,
+-                    "ERC20: transfer amount exceeds allowance"
+-                )
+-            );
++        _approve(
++            sender,
++            _msgSender(),
++            _allowances[sender][_msgSender()].sub(
++                amount,
++                "ERC20: transfer amount exceeds allowance"
++            )
++        );
+         return true;
+     }
+```
+
+**Why it stops the exploit.** The drain depends on one call: the helper contract, made tax
+wallet by `setTaxWallet()`, calls `transferFrom(pair, helper, 104,106,944.35 IRYSAI)` although
+the pair never approved it. With the fix the tax wallet is an ordinary spender: its allowance
+over the pair's tokens is 0, so the subtraction reverts with
+`ERC20: transfer amount exceeds allowance`. The revert also undoes the balance move `_transfer`
+made just before, and `burn()` reverts as a whole: no `sync()`, no swap. The pair keeps its
+104,117,356.08 IRYSAI and 107.47 WBNB, and `addr3` gains nothing. Re-pointing the tax wallet is
+still possible, but it now only redirects fee payouts.
+
+**Provenance.** IRYSAI was a deliberate backdoor (the deployer drained its own pool), so there is
+no protocol fix or fixed redeploy; the
+[TenArmor alert](https://x.com/TenArmorAlert/status/1925012844052975776) reports the drain. The
+patch is our code fix and implements remediation item 1 above: the allowance check of a standard
+ERC20, with no caller exempt. Because both exemptions sit in the same condition, it also removes
+the second one (allowance-free `transferFrom` to `0xdead`, which let anyone burn another holder's
+tokens).
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/CA.sol](patch/src/contracts/CA.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live token at
+the fork block ([patch/runtime/](patch/runtime/0x746727fc8212ed49510a2cb81ab0486ee6954444.hex)).
+[test/IRYSAI_patch.sol](test/IRYSAI_patch.sol) runs the PoC's own `addr3C` attack contract
+against both versions (deployed with CREATE2, because the fork state already has code at the
+CREATE address the original test uses):
+
+```bash
+_shared/run_poc.sh 2025-05-IRYSAI_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_taxWalletDrainsPair` (control, original code) | PASS: pair WBNB 107.4738 → 0.0108; `addr3` gains 107.462996 BNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `burn()` reverts with `ERC20: transfer amount exceeds allowance`; pair keeps 107.4738 WBNB and 104,117,356.08 IRYSAI; `addr3` gains nothing |
+| `test_patched_taxWalletSpendsOnlyApprovedAmount` (tax wallet is an ordinary spender) | PASS: without approval its `transferFrom` reverts; with a 100-token approval it moves 60 and 40 remain |
+| `test_patched_approvedSellThroughRouterWorks` (selling still works) | PASS: a holder sells 1,000,000 IRYSAI through the PancakeSwap router for 1.0199 BNB; the router allowance is used up |
+
+The PoC's original `testPoC()` fails before the attack, with and without the patch test: its
+`new addr3C()` from `addr1` hits `CreateCollision` in the fork state. The Playground replay is not
+affected.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the allowance subtraction that now
+reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

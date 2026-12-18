@@ -352,6 +352,69 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Remove the free full-supply mint from buyTokens() and reject unpaid buys.** `buyTokens()` no
+longer mints the whole `maxSupply` to any address whose shadow `_balances` entry is 0, and its
+payment check now also requires `amount > 0`, so a zero-ETH `buyTokens(0)` reverts. The function
+keeps its selector, its `_balances` deposit ledger and its `Transfer` event; no storage variable,
+immutable or other function changes.
+
+```diff
+     function buyTokens(uint256 amount) external payable {
+-    require(msg.value >= amount * 1 ether); // Ensure sufficient ETH is sent
++    require(amount > 0 && msg.value >= amount * 1 ether, "Contract: payment required"); // FIX: no zero-amount, unpaid buy
+ 
+-    if (_balances[msg.sender] == 0){
+-        _mint(msg.sender, (maxSupply * LIQUID_RATE) / MAX_PERCENTAGE);
+-    }
++    // FIX: removed the free mint of the whole maxSupply to any address whose (shadow) _balances entry is 0
+     
+     uint256 newBalance = _balances[msg.sender]; 
+     newBalance += amount; 
+```
+
+**Why it stops the exploit.** The attack needs `buyTokens(0)` to hand each fresh address 1e30
+DUCKVADER for 0 ETH. With the fix the first helper's `buyTokens(0)` reverts with
+`Contract: payment required`; the revert unwinds `buy()` and `attack()`, so nothing is minted,
+nothing is sold, and the DUCKVADER/WETH pool keeps its 5.6999 WETH. Removing the mint branch is
+what closes the hole for good: even a paid call can no longer mint beyond the `maxSupply` the
+constructor already created, so the shadowed `_balances` guard no longer guards anything.
+
+**Provenance.** Derived. No post-mortem, fix commit or patched redeploy of DUCKVADER was found;
+the only public account is the [TenArmor alert](https://x.com/TenArmorAlert/status/1899378096056201414).
+The patch removes the root cause described above (an unpaid mint of the whole supply behind a
+guard on a mapping that `_mint` never writes) and closes the vacuous `amount = 0` payment check,
+in line with Remediation items 1 and 4. It does not rename the shadow mapping (that would change
+the storage layout) and does not add a token price: the constructor mints the full `maxSupply`,
+so `buyTokens()` has no supply left to sell.
+
+**Verified with Foundry.** The patched source ([patch/src/Contract.sol](patch/src/Contract.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `DUCKVADER` at the fork block
+([patch/runtime/](patch/runtime/0xaa8f35183478b8eced5619521ac3eb3886e98c56.hex)).
+[test/DUCKVADER_patch.sol](test/DUCKVADER_patch.sol) runs the PoC's unchanged `AttackContract`
+against both versions. The recorded fork state already has code at the test contract's first
+`CREATE` address, so the PoC's own `testExploit()` now fails with `CreateCollision`; the patch
+test deploys the same `AttackContract` with `CREATE2`.
+
+```bash
+_shared/run_poc.sh 2025-03-DUCKVADER_exp --match-path test/DUCKVADER_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_freeMintDrainsPool` (control, original code) | PASS: 11 × 1e30 DUCKVADER minted for free, attacker +0.981901804907398327 ETH, pool loses the same WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `Contract: payment required`; pool keeps 5.699920272568264563 WETH, `totalSupply` unchanged, attacker gains nothing |
+| `test_patched_buyTokensMintsNothingFree` (buyTokens) | PASS: zero-amount and underpaid buys revert; a paid `buyTokens(1)` is recorded in `_balances` and mints nothing |
+| `test_patched_transfersAndSellsStillWork` (token still works) | PASS: a transfer and a fee-on-transfer sell into the pool succeed |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `buyTokens()`. "Go to the fix" stops on the payment check that now
+reverts the first helper's `buyTokens(0)`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

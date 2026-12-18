@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let only the Deri Swapper call the swaps, and refund only the unspent input",
+  "summary": "Both swap functions get an `_onlySwapper_` check (the Deri `Swapper`, set by the admin, is the contract that funds every swap), and `swapTokensForExactTokens()` refunds `amount1 - amountIn` instead of the contract's whole `token1` balance. An outsider can no longer spend the swapper's standing balance, and a swap through the `Swapper` can no longer sweep it either.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/deri-protocol/deriprotocol-v4/blob/main/contracts/ichain/swapper/BaseSwapperUniswapV3.sol",
+    "note": "No post-mortem or fix from Deri Protocol was found: the contract's only commit in deriprotocol-v4 is d036e0c (Dec 2023), the BaseSwapperEtherex.sol added in Sept 2025 repeats the same full-balance refund, and the exploited contract kept serving Deri gateways after the attack. The fix is ours. In Deri's design (SwapperImplementation.sol) the Swapper transfers the input into the base swapper and then calls it, and the Swapper's own swap functions are public, so both changes are needed: the caller check stops a direct call that names the swapper's whole balance as amount1, and the delta refund stops a swap routed through the public Swapper from sweeping that balance. The new `swapper` variable is appended after `paths` (slot 2, zero at the fork block, as the variable did not exist) and set by the admin through `setSwapper()`; no constructor or immutable change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb5eff2a863c9b42d823919368a467f26a2648559",
+      "chainId": 42161,
+      "contractName": "BaseSwapperUniswapV3",
+      "files": ["contracts/ichain/swapper/BaseSwapperUniswapV3.sol"]
+    }
+  ],
+  "test": "test/ArbitrumBaseSwapper_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Only swapper",
+    "label": "Reverts with Only swapper: the swapper keeps its 472,997.6 DERI, the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0xb5eff2a863c9b42d823919368a467f26a2648559",
+    "file": "contracts/ichain/swapper/BaseSwapperUniswapV3.sol",
+    "line": 140,
+    "title": "Fix: only the Deri Swapper may spend this contract's balance",
+    "text": "swapTokensForExactTokens() now runs the _onlySwapper_ check first. The caller is the attack contract, not the Swapper the admin configured, so the call reverts with 'Only swapper' before the router is asked to pull any DERI. The refund line below it is fixed as well: it returns amount1 - amountIn, the unspent part of this call's own input, never the contract's whole balance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/ArbitrumBaseSwapper_exp.sol",
+      "line": 81,
+      "title": "Same attack: call the swap directly",
+      "text": "The attack contract calls swapTokensForExactTokens() with itself as recipient, the swapper's entire 472,997.6 DERI balance as amount1 and 100 USDC units as amount2, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xb5eff2a863c9b42d823919368a467f26a2648559",
+      "file": "contracts/ichain/swapper/BaseSwapperUniswapV3.sol",
+      "line": 97,
+      "title": "The swap function now checks its caller",
+      "text": "swapTokensForExactTokens() is still external, with the same signature, but it now carries the _onlySwapper_ modifier, which runs before any of its body."
+    },
+    {
+      "contract": "0xb5eff2a863c9b42d823919368a467f26a2648559",
+      "file": "contracts/ichain/swapper/BaseSwapperUniswapV3.sol",
+      "line": 140,
+      "title": "Fix: the caller is not the Swapper",
+      "text": "_onlySwapper_ compares msg.sender with the configured Swapper. The attack contract is not it, so the call reverts with 'Only swapper'. The router never runs, no DERI leaves the swapper and the attacker has nothing to sell for WETH."
+    }
+  ]
+}

@@ -140,6 +140,65 @@ flowchart TD
 5. **Use `call` with reentrancy guards instead of `.transfer()`.** Even with the above fixes, `.transfer()`'s 2300-gas stipend is fragile; combined with the push-to-mutable-address pattern it invites reentrancy and DoS on legitimate `withdrawAddress` contracts.
 6. **Bound token minting with a per-presale supply cap** so a compromised `deposit()` cannot inflate the token beyond the intended sale allocation.
 
+## Fix
+
+**Restrict set() to the owner.** `set(address)` gets the `onlyOwner` modifier that
+`PresaleBEP20` already inherits from `Ownable` and already uses on `recoverBEP20`. This is
+remediation item 1 above and nothing more: one line changes, with no storage layout change, no
+constructor change and no interface change.
+
+```diff
+         emit Deposited(msg.sender, msg.value);
+     }
+ 
+-     function set(address payable _address) external {
++     function set(address payable _address) external onlyOwner {
+         withdrawAddress = _address;
+     }
+```
+
+**Why it stops the exploit.** The attack only pays because each cycler first points
+`withdrawAddress` at the attack contract, so `deposit()` sends the 100 BNB straight back and the
+same loan can buy BETA 70 times. With the fix, the first cycler's `set()` call fails the owner check
+with "Ownable: caller is not the owner". `withdrawAddress` stays at the presale's own
+`0xF45E…08D5`, `deposit()` is never reached and no BETA is minted. The revert unwinds the DODO flash
+loan, so the attacker ends with 0 WBNB and 0 BUSD instead of 1.9217 WBNB + 46.47 BUSD. Without the
+redirect, the per-sender cap no longer matters for this attack: every deposit pays real BNB to the
+presale's treasury for the BETA it mints.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of `PresaleBEP20` was found; the only
+public analysis is the [Defimon alert](https://t.me/defimon_alerts/1092). The fix is our own,
+derived from the root cause: the missing access control on `set()`. The re-enabled hard-cap and
+time-window checks (item 2) and holding funds in the contract (item 3) would be further hardening,
+but they are not needed to remove the redirect that makes deposits free. The vulnerable run never
+reads `Ownable._owner` (slot 0), so the fork state lacks it. The test and the Playground set it to its
+real value at the fork block, `0xd54a14ad4edc542709504a8f8e6b790843b2a664` (read from BSC archive
+nodes; the current owner is the same address).
+
+**Verified with Foundry.** The patched source ([patch/src/PresaleBEP20.sol](patch/src/PresaleBEP20.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.6.12, optimizer off) and
+etched over the live `PresaleBEP20` at the fork block
+([patch/runtime/](patch/runtime/0x760c2aaa22220f24b9343b2a91a62dd664953853.hex)).
+[test/BetaPresale_patch.sol](test/BetaPresale_patch.sol) runs the PoC's own attack contracts against
+both versions (deployed with CREATE2, because the fork state already has code at the test contract's
+first CREATE address):
+
+```bash
+_shared/run_poc.sh 2025-05-BetaPresale_exp --match-path test/BetaPresale_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitMintsAndDumpsBeta` (control, original code) | PASS: 477,401.84 BETA minted for free; attacker gets 1.921686798824852706 WBNB + 46.474821659738262175 BUSD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with "Ownable: caller is not the owner"; attacker 0 WBNB, 0 BUSD; BETA supply, `withdrawAddress`, `totalDepositedEthBalance` and the DODO pool unchanged |
+| `test_patched_depositAndOwnerSetStillWork` (presale still works) | PASS: a 1 BNB deposit mints 68.2 BETA and pays the BNB to `withdrawAddress`; a non-owner `set()` reverts; the owner can still move `withdrawAddress` and the next deposit goes there |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `set()`. "Go to the fix" jumps to the `onlyOwner` check that rejects
+the first cycler's `set()` call.
+
+---
+
 ## How to reproduce
 The PoC runs **fully offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed. From the registry root, run:
 

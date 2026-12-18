@@ -1,0 +1,77 @@
+--- a/contracts/PriceOracle/Impl/UniV3PriceOracle.sol
++++ b/contracts/PriceOracle/Impl/UniV3PriceOracle.sol
+@@ -43,14 +43,16 @@
+     }
+ 
+     /// @dev converts non-fungible position data into price represented in USD
+-    function getPriceByPositionData(PositionData memory positionData, uint160 sqrtRatioX96) internal view returns (uint price) {
++    function getPriceByPositionData(PositionData memory positionData) internal view returns (uint price) {
+         uint160 sqrtRatioAX96 = TickMath.getSqrtRatioAtTick(positionData.tickLower);
+         uint160 sqrtRatioBX96 = TickMath.getSqrtRatioAtTick(positionData.tickUpper);
+ 
+-        (uint amount0, uint amount1) = LiquidityAmounts.getAmountsForLiquidity(sqrtRatioX96, sqrtRatioAX96, sqrtRatioBX96, positionData.liquidity);
+-        require(amount0 > 0 || amount1 > 0, "liquidity error");
+         uint price0 = aggregateOracle.getTokenPrice(positionData.token0, 18);
+         uint price1 = aggregateOracle.getTokenPrice(positionData.token1, 18);
++        // split the liquidity at the oracle price of token0 in token1, never at the pool's manipulable spot price
++        uint160 sqrtRatioX96 = getOracleSqrtRatioX96(positionData.token0, positionData.token1, price0, price1);
++        (uint amount0, uint amount1) = LiquidityAmounts.getAmountsForLiquidity(sqrtRatioX96, sqrtRatioAX96, sqrtRatioBX96, positionData.liquidity);
++        require(amount0 > 0 || amount1 > 0, "liquidity error");
+ 
+         // add uncollected fee and calculate total position value
+         uint valueUsd0 = (amount0.add(positionData.tokens0Owed)).mul(price0).div(10 ** uint(ERC20Detailed(positionData.token0).decimals()));
+@@ -59,6 +61,26 @@
+         price = valueUsd0.add(valueUsd1);
+     }
+     
++    /// @dev sqrt(token1 raw units per token0 raw unit) as a Q64.96, from the USD prices (18 decimals) of the two tokens
++    function getOracleSqrtRatioX96(address token0, address token1, uint price0, uint price1) internal view returns (uint160) {
++        uint ratioX192 = FullMath.mulDiv(
++            price0.mul(10 ** uint(ERC20Detailed(token1).decimals())),
++            1 << 192,
++            price1.mul(10 ** uint(ERC20Detailed(token0).decimals()))
++        );
++        return uint160(sqrt(ratioX192));
++    }
++
++    /// @dev Babylonian integer square root
++    function sqrt(uint y) internal pure returns (uint z) {
++        z = y;
++        uint x = (y + 1) / 2;
++        while (x < z) {
++            z = x;
++            x = (y / x + x) / 2;
++        }
++    }
++
+     /**
+       * @notice Set the support status of a pair
+       * @param pair The address of the pair
+@@ -94,10 +116,8 @@
+         require(isPositionSupported(tokenId), "Position not supported");
+         // Fetch position data
+         (,, address token0, address token1, uint24 fee, int24 tickLower, int24 tickUpper, uint128 liquidity,,, uint128 tokensOwed0, uint128 tokensOwed1) = UniswapNFPManagerInterface(nfpManager).positions(tokenId);
+-        // Fetch price from pool
+-        (uint160 sqrtRatioX96,,,,,,) = IUniswapV3Pool(IUniswapV3Factory(UniswapNFPManagerInterface(nfpManager).factory()).getPool(token0, token1, fee)).slot0();
+-        // convert position data to price
+-        price = getPriceByPositionData(PositionData(token0, token1, tickLower, tickUpper, liquidity, tokensOwed0, tokensOwed1), sqrtRatioX96);
++        // convert position data to price (no pool spot price: slot0() is manipulable within one transaction)
++        price = getPriceByPositionData(PositionData(token0, token1, tickLower, tickUpper, liquidity, tokensOwed0, tokensOwed1));
+     }
+ 
+     function getPool(uint tokenId) external view returns(address) {
+--- a/contracts/PriceOracle/Impl/AlgebraV1PriceOracle.sol
++++ b/contracts/PriceOracle/Impl/AlgebraV1PriceOracle.sol
+@@ -34,10 +34,8 @@
+         require(isPositionSupported(tokenId), "Position not supported");
+         // Fetch position data
+         (,, address token0, address token1, int24 tickLower, int24 tickUpper, uint128 liquidity,,, uint128 tokensOwed0, uint128 tokensOwed1) = AlgebraNFPManagerInterface(nfpManager).positions(tokenId);
+-        // Fetch price from pool
+-        (uint160 sqrtRatioX96,,,,,,) = IAlgebraV1Pool(IAlgebraV1Factory(AlgebraNFPManagerInterface(nfpManager).factory()).poolByPair(token0, token1)).globalState();
+-
+-        price = getPriceByPositionData(PositionData(token0, token1, tickLower, tickUpper, liquidity, tokensOwed0, tokensOwed1), sqrtRatioX96);
++        // No pool spot price: globalState() is manipulable within one transaction
++        price = getPriceByPositionData(PositionData(token0, token1, tickLower, tickUpper, liquidity, tokensOwed0, tokensOwed1));
+     }
+ 
+     function getPool(uint tokenId) external view returns(address) {

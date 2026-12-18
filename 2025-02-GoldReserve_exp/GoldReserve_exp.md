@@ -230,6 +230,100 @@ flowchart TD
 
 5. **Re-read the dividends pattern against transferability.** The core mistake is a category error: the withdrawal-pattern accounting (`totalEntitlement - claimed`) is valid for *non-transferable* shares (e.g. staking receipts) and broken for *transferable* ones (ERC1155). Any future change to the profit model must be audited under the assumption that NFTs move between addresses that the protocol does not control.
 
+## Fix
+
+**Settle profit and reset the claim baseline on every NFT balance change.** `GoldReserve` now
+overrides OpenZeppelin's ERC1155 `_update` hook, which every mint, transfer and burn goes through.
+Before the balances move, it settles each party's already-earned profit into a new
+`settledProfit` mapping. After they move, it resets `claimedProfitPerAddress` to the new balance
+times `accumulatedProfitPerNFT`. `claimProfit()` pays the live delta plus `settledProfit`. The
+only storage change is one internal mapping declared after the last state variable. The external
+interface, the constructor and the existing slots are unchanged.
+
+```diff
+     function claimProfit() external nonReentrant {
+         uint256 userBalance = _balanceOfAllNFTs(msg.sender);
+-        require(userBalance > 0, "Voce nao possui NFTs");
++        require(userBalance > 0 || settledProfit[msg.sender] > 0, "Voce nao possui NFTs");
+ 
+         uint256 totalEntitlement = (userBalance * accumulatedProfitPerNFT) / 1e18;
+-        uint256 toClaim = totalEntitlement - claimedProfitPerAddress[msg.sender];
++        uint256 toClaim = totalEntitlement - claimedProfitPerAddress[msg.sender] + settledProfit[msg.sender];
+         require(toClaim > 0, "Nada a reclamar");
+ 
+         claimedProfitPerAddress[msg.sender] = totalEntitlement;
++        settledProfit[msg.sender] = 0;
+ 
+         (bool success, ) = payable(msg.sender).call{value: toClaim}("");
+         require(success, "Falha ao enviar fundos");
+     }
+ ...
++    // FIX: whenever an address's NFT balance changes (mint, transfer, burn), first settle the
++    // profit it has already earned into settledProfit, then reset its claimedProfitPerAddress
++    // baseline to its new balance. NFTs arriving at an address bring no already-accrued profit.
++    mapping(address => uint256) internal settledProfit;
++
++    function _update(address from, address to, uint256[] memory ids, uint256[] memory values) internal override {
++        if (from != address(0)) _settleProfit(from);
++        if (to != address(0)) _settleProfit(to);
++        super._update(from, to, ids, values);
++        if (from != address(0)) claimedProfitPerAddress[from] = (_balanceOfAllNFTs(from) * accumulatedProfitPerNFT) / 1e18;
++        if (to != address(0)) claimedProfitPerAddress[to] = (_balanceOfAllNFTs(to) * accumulatedProfitPerNFT) / 1e18;
++    }
++
++    function _settleProfit(address account) internal {
++        uint256 entitlement = (_balanceOfAllNFTs(account) * accumulatedProfitPerNFT) / 1e18;
++        if (entitlement > claimedProfitPerAddress[account]) {
++            settledProfit[account] += entitlement - claimedProfitPerAddress[account];
++        }
++        claimedProfitPerAddress[account] = entitlement;
++    }
+```
+
+**Why it stops the exploit.** The attack relies on NFTs arriving at an address whose baseline is
+still 0. That happens when the NFTs are minted after the 114 BNB deposit (at the fork block
+`mintPrice` is 0.75 BNB, so the 8 NFTs cost 6 BNB) and again at each of the 22 transfers to a fresh
+holder. With the fix, the mint already sets the holder's baseline to 8 × `accumulatedProfitPerNFT`
+= 6 BNB. The first `claimProfit()` then computes `toClaim = 6 − 6 + 0 = 0` and reverts with
+`Nada a reclamar`. The revert unwinds the mint, the deposit and the flash loan, so the attacker
+gains nothing and `GoldReserve` keeps its 12.75 BNB. Transfers get the same reset, so a recipient
+earns only profit deposited after it received the NFTs. A seller keeps what it earned before the
+transfer: that amount sits in `settledProfit` until it claims.
+
+**Provenance.** The only public record of the incident is the
+[defimon alert](https://t.me/defimon_alerts/434). No post-mortem, fix commit or patched
+redeploy of `GoldReserve` was found, so this fix is ours. It is the standard dividend-tracking
+settlement of Remediation items 1 and 2 above, with one correction. Item 2's sample settles the
+recipient before the balances move, which would still let the recipient claim the incoming NFTs'
+past profit. The patch therefore resets the baseline after `super._update`. Settling also
+records the baseline, so a self-transfer cannot count the same profit twice.
+
+**Verified with Foundry.** The patched source ([patch/src/GoldReserve.sol](patch/src/GoldReserve.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.26, optimizer 200 runs; the
+original source reproduces the on-chain bytecode) and etched over the live `GoldReserve` at the fork
+block ([patch/runtime/](patch/runtime/0x7c77576a2b48504ebd9ff0810d799651f68742d3.hex)).
+[test/GoldReserve_patch.sol](test/GoldReserve_patch.sol) runs the attack as a standalone contract
+(the one the EVM Playground deploys) against both versions:
+
+```bash
+_shared/run_poc.sh 2025-02-GoldReserve_exp --match-path test/GoldReserve_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsProfitPool` (control, original code) | PASS: attacker 0 → 12.738 BNB, `GoldReserve` 12.75 → 0 BNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Nada a reclamar`; attacker 0 BNB, `GoldReserve` keeps 12.75 BNB, no profit or supply change |
+| `test_patched_claimsFollowTheNFTsWithoutDoubleCounting` (functionality) | PASS: a fresh minter earns nothing from earlier deposits, then claims exactly its share of a new deposit (0.1299 BNB); after a transfer the recipient cannot re-claim it and earns only the next deposit (0.0649 BNB) |
+| `test_patched_sellerKeepsUnclaimedProfit` (functionality) | PASS: a holder who self-transfers and then sells 3 of 4 NFTs before claiming is paid its full earnings once (0.5128 BNB); the buyer gets nothing from them |
+
+The original `test/GoldReserve_exp.sol` fails on the committed fork state independently of this
+patch: the pranked holder address `0xFEa1…Fba5` has code there, and `mint`'s ERC1155 receiver
+check reverts.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" jumps to the `_update` hook resetting the
+new holder's baseline right after the mint.
+
 ## How to reproduce
 
 The PoC runs fully **offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed. From the registry root:

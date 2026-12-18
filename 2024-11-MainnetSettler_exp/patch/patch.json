@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to forward a transferFrom from BASIC",
+  "summary": "`basicSellToPool` now reverts with `ConfusedDeputy` when the calldata it is about to send to the pool starts with the standard `transferFrom` selector. The check runs right before `pool.call`, after the Settler writes the sell amount into the calldata, so the amount rewrite cannot produce the selector either. `BASIC` still swaps the Settler's own in-flight tokens, but it can no longer forward a standard `transferFrom` that spends an allowance a third party gave the Settler; non-standard pull functions on other tokens are not covered.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/0xProject/status/1956155868279660757",
+    "note": "0x shipped no code fix: Settler is permissionless by design and 0x's position is that allowances must never be set on Settler itself, only on Permit2 or AllowanceHolder (0xProject on X; the current 0x-settler src/core/Basic.sol still forwards arbitrary calldata and blocks only restricted targets). The TenArmor alert (https://x.com/TenArmorAlert/status/1859416451473604902) identifies the leftover direct approval exercised through BASIC. The code fix is ours: it extends the Settler's own ConfusedDeputy guard in basicSellToPool (which already blocks Permit2 as a target) to calldata that would spend an allowance held by the Settler, the write-up's remediation item 2 restricted to the standard transferFrom selector. The check is placed right before pool.call, not at the top of the function, because the function overwrites 32 bytes of the calldata at a caller-chosen offset (offset 0 covers the selector) with an amount derived from a caller-chosen token's balanceOf. One added line; no storage, immutables, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x70bf6634ee8cb27d04478f184b9b8bb13e5f4710",
+      "chainId": 1,
+      "contractName": "MainnetSettler",
+      "files": [
+        "src/flat/MainnetFlat.sol"
+      ]
+    }
+  ],
+  "test": "test/MainnetSettler_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "execute() reverts with ConfusedDeputy; the exploit ignores the failed call, so the attacker gets 0 Hold and the victim keeps all 308,453,642.48"
+  },
+  "fix": {
+    "contract": "0x70bf6634ee8cb27d04478f184b9b8bb13e5f4710",
+    "file": "src/flat/MainnetFlat.sol",
+    "line": 2819,
+    "occurrence": 2,
+    "title": "Fix: BASIC refuses to forward a transferFrom",
+    "text": "Right before pool.call, basicSellToPool checks the calldata it is about to send. The attacker's data starts with 0x23b872dd, transferFrom(victim, attacker, 308453642.48e18), so the Settler reverts with ConfusedDeputy before it calls the Hold token. The victim's unlimited allowance to the Settler is never used."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 19,
+      "title": "Same attack: deploy the payload builder",
+      "text": "attack() deploys AttackerCC, whose constructor builds the same BASIC action as in the vulnerable run: sellToken = 0, pool = the Hold token, data = transferFrom(victim, attacker, 308453642.48e18)."
+    },
+    {
+      "contract": "0x70bf6634ee8cb27d04478f184b9b8bb13e5f4710",
+      "file": "src/flat/MainnetFlat.sol",
+      "line": 3442,
+      "title": "Settler.execute still accepts anyone",
+      "text": "execute() is unchanged and permissionless. It decodes the first action and dispatches it."
+    },
+    {
+      "contract": "0x70bf6634ee8cb27d04478f184b9b8bb13e5f4710",
+      "file": "src/flat/MainnetFlat.sol",
+      "line": 3331,
+      "title": "BASIC routes to basicSellToPool",
+      "text": "The arguments decode as before: sellToken = 0, bps = 10000, pool = Hold, offset = 0, and the 100-byte transferFrom calldata."
+    },
+    {
+      "contract": "0x70bf6634ee8cb27d04478f184b9b8bb13e5f4710",
+      "file": "src/flat/MainnetFlat.sol",
+      "line": 2782,
+      "title": "The target check still passes",
+      "text": "The existing guard only blocks restricted targets such as Permit2. Hold is not one, so execution continues. With sellToken = 0 no amount is written into the calldata."
+    },
+    {
+      "contract": "0x70bf6634ee8cb27d04478f184b9b8bb13e5f4710",
+      "file": "src/flat/MainnetFlat.sol",
+      "line": 2819,
+      "occurrence": 2,
+      "title": "Fix: the calldata is a transferFrom",
+      "text": "Just before the call, the new check reads the first 4 bytes of the calldata to be sent: 0x23b872dd = transferFrom. The Settler reverts with ConfusedDeputy and execute() unwinds before Hold.transferFrom is ever called, so no balance moves."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 3,
+      "title": "Outcome: the deploy returns, nothing stolen",
+      "text": "AttackerCC ignores the failed execute() call, as in the original exploit, so new AttackerCC() still returns. The attacker's Hold balance stays 0 and the victim keeps all 308,453,642.48 Hold."
+    }
+  ]
+}

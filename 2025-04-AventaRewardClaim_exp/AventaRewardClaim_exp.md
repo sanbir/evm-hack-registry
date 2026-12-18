@@ -211,6 +211,95 @@ flowchart TD
 4. **Resist flash funding.** Either require the balance to have aged (e.g., held since a past block / for N blocks, verified via a snapshot or a balance-history oracle), or — better — eliminate the live-balance read entirely (point 1 makes this moot).
 5. **Least-privilege the owner allowance.** The owner should not grant `type(uint256).max` or full-pool approvals to a permissionless claim contract; fund the contract in bounded tranches.
 
+## Fix
+
+**Size the reward from a snapshotted holding, not the live IntelliQuant balance.**
+`getClaimableAmount()` now takes its principal from `getEligibleBalance(user)`: the live
+IntelliQuant balance, capped at the balance the owner recorded for that holder in a snapshot of
+the entitled holders (`snapshotBalance`, set with the `onlyOwner` `setSnapshotBalances`). The new
+mapping is appended after every existing state variable, so no slot moves; `claim()`, the payout
+from the owner's allowance and the existing interface are unchanged.
+
+```diff
+     ) public view returns (uint256 dividends) {
+         UserInfo memory userData = info[userAddress];
+ 
+-        uint256 amount = getOldTokenBalance(userAddress);
++        uint256 amount = getEligibleBalance(userAddress); // FIX: capped at the snapshotted holding
+         uint256 currentDividends = 0;
+         uint256 startTime = launchTime + c_eta;
+```
+
+```diff
+     function withdrawETH(uint256 amount) external onlyOwner {
+         payable(msg.sender).transfer(amount);
+     }
+ 
++    // FIX: the reward basis is the holder's IntelliQuant balance from a snapshot taken
++    // before the reward program, recorded by the owner. A balance bought later (or held
++    // only for one transaction) earns nothing. Appended after all other state variables.
++    mapping(address => uint256) public snapshotBalance;
++
++    function setSnapshotBalances(
++        address[] calldata holders,
++        uint256[] calldata balances
++    ) external onlyOwner {
++        require(holders.length == balances.length, "Length mismatch");
++        for (uint256 i = 0; i < holders.length; i++) {
++            snapshotBalance[holders[i]] = balances[i];
++        }
++    }
++
++    // The live balance still counts (holders must keep holding), but never above the snapshot.
++    function getEligibleBalance(address _user) public view returns (uint256) {
++        uint256 balance = getOldTokenBalance(_user);
++        uint256 snapshot = snapshotBalance[_user];
++        return balance < snapshot ? balance : snapshot;
++    }
++
+     receive() external payable {}
+```
+
+**Why it stops the exploit.** Each helper is deployed in the attack transaction and buys its
+~2.1 M IntelliQuant moments before calling `claim()`, so it has no snapshot entry:
+`min(balance, 0) = 0`, the 25 % bonus and the accrual are both 0, and `claim()` reverts with
+`No available`. The revert unwinds the first helper's flash-swap callback and the whole batch: the
+owner keeps its 17,536,536 AVENTA and its allowance, and the attacker ends with 0 ETH. A real
+holder still claims on the balance recorded for it; buying more IntelliQuant later adds nothing,
+and selling below the snapshot lowers the reward as before.
+
+**Provenance.** No post-mortem, fix commit or fixed redeploy of `AventaRewardClaim` was found; the
+only public note is DefiMon's alert ([t.me/defimon_alerts/927](https://t.me/defimon_alerts/927),
+"Aventa lost ~7k$"). The patch is our own and implements Remediation item 1 above (a one-time
+snapshot of the entitled holders) in the smallest form that keeps the contract's interface: a
+mapping the owner fills, used as a cap on the reward basis. Filling it from a pre-launch snapshot
+is an operational step the owner must take; until a holder is recorded, that holder can claim
+nothing.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/IntelliQuantRewardClaim.sol](patch/src/contracts/IntelliQuantRewardClaim.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.19, 200 runs; the
+builder first reproduces the on-chain bytecode from the verified source) and is etched over the live `AventaRewardClaim` at the fork block
+([patch/runtime/](patch/runtime/0x33b860fc7787e9e4813181b227eaffa0cada4c73.hex)).
+[test/AventaRewardClaim_patch.sol](test/AventaRewardClaim_patch.sol) runs the PoC's
+`AventaRewardClaimBatch` against both versions (deployed with CREATE2, because the fork state
+already holds code at the test contract's first CREATE address):
+
+```bash
+_shared/run_poc.sh 2025-04-AventaRewardClaim_exp --match-path test/AventaRewardClaim_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsOwnerAllowance` (control, original code) | PASS: owner loses 16,019,528.48 AVENTA, attacker profits 3.903413044858436706 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `No available`; owner AVENTA balance and allowance unchanged, attacker profit 0 |
+| `test_patched_snapshottedHolderClaims` (holder recorded in the snapshot) | PASS: a holder of 1,000,000 IntelliQuant claims 1,050,000 AVENTA (fully vested 105 %) from the owner and is not blacklisted |
+| `test_patched_balanceAboveSnapshotDoesNotCount` (late buyers) | PASS: a top-up above the snapshot is ignored, an unrecorded holder reverts with `No available`, only the owner can record balances |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the reward-basis line in
+`getClaimableAmount()`, where the first helper's principal becomes 0.
+
 ## How to reproduce
 
 The PoC runs **fully offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC required:

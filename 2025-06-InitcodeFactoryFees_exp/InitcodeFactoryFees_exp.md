@@ -180,6 +180,67 @@ flowchart TD
 6. **Add reentrancy / CEI hardening.** Move state updates and the `creator` resolution before any external call, and apply `nonReentrant` or a lock, since `creator.call{value: …}` is an external call to an arbitrary address.
 7. **Emit and monitor.** Emit a `FeesCollected(tokenId, creator, amount)` event and alert on any `collectFees` where `token0/token1` is not a known Factory coin.
 
+## Fix
+
+**Require the position's token1 to be WETH before paying out fees.** `collectFees()` gets the
+one check its own comment ("Ensure token1 is always WETH") promises: after the WETH-first swap,
+`token1` must be the real `WETH`. The check takes the blank line after the swap branch, so no
+other line moves; storage layout, constructor and external interface are unchanged.
+
+```diff
+             token0 = token1Raw;
+             token1 = token0Raw;
+         }
+-
++        require(token1 == WETH, "token1 is not WETH"); // FIX: only real WETH fees are paid out
+         address creator = IToken(token0).creator();
+         require(msg.sender == creator || msg.sender == platformController, "Not authorized");
+```
+
+**Why it stops the exploit.** The attacker's position is between two of its own tokens, so
+neither leg is WETH and the swap branch leaves the fake `FWETH` in `token1`. The new check
+reverts right there, with `token1 is not WETH`, before the fake `creator()` is trusted, before
+the fake `balanceOf()` sizes a payout and before the no-op `withdraw()` is called. The whole
+attack transaction reverts: the attacker gets 0 ETH and the Factory keeps its 0.97933275 ETH.
+For any position that passes the check, `collected1` is real WETH that this call collected and
+`withdraw(half)` really unwraps it, so the ETH sent to `creator` is at most half of that
+position's real fees; the Factory's own ETH and earlier WETH can no longer be paid out. A
+creator can still call it on a fake-token/WETH pool of their own, but then they only get back
+half of fees they paid themselves.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of this Factory was found; the
+incident is only known from the defimon alert linked below. The fix is ours: the minimal code
+change that makes the stated invariant hold. Remediation item 1 above (a `tokenId → coin`
+mapping written in `provideLiquidity`) would bind positions more tightly, but it adds storage
+that starts empty when the fix is applied to the live contract, locking every existing creator
+out of their fees; with `token1 == WETH` enforced, items 4 and 5 hold as well.
+
+**Verified with Foundry.** The patched source ([patch/src/factory.sol](patch/src/factory.sol))
+is compiled with the on-chain contract's exact compiler settings (it reproduces the deployed
+bytecode before patching) and etched over the live `Factory` at the fork block
+([patch/runtime/](patch/runtime/0x930f9fa91e1e46d8e44abc3517e2965c6f9c4763.hex)).
+[test/InitcodeFactoryFees_patch.sol](test/InitcodeFactoryFees_patch.sol) runs the PoC's
+`FactoryFeeAttack` against both versions. It deploys the attack contract with CREATE2 because
+on current Foundry the anvil dump's placeholder code at the test's default CREATE address makes
+a plain `new` fail with `CreateCollision` (this is also why `testExploit()` in the original test
+currently fails); the attack itself is unchanged. The functionality test etches a minimal WETH9
+at the WETH address and restores the 1% fee tier's tick spacing (200) on the Uniswap V3
+factory, both missing from the sparse state dump.
+
+```bash
+_shared/run_poc.sh 2025-06-InitcodeFactoryFees_exp --match-path test/InitcodeFactoryFees_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsFactoryEth` (control, original code) | PASS: attacker +0.979332749999999999 ETH, all paid from the Factory's ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `token1 is not WETH`; attacker +0 ETH, Factory keeps 0.97933275 ETH |
+| `test_patched_creatorCollectsRealWethFees` (launchpad still works) | PASS: `deployCoin` with a 0.05 ETH buy, then `collectFees` collects 0.000499999999999999 WETH and pays the creator 0.000249999999999999 ETH; the Factory's ETH is unchanged |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `collectFees()`. "Go to the fix" stops on the new WETH check,
+where the call reverts.
+
 ## How to reproduce
 The PoC runs **fully offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed:
 

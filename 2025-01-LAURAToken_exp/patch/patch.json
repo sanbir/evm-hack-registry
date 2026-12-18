@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Run the pair burn only while the bonding curve is active",
+  "summary": "`removeLiquidityWhenKIncreases()` now starts with `require(bondingCurve, ...)`, the same condition its only internal caller already checks. After graduation the pair is an ordinary Uniswap pool with outside LPs, and nobody can burn LAURA out of it any more, so the attacker's freshly minted LP never gains the pool's WETH.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched PumpToken redeploy was found (searched the web, rekt/SlowMist/BlockSec-style incident feeds; DeFiHackLabs has only the PoC). The token's own transfer hook calls this function only `if (bondingCurve)`; at the fork block `bondingCurve` is false (the token had graduated), yet the public entry point skipped that check. The patch moves the check into the function. No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x539d54074e052ae82de4936ae6bb213ab773559e",
+      "chainId": 1,
+      "contractName": "PumpToken",
+      "files": ["contracts/PumpToken.sol"]
+    }
+  ],
+  "test": "test/LAURAToken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "K maintenance only runs on the bonding curve",
+    "label": "Reverts: no LAURA is burned out of the pair, the flash loan unwinds and the pool keeps its 16.47 WETH"
+  },
+  "fix": {
+    "contract": "0x539d54074e052ae82de4936ae6bb213ab773559e",
+    "file": "contracts/PumpToken.sol",
+    "line": 218,
+    "title": "Fix: no pair burn after the bonding curve has ended",
+    "text": "removeLiquidityWhenKIncreases() first requires `bondingCurve`. LAURA graduated before the attack (`bondingCurve` is false at the fork block), so the attacker's direct call reverts before reading the reserves. The 13,107.5 LAURA are not deleted from the pair, `sync()` is never called, and the revert unwinds the whole flash-loan transaction."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "Same attack: flash-loan 30,000 WETH",
+      "text": "run() borrows 30,000 WETH from the Balancer Vault exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Corner the LAURA reserve",
+      "text": "11,526.25 WETH buys about 6.09M LAURA, leaving the pair with roughly 8,727 LAURA. The patch does not touch swaps."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Add liquidity to inflate K",
+      "text": "The attacker deposits its LAURA plus 11,526.25 WETH and mints LP. K is now about 4x the 105% trigger, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "Trigger the burn directly",
+      "text": "The attacker calls LAURA's public removeLiquidityWhenKIncreases(), the step that deleted 13,107.5 LAURA from the pair in the vulnerable run."
+    },
+    {
+      "contract": "0x539d54074e052ae82de4936ae6bb213ab773559e",
+      "file": "contracts/PumpToken.sol",
+      "line": 218,
+      "title": "Fix: the curve is over, the call reverts",
+      "text": "`bondingCurve` is false, so the require fails. The pair's balance is untouched, the revert bubbles through the Balancer callback and the whole transaction is rolled back: no profit, and the pool keeps its WETH."
+    }
+  ]
+}

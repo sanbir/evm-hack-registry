@@ -1,0 +1,11 @@
+--- a/MatezStakingProgram.sol
++++ b/MatezStakingProgram.sol
+@@ -223,7 +223,7 @@
+ 
+     function stake(uint256 amnt) public {
+         require(users[msg.sender].id != 0  ,"Register Before Deposit!");
+-        
++        require(amnt <= type(uint128).max, "Amount exceeds uint128");
+         users[msg.sender].invest_count++;
+         address sponsor = users[msg.sender].sponsor;
+         if(users[msg.sender].invest_count==1){

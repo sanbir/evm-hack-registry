@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse route steps and relays that make the router call transferFrom",
+  "summary": "`_executeSteps()` and `_executeRelay()` now revert with `TransferFromForbidden(target)` when the payload starts with the ERC20 `transferFrom` selector. The router never pulls tokens itself (the TokenManager and Permit2 do), so such a call could only spend an allowance that a user granted to the router directly, which is exactly how both victims were drained.",
+  "provenance": {
+    "type": "derived",
+    "note": "No Beefy post-mortem, fix commit or patched redeploy was found: the incident was only reported by on-chain alert bots, and Beefy's docs (beefy-docs developer-documentation/zap-contracts.md) say the router 'remains unchanged' for Zap V4. The router is meant to call arbitrary targets, and its header tells users to approve the TokenManager instead of the router; the victims had approved the router directly. The patch enforces that rule in code: a route step or relay can no longer make the router spend an allowance granted to it. It follows the write-up's remediation item 3 (forbid token-move selectors in step calldata), limited to transferFrom: transfer/approve only move the router's own transient balance. The check runs after the balance splice, right before the call, so it sees the final payload. Non-ERC20 allowance-spending functions (burnFrom, NFT safeTransferFrom) are not covered; the complete fix is architectural (route calls from a contract that holds no allowances). No storage, immutable, constructor or interface change; one custom error is added at the end of the contract."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf49f7bb6f4f50d272a0914a671895c4384696e5a",
+      "chainId": 42161,
+      "contractName": "BeefyZapRouter",
+      "files": [
+        "contracts/zaps/BeefyZapRouter.sol"
+      ]
+    }
+  ],
+  "test": "test/BeefyZapRouter_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TransferFromForbidden(0x25071c7cf437f756a4af9260adce5a639e143f93)",
+    "label": "Reverts with TransferFromForbidden(Vault A): no mooTokens move, both victims keep their vault shares"
+  },
+  "fix": {
+    "contract": "0xf49f7bb6f4f50d272a0914a671895c4384696e5a",
+    "file": "contracts/zaps/BeefyZapRouter.sol",
+    "line": 182,
+    "title": "Fix: the router refuses to call transferFrom",
+    "text": "Right before the step's low-level call, the router checks the payload's selector. The first step's data is transferFrom(Victim A, attacker, 2,782.48), so the router reverts with TransferFromForbidden(Vault A) instead of spending Victim A's allowance. The revert unwinds the whole order: no mooTokens leave either victim."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Same attack: a self-authorized order",
+      "text": "run() builds the same Order as before: empty inputs and outputs, no relay, and user = recipient = the attack contract itself. The patch does not touch this part; the order is still the attacker's own, which is allowed."
+    },
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "The step data is still transferFrom(victim, attacker, amount)",
+      "text": "Step 0 targets the Vault A mooToken with transferFrom(Victim A, attack contract, 2,782.48), step 1 does the same on Vault B for Victim B, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xf49f7bb6f4f50d272a0914a671895c4384696e5a",
+      "file": "contracts/zaps/BeefyZapRouter.sol",
+      "line": 86,
+      "title": "The caller check still passes",
+      "text": "executeOrder() checks msg.sender == order.user, and both are the attack contract. That is fine: anyone may zap their own tokens. pullTokens() pulls nothing because the inputs are empty."
+    },
+    {
+      "contract": "0xf49f7bb6f4f50d272a0914a671895c4384696e5a",
+      "file": "contracts/zaps/BeefyZapRouter.sol",
+      "line": 151,
+      "title": "Vault A is not on the old blocklist",
+      "text": "The original target check only rejects permit2 and the tokenManager, so the Vault A mooToken passes it, as before."
+    },
+    {
+      "contract": "0xf49f7bb6f4f50d272a0914a671895c4384696e5a",
+      "file": "contracts/zaps/BeefyZapRouter.sol",
+      "line": 182,
+      "title": "Fix: transferFrom payloads revert",
+      "text": "The new check reads the final payload's selector. It is transferFrom, which the router never needs (inputs come through the TokenManager or Permit2), so it reverts with TransferFromForbidden(Vault A). Victim A's and Victim B's mooTokens stay where they are; the attack contract ends with nothing."
+    }
+  ]
+}

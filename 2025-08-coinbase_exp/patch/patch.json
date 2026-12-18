@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop the BASIC action from making the Settler call transferFrom",
+  "summary": "basicSellToPool() now reverts with `ConfusedDeputy` when the calldata it is about to forward to `pool` starts with the `transferFrom` selector. The check sits after every branch has patched `data`, so no choice of `sellToken`, `offset` or `bps` can make the Settler spend an allowance someone granted it, such as the Coinbase fee account's stray unlimited ANDY approval.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://rekt.news/drained-by-design",
+    "note": "0x shipped no code change after this incident: its response was that users must never set allowances on Settler and should use Permit2 or AllowanceHolder (quoted by rekt.news), and Coinbase's response was operational (approvals revoked, internal security changes). The 0x-settler README states Settler 'can be more lax with the calls that it makes to other contracts because it does not hold TVL or allowances' (https://github.com/0xProject/0x-settler/blob/master/README.md), and master's src/core/Basic.sol still has the same address(0) branch and the same Permit2/AllowanceHolder-only deny-list (checked Dec 2026). The fix is ours: it enforces that design rule in code by refusing to forward an allowance-spending transferFrom. It is the same two-line check as the 2025-03-ZeroExSettler patch for the earlier MainnetSettler deployment, placed just before the call, after the ETH and token branches have written their amount into data, because those branches can overwrite the selector word (offset 0); a check only on the address(0) branch could be bypassed that way."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xdf31a70a21a1931e02033dbba7deace6c45cfd0f",
+      "chainId": 1,
+      "contractName": "MainnetSettler",
+      "files": [
+        "src/flat/MainnetTakerSubmittedFlat.sol"
+      ]
+    }
+  ],
+  "test": "test/coinbase_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ConfusedDeputy()",
+    "label": "Reverts with ConfusedDeputy(): the Coinbase fee account keeps its 105,493.58 ANDY, the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0xdf31a70a21a1931e02033dbba7deace6c45cfd0f",
+    "file": "src/flat/MainnetTakerSubmittedFlat.sol",
+    "line": 5882,
+    "title": "Fix: the Settler refuses to forward a transferFrom",
+    "text": "Just before the external call, basicSellToPool() looks at the first four bytes of the calldata it is about to send. They are `0x23b872dd`, `transferFrom(address,address,uint256)`, so it reverts with `ConfusedDeputy()`. The Settler never calls ANDY, so the Coinbase fee account's unlimited allowance to it is never spent."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 59,
+      "title": "Same attack: read the victim's ANDY balance",
+      "text": "AttackContract reads ANDY.balanceOf(COINBASE_FEE), 105,493.58 ANDY, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 63,
+      "title": "Wrap transferFrom in BASIC and call execute()",
+      "text": "The forged ANDY.transferFrom(COINBASE_FEE, attacker, 105,493.58 ANDY) goes into BASIC(sellToken=address(0), bps=10_000, pool=ANDY, offset=0, data) and the exploit calls MainnetSettler.execute(). Anyone may still call execute()."
+    },
+    {
+      "contract": "0xdf31a70a21a1931e02033dbba7deace6c45cfd0f",
+      "file": "src/flat/MainnetTakerSubmittedFlat.sol",
+      "line": 5839,
+      "title": "basicSellToPool(): the target deny-list still passes",
+      "text": "_isRestrictedTarget(pool) only blocks Permit2 and AllowanceHolder. ANDY is neither, so basicSellToPool() goes on with pool, offset and data still attacker-controlled. Nothing up to here has changed."
+    },
+    {
+      "contract": "0xdf31a70a21a1931e02033dbba7deace6c45cfd0f",
+      "file": "src/flat/MainnetTakerSubmittedFlat.sol",
+      "line": 5868,
+      "title": "The address(0) branch is taken, unchanged",
+      "text": "sellToken is address(0), so the branch only checks offset == 0 and leaves data untouched. In the vulnerable code the very next step was the call to ANDY."
+    },
+    {
+      "contract": "0xdf31a70a21a1931e02033dbba7deace6c45cfd0f",
+      "file": "src/flat/MainnetTakerSubmittedFlat.sol",
+      "line": 5882,
+      "title": "Fix: transferFrom is refused",
+      "text": "The check reads the selector of `data`: 0x23b872dd, transferFrom. The Settler reverts with ConfusedDeputy() before calling ANDY. The whole execute() call unwinds; the Coinbase fee account's 105,493.58 ANDY and its allowance stay where they were."
+    }
+  ]
+}

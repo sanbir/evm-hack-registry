@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The buyback desk 0x8262325bf1d8c3be83eb99f5a74b8458ebb96282 (YULIAISWAPV2) has no BscScan-verified source, so the Playground bundle has no contractSources entry for it and build-poc-patch.mjs (Etherscan source only) cannot compile a patched source or build an overlay. Its source is verified on Sourcify (exact match, creation and runtime: https://sourcify.dev/server/v2/contract/56/0x8262325Bf1d8c3bE83EB99f5a74b8458Ebb96282) and kept in patch/verified/; patch/build-runtime.py proves it recompiles to the on-chain runtime (solc 0.8.26, optimizer 1000 runs, evm cancun; metadata hash aside, no immutables) and builds the patched runtime the forge test etches.",
+  "title": "Refuse to settle at a spot price that is more than ~2% away from the pool's 30-minute TWAP",
+  "summary": "sellToken() and buyToken() now call `_requireSpotNearTwap()` before pricing the trade with QuoterV2: it reads the YULIAI/USDT pool's spot tick (`slot0`) and its 30-minute TWAP tick (`observe`) and reverts unless they are within 200 ticks (~2%). A price pumped by a swap in the same transaction can no longer be used to pay out the desk's USDT.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/1955817707808432584",
+    "note": "No post-mortem or fixed redeploy was found: the PoC header lists Post-mortem N/A, the only public report is the TenArmor alert, and a web search found no protocol statement. The fix is ours: the write-up's Remediation items 1 and 3 (check the spot price against a pool TWAP and revert on deviation), implemented with the pool's own oracle (observe) so no new storage, constructor change or external oracle is needed; the pool is derived from QuoterV2's deployer() and the desk's ERC20Token/USDTAddress/feeRate like PoolAddress.computeAddress, so owner reconfiguration keeps working. At the fork block the pool's observation cardinality is 1, so after the attacker's pump (a swap in the current block) observe(1800) reverts \"OLD\" and the guard fails closed. With that single observation observe() only extrapolates the current slot0 tick, so the 'TWAP' always equals spot and the guard reduces to 'no swap in the pool in the last 30 minutes': after any pool swap every sellToken()/buyToken() reverts OLD for 30 minutes (test_patched_cardinality1BlocksTradesForThirtyMinutesAfterAnySwap; the honest sale in the fork state passes only because the last swap was ~2h12m earlier). Growing the pool's observation buffer with the permissionless increaseObservationCardinalityNext, enough that the oldest observation is at least 30 minutes old under normal trading, is therefore required for the fix to work as a TWAP check and stay usable; with it the deviation check itself rejects the pumped price (test_patched_twapGuardRejectsPumpedPrice) and honest sales settle minutes after ordinary swaps (test_patched_grownBufferHonestSellAfterOrdinarySwap)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8262325bf1d8c3be83eb99f5a74b8458ebb96282",
+      "chainId": 56,
+      "contractName": "YULIAISWAPV2",
+      "files": [
+        "contracts/YULIAI_SWAP_V2.sol"
+      ],
+      "verifiedSource": "patch/verified/",
+      "runtimeBuilder": "patch/build-runtime.py"
+    }
+  ],
+  "test": "test/YuliAI_patch.sol"
+}

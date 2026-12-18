@@ -1,0 +1,22 @@
+--- a/contracts/YDTToken/YDTMainContract.sol
++++ b/contracts/YDTToken/YDTMainContract.sol
+@@ -248,13 +248,13 @@
+         uint256 amount,
+         address callerModule // 调用方模块地址（需为子合约）
+     ) external {
+-        // 校验调用者必须为子合约
++        // 校验调用者必须为子合约 (FIX: check the real caller, msg.sender; callerModule is kept only for ABI compatibility)
+         require(
+-            address(taxModule) == callerModule ||
+-                address(referralModule) == callerModule ||
+-                address(deflationModule) == callerModule ||
+-                address(liquidityModule) == callerModule ||
+-                address(lpTrackingModule) == callerModule,
++            address(taxModule) == msg.sender ||
++                address(referralModule) == msg.sender ||
++                address(deflationModule) == msg.sender ||
++                address(liquidityModule) == msg.sender ||
++                address(lpTrackingModule) == msg.sender,
+             "Only sub-modules allowed"
+         );
+ 

@@ -169,6 +169,108 @@ flowchart TD
 4. **Add a balance/commitment invariant.** Track total outstanding ETH commitment deposits and reconcile against the contract balance, or at minimum revert if a refund would ever exceed what was actually deposited for that commitment.
 5. **Re-audit all `Transfers` callers.** Any other call site that depends on the `from`/`to` semantics (`executeRace` payouts, jackpot top-ups) inherits the same broken accounting and should be re-checked against the corrected helper.
 
+## Fix
+
+**Require msg.value for ETH deposits and lock cancellation until the lock period ends.**
+`commitToRace()` now reverts unless an ETH bet attaches exactly the deposit it owes, the ETH
+transfer helper pays out of the contract's own balance only for outbound payments (a deposit
+from `msg.sender` takes the branch that checks `msg.value`), and `cancelCommitment()` reverts
+while `block.timestamp < lockedUntil`. Storage layout and the external interface are
+unchanged; the only addition is the `InvalidEthValue` error. This is the fix HenloKart shipped
+when it upgraded the proxy after the hack: the verified
+[HenloKartV1_1 implementation](https://basescan.org/address/0x1858d879c02f8c94ec5b56d9f19832b53874316c#code)
+makes all three changes.
+
+The patch applies to the synthetic re-implementation that the EVM Playground on this page
+replays (`HenloKartImpl`, the vulnerable `commitToRace` / `cancelCommitment` /
+`Transfers.transferEth` logic rebuilt as a standalone contract), not to the verified
+`HenloKart` source in `sources/`.
+
+```diff
+     function _transferEth(address from, address to, uint256 amount) private {
+-        if (from == msg.sender || from == address(this)) {
+-            // BUG: pays `amount` out of address(this) whenever `from == msg.sender`,
+-            // with NO check that msg.value actually carried that amount.
++        if (from == address(this)) { // FIX: only an outbound payment spends the contract's own ETH
++            // (TransfersV2 splits transferEth / transferEthFrom); a deposit from
++            // msg.sender now takes the msg.value branch below.
+             if (to.code.length == 0) {
+                 payable(to).transfer(amount);
+             } else {
+ ...
+             uint256 valueOwed = deposit - creditsUsed;
++            if (betToken == address(0) && msg.value != valueOwed) revert InvalidEthValue(msg.value, valueOwed); // FIX
+ 
+-            // BUG: from == msg.sender routes into the send-from-contract branch —
+-            // no msg.value is ever required, so the "deposit" is never actually paid.
++            // FIX: the deposit is collected from msg.value (checked in _transferEth),
++            // never from the contract's own balance.
+             _transferEth(msg.sender, address(this), valueOwed);
+ ...
+         uint256 lockedUntil = $.commitmentLockStart[commitmentHash] + $.commitmentLockPeriod;
+-        // BUG: inverted comparison — should be `block.timestamp < lockedUntil`.
+-        // As written this only blocks cancellation AFTER the lock has expired,
+-        // so cancellation succeeds immediately, while the lock should still be
+-        // active.
+-        if (lockedUntil < block.timestamp) revert CommitmentLocked(lockedUntil);
++        // FIX: comparison corrected (as in HenloKartV1_1). It used to revert
++        // only AFTER the lock had expired, so a fresh commitment could be
++        // cancelled at once; now cancellation is blocked until the lock
++        // period has passed.
++        if (block.timestamp < lockedUntil) revert CommitmentLocked(lockedUntil);
+```
+
+**Why it stops the exploit.** The attack records a 0.59 ETH commitment (0.01 ether × 59)
+while sending no ETH, then cancels it for a 0.59 ETH refund. With the fix the first call
+fails: `msg.value` is 0, not the 0.59 ETH owed, so `commitToRace` reverts with
+`InvalidEthValue(0, 590000000000000000)`. No commitment is written and nothing is refunded:
+HenloKart keeps its 0.599902 ETH and the attacker gains nothing. The helper change is a second
+barrier: it no longer treats `from == msg.sender` as permission to spend the contract's
+balance, so an unpaid deposit would fail its `msg.value` check even without the new line in
+`commitToRace`. The lock fix on its own would not stop the drain (an unpaid commitment could
+still be cancelled a day later). It restores the 1-day lock, so a commitment can no longer be
+cancelled right after it is made.
+
+**Provenance.** HenloKart upgraded the proxy two days after the exploit (Base block
+26,961,952, 28 Feb 2025, read from the proxy's ERC-1967 implementation slot). That first
+implementation is not verified. The earliest verified one after the hack,
+[HenloKartV1_1](https://basescan.org/address/0x1858d879c02f8c94ec5b56d9f19832b53874316c#code),
+and the current HenloKartV1_3 both contain the three changes above. `commitToRace` reverts with
+`InvalidEthValue(msg.value, valueOwed)` when an ETH bet's `msg.value` differs from the deposit owed.
+`Transfers` is replaced by `TransfersV2`, which splits outbound `transferEth(to, amount)` from
+inbound `transferEthFrom`, and the inbound function requires `msg.value >= amount`. The lock check
+becomes `if (block.timestamp < lockedUntil) revert CommitmentLocked(lockedUntil)`. The patch keeps the
+synthetic helper's `(from, to, amount)` signature and narrows its pay-out branch to
+`from == address(this)`, which gives the call sites in this contract the same behaviour as
+`TransfersV2`. V1_1 also deleted the overpayment refund after the deposit, which can no longer
+run. That dead branch is left in place here to keep the diff to the fix. The Remediation section's items 1–3
+describe this same fix.
+
+**Verified with Foundry.** The patched synthetic and its test live next to the Playground's
+synthetic file in the crypto.training repository
+(`scripts/poc-configs/synthetic/patched/2025-02-HenloKart/HenloKart.sol` and
+`HenloKart_patch.sol`). The test etches the patched runtime over the HenloKart proxy on the
+PoC's fork, as the Playground's patched run does. The runner stages both files into this folder's `test/`,
+runs the folder suite and removes them again:
+
+```bash
+node scripts/run-site-patch-test.mjs 2025-02-HenloKart -vv   # from the crypto.training root
+```
+
+| Test | Result |
+|---|---|
+| `testExploit` (this folder's PoC, control, original verified implementation) | PASS: attacker 0 → 0.59 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `InvalidEthValue(0, 0.59 ETH)`; HenloKart keeps 0.599902 ETH, attacker +0 |
+| `test_patched_unfundedOrWrongEthValueRejected` | PASS: the PoC's zero-value `commitToRace` reverts, and so do 0.59 ETH − 1 wei and 1 ETH; balances unchanged |
+| `test_patched_paidCommitmentRefundedAfterLock` (functionality) | PASS: a player pays the 0.59 ETH deposit, cannot cancel at once or 1 s before the 1-day lock ends, then cancels and gets the full 0.59 ETH back |
+
+The control runs on the committed [anvil_state.json](anvil_state.json) and passes. The
+"Note on local status" under *How to reproduce*, which says it fails, is out of date.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the new `msg.value` check in
+`commitToRace`, where the zero-value 0.59 ETH commitment reverts.
+
 ## How to reproduce
 The PoC is designed to run fully OFFLINE via the shared anvil harness from the committed [anvil_state.json](anvil_state.json) — no RPC needed:
 

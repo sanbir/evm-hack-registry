@@ -1,0 +1,25 @@
+--- a/src/RareStakingV1.sol
++++ b/src/RareStakingV1.sol
+@@ -176,7 +176,11 @@
+     }
+ 
+     function updateMerkleRoot(bytes32 newRoot) external override {
+-        require((msg.sender != owner() || msg.sender != address(0xc2F394a45e994bc81EfF678bDE9172e10f7c8ddc)), "Not authorized to update merkle root");
++        if (
++            (msg.sender != owner() &&
++                msg.sender !=
++                address(0xc2F394a45e994bc81EfF678bDE9172e10f7c8ddc))
++        ) revert NotAuthorized();
+         if (newRoot == bytes32(0)) revert EmptyMerkleRoot();
+         currentClaimRoot = newRoot;
+         currentRound++;
+--- a/src/interfaces/IRareStaking.sol
++++ b/src/interfaces/IRareStaking.sol
+@@ -6,6 +6,7 @@
+ interface IRareStaking {
+     // Custom errors
+     error ZeroTokenAddress();
++    error NotAuthorized();
+     error EmptyMerkleRoot();
+     error ZeroStakeAmount();
+     error ZeroUnstakeAmount();

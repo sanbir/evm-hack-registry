@@ -409,6 +409,76 @@ minted and burned atomically.** It is structurally flash-loanable.
 
 ---
 
+## Fix
+
+**Never drip more than `dividendBalance_` into `profitPerShare_`.** `distribute()` now clamps the
+time-based drip to the pool it is drawn from. One line changes (it replaces a comment line, so no
+other line moves); storage layout, external interface and constructor are unchanged.
+
+```diff
+             uint256 share = dividendBalance_.mul(payoutRate_).div(100).div(24 hours);
+             //divide the profit by seconds in the day
+             uint256 profit = share * now.safeSub(lastPayout);
+-            //share times the amount of time elapsed
++            if (profit > dividendBalance_) profit = dividendBalance_; //share times the amount of time elapsed, never more than the pool
+             dividendBalance_ = dividendBalance_.safeSub(profit);
+ 
+             //Apply divs
+```
+
+**Why it stops the exploit.** At the fork block `lastPayout` was 22,975,572 s (~266 days) old, so
+the drip run by the attacker's `buy()` was `share × elapsed` = 5.32 × the pool: **12,048.05 BUSD**
+against a `dividendBalance_` of **2,265.34 BUSD** (1.34 BUSD left in the pool plus 2,264 BUSD of the
+attacker's own buy fee). `safeSub()` floored `dividendBalance_` at 0, but `profitPerShare_` was still
+raised by the full 12,048 BUSD, and the attacker's 89% of the supply turned that into the
+10,765.64 BUSD drip claim. With the clamp, the same buy releases at most 2,265.34 BUSD; the
+attacker's share is 2,024.22 BUSD, so `withdraw()` pays **24,947.22 BUSD** (22,923 + 2,024.22) instead
+of 33,688.64. That is less than the 28,302.83 BUSD flash-loan repayment, so the repayment reverts with
+`BEP20: transfer amount exceeds balance`, the flash loan unwinds and the contract keeps its
+5,400.48 BUSD.
+
+**Provenance.** Derived. The Phalcon and TenArmor alerts linked by the PoC report the incident; no
+post-mortem with a fix, fix commit or patched redeploy of this contract was found. The patch removes
+the unbacked credit read off the fork-block state above. Two corrections to the sections above, from
+the same state: the 5,400.48 BUSD the contract held was not `dividendBalance_` (which held 1.34 BUSD).
+About 3,034 BUSD of it backed the other holders' 3,034.02 tokens (tokens are minted 1:1 from the BUSD
+left after the entry fee), and the remaining ~2,365 BUSD was their credited, unclaimed dividends. The
+attacker's share of the unbacked drip was paid out of that money, so the 5,388.6 BUSD the contract
+lost came from the other holders' principal as well as their dividends. Second, remediation item 3
+(run `distribute()` before `purchaseTokens()`) is a further hardening against zero-hold capture of a
+large real pool, not what made this transaction profitable: the 10,765.64 BUSD drip the attacker
+captured is 89% of the 2,265.34 BUSD pool (almost all of it their own fee) plus 89% of 9,782.71 BUSD
+that was never in the pool. The clamp alone leaves one trade-off: after 50 or more idle days, a single
+`distribute()` releases the whole (real) pool at once, and because `purchaseTokens()` adds the buyer's
+tokens to `tokenSupply_` before it runs, a buyer can take a pro-rata share of that pool without holding
+through the period. Capping the elapsed time (for example at one day) or running `distribute()` before
+minting, as item 3 suggests, would close that too.
+
+**Verified with Foundry.** The patched source
+([patch/src/BankrollNetworkStack.sol](patch/src/BankrollNetworkStack.sol)) is compiled with the
+on-chain contract's exact compiler settings (Solidity 0.6.8, optimizer off) and etched over the live
+`BankrollNetworkStack` at the fork block
+([patch/runtime/](patch/runtime/0x16d0a151297a0393915239373897bcc955882110.hex)).
+[test/BankrollStack_patch.sol](test/BankrollStack_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2025-06-BankrollStack_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsStack` (control, original code) | PASS: attacker nets 5,385.806 BUSD; the contract's BUSD drops from 5,400.48 to 11.84 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `BEP20: transfer amount exceeds balance`; the contract keeps 5,400.48 BUSD, the attacker gets 0 |
+| `test_patched_roundTripCannotExceedPool` (same buy/sell/withdraw with 28,300 BUSD of own money) | PASS: the buy credits 2,265.34 BUSD of drip (exactly the pool), the round trip returns 24,947.22 BUSD, the contract is not drained |
+| `test_patched_dailyDripStillPaysHolders` (functionality) | PASS: after a 5,000 BUSD donation and one day, the next buy drips 101.6 BUSD (2% of the pool incl. the buy fee); the holder's pro-rata 70.70 BUSD is credited and `withdraw()` pays it |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `distribute()`. "Go to the fix" stops on the clamp inside the buy's
+`distribute()`; the walkthrough follows the attack to the repayment that now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

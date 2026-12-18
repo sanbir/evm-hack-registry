@@ -379,6 +379,93 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Close both stake slots' reward clocks whenever a claim pays them.** `getCanClaimed()` adds the
+accrual of both stake slots (wto and coar) to the amount it returns, so `extractReward()` and
+`partakeAddLp()` now reset both `wtoRewardTime` and `coarRewardTime` when they pay it, not only the
+clock of the slot named by `_tokenId`. The patch adds four assignments. Claim amounts, storage
+layout, constructor and interface are unchanged.
+
+```diff
+             if(_tokenId == wtoTokenId){
+                 _pledge.wtoLpAmount += _liquidity;   
+                 _pledge.wtoLpBackTime = wtoOpenBuy;
+                 _pledge.wtoRewardTime = block.timestamp;
++                _pledge.coarRewardTime = block.timestamp;
+             }
+             if(_tokenId == coarTokenId){
+                 _pledge.coarLpAmount += _liquidity;
++                _pledge.wtoRewardTime = block.timestamp;
+                 _pledge.coarRewardTime = block.timestamp;
+             }
+             _pledge.depositTime = block.timestamp;
+ ...
+         function extractReward(uint256 _tokenId) external {
+             Token memory _token = tokens[_tokenId];
+             (uint256 _wtoAmount,uint256 _coarAmount) = getCanClaimed(_msgSender());
+             PledgeInfo storage _pledge = userPledge[_msgSender()];
+             uint256 _canReward;
+             if(_tokenId == wtoTokenId){
+                 _canReward = _wtoAmount;
+                 _pledge.wtoRewardTime = block.timestamp;
++                _pledge.coarRewardTime = block.timestamp;
+             }
+             if(_tokenId == coarTokenId){
+                 _canReward = _coarAmount;
++                _pledge.wtoRewardTime = block.timestamp;
+                 _pledge.coarRewardTime = block.timestamp;
+             }
+             rewardPool.claimToken(_token.tokenAddress,_canReward,_msgSender());
+```
+
+**Why it stops the exploit.** The drain depends on `extractReward(1)` paying the coar slot's
+7,200-second window while leaving `coarRewardTime` where it was, so the same window can be paid
+848 times. With the fix the first call still pays 447,502.65 WTO (the donation still inflates the
+LP valuation), but it also resets `coarRewardTime`. On the next call both windows are 0 seconds
+long, `_canReward` is 0, and WTO's own "not transfer zero amount" check reverts the payout, so the
+loop's `catch` skips every remaining call. One claim is worth far less than the 2,500 USDT flash-loan
+fee: the attacker cannot repay the 5,002,500 USDT it owes, the flash loan reverts and the whole
+transaction unwinds. The reward pool keeps all 402,632,180.52 WTO, where the original code loses
+402,251,181.46 WTO and the attacker nets 23,293.95 USDT. The same reset in `partakeAddLp()` closes
+the second way to replay a window: that function also pays the combined `getCanClaimed()` amount
+and used to reset only the clock of the slot being staked into.
+
+**Provenance.** No post-mortem or fixed redeploy of LPMine was found; the only public source is the
+[TenArmor alert](https://x.com/TenArmorAlert/status/1877030261067571234), and the patch is our own
+(derived). The PoC header names two causes: the reward clock is not updated correctly, and the reward
+is valued from the pair's live balance. The patch removes the first, which is what turns one
+over-valued claim into a replayable drain. It does not change what a single claim pays. Remediation
+item 1 above suggests a different route (pay each slot only its own token); that changes the reward
+economics, while this patch only enforces that a paid window is closed. The live-balance valuation in
+`getRemoveTokens()` (remediation item 2) is left as it is: a real fix needs a stake-time value or a
+TWAP, i.e. new storage and a migration of existing stakes. Until then the first claim after a donation
+is still over-valued, as the 447,502.65 WTO above shows.
+
+**Verified with Foundry.** The patched source ([patch/src/LPMine.sol](patch/src/LPMine.sol)) is
+compiled with the on-chain contract's exact compiler settings (Solidity 0.8.12, optimizer 200 runs),
+immutables carried over, and etched over the live `LPMine` at the fork block
+([patch/runtime/](patch/runtime/0x6bbef6df8db12667ae88519090984e4f871e5feb.hex)).
+[test/LPMine_patch.sol](test/LPMine_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-01-LPMine_exp --match-path test/LPMine_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsRewardPool` (control, original code) | PASS: 848 successful `extractReward(1)` calls drain 402,251,181.46 WTO from the reward pool; attacker nets 23,293.95 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `flashloan failed` (the inner PancakeV3 flash loan cannot be repaid); reward pool stays at 402,632,180.52 WTO; attacker holds 0 USDT and 0 WTO |
+| `test_patched_rewardWindowPaidOnce` (same stake, warp and donation) | PASS: the first `extractReward(1)` pays 447,502.65 WTO and resets both clocks; the second reverts with `not transfer zero amount`; the pool spends 474,352.81 WTO (claim + 6% referral) once |
+| `test_patched_stakeAndClaimStillWork` (functionality) | PASS: a 500 USDT coar stake accrues 11,533.51 WTO per day; daily claims pay each new day once; a re-stake pays the accrual and closes both windows |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `LPMine`. "Go to the fix" jumps to the new `coarRewardTime` reset in
+`extractReward()`; the walkthrough follows the single paying claim and the flash loan that can no
+longer be repaid.
+
+---
+
 ## How to reproduce
 
 ```bash

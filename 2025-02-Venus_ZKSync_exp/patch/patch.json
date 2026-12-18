@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap the wUSDM exchange rate the market prices with at a snapshot plus 15% a year",
+  "summary": "The debt market (the model of Venus's `ERC4626Oracle`) now prices wUSDM at `min(convertToAssets(1e18), snapshot + growth)`, the capped `CorrelatedTokenOracle` Venus shipped after the attack. A USDM donation still lifts the vault's live rate to 1.25, but the price stays at the $1.00 cap, so the attacker's position stays healthy and the self-liquidation reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/VenusProtocol/oracle/pull/249",
+    "note": "Venus's post-mortem (https://community.venus.io/t/post-mortem-wusdm-donation-attack-on-venus-zksync/5004) names the cause (the donatable ERC4626 rate used directly as the price) and commits to an upside-capped oracle for all yield-bearing assets. Venus shipped it as the capped CorrelatedTokenOracle (VenusProtocol/oracle PR #245, rate cap PR #249 merged 2025-02-28): getPrice() uses min(live exchange rate, snapshotMaxExchangeRate + snapshotMaxExchangeRate * growthRatePerSecond * elapsed / 1e18). The new wUSDM_ERC4626Oracle on zkSync (deployed in PR #281) uses a 15% annual growth rate, which we adopt. The Playground model has no oracle contract, so the cap goes into MiniDebtMarket._priceWusdm1e18(), the model's copy of ERC4626Oracle.getPrice(). The shims are installed via codeOverrides with no constructor and seeded storage, so the snapshot is constants: the model's honest rate (1.00, 2,000,000 USDM / 2,000,000 shares) at the bundle's fork-block timestamp 1740627924; no updateSnapshot (the zkSync deployment also never auto-refreshes: snapshotInterval = type(uint256).max). The patched MiniDebtMarket runtime installed at vUSDM (patch/codeoverride/*.hex, via extraCodeOverrides) is the forge build of the patched file in this folder (solc 0.8.38, optimizer off, evm cancun): the same build reproduces the config's original shim bytecode for all five shims apart from the metadata hash."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/2025-02-Venus_ZKSync.sol",
+      "patched": "patch/src/test/2025-02-Venus_ZKSync.sol"
+    }
+  ],
+  "extraCodeOverrides": {
+    "0x183de3c349fcf546aae925e1c7f364ea6fb4033c": "patch/codeoverride/0x183de3c349fcf546aae925e1c7f364ea6fb4033c.hex"
+  },
+  "test": "test/Venus_ZKSync_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "liquidate: position healthy",
+    "label": "Reverts with \"liquidate: position healthy\": wUSDM stays priced at $1.00, the market keeps its 5,000 WETH"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 340,
+    "title": "Fix: the self-liquidation now reverts",
+    "text": "The donation lifted the vault's live rate to 1.25, but the patched debt market prices wUSDM at min(live rate, capped rate), and the cap is still 1.00 at the snapshot time. The attacker's 1,599,000 wUSDM debt is worth $1,599,000 against $1,600,000 of borrowing power, so liquidateBorrow reverts with \"liquidate: position healthy\" and the whole flash-loan transaction rolls back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 310,
+      "title": "Flash-loan WETH, as before",
+      "text": "attack() borrows 1,000 WETH from the Aave-equivalent pool and runs the attack inside executeOperation()."
+    },
+    {
+      "contract": "exploit",
+      "line": 322,
+      "title": "Deposit the WETH as collateral",
+      "text": "The 1,000 WETH go into the vWETH-equivalent market: $1,600,000 of borrowing power at the 80% collateral factor."
+    },
+    {
+      "contract": "exploit",
+      "line": 325,
+      "title": "Borrow 1,599,000 wUSDM at $1.00",
+      "text": "The borrow is healthy at the honest rate. The patched market reads the live rate (1.00) and the cap (1.00) and prices with the lower one."
+    },
+    {
+      "contract": "0xa900cbe7739c96d2b153a273953620a701d5442b",
+      "file": "test/2025-02-Venus_ZKSync.sol",
+      "line": 156,
+      "title": "The vault's rate is still the raw balance",
+      "text": "totalAssets() is unchanged: the vault still values its shares by its USDM balance, so the donation can still move the live rate. The fix is in how the market uses that rate."
+    },
+    {
+      "contract": "exploit",
+      "line": 334,
+      "title": "Donate USDM: the live rate goes to 1.25",
+      "text": "The exploit redeems 400,000 wUSDM and transfers the 400,000 USDM into the vault. convertToAssets(1e18) jumps from 1.00 to 1.25, but the capped price stays at 1.00."
+    },
+    {
+      "contract": "exploit",
+      "line": 340,
+      "title": "Self-liquidation reverts",
+      "text": "At the capped price the attacker's position is still healthy, so liquidateBorrow reverts with \"liquidate: position healthy\". Nothing is seized; the flash loan, the borrow and the donation all roll back."
+    }
+  ]
+}

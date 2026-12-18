@@ -371,6 +371,67 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Keep the sender's reward snapshot on a self-transfer.** `_beforeTokenTransfer()` now deletes
+`claimedSnapshots[_from]` only when `_from` really gives away its last god, which is what the
+comment above that line already says. One condition on one line; no storage layout,
+constructor or interface change, and self-transfers are still allowed.
+
+```diff
+       // If the user will have 0 NFTs left after this transfer, delete them from claimedSnapshots
+       // entirely.
+-      if(balanceOf(_from) == 1){
++      if(balanceOf(_from) == 1 && _from != _to){ // FIX: a self-transfer leaves _from holding the god
+         delete claimedSnapshots[_from];
+       }
+     }
+```
+
+**Why it stops the exploit.** Each `safeTransferFrom(self, self, 940)` paid out because the hook
+reset the sender's snapshot to 0 and then claimed for the same address as the receiver, at
+`1 × (rewardPerGod − 0)`. With the fix the snapshot is not deleted in a self-transfer, so the
+receiver claim computes `1 × (rewardPerGod − rewardPerGod) = 0`. The same 2,000-iteration loop now
+runs to completion and pays nothing: the attacker gains 0 stETH (instead of 62.112824594370044737),
+`allocatedStethRewards` stays at 97.135410291716695287 stETH and `IdolMain` keeps all
+2,802.06 stETH. A holder who sends their last god to another address still has the snapshot
+cleared, as before.
+
+**Provenance.** [rekt.news](https://rekt.news/theidolsnft-rekt) and
+[QuillAudits](https://quillaudits.com/blog/hack-analysis/idols-nft-exploit-self-transfer-bug)
+name the cause: with `_from == _to` and a balance of 1, the hook deletes the snapshot and then
+claims for the same address. The Idols team shipped no code fix (`IdolMain` is not upgradeable);
+their response was a [request to Lido DAO](https://research.lido.fi/t/request-for-assistance-in-recovering-the-treasury-of-the-idols-nft/9396)
+to move the contract's stETH. The code change is ours. It is remediation item 1 above in its
+narrowest form, and has the same effect as QuillAudits' suggestion to skip reward claims on
+self-transfers.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/IdolMain.sol](patch/src/contracts/IdolMain.sol)) recompiles to the exact
+on-chain bytecode with its original settings (solc 0.8.9), immutables carried over, and is
+etched over the live `IdolMain` at the fork block
+([patch/runtime/](patch/runtime/0x439cac149b935ae1d726569800972e1669d17094.hex)).
+[test/IdolsNFT_patch.sol](test/IdolsNFT_patch.sol) runs a copy of the PoC's `AttackContract` loop (approvals and
+`selfdestruct` omitted) against both versions. `anvil_state.json` stores the attacker EOA with one byte of code (`0x00`), so
+`Address.isContract()` is true and the original [test/IdolsNFT_exp.sol](test/IdolsNFT_exp.sol)
+now fails offline with "Function can only be called for whitelisted contracts"; the patch test
+restores the EOA's empty code and deploys the attack contract with CREATE2.
+
+```bash
+_shared/run_poc.sh 2025-01-IdolsNFT_exp --match-path test/IdolsNFT_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_selfTransferDrainsRewards` (control, original code) | PASS: attacker gains 62.112824594370044737 stETH; `allocatedStethRewards` 97.135 → 35.023 stETH (2,000 × `rewardPerGod`) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker gains 0 stETH; `allocatedStethRewards` and `IdolMain`'s stETH balance unchanged; god #940 back with the attacker |
+| `test_patched_selfTransferPaysPendingOnce` (functionality) | PASS: after a 0.01 stETH accrual a self-transfer pays 0.009999999999999999 stETH (stETH share rounding) and keeps the snapshot; a second self-transfer pays 0 |
+| `test_patched_transferLastGodSettlesAndResets` (functionality) | PASS: sending the only god to a new holder pays the sender, clears its snapshot and starts the receiver at the current `rewardPerGod` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `IdolMain`. "Go to the fix" stops on the `delete` condition, which
+is now false for the self-transfer; the walkthrough follows one iteration that pays nothing.
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

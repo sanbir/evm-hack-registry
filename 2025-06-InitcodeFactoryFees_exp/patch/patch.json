@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Require the position's token1 to be WETH before paying out fees",
+  "summary": "collectFees() now enforces what its comment already claims: after the WETH-first swap, `token1` must be the real `WETH`. A position between two attacker tokens is rejected, and for any accepted position the ETH paid to `creator` is half of real WETH that this very call collected, so the Factory's own ETH and WETH can no longer be paid out.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy of this Factory was found (the incident is only known from the defimon alert https://t.me/defimon_alerts/1366). The fix adds the missing `require(token1 == WETH)` that the code's own comment ('Ensure token1 is always WETH') intends; it takes the blank line after the swap branch, so no other line moves. A tokenId whitelist (write-up remediation item 1) would need new storage that is empty when patched in, locking out every existing creator, so it is not used. No storage, constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x930f9fa91e1e46d8e44abc3517e2965c6f9c4763",
+      "chainId": 1,
+      "contractName": "Factory",
+      "files": [
+        "factory.sol"
+      ]
+    }
+  ],
+  "test": "test/InitcodeFactoryFees_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "token1 is not WETH",
+    "label": "Reverts with \"token1 is not WETH\": the attacker gets 0 ETH and the Factory keeps its ETH"
+  },
+  "fix": {
+    "contract": "0x930f9fa91e1e46d8e44abc3517e2965c6f9c4763",
+    "file": "factory.sol",
+    "line": 356,
+    "title": "Fix: only a real WETH position gets paid",
+    "text": "positions(tokenId) returns the attacker's two fake tokens; neither is WETH, so the swap branch leaves token1 as the fake 'FWETH'. The new require(token1 == WETH) reverts right here, before creator() is trusted, before the fake balanceOf() sizes a payout and before any ETH leaves the Factory. The revert unwinds the whole attack transaction."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "Same attack: deploy two fake tokens",
+      "text": "The attacker deploys 'FALPHA' and 'FWETH' exactly as in the vulnerable run. Neither is WETH; both report the attacker contract as creator()."
+    },
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Mint an LP position owned by the Factory",
+      "text": "A full-range position in the fake pool is minted with the Factory as recipient, so the Factory owns the NFT the attacker will pass to collectFees()."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "Swap to create fees on that position",
+      "text": "A 10 FWETH swap through the fake pool leaves collectable fees on the Factory's new position, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "Call collectFees() on the fake position",
+      "text": "The attacker calls collectFees(tokenId). The Factory reads token0/token1 from the position: both are the attacker's fake tokens."
+    },
+    {
+      "contract": "0x930f9fa91e1e46d8e44abc3517e2965c6f9c4763",
+      "file": "factory.sol",
+      "line": 356,
+      "title": "Fix: token1 must be WETH",
+      "text": "token1 is the fake FWETH, not WETH, so the new check reverts with \"token1 is not WETH\". The fake creator() is never consulted, nothing is collected, and the 0.9793 ETH stays in the Factory."
+    }
+  ]
+}

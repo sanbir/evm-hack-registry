@@ -182,6 +182,87 @@ flowchart TD
 
 The Size team removed the generic-route capability from subsequent versions of the zap.
 
+## Fix
+
+**Remove the GenericRoute swap method.** `DexSwap._executeSwapStep()` now reverts with the
+contract's existing `INVALID_SWAP_METHOD()` error for `SwapMethod.GenericRoute`, and
+`_swapGenericRoute()`, the only code that called a caller-chosen address with caller-chosen
+calldata, is deleted. The typed swap methods (1inch, Unoswap, Uniswap V2/V3, Pendle) are unchanged.
+The `GenericRoute` enum member and its params struct stay, so the other methods keep their
+encoding. Nothing else changes: same storage, same external interface, no new modifier. This is
+the part of Size's own redeploy that addresses this bug (see Provenance).
+
+```diff
+     function _executeSwapStep(SwapParams memory swapParams) internal {
+         if (swapParams.method == SwapMethod.GenericRoute) {
+-            _swapGenericRoute(swapParams.data);
++            revert PeripheryErrors.INVALID_SWAP_METHOD(); // GenericRoute removed: no caller-chosen router.call(data)
+         } else if (swapParams.method == SwapMethod.OneInch) {
+             _swap1Inch(swapParams.data);
+```
+
+```diff
+-    function _swapGenericRoute(bytes memory data) internal {
+-        GenericRouteParams memory params = abi.decode(data, (GenericRouteParams));
+-
+-        // Approve router to spend collateral token
+-        IERC20(params.tokenIn).forceApprove(params.router, type(uint256).max);
+-
+-        // Execute swap via low-level call
+-        (bool success,) = params.router.call(params.data);
+-        if (!success) {
+-            revert PeripheryErrors.GENERIC_SWAP_ROUTE_FAILED();
+-        }
+-    }
+-
+     function getPtSellerTokenOut(address market, bool tokenOutIsYieldToken) public view returns (address) {
+```
+
+**Why it stops the exploit.** The theft is a single swap step: a `GenericRoute` whose "router"
+is the PT token and whose data is `transferFrom(victim, attacker, 540.576557e18)`, executed by
+the periphery, which the victim had approved. With the fix, the periphery only calls its own
+fixed DEX routers with typed swap calls. The attacker's step reaches `_executeSwapStep()` inside
+`executeOperation()` and reverts with `INVALID_SWAP_METHOD()`. The revert unwinds Aave's
+`flashLoan()` and the attacker's `loopPositionWithFlashLoan()` call. No `transferFrom` runs: the
+victim keeps its 540.576557 PT-wstUSR, its allowance to the periphery is untouched, and the
+attacker gets 0.
+
+**Provenance.** Size did not publish a post-mortem that we could find. The fix comes from Size's
+redeploy: on 3 September 2025 (block 23,283,372) the deployer of `FlashLoanLoopingV1_7`
+(`0xa5040d66…bb21`) deployed a new [`FlashLoanLooping`](https://etherscan.io/address/0x6ae1b48f10a629d34a5abc616a1d330b75d7120e#code)
+implementation and a `FlashLoanLoopingFactory`. Their swap layer, `DexSwapUpgradeable`, has no
+generic route: `SwapMethod` is only `UniswapV2`, `UniswapV3`, `SellPt` and `BuyPt`, and the
+dispatcher's fallback branch reverts with `INVALID_SWAP_METHOD()`. That redeploy is a larger redesign: per-user,
+owner-only loop clones, validated markets, Morpho flash loans, and the 1inch/Unoswap routes also
+dropped. Only the GenericRoute removal is applied here. This patch keeps the old enum values and
+so makes the `GenericRoute` branch revert explicitly, instead of removing the value from the enum.
+This confirms the Remediation section's last line: the generic route is gone from Size's later
+zap.
+
+**Verified with Foundry.** The patched source ([patch/src/src/liquidator/DexSwap.sol](patch/src/src/liquidator/DexSwap.sol))
+compiles with the on-chain contract's exact settings (solc 0.8.23, optimizer 200 runs, Shanghai).
+The original source reproduces the deployed bytecode. The patched contract is etched over
+`FlashLoanLoopingV1_7` at the PoC's fork block, with immutables carried over
+([patch/runtime/](patch/runtime/0x4b356dc596dd508836bd9e8fe5acad81f8cf9019.hex)).
+[test/SizeFlashLoanLooping_patch.sol](test/SizeFlashLoanLooping_patch.sol) runs the Playground's
+exploit contract against both versions. It deploys with CREATE2 because the committed fork state
+already holds code at the test contract's first CREATE address. The same collision makes the
+original `testExploit()` fail in `setUp()`; that failure is pre-existing.
+
+```bash
+_shared/run_poc.sh 2025-08-SizeFlashLoanLooping_exp --match-path test/SizeFlashLoanLooping_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_allowanceDrained` (control, original code) | PASS: attacker 0 → 540.576557356106541792 PT; victim loses 540.576557356106541792 PT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `INVALID_SWAP_METHOD()`; attacker 0 PT, victim keeps 540.576557356106541792 PT, allowance unchanged |
+| `test_patched_loopWithTypedSwapStillWorks` (functionality) | PASS: an honest loop with a real 1 WETH Aave flash loan and a Uniswap V2 swap step completes. The user's collateral goes 2 → 3, debt 1.01, Aave gets its 0.0005 WETH premium and the 0.0095 WETH remainder is credited to the user. The DEX router and Size market are stand-ins because the offline fork state only holds what the exploit touched |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `DexSwap`. "Go to the fix" jumps to the `GenericRoute` branch that
+now reverts, before any `transferFrom` runs.
+
 ## How to reproduce
 
 The PoC runs **fully offline** via the shared anvil harness, replaying the committed `anvil_state.json` (no RPC needed).

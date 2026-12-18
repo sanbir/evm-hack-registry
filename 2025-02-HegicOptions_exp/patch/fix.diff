@@ -1,0 +1,11 @@
+--- a/contracts/Pool/HegicPool.sol
++++ b/contracts/Pool/HegicPool.sol
+@@ -400,7 +400,7 @@
+         //     t.hedged
+         //         ? lockupPeriodForHedgedTranches
+         //         : lockupPeriodForUnhedgedTranches;
+-        // require(t.state == TrancheState.Open);
++        require(t.state == TrancheState.Open);
+         require(_isApprovedOrOwner(_msgSender(), trancheID));
+         require(
+             block.timestamp > t.creationTimestamp + lockupPeriod,

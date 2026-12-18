@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restrict buyBYAdmin() to the admin",
+  "summary": "`buyBYAdmin()` now starts with `require(msg.sender == admin, \"s\")`, the check MyCoinMaster added to its later implementation. Only the admin can credit a position without payment, so nobody else can mint the free 1% MYC airdrop that `swap()` redeemed for the pool's USDT.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://bscscan.com/address/0xf6c214f5fd46461e645ec54aef607e70c75454da#code",
+    "note": "The Mycoinmaster proxy (0xEF9A10…) now points to MycoinmasterV16 (0xf6c214f5…, verified on BscScan and Sourcify), whose buyBYAdmin() begins with require(msg.sender==admin ,\"s\") in the same place, after the two sale checks. Only that line is adopted here (whitespace normalised), on the blank line 258 of V7 so no line numbers move. V16's other changes (commenting out the minDeposit check, removing the referral loop, swap() cooldown/caps/registration checks, userBlock, new admin functions, new state) are not part of this fix and are left out. No post-mortem from the team was found; the defimon alert (https://t.me/defimon_alerts/1628) names the missing check."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x5b06288303fa4cdf99e53b25e0c880d360160536",
+      "chainId": 56,
+      "contractName": "MycoinmasterV7",
+      "files": [
+        "contracts/MycoinmasterV7.sol"
+      ]
+    }
+  ],
+  "test": "test/MyCoinMaster_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "s",
+    "label": "Reverts with \"s\" (the new admin check): no MYC minted, the pool keeps its 653.78 USDT"
+  },
+  "fix": {
+    "contract": "0x5b06288303fa4cdf99e53b25e0c880d360160536",
+    "file": "contracts/MycoinmasterV7.sol",
+    "line": 258,
+    "title": "Fix: only the admin may call buyBYAdmin()",
+    "text": "buyBYAdmin() now checks require(msg.sender == admin, \"s\") before it locks or mints anything. The attack contract is not the admin, so the call reverts: no locked position, no 1% airdrop, and therefore no free MYC to redeem through swap(). The revert unwinds the whole run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "Same attack: call buyBYAdmin() directly",
+      "text": "run() calls buyBYAdmin(1e14, self, self) on the Mycoinmaster proxy, exactly as in the vulnerable run, with no payment."
+    },
+    {
+      "contract": "0x5b06288303fa4cdf99e53b25e0c880d360160536",
+      "file": "contracts/MycoinmasterV7.sol",
+      "line": 257,
+      "title": "The sale checks still pass",
+      "text": "The daily-limit and sale-on checks are unchanged and pass: the sale is open and 1e14 fits under the daily limit."
+    },
+    {
+      "contract": "0x5b06288303fa4cdf99e53b25e0c880d360160536",
+      "file": "contracts/MycoinmasterV7.sol",
+      "line": 258,
+      "title": "Fix: the caller must be the admin",
+      "text": "require(msg.sender == admin, \"s\") fails for the attack contract and the call reverts before lock() or mintTokens() run. Nothing is minted, swap() is never reached, and the pool keeps its 653.78 USDT."
+    }
+  ]
+}

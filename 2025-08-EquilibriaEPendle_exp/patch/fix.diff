@@ -1,0 +1,19 @@
+--- a/contracts/Tools/VaultEPendle.sol
++++ b/contracts/Tools/VaultEPendle.sol
+@@ -416,6 +416,16 @@
+         return
+             ependle.balanceOf(address(this)) +
+             ePendleRewardPool.balanceOf(address(this));
++    }
++
++    function _beforeTokenTransfer(
++        address from,
++        address to,
++        uint256 amount
++    ) internal override {
++        if (from != address(0) && to != address(0)) {
++            revert("VaultEPendle: transfer not allowed");
++        }
+     }
+ 
+     receive() external payable {}

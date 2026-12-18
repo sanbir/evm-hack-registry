@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The re-entry point is GMX's OrderBook (0x09f77e8a13de9a35a7231028187e9fd5db8a2acb), not the Vault the Playground shows. OrderBook is verified on Arbiscan and its source recompiles to the exact on-chain runtime (solc 0.6.12, optimizer runs 1), but the Playground bundle for this page has no contractSources entry for it, so there is no source view to patch in the Playground. The patched runtime is compiled by patch/build-runtime.py and verified with Foundry only.",
+  "title": "Pay decrease-order collateral with a 2300-gas stipend, falling back to WETH",
+  "summary": "`OrderBook.executeDecreaseOrder` runs inside the Vault's leverage window that `PositionManager.executeDecreaseOrder` opens, and it paid the released WETH collateral as ETH with `sendValue` (all remaining gas). The account's code could call `Vault.increasePosition` from that payment and open shorts that `ShortsTracker` never sees. The patched payout uses `send` (2300 gas, too little for any call into GMX) and pays WETH when the account cannot take ETH within that limit.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://gmxio.substack.com/p/glp-funds-on-arbitrum-fully-recovered",
+    "note": "GMX's write-up names the cause: a re-entrancy from OrderBook (its link points at the ETH payout in OrderBook.sol), whose nonReentrant guard covers only OrderBook's own functions, let the attacker call Vault.increasePosition directly instead of through PositionRouter/PositionManager, which keep the average short price correct. GMX's response was operational (GMX v1 trading, order execution and GLP mint/redeem disabled on Arbitrum and Avalanche); gmx-contracts has no code fix for it (commits after 2025-07-09 change scripts, Timelock and RewardRouterV2 only). The code fix is ours: it closes the named re-entry with GMX's own pattern for ETH payouts in the same deployment (BasePositionManager._transferOutETHWithGasLimitIgnoreFail sends with the 2300-gas stipend 'to avoid front-running'), except that a failed send pays WETH instead of leaving the ETH in the contract, because OrderBook has no way to recover it. Only the collateral payout of executeDecreaseOrder changes: it is the only ETH payout to an order's account that happens while leverage is enabled (swap orders run without the window; execution fees go to the keeper's receiver). The write-up's Remediation attributes the bug to Vault close-path accounting; GMX's own analysis puts the cause in the re-entry that bypasses ShortsTracker."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x09f77e8a13de9a35a7231028187e9fd5db8a2acb",
+      "chainId": 42161,
+      "contractName": "OrderBook",
+      "files": ["contracts/core/OrderBook.sol"],
+      "runtime": "patch/runtime/0x09f77e8a13de9a35a7231028187e9fd5db8a2acb.hex",
+      "runtimeBuild": "patch/build-runtime.py"
+    }
+  ],
+  "test": "test/gmx_patch.sol"
+}

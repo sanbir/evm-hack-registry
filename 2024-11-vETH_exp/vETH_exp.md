@@ -391,6 +391,71 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Only lend virtual vETH into a pool that has no liquidity yet.** `takeLoan()` now requires the
+recipient pool's LP `totalSupply()` to be 0, so unbacked virtual vETH can only seed a brand-new
+pool, as `createLaunchPad` does at launch. The check replaces a blank line in the verified
+`VirtualToken`; storage layout, constructor and interface are unchanged.
+
+```diff
+     function takeLoan(address to, uint256 amount) external payable nonReentrant onlyValidFactory {
+         if (block.number > lastLoanBlock) {
+             lastLoanBlock = block.number;
+             loanedAmountThisBlock = 0;
+         }
+         require(loanedAmountThisBlock + amount <= MAX_LOAN_PER_BLOCK, "Loan limit per block exceeded");
+-
++        require(IERC20(to).totalSupply() == 0, "Virtual liquidity only seeds a new pool");
+         loanedAmountThisBlock += amount;
+         _mint(to, amount);
+         _increaseDebt(to, amount);
+```
+
+**Why it stops the exploit.** Virtual vETH is safe only as a pool's *initial* liquidity: the
+pool's `_debt` keeps it from ever leaving, and every real vETH in the pool was paid in by a
+buyer. Added to a live pool, it becomes extra reserve that sellers can trade against while the
+real vETH walks out. At the fork block the vETH-BIF pair held 152.53 vETH, of which 20 were its
+launch loan and 132.53 real; after the attack its debt is 320 and its reserve 320.02 vETH, so
+only 0.02 real vETH remain. The attacker's 132.51 ETH is that real vETH, not newly minted vETH
+(the `_debt` guard keeps all 300 virtual vETH inside the pair). With the fix, the pair's LP
+supply is not 0, so `takeLoan(pair, 300 ether)` reverts with
+`Virtual liquidity only seeds a new pool` and the factory call fails as a whole. The exploit
+ignores that failure, but its sell-back into the uninflated pool returns only 32,398.48 ETH of
+the 32,560.20 ETH borrowed, so the flash-loan repayment fails and the whole transaction reverts.
+
+**Provenance.** The exploited `LamboFactory` (`0x62f250CF…`) is unverified, so its own fix cannot
+be applied here. After the incident Lambo.win's factory no longer has `addVirtualLiquidity`: in
+the version audited by Code4rena in December 2024
+([LamboFactory.sol](https://github.com/code-423n4/2024-12-lambowin/blob/main/src/LamboFactory.sol))
+the only `takeLoan` call is in `createLaunchPad`, right after `createPair`, into the new pool
+before its first `mint`. The patch enforces that same invariant in the verified `VirtualToken`
+(a new pool has LP `totalSupply` 0); the check in the token is ours. Checking the pool's LP
+supply rather than its vETH balance means nobody can block a launch by sending dust vETH to the
+pool's predictable address first.
+
+**Verified with Foundry.** The patched source ([patch/src/src/VirtualToken.sol](patch/src/src/VirtualToken.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live `vETH`
+at the fork block ([patch/runtime/](patch/runtime/0x280a8955a11fcd81d72ba1f99d265a48ce39ac2e.hex)).
+[test/vETH_patch.sol](test/vETH_patch.sol) runs the same attack contract against both versions:
+
+```bash
+_shared/run_poc.sh 2024-11-vETH_exp --match-path test/vETH_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poolDrained` (control, original code) | PASS: exploit keeps 132.513467878 ETH; pair debt 20 → 320 vETH, real vETH in the pair 132.53 → 0.02 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack reverts; pair reserve stays 152.53 vETH, pair debt and vETH supply unchanged, no profit |
+| `test_patched_loanIntoLivePoolReverts` (direct call) | PASS: the factory's `takeLoan(pair, 300 ether)` reverts with `Virtual liquidity only seeds a new pool` |
+| `test_patched_launchIntoNewPoolStillWorks` (launch flow) | PASS: a 300-vETH loan seeds a new pair, a second loan into it is refused, a 1 ETH buy/sell round trip returns 0.994 ETH and the 300 virtual vETH stay in the pool |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `VirtualToken`. "Go to the fix" stops on the new check in
+`takeLoan()`, where the factory's loan into the live pair is refused.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

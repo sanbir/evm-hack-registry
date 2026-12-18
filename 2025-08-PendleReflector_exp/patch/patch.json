@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only accept registered Pendle markets, and only tokens their SY takes directly",
+  "summary": "Before Reflector spends its own balance it now asks Pendle's market factories whether the caller-supplied `market` is one of theirs (`INVALID_MARKET` otherwise). In the token-input branches, where the caller names the token, that token must also be one the market's SY accepts directly, with no aggregator route to a caller-chosen `pendleSwap` (`INVALID_TOKEN_IN` otherwise), so no caller can make Reflector hand over a token outside the market, such as its PTs.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/1597",
+    "note": "Pendle did not ship a code fix for this: per the defimon alert channel, Pendle replied that sweeping Reflector's dust is intended behaviour. The redeployed Reflector (0x30544e00Cf296B34A9eE59E5540Ae2f9CCCD55DD, verified on Arbiscan, and pendle-core-v2-public contracts/router/Reflector.sol) keeps reflect() permissionless and the market unchecked; it only adds a sweep of the market's SY/PT/YT leftovers to the receiver after each call, which does not stop this attack on a balance that is already there. The fix here is ours: it removes the write-up's root cause (an unvalidated, caller-supplied market decides which token Reflector spends) with Pendle's own registry check, IPMarketFactory.isValidMarket, against the four Arbitrum market factories that existed at the fork block (deployments/42161-core.json; V6 was deployed later). Factories are constants because an etched runtime cannot take new immutables. A factory that does not answer counts as 'not registered'. A market check alone would not cover the token-input branches: there the caller names TokenInput.tokenIn and pendleSwap, and the Router's aggregator branch transfers Reflector's full balance of that token to pendleSwap. So those branches also require tokenIn to be one the market's SY accepts directly (SwapType NONE with tokenIn == tokenMintSy, or the ETH_WETH wrap), checked with IStandardizedYield.isValidTokenIn. This drops aggregator-routed token inputs from reflect(). Reflector's balance of a real market's SY, or of a token that SY accepts, stays claimable by any caller, which Pendle calls intended."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x5039da22e5126e7c4e9284376116716a91782faf",
+      "chainId": 42161,
+      "contractName": "Reflector",
+      "files": [
+        "contracts/pendle/contracts/router/Reflector.sol"
+      ]
+    }
+  ],
+  "test": "test/PendleReflector_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INVALID_MARKET",
+    "label": "Reverts with INVALID_MARKET: Reflector keeps its full PT-mPendle and PT-stk-EPendle balances"
+  },
+  "fix": {
+    "contract": "0x5039da22e5126e7c4e9284376116716a91782faf",
+    "file": "contracts/pendle/contracts/router/Reflector.sol",
+    "line": 100,
+    "title": "Fix: the market must be registered with a Pendle factory",
+    "text": "_scaleSyInput() now calls _requirePendleMarket(market) before it calls readTokens() on the caller-supplied market. The attacker's contract was created by none of Pendle's market factories, so the check reverts with INVALID_MARKET: Reflector never reads a PT balance, never approves the Router for the PT, and never forwards the forged limit router."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Same attack: drain both PT tokens in turn",
+      "text": "attack() starts exactly as in the vulnerable run, with PT-mPendle first. The same contract again poses as both the Pendle market and the limit router."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "Forged calldata goes into reflect()",
+      "text": "The exploit calls the permissionless reflect() with swapExactSyForYt calldata whose market and limit.limitRouter both point at itself. reflect() is still callable by anyone; what changes is which markets it accepts."
+    },
+    {
+      "contract": "0x5039da22e5126e7c4e9284376116716a91782faf",
+      "file": "contracts/pendle/contracts/router/Reflector.sol",
+      "line": 71,
+      "title": "The SY branch asks for Reflector's balance",
+      "text": "_getNewCalldata() decodes the caller's market (v2) and calls _scaleSyInput(v2) to replace exactSyIn with Reflector's own balance, as before."
+    },
+    {
+      "contract": "0x5039da22e5126e7c4e9284376116716a91782faf",
+      "file": "contracts/pendle/contracts/router/Reflector.sol",
+      "line": 100,
+      "title": "Fix: check the market before trusting it",
+      "text": "The first thing _scaleSyInput() does now is _requirePendleMarket(market). readTokens(), the next line, only runs for a market that a Pendle factory created."
+    },
+    {
+      "contract": "0x5039da22e5126e7c4e9284376116716a91782faf",
+      "file": "contracts/pendle/contracts/router/Reflector.sol",
+      "line": 126,
+      "title": "Ask the Pendle market factories",
+      "text": "_isMarketOf() calls isValidMarket(market) on each Arbitrum market factory (V5, V4, V3, then the original one). A factory that does not answer true counts as 'not registered'."
+    },
+    {
+      "contract": "0x5039da22e5126e7c4e9284376116716a91782faf",
+      "file": "contracts/pendle/contracts/router/Reflector.sol",
+      "line": 121,
+      "occurrence": 2,
+      "title": "No factory knows the forged market: INVALID_MARKET",
+      "text": "The last factory answers no as well. Every check came back false, so the require on the next line reverts with INVALID_MARKET and the whole attack reverts. Reflector keeps its 1,189.91 PT-mPendle and 291.43 PT-stk-EPendle."
+    }
+  ]
+}

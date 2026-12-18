@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vulnerable code runs in the Camelot position oracle 0x48288207b349cb1aa9fdfcada0cbbbd1b946fcbf, an AlgebraV1PriceOracle that the verified ArbitrumPriceOracle 0xa185a8c0929d473f2d0d2a132c4464fc01380bce deployed from its constructor. 0x4828... has no verified source of its own on Arbiscan and no source view in the Playground bundle, so build-poc-patch.mjs cannot fetch or match it and there is no Patched mode. Its runtime is, byte for byte, the AlgebraV1PriceOracle compiled from ArbitrumPriceOracle's verified source (solc 0.5.17, optimizer 200 runs); patch/runtime/<address>.hex is that contract compiled the same way with the two patched files from patch/src/, and the forge test etches it.",
+  "title": "Value LP-NFT positions at the oracle price, not at the pool's spot price",
+  "summary": "`NFPOracle.getPriceByPositionData()` now splits a position's liquidity into token amounts at a `sqrtRatioX96` derived from the same oracle USD prices it uses to value the two tokens, instead of the pool's `globalState()` / `slot0()` spot price. Pumping the pool inside the transaction no longer changes what an LP NFT is worth as collateral.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://bitfinding.com/blog/paribus-hack-interception",
+    "note": "BitFinding's write-up (the only public post-mortem) says the attacker used 'price manipulation and a bug' and that BitFinding intercepted the attack; it names no fix. No Paribus post-mortem, fix commit or redeployed NFT oracle was found (web search; 0x4828... and the aggregator are unchanged). The fix is the write-up's remediation items 1-2: derive the amount split from a manipulation-resistant price and use one price basis for split and valuation. It is applied once in the shared NFPOracle base, so it covers both the Camelot (AlgebraV1PriceOracle, globalState) and Uniswap V3 (UniV3PriceOracle, slot0) position oracles; only the Camelot one is exercised by this PoC. No storage, constructor or external-interface change. The per-token PBX price itself is still the existing 30-minute Algebra TWAP oracle; hardening that feed is out of scope of this patch."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x48288207b349cb1aa9fdfcada0cbbbd1b946fcbf",
+      "chainId": 42161,
+      "contractName": "AlgebraV1PriceOracle",
+      "files": [
+        "contracts/PriceOracle/Impl/UniV3PriceOracle.sol",
+        "contracts/PriceOracle/Impl/AlgebraV1PriceOracle.sol"
+      ]
+    }
+  ],
+  "test": "test/Paribus_patch.sol"
+}

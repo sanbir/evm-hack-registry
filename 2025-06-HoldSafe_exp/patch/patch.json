@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to price HS off an HS/WBNB pair that was traded in the same block",
+  "summary": "`getTokenAmountFromUSDT()`, which `Stake()`, `Claim()` and `Rewards()` all use to convert USDT figures into HS, now reads the HS/WBNB pair's `blockTimestampLast` first and reverts if the pair's reserves already moved in the current block. A flash-loan swap and a stake priced off it can no longer happen in one transaction, so the attacker cannot book 2,000-USDT stakes for about 2% of their fair HS cost.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/1320",
+    "note": "No post-mortem, fix commit or patched redeploy of Hold_Safe was found (searched the web for the project, the contract and the attack; the only public source is the Defimon alert). The cause is the one the alert and the write-up name: stake sizes and payouts are priced from the live PancakeSwap getAmountsOut quote on the thin HS/WBNB pair. The full fix is a time-weighted price (TWAP) or an external feed, but a TWAP needs stored price observations that the deployed contract never recorded, so it cannot run on the fork state. This patch is the smallest change that removes the same-transaction manipulation the attack depends on (write-up remediation item 3): the quote is accepted only while the HS/WBNB reserves are those the block started with. It uses the IPancakePair interface already declared in the verified file. The deep WBNB/USDT leg is not checked, as it is traded nearly every block. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x2496b87189d5ae18d4d83b8a7039b0c8a07d98d4",
+      "chainId": 56,
+      "contractName": "Hold_Safe",
+      "files": ["Hold_Safe.sol"]
+    }
+  ],
+  "test": "test/HoldSafe_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "HS price moved this block",
+    "label": "Reverts with \"HS price moved this block\" on the first Stake(): no cheap stakes, no referral rewards, Hold_Safe keeps its HS"
+  },
+  "fix": {
+    "contract": "0x2496b87189d5ae18d4d83b8a7039b0c8a07d98d4",
+    "line": 431,
+    "title": "Fix: no HS quote from a pair already moved in this block",
+    "text": "getTokenAmountFromUSDT() reads the HS/WBNB pair's blockTimestampLast before asking the router for a quote. The attacker's 224 WBNB swap updated the pair earlier in this same transaction, so the timestamp equals block.timestamp and the call reverts with \"HS price moved this block\". The revert unwinds the stake, the helper deploy and the swap."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Same attack: flash-buy HS",
+      "text": "The 224 WBNB flash capital is swapped for HS on PancakeSwap, exactly as in the vulnerable run. The swap updates the HS/WBNB pair's reserves and its blockTimestampLast to this block."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "Deploy the first staking helper",
+      "text": "A fresh StakeHelper is deployed to open the first staking account, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "The helper tries to stake 2,000 USDT",
+      "text": "The helper receives the HS bag and calls Stake(2000 USDT, address(0)), hoping the pumped quote prices the stake at about 2% of the HS it would cost at the fair price."
+    },
+    {
+      "contract": "0x2496b87189d5ae18d4d83b8a7039b0c8a07d98d4",
+      "line": 370,
+      "title": "Stake() asks for the HS price",
+      "text": "Stake() calls getTokenAmountFromUSDT(usdtAmount) to size the HS deposit, the same line the attack relied on."
+    },
+    {
+      "contract": "0x2496b87189d5ae18d4d83b8a7039b0c8a07d98d4",
+      "line": 431,
+      "title": "Fix: the quote is refused",
+      "text": "The HS/WBNB pair was last updated in this block (by the attacker's own swap), so getTokenAmountFromUSDT() reverts with \"HS price moved this block\" before reading the router. The whole attack transaction reverts: no stake is booked, no referral reward accrues and no HS leaves Hold_Safe."
+    }
+  ]
+}

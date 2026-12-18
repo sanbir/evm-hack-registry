@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Debit the sender from its own balance instead of from an external contract's return value",
+  "summary": "`marketAndTIFFs()` no longer calls the hidden contract at storage slot `0x52` and no longer writes `_balances[sender] = result - amount`; it debits `_balances[sender] - amount` with checked arithmetic. A transfer can then only move tokens the sender holds, so `skim(pair)` and `transfer(pair, 1)` cannot rewrite the pair's SBF balance and `sync()` keeps an honest reserve.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/CertiKAlert/status/1897973904653607330",
+    "note": "SamPrisonman is a backdoored meme token: there was no protocol response and no fixed redeploy, and the CertiK alert linked from the PoC (an X post) only flags the incident. The fix is ours and is remediation item 1 of the write-up: the standard ERC20 sender debit with Solidity 0.8 checked arithmetic, replacing the external call whose return value set the balance. The constructor's obfuscated sstore of slots 0x50-0x52 is left as is (constructor code never runs on an etched runtime, and nothing reads slot 0x52 any more). No storage layout or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xddf309b8161aca09ea6bbf30dd7cbd6c474ff700",
+      "chainId": 1,
+      "contractName": "SamPrisonman",
+      "files": [
+        "SamPrisonman.sol"
+      ]
+    }
+  ],
+  "test": "test/UNI_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No profit: the attacker gets back 3976 of its 4000 wei; the pool keeps its 6.5793 WETH and its SBF reserve"
+  },
+  "fix": {
+    "contract": "0xddf309b8161aca09ea6bbf30dd7cbd6c474ff700",
+    "file": "SamPrisonman.sol",
+    "line": 171,
+    "occurrence": 5,
+    "title": "Fix: the pair's balance is debited, not overwritten",
+    "text": "skim(pair) makes the pair transfer its excess SBF (0) to itself. The patched marketAndTIFFs() makes no call to the hidden contract: it debits the pair's real balance by 0, so the pair keeps all its SBF instead of having its balance written to 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 49,
+      "title": "Same attack: ping the unverified primer helper",
+      "text": "run() starts exactly as in the vulnerable run, calling selector 0x4f49cd31 on the unverified helper. The patched token no longer calls any outside contract, so whatever this step arms has nothing to act on."
+    },
+    {
+      "contract": "exploit",
+      "line": 56,
+      "title": "Dust-buy SBF with the 4000 wei",
+      "text": "The router swaps the attacker's 4000 wei for SBF. The pair's transfer to the attacker now goes through the plain debit: the pair loses exactly what the attacker receives."
+    },
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "skim(pair): the pair transfers its excess to itself",
+      "text": "In the vulnerable run this self-transfer let the hidden contract write the pair's SBF balance to 0. The pair's excess is 0, so it calls transfer(pair, 0)."
+    },
+    {
+      "contract": "0xddf309b8161aca09ea6bbf30dd7cbd6c474ff700",
+      "file": "SamPrisonman.sol",
+      "line": 171,
+      "occurrence": 5,
+      "title": "Fix: the debit uses the real balance",
+      "text": "_balances[pair] = _balances[pair] - 0: the pair keeps its full SBF balance. No external call, no overwrite."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "transfer(pair, 1) moves exactly 1 SBF wei",
+      "text": "The attacker's balance drops by 1 and the pair's rises by 1. Nothing pins the pair's balance to 1 any more."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "sync() adopts an honest balance",
+      "text": "sync() sets the SBF reserve to the pair's real balance, about 151.54M SBF, not 1. The pool price is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "The sell returns only the dust",
+      "text": "Selling the SBF back at the fair price returns 3976 wei to the attacker, less than the 4000 wei it put in. The pool keeps its 6.5793 WETH (plus 24 wei of fees)."
+    }
+  ]
+}

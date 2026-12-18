@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove the GenericRoute swap method",
+  "summary": "`_executeSwapStep` now reverts with `INVALID_SWAP_METHOD()` for `SwapMethod.GenericRoute`, and `_swapGenericRoute` (the caller-chosen `router.call(data)`) is gone. The periphery can then only call its own fixed DEX routers, so a caller can no longer make it execute `transferFrom(victim, attacker, amount)` on a token users approved to it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x6ae1b48f10a629d34a5abc616a1d330b75d7120e#code",
+    "note": "Size's own redeploy: the same deployer (0xa5040d66…bb21) that created FlashLoanLoopingV1_7 deployed a new FlashLoanLooping implementation (0x6ae1b48f…, block 23,283,372, 3 Sep 2025) with a FlashLoanLoopingFactory. Its DexSwapUpgradeable has no GenericRoute (SwapMethod is only UniswapV2, UniswapV3, SellPt, BuyPt), so no swap path makes an arbitrary call. The redeploy is a larger redesign (per-user owner-only clones, validated markets, Morpho flash loans, OneInch/Unoswap also dropped); only the GenericRoute removal is adopted here. The GenericRoute enum member and its params struct are kept so the other methods keep their encoding, and the branch reverts with the contract's existing INVALID_SWAP_METHOD() error (the error the redeploy's swap dispatcher uses in its fallback branch). No public post-mortem was found."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4b356dc596dd508836bd9e8fe5acad81f8cf9019",
+      "chainId": 1,
+      "contractName": "FlashLoanLoopingV1_7",
+      "files": ["src/liquidator/DexSwap.sol"]
+    }
+  ],
+  "test": "test/SizeFlashLoanLooping_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INVALID_SWAP_METHOD()",
+    "label": "Reverts with INVALID_SWAP_METHOD(): no transferFrom runs, the victim keeps its 540.576557 PT-wstUSR"
+  },
+  "fix": {
+    "contract": "0x4b356dc596dd508836bd9e8fe5acad81f8cf9019",
+    "file": "src/liquidator/DexSwap.sol",
+    "line": 127,
+    "title": "Fix: GenericRoute is rejected",
+    "text": "The swap step the attacker sent is a GenericRoute whose \"router\" is the PT token and whose data is transferFrom(victim, attacker, amount). The patched _executeSwapStep() no longer has a code path that calls a caller-chosen address with caller-chosen calldata: GenericRoute now reverts with INVALID_SWAP_METHOD(). The revert unwinds executeOperation(), Aave's flashLoan() and the attacker's call, so the periphery never touches the victim's allowance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "Same attack: wrap dust ETH into WETH",
+      "text": "run() starts exactly as in the vulnerable run: it wraps 10,000 wei into WETH for the GenericRoute step's tokenIn field."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "The same malicious swap step",
+      "text": "The GenericRoute payload still sets router = the PT token and data = transferFrom(victim, attacker, 540.576557e18). Nothing about the attack input changes."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "The public entrypoint is still callable",
+      "text": "loopPositionWithFlashLoan() keeps its interface and stays permissionless; the attacker calls it with a zero flash loan and its own contract as sizeMarket and collateralToken."
+    },
+    {
+      "contract": "0x4b356dc596dd508836bd9e8fe5acad81f8cf9019",
+      "file": "src/zaps/FlashLoanLoopingV1_7.sol",
+      "line": 194,
+      "title": "Aave calls back; the swap steps run",
+      "text": "Aave's zero-amount flashLoan() calls executeOperation(), which hands the attacker's swapParamsArray to _swap() as before."
+    },
+    {
+      "contract": "0x4b356dc596dd508836bd9e8fe5acad81f8cf9019",
+      "file": "src/liquidator/DexSwap.sol",
+      "line": 127,
+      "title": "Fix: GenericRoute reverts",
+      "text": "_executeSwapStep() sees SwapMethod.GenericRoute and reverts with INVALID_SWAP_METHOD(). There is no router.call(data) left to run, so the PT transferFrom never happens and the whole transaction rolls back: the victim keeps its 540.576557 PT-wstUSR, the attacker gets nothing."
+    }
+  ]
+}

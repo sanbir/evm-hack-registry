@@ -1,0 +1,24 @@
+--- a/contracts/Settlement.sol
++++ b/contracts/Settlement.sol
+@@ -94,6 +94,7 @@
+ 
+     bytes4 private constant _FILL_ORDER_TO_SELECTOR = 0xe5d7bde6; // IOrderMixin.fillOrderTo.selector
+     bytes4 private constant _WRONG_INTERACTION_TARGET_SELECTOR = 0x5b34bf89; // WrongInteractionTarget.selector
++    bytes4 private constant _INCORRECT_CALLDATA_PARAMS_SELECTOR = 0x969d9818; // IncorrectCalldataParams.selector
+ 
+     function _settleOrder(bytes calldata data, address resolver, uint256 totalFee, bytes memory tokensAndAmounts) private {
+         OrderLib.Order calldata order;
+@@ -125,6 +126,13 @@
+                 }
+             }
+ 
++            // Fix: the interaction (length word and bytes) must lie inside `data`, so the
++            // length and offset arithmetic below can never wrap around
++            if or(or(gt(interactionLengthOffset, data.length), gt(interactionLength, data.length)), gt(add(interactionOffset, interactionLength), data.length)) {
++                mstore(0, _INCORRECT_CALLDATA_PARAMS_SELECTOR)
++                revert(0, 4)
++            }
++
+             // Copy calldata and patch interaction.length
+             let ptr := mload(0x40)
+             mstore(ptr, _FILL_ORDER_TO_SELECTOR)

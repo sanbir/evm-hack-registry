@@ -302,6 +302,63 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Restrict claim() to the Lock's owner.** `claim()` gets the contract's own `onlyOwner` modifier,
+which was defined but never applied. Nothing else changes: same storage layout, same constructor,
+same external interface, and the tokens still go to `msg.sender`, which can now only be the owner.
+
+```diff
+-    function claim() external onlyOnOrAfter(claims.releaseDate) {
++    function claim() external onlyOwner onlyOnOrAfter(claims.releaseDate) {
+         require(!claims.claimed, 'Already claimed');
+ 
+         claims.claimed = true;
+```
+
+**Why it stops the exploit.** The attack's only free step is `Lock.claim()` from the attack
+contract; the two swaps just sell what it returns. With the fix, `onlyOwner` runs first and
+`require(msg.sender == owner, 'Not authorized')` fails for the attack contract, so the whole
+transaction reverts: the Lock keeps all 110,000 BTC24H, `claimed` stays `false`, and the attacker
+takes 0 USDT and 0 WBTC instead of 4,953.025389 USDT + 0.76433345 WBTC.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of `Lock` was found; the only
+public source is the TenArmor alert (https://x.com/TenArmorAlert/status/1868845296945426760).
+The patch is item 1 of the Remediation above in its smallest form: apply the existing
+`onlyOwner` modifier. The owner (`0x88538ab036824F5B8B904f3e3c6015D125AA629E`) is set to the
+deployer in the constructor and is the only identity the contract records, so it is the only
+account that can release the tokens. A separate beneficiary field or a per-address ledger
+(items 1–2) would need new state and a constructor or interface change. The fork state used by
+the PoC never captured `owner` (slot 1), because the original attack never reads it; the patch
+test and the Playground's patched run set it to the real on-chain value (read with
+`eth_getStorageAt`; Lock has no owner setter, so it is the same at the fork block).
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Lock.sol](patch/src/contracts/Lock.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live `Lock`
+at the fork block ([patch/runtime/](patch/runtime/0x968e1c984a431f3d0299563f15d48c395f70f719.hex)).
+[test/BTC24H_patch.sol](test/BTC24H_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-12-BTC24H_exp --match-path test/BTC24H_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_claimDrainsLock` (control, original code) | PASS: Lock 110,000 → 0 BTC24H; attacker +4,953.025389 USDT, +0.76433345 WBTC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `start()` reverts with `Not authorized`; Lock keeps 110,000 BTC24H, unclaimed; attacker +0 USDT, +0 WBTC |
+| `test_patched_ownerClaimsAfterRelease` (lock still works) | PASS: owner's early claim reverts `Too early to claim`; after the release date the owner receives 110,000 BTC24H once; a second claim reverts `Already claimed` |
+
+The folder's original `testExploit()` (in `test/BTC24H_exp.sol` and its copy `test/2024-12-BTC24H.sol`)
+currently fails in this offline harness with `CreateCollision`: the saved fork state already has
+code at the test contract's first `CREATE` address. The patch test deploys the same attack
+contract with `CREATE2` to avoid that.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Lock`. "Go to the fix" stops on the `onlyOwner` check that rejects
+the attack contract.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo bundles many unrelated

@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Return the minted amount through transient slot 2, keeping slot 1 for the pool address only",
+  "summary": "`uniswapV3SwapCallback()` now hands the minted amount back to `mint()` in transient slot 2 instead of overwriting slot 1. Slot 1, the value the callback's `msg.sender == tload(1)` check trusts, then only ever holds the Uniswap pool the Vault itself chose, so a deposit sized to a CREATE2 address no longer turns into a callback credential.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/SIR-trading/Core/commit/4e9d948a5d89c051d53be105fcacb71461ef4998",
+    "note": "SIR's own fix commit of 2 Apr 2025 in SIR-trading/Core (\"bugfix: slot 1 of transient storage was reused allowing a smart attacker to call uniswapV3SwapCallback\"): it changes `tstore(1, amount)` to `tstore(2, amount)` in the callback and `tload(1)` to `tload(2)` in `mint()`. Applied verbatim to the verified Vault source; no other line changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb91ae2c8365fd45030aba84a4666c4db074e53e7",
+      "chainId": 1,
+      "contractName": "Vault",
+      "files": [
+        "src/Vault.sol"
+      ]
+    }
+  ],
+  "test": "test/LeverageSIR_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts (empty require): the forwarder and the exploit contract both fail the callback check, nothing leaves the Vault"
+  },
+  "fix": {
+    "contract": "0xb91ae2c8365fd45030aba84a4666c4db074e53e7",
+    "file": "src/Vault.sol",
+    "line": 300,
+    "title": "Fix: the minted amount goes to slot 2, not slot 1",
+    "text": "The attacker's first mint still returns exactly uint160(0x…1271551295307acc16ba1e7e0d4281), but the callback now stores it with `tstore(2, amount)`. Slot 1 keeps the address of the Uniswap pool the Vault swapped against, so the forged address never becomes the value `uniswapV3SwapCallback()` authenticates against."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 166,
+      "title": "Same attack: mint APE with a deposit sized to a target address",
+      "text": "After creating its own pool and a fresh vault, the exploit calls `Vault.mint()` with the debt token, exactly as in the vulnerable run. The first APE mint on the new vault will return the deposit verbatim."
+    },
+    {
+      "contract": "0xb91ae2c8365fd45030aba84a4666c4db074e53e7",
+      "file": "src/Vault.sol",
+      "line": 218,
+      "title": "Slot 1 holds the pool the Vault chose",
+      "text": "`mint()` stores the Uniswap pool address in transient slot 1 before the swap, so the callback can check its caller. Unchanged by the fix."
+    },
+    {
+      "contract": "0xb91ae2c8365fd45030aba84a4666c4db074e53e7",
+      "file": "src/Vault.sol",
+      "line": 300,
+      "title": "Fix: the return value goes to slot 2",
+      "text": "The callback writes the minted amount (95759995883742311247042417521410689 = uint160 of the forwarder address) to slot 2. Slot 1 still holds the pool address."
+    },
+    {
+      "contract": "0xb91ae2c8365fd45030aba84a4666c4db074e53e7",
+      "file": "src/Vault.sol",
+      "line": 245,
+      "title": "mint() reads its result from slot 2",
+      "text": "`mint()` picks the amount up from slot 2 and returns it as before: the honest mint path works the same."
+    },
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "The forwarder is deployed at the chosen address",
+      "text": "ImmutableCreate2Factory still deploys the forwarder at 0x…1271551295307acc16ba1e7e0d4281. But that address is no longer what slot 1 holds."
+    },
+    {
+      "contract": "0xb91ae2c8365fd45030aba84a4666c4db074e53e7",
+      "file": "src/Vault.sol",
+      "line": 262,
+      "occurrence": 4,
+      "title": "The forwarder fails the callback check",
+      "text": "`require(msg.sender == tload(1))` compares the forwarder with the pool address and reverts. The exploit ignores the failed low-level call, so no USDC moves."
+    },
+    {
+      "contract": "0xb91ae2c8365fd45030aba84a4666c4db074e53e7",
+      "file": "src/Vault.sol",
+      "line": 262,
+      "occurrence": 6,
+      "title": "The WBTC sweep reverts the whole attack",
+      "text": "The exploit contract calls `uniswapV3SwapCallback()` itself for WBTC. It is not the pool either, so the check reverts, and this time the revert is not caught: the whole transaction unwinds and the Vault keeps its 17,814.86 USDC, 1.4085 WBTC and 119.87 WETH."
+    }
+  ]
+}

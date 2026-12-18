@@ -1,0 +1,36 @@
+--- a/Token.sol
++++ b/Token.sol
+@@ -478,7 +478,7 @@
+         _spendAllowance(owner, to, 0);
+         _transfer(owner, to, amount);
+         if(pair == msg.sender){
+-            _calulate(to,amount);
++            _calulateOnBuy(to,amount); // FIX: reward only a real buy, not skim() or other pair transfers
+         }
+         return true;
+     }
+@@ -625,4 +625,24 @@
+         }
+     }
+     receive() external payable {}
++
++    // FIX: a pair-sent transfer is rewarded only for the H2O the buyer has already paid for:
++    // the USDT the pair holds above its reserve, priced like PancakeLibrary.getAmountOut. skim(),
++    // liquidity removal and flash swaps repaid in H2O pay no USDT in, so they earn no reward.
++    function _calulateOnBuy(address to, uint256 amount) internal {
++        (uint112 r0, uint112 r1,) = IUniswapV2Pair(pair).getReserves();
++        bool h2oIs0 = IUniswapV2Pair(pair).token0() == address(this);
++        uint256 h2oReserve = h2oIs0 ? r0 : r1;
++        uint256 quoteReserve = h2oIs0 ? r1 : r0;
++        uint256 h2oLeft = _balances[pair];
++        if (h2oLeft >= h2oReserve) return; // no H2O left the reserve (skim)
++        uint256 usdtIn = IERC20(usdt).balanceOf(pair);
++        if (usdtIn <= quoteReserve) return; // nothing paid in yet (flash swap)
++        usdtIn -= quoteReserve;
++        uint256 paidFor = usdtIn * 9975 * h2oReserve / (quoteReserve * 10000 + usdtIn * 9975);
++        uint256 bought = h2oReserve - h2oLeft;
++        if (bought > paidFor) bought = paidFor;
++        if (bought > amount) bought = amount;
++        if (bought > 0) _calulate(to, bought);
++    }
+ }

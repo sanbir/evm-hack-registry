@@ -304,6 +304,73 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Make the swap helpers that spend Pledge's own tokens internal.** `swapTokenU` and its sibling
+`swapToken` change from `public` to `internal`. That is the whole patch: two words, no storage
+layout change, no constructor change, and every other function, including `pledgeU`, keeps its
+interface. Both helpers stay available to the contract's own code (`pledgeU` calls `swapTokenU`,
+`swapTokenForFund` calls `swapToken`); only the outside entry points disappear.
+
+```diff
+-    function swapTokenU(uint256 amount, address _target) public {
++    function swapTokenU(uint256 amount, address _target) internal {
+         IERC20(_token).approve(address(_swapRouter), MAX);
+         address[] memory path = new address[](2);
+         path[0] = _token;
+@@
+-    function swapToken(uint256 amount, address _target) public {
++    function swapToken(uint256 amount, address _target) internal {
+         uint totalAmount = IERC20(_USDT).balanceOf(address(this));
+         require(totalAmount >= amount, "balance not enough");
+         IERC20(_token).approve(address(_swapRouter), MAX);
+```
+
+**Why it stops the exploit.** The attack is one external call, `swapTokenU(989,644,233.34 MFT,
+attacker)`, that makes Pledge sell its own MFT and send the USDT to the caller. In the patched
+contract no external function matches that selector and `Pledge` has no fallback, so the call
+reverts with empty data before any approval or swap. Pledge keeps its 989,644,233.34 MFT, the
+pair keeps its 15,000 USDT, and the attacker receives 0 USDT instead of 14,994.30. `swapToken`
+is closed too because it is the same flaw in the other direction: anyone could have spent
+Pledge's USDT on MFT for any recipient.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of `Pledge` was found (the
+DeFiHackLabs entry carries no analysis links), so this fix is derived. It is item 1 of the
+Remediation above, applied to the two helpers that take a caller-chosen recipient. An
+`onlyOwner` guard would not work here: `pledgeU` calls `swapTokenU` with `msg.sender` set to the
+staking user, so an owner check would break staking. The other items (a hard-coded recipient,
+a real `amountOutMin`, the always-true guard in `withdrawTokens`) are hardening, not needed to
+close this hole, and are left out.
+
+**Verified with Foundry.** The patched source ([patch/src/Pledge.sol](patch/src/Pledge.sol)) is
+compiled with the on-chain contract's exact compiler settings (it reproduces the deployed
+bytecode before patching) and etched over the live `Pledge` at the fork block
+([patch/runtime/](patch/runtime/0x061944c0f3c2d7dabafb50813efb05c4e0c952e1.hex)).
+[test/Pledge_patch.sol](test/Pledge_patch.sol) runs the Playground's attacker contract
+([test/2024-12-Pledge.sol](test/2024-12-Pledge.sol)) against both versions:
+
+```bash
+_shared/run_poc.sh 2024-12-Pledge_exp --match-path test/Pledge_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPledgeMft` (control, original code) | PASS: Pledge's MFT 989,644,233.34 → 0; attacker receives 14,994.30 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the call reverts; Pledge keeps 989,644,233.34 MFT, the pair keeps 15,000 USDT, the attacker has 0 USDT |
+| `test_patched_swapHelpersNotCallableFromOutside` | PASS: direct calls to `swapTokenU` and `swapToken` from an outside account fail; nothing moves |
+| `test_patched_pledgeUStillSwapsThroughInternalHelper` (staking still works) | PASS: a 200 USDT stake is split 10 / 140 / 50 USDT and Pledge's internal `swapTokenU` sells 0.0001 MFT for 0.00000399 USDT to the 5% wallet |
+
+The staking test writes the storage `pledgeU` reads but the fork dump lacks (the MainPledge
+address, the three payout wallets and `_decimals`) with their real values at the fork block, and
+mocks the two MainPledge calls (its code is not in the dump), forcing the branch that calls
+`swapTokenU`.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Pledge`. "Go to the fix" stops in Pledge's function dispatcher,
+where the `swapTokenU` call finds no matching function and reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo

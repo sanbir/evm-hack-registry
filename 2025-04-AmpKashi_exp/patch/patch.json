@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refresh the oracle rate before every solvency check of a borrower",
+  "summary": "The `solvent` modifier and the end of `cook()` now call `updateExchangeRate()` (through a small `_updateExchangeRateIfBorrower()` helper) before `_isSolvent()` whenever the caller has debt, the same way `liquidate()` already refreshes the rate. A borrow is then priced at the oracle's current rate, and reverts when the oracle cannot give one, never at a cached `exchangeRate` that stopped tracking AMP's price.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blocksec.com/blog/a-logic-bug-identified-in-sushiswaps-kashi-pair-medium-risk-v1-contract-1",
+    "note": "BlockSec's analysis of the earlier (Dec 2022) KashiPairMediumRiskV1 incident names this exact cause: borrow() checks solvency with the stored exchangeRate while liquidate() refreshes it first. Sushi's response was operational (protecting the vulnerable pools, compensating users; BlockSec's interim advice was to call updateExchangeRate() periodically); no fixed KashiPairMediumRiskV1 was published, so the code fix is ours: refresh the rate in the two solvency checks, as liquidate() does. The refresh is skipped when the caller has no debt, because _isSolvent() returns true without reading the rate then (so collateral without debt stays withdrawable when the oracle is down). The check lives in one private helper instead of inline in the modifier because the modifier is inlined into borrow() and removeCollateral(): inline, the patched runtime would be 24,587 bytes (over the 24,576-byte EIP-170 limit); with the helper it is 24,544 bytes, still deployable. Why the cached rate was wrong in this incident: the pair's oracle is ChainlinkOracleV2 0x00632CFe43d8F9f8E6cD0d39Ffa3D4fa7ec73CFB with oracleData (USDC/USD feed 0x8fffffd4afb6115b954bd326cbe7b4ba576818f6, AMP/USD feed 0x8797abc4641de76342b8ace9c63e3301dc35e3d8, 1e6). The AMP/USD proxy's aggregator was set to address(0) at block 16,493,699 (26 Jan 2023), so oracle.get() reverts, updateExchangeRate() can never succeed, and exchangeRate stayed frozen at 2.016e32 (AMP at ~$0.00496); the attacker paid ~$0.0034 per AMP (7,091.76 USDC worth of WETH for 2,073,541 AMP). Not an AMP spot-price manipulation: the oracle is Chainlink, not DEX reserves. The sparse fork dump never captured the oracle path, so the patched run installs the real code and storage read by updateExchangeRate() at block 22,217,307 (read with an archive node via forge's state-diff recording and cast code -B 22217307): extraCodeOverrides = runtime code of the oracle, both feed proxies (EACAggregatorProxy, identical code) and the USDC/USD aggregator 0xc9e1a09622afdb659913fefe800feae5dbbfe9d7; storageOverrides = the pair's oracle/oracleData slots (9, 10, keccak(10)+0..2), the USDC/USD proxy's phase slot 2, the aggregator's access-list, hot-vars and transmission slots, and the AMP/USD proxy's phase slot 2 (phaseId 2, aggregator 0)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x2cba6ab6574646badc84f0544d05059e57a5dc42",
+      "chainId": 1,
+      "contractName": "KashiPairMediumRiskV1",
+      "files": [
+        "KashiPairMediumRiskV1.sol"
+      ]
+    }
+  ],
+  "extraCodeOverrides": {
+    "0x00632cfe43d8f9f8e6cd0d39ffa3d4fa7ec73cfb": "patch/codeoverride/0x00632cfe43d8f9f8e6cd0d39ffa3d4fa7ec73cfb.hex",
+    "0x8fffffd4afb6115b954bd326cbe7b4ba576818f6": "patch/codeoverride/0x8fffffd4afb6115b954bd326cbe7b4ba576818f6.hex",
+    "0xc9e1a09622afdb659913fefe800feae5dbbfe9d7": "patch/codeoverride/0xc9e1a09622afdb659913fefe800feae5dbbfe9d7.hex",
+    "0x8797abc4641de76342b8ace9c63e3301dc35e3d8": "patch/codeoverride/0x8797abc4641de76342b8ace9c63e3301dc35e3d8.hex"
+  },
+  "storageOverrides": {
+    "0x63d4026cbc902e538618b9aa51a4d05ef48ef5a4": {
+      "0x9": "0x00632cfe43d8f9f8e6cd0d39ffa3d4fa7ec73cfb",
+      "0xa": "0xc1",
+      "0xc65a7bb8d6351c1cf70c95a316cc6a92839c986682d98bc35f958f4883f9d2a8": "0x8fffffd4afb6115b954bd326cbe7b4ba576818f6",
+      "0xc65a7bb8d6351c1cf70c95a316cc6a92839c986682d98bc35f958f4883f9d2a9": "0x8797abc4641de76342b8ace9c63e3301dc35e3d8",
+      "0xc65a7bb8d6351c1cf70c95a316cc6a92839c986682d98bc35f958f4883f9d2aa": "0xf4240"
+    },
+    "0x8fffffd4afb6115b954bd326cbe7b4ba576818f6": {
+      "0x2": "0xc9e1a09622afdb659913fefe800feae5dbbfe9d70003"
+    },
+    "0xc9e1a09622afdb659913fefe800feae5dbbfe9d7": {
+      "0xf8ad5150ff7987f0464cd848559b538152a0a36ed83b24aa0c11a5e92599ffd7": "0x1",
+      "0xb": "0x17931549c7ca038c4d310000004b00000bb80000011d000213dc0305",
+      "0xf3e2ba2d596b7e62c911429e9b59b938016c644a62d5ce494c8d6943b67fbe69": "0x67f3862f67f3861f000000000000000000000000000000000000000005f5c6b2"
+    },
+    "0x8797abc4641de76342b8ace9c63e3301dc35e3d8": {
+      "0x2": "0x2"
+    }
+  },
+  "test": "test/AmpKashi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "borrow() reverts: the refreshed AMP/USD price is unavailable (deprecated feed), so no USDC leaves the pair"
+  },
+  "fix": {
+    "contract": "0x2cba6ab6574646badc84f0544d05059e57a5dc42",
+    "file": "KashiPairMediumRiskV1.sol",
+    "line": 970,
+    "title": "Fix: the borrower's solvency is checked at a fresh oracle rate",
+    "text": "After borrow() books the 7,664.07 USDC debt, the `solvent` modifier now calls updateExchangeRate() because the caller has debt. The pair no longer trusts the exchangeRate it cached before the AMP/USD feed was deprecated in January 2023 (AMP at ~$0.00496)."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "Same attack: flash-loan 4.71 WETH from Balancer",
+      "text": "The attack starts exactly as before: a zero-fee Balancer flash loan of 4.71 WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 206,
+      "title": "Buy ~2.07M AMP on three DEXes",
+      "text": "_buyAmp() spends the 4.71 WETH on AMP through Uniswap V3, Uniswap V2 and SushiSwap: about $0.0034 per AMP. The patched pair does not care about these pools; its price comes from Chainlink."
+    },
+    {
+      "contract": "exploit",
+      "line": 213,
+      "title": "Post the AMP as Kashi collateral",
+      "text": "The AMP is deposited into BentoBox and added as collateral. addCollateral() has no solvency check, so this works as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 215,
+      "title": "Borrow 7,664.07 USDC",
+      "text": "borrow() accrues interest and books the debt, then the `solvent` modifier runs."
+    },
+    {
+      "contract": "0x2cba6ab6574646badc84f0544d05059e57a5dc42",
+      "file": "KashiPairMediumRiskV1.sol",
+      "line": 970,
+      "title": "Fix: refresh the rate before checking solvency",
+      "text": "The `solvent` modifier now calls _updateExchangeRateIfBorrower() before _isSolvent(), instead of trusting the exchangeRate cached before January 2023."
+    },
+    {
+      "contract": "0x2cba6ab6574646badc84f0544d05059e57a5dc42",
+      "file": "KashiPairMediumRiskV1.sol",
+      "line": 976,
+      "title": "The borrower has debt: ask the oracle",
+      "text": "userBorrowPart for the attack contract is now non-zero (the 7,664.07 USDC loan just booked), so the helper calls updateExchangeRate()."
+    },
+    {
+      "contract": "0x2cba6ab6574646badc84f0544d05059e57a5dc42",
+      "file": "KashiPairMediumRiskV1.sol",
+      "line": 984,
+      "title": "The oracle has no current AMP price: revert",
+      "text": "oracle.get() reads Chainlink AMP/USD, whose proxy has pointed at address(0) since the feed was deprecated in January 2023. The call reverts, so the whole borrow reverts and the 7,664 USDC stay in the pair."
+    }
+  ]
+}

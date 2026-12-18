@@ -186,6 +186,73 @@ flowchart TD
 5. **Check `transfer`/`transferFrom` return values** (use `SafeERC20.safeTransfer`/`safeTransferFrom`) for USDT-style BEP-20s that return `false` instead of reverting. This prevents silent failures and is good hygiene even after the primary fix.
 6. **Re-deploy** rather than upgrading in place; this contract has no proxy and no upgrade mechanism (`proxy: 0` per `_meta.json`). Any funds remaining must be secured first via the `verifyCTreasury` (owner) path before redeployment.
 
+## Fix
+
+**Require the payout amounts to add up to the amount pulled from the caller.** `BitallxPayOut()`
+sums `amount[]` and requires the sum to equal `totalSendAmount` before any token call, and it now
+requires the `transferFrom` that pulls `totalSendAmount` from the caller to succeed. Every payout is
+then funded by the caller's own deposit, never by the contract's treasury. No storage layout,
+constructor or interface change; access control is unchanged.
+
+```diff
+         require(wallet.length == amount.length, "The length of 2 arrays should be the same");
++
++        uint256 sumAmount = 0;
++        for (uint256 i = 0; i < amount.length; i++) {
++            sumAmount += amount[i];
++        }
++        require(sumAmount == totalSendAmount, "Payout must equal totalSendAmount");
+     
+         uint256 allowance = IBEP20(tokencontract).allowance(msg.sender, address(this));
+         require(allowance >= totalSendAmount, "Insufficient token allowance");
+@@
+         uint256 balance = IBEP20(tokencontract).balanceOf(msg.sender);
+         require(balance >= totalSendAmount, "Insufficient balance in sender wallet");
+     
+-        IBEP20(tokencontract).transferFrom(msg.sender, address(this), totalSendAmount);
++        require(IBEP20(tokencontract).transferFrom(msg.sender, address(this), totalSendAmount), "transferFrom failed");
+     
+         for (uint256 i = 0; i < wallet.length; i++) {
+             IBEP20(tokencontract).transfer(wallet[i], amount[i]);
+```
+
+**Why it stops the exploit.** The attack declares `totalSendAmount = 0`, so it deposits nothing,
+but asks for a payout of `amount[0] = 2,029.47 USDT`, the contract's whole balance. With the fix,
+`2,029.47 USDT != 0` and the call reverts with `Payout must equal totalSendAmount` before the
+allowance check, the `transferFrom` or the payout loop runs. The attack transaction is rolled back
+and `BitallxSC` keeps all 2,029.47 USDT. An honest caller who deposits `totalSendAmount` and splits
+exactly that amount is unaffected.
+
+**Provenance.** No post-mortem, fix commit or fixed redeploy of `BitallxSC` was found; the only
+public reference is the [Defimon alert](https://t.me/defimon_alerts/1065). The patch is
+remediation item 1 above (bound the payout by the deposit, checked before the `transferFrom`),
+using `==` so the deposit is always fully distributed, plus item 5 for the pull only: if a token
+returned `false` from `transferFrom` instead of reverting, the payout would otherwise again come
+out of the treasury. Access control (item 2) is not added: the function is meant as an open
+deposit-then-distribute helper, and the sum check alone removes the drain.
+
+**Verified with Foundry.** The patched source ([patch/src/BitallxSC.sol](patch/src/BitallxSC.sol))
+is compiled with the on-chain contract's exact compiler settings (`v0.8.30`, optimizer 200 runs;
+the original reproduces the on-chain bytecode) and etched over the live `BitallxSC` at the fork
+block ([patch/runtime/](patch/runtime/0xa5f3728767f834c591ee99c8c5854b752f39c385.hex)).
+[test/bitallx_patch.sol](test/bitallx_patch.sol) runs the PoC's attack contract against both
+versions (deployed with CREATE2, because the fork state already has code at the test contract's
+first CREATE address):
+
+```bash
+_shared/run_poc.sh 2025-05-bitallx_exp --match-path test/bitallx_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsTreasury` (control, original code) | PASS: attacker 0 → 2,029.474 USDT, `BitallxSC` 2,029.474 → 0 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: deployment reverts with `Payout must equal totalSendAmount`; attacker 0 USDT, `BitallxSC` keeps 2,029.474 USDT |
+| `test_patched_batchPayoutStillWorks` (batch payout still works) | PASS: a caller depositing 300 USDT pays 100 and 200 USDT to two wallets, treasury untouched; a 350 USDT payout against a 300 USDT deposit reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `BitallxPayOut()`. "Go to the fix" stops on the new sum check, where
+the call reverts.
+
 ## How to reproduce
 
 The PoC runs **fully offline** via the shared anvil harness, replaying from the committed `anvil_state.json` (no RPC needed). From the registry root:

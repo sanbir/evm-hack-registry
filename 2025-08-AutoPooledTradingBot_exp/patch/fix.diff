@@ -1,0 +1,15 @@
+--- a/AutoPooledTradingBot.sol
++++ b/AutoPooledTradingBot.sol
+@@ -2933,6 +2933,12 @@
+         
+         require(amountAfterFee >= minExpected, "Slippage too high");
+         
++        // Burn the shares backing this payout so emergencyWithdrawAll() cannot redeem them again
++        uint256 sharesToBurn = (withdrawableAmount * tradingPool.totalShares + tradingPool.totalETH - 1) / tradingPool.totalETH;
++        require(sharesToBurn <= user.shares, "Insufficient shares");
++        user.shares -= sharesToBurn;
++        tradingPool.totalShares -= sharesToBurn;
++        tradingPool.totalETH -= withdrawableAmount;
+         user.totalWithdrawn += amountAfterFee;
+         
+         payable(msg.sender).transfer(amountAfterFee);

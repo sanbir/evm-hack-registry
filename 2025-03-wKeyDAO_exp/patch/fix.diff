@@ -1,0 +1,35 @@
+--- a/contracts/webkey/Sales.sol
++++ b/contracts/webkey/Sales.sol
+@@ -123,7 +123,7 @@
+         currentSaleInfo.available -= 1;
+         uint256 immediateTokens = currentSaleInfo.immediateReleaseTokens;
+         uint256 totalTokens = currentSaleInfo.totalTokens;
+-        
++        require(currentSaleInfo.price >= _marketValue(immediateTokens), "Price below market"); // FIX: never sell liquid WKEY below its market value
+         console.log("to get nextTokenId");
+         uint256 tokenId = nft.nextTokenId();
+ 
+@@ -168,4 +168,23 @@
+         uint256 daoRewardAmount = (currentSaleInfo.price * daoRewardCommission) / 100;
+         daoReward.addReward(msg.sender,daoRewardAmount);
+     }
++
++    // FIX: what `amount` WKEY is worth in the sale currency at WKEY's main PancakeSwap pair (0 before a pair exists)
++    function _marketValue(uint256 amount) internal view returns (uint256) {
++        address pairAddr = IWKEYMainPair(wkey).mainPair();
++        if (pairAddr == address(0)) return 0;
++        (uint112 r0, uint112 r1, ) = IPancakePairReserves(pairAddr).getReserves();
++        (uint256 rWkey, uint256 rUsdt) = IPancakePairReserves(pairAddr).token0() == wkey ? (uint256(r0), uint256(r1)) : (uint256(r1), uint256(r0));
++        if (rWkey == 0) return 0;
++        return amount * rUsdt / rWkey;
++    }
+ }
++
++interface IWKEYMainPair {
++    function mainPair() external view returns (address);
++}
++
++interface IPancakePairReserves {
++    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
++    function token0() external view returns (address);
++}

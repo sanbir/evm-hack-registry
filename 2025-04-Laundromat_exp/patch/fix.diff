@@ -1,0 +1,11 @@
+--- a/Laundromat.sol
++++ b/Laundromat.sol
+@@ -80,7 +80,7 @@
+ 
+     //add new participant to the mixing
+     function deposit(uint _pubkey1, uint _pubkey2) payable {
+-        //if(msg.value != payment) throw;
++        if(msg.value != payment) throw;
+         if(gotParticipants >= participants) throw;
+ 
+         pubkeys1.push(_pubkey1);

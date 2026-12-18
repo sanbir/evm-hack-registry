@@ -1,0 +1,37 @@
+--- a/test/2025-09-Kame.sol
++++ b/test/2025-09-Kame.sol
+@@ -70,9 +70,10 @@
+     }
+ }
+ 
+-// Vulnerable aggregation router: unvalidated executor.call.
++// Aggregation router: executor.call limited to registered executors.
+ // Installed via codeOverrides at ROUTER_ADDR.
+-// Storage unused — pure forwarder. Vulnerability is the unvalidated call.
++// FIX: swap() only calls executors the owner registered (Kame post-mortem: strict executor
++// whitelisting). Installed via codeOverrides, the registry is empty and the owner unset.
+ contract MiniAggregationRouter {
+     struct SwapParams {
+         address srcToken;
+@@ -83,11 +84,19 @@
+         bytes extraData;
+     }
+ 
++    address public owner = msg.sender;
++    mapping(address => bool) public isExecutor;
++
+     event Swapped(address srcToken, address dstToken, uint256 amount, uint256 returnAmount, bytes extraData);
+ 
+-    /// @notice Confused-deputy surface: executor + calldata are fully attacker-controlled.
++    function setExecutor(address executor, bool allowed) external {
++        require(msg.sender == owner, "not owner");
++        isExecutor[executor] = allowed;
++    }
++
++    /// @notice The caller still picks the calldata, but only for an executor the owner registered.
+     function swap(SwapParams calldata params) external payable returns (uint256 returnAmount) {
+-        // THE BUG — no allow-list, no selector check, no amount validation.
++        require(isExecutor[params.executor], "executor not allowed");
+         (bool ok, bytes memory ret) = params.executor.call{value: msg.value}(params.executeParams);
+         require(ok, "executor call failed");
+         if (ret.length >= 32) {

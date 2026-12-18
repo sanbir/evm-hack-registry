@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Never drip more than dividendBalance_ into profitPerShare_",
+  "summary": "`distribute()` now clamps the time-based drip to the pool it is drawn from: `if (profit > dividendBalance_) profit = dividendBalance_;`. After a long idle period the drip releases at most the whole pool, so every dividend credited to holders is backed by BUSD that is really in `dividendBalance_`, never by the BUSD that backs other holders' tokens or their unclaimed dividends.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/Phalcon_xyz/status/1943518566831296566",
+    "note": "No post-mortem with a fix, fix commit or patched redeploy of this BankrollNetworkStack (0x16d0a151…, Solidity 0.6.8) was found; the linked Phalcon/TenArmor alerts only report the incident. The fix is derived from the fork-block state in the trace: lastPayout was 22,975,572 s (~266 days) old, so distribute() computed a drip of share * elapsed = 5.32x the pool (12,048 BUSD against a dividendBalance_ of 2,265.34 BUSD, of which 2,264 was the attacker's own buy fee). safeSub() floored dividendBalance_ at 0 but profitPerShare_ was still raised by the full 12,048 BUSD, and the attacker's 89% share of the unbacked 9,783 BUSD was paid out of the contract's other BUSD: about 3,034 BUSD backing the other holders' 3,034 tokens (minted 1:1) and ~2,365 BUSD of their unclaimed dividends (fork-block totalSupply() = 3,034.02, totalTokenBalance() = 5,400.48, dividendBalance_ = 1.34). The one-line clamp removes that unbacked credit; no storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x16d0a151297a0393915239373897bcc955882110",
+      "chainId": 56,
+      "contractName": "BankrollNetworkStack",
+      "files": [
+        "BankrollNetworkStack.sol"
+      ]
+    }
+  ],
+  "test": "test/BankrollStack_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts on the flash-loan repayment: withdraw() returns only 24,947.22 BUSD against 28,302.83 owed, so the flash loan unwinds and BankrollNetworkStack keeps its 5,400.48 BUSD"
+  },
+  "fix": {
+    "contract": "0x16d0a151297a0393915239373897bcc955882110",
+    "file": "BankrollNetworkStack.sol",
+    "line": 889,
+    "title": "Fix: the stale drip is capped at the pool",
+    "text": "The contract was idle for ~266 days, so `share * (now - lastPayout)` comes to 12,048 BUSD, 5.32x the 2,265.34 BUSD in `dividendBalance_` (2,264 of it is the attacker's own buy fee). The original code still added all 12,048 BUSD to `profitPerShare_`. The patched line clamps `profit` to `dividendBalance_`, so the buy releases 2,265.34 BUSD in total and the attacker's 89% share of it is 2,024.22 BUSD instead of 10,765.64."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 54,
+      "title": "Same attack: flash-borrow 28,300 BUSD",
+      "text": "run() takes the same 28,300 BUSD flash loan from the PancakeSwap V3 pool; it must repay 28,302.83 BUSD at the end of the callback."
+    },
+    {
+      "contract": "exploit",
+      "line": 63,
+      "title": "Buy 25,470 shares, 89% of the supply",
+      "text": "buy(28,300 BUSD) mints 25,470 shares and puts 2,264 BUSD of the fee into dividendBalance_. Its distribute() then pays out the drip for the ~266 days since lastPayout."
+    },
+    {
+      "contract": "0x16d0a151297a0393915239373897bcc955882110",
+      "file": "BankrollNetworkStack.sol",
+      "line": 889,
+      "title": "Fix: the drip cannot exceed the pool",
+      "text": "The uncapped drip would be 12,048 BUSD. The clamp cuts it to the 2,265.34 BUSD actually in dividendBalance_, so profitPerShare_ only rises by what the pool can pay."
+    },
+    {
+      "contract": "exploit",
+      "line": 65,
+      "title": "Sell all 25,470 shares",
+      "text": "sell() burns the shares and books the 22,923 BUSD left after the 10% exit fee as the seller's dividend, as before. No second drip happens in the same second."
+    },
+    {
+      "contract": "exploit",
+      "line": 66,
+      "title": "Withdraw: 24,947.22 BUSD, not 33,688.64",
+      "text": "withdraw() pays 22,923 BUSD plus the attacker's 2,024.22 BUSD share of the capped drip. The round trip has lost money; the other holders' principal and unclaimed dividends are untouched."
+    },
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "The flash loan cannot be repaid",
+      "text": "Repaying 28,302.83 BUSD with 24,947.22 BUSD reverts with \"BEP20: transfer amount exceeds balance\". The whole flash loan unwinds and BankrollNetworkStack keeps its 5,400.48 BUSD."
+    }
+  ]
+}

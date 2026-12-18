@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove the free full-supply mint from buyTokens() and reject unpaid buys",
+  "summary": "buyTokens() no longer calls `_mint(msg.sender, maxSupply)` for any address whose shadow `_balances` entry is 0, and it now requires `amount > 0` with `msg.value >= amount * 1 ether`. A zero-ETH `buyTokens(0)` reverts, so the attacker never receives the 1e30-token mints it dumps into the pool.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy of DUCKVADER was found: the only public account found is the TenArmor alert (https://x.com/TenArmorAlert/status/1899378096056201414); DeFiHackLabs lists no post-mortem. The fix removes the root cause named in the write-up (buyTokens mints the whole maxSupply for free, behind a guard on a shadow mapping that _mint never writes) and closes the vacuous amount=0 payment check. The constructor already mints the full maxSupply, so buyTokens cannot legitimately mint anything; the patch keeps the function, its selector, its deposit ledger and its event, and changes no storage layout and no immutable."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xaa8f35183478b8eced5619521ac3eb3886e98c56",
+      "chainId": 8453,
+      "contractName": "DUCKVADER",
+      "files": ["Contract.sol"]
+    }
+  ],
+  "test": "test/DUCKVADER_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Contract: payment required",
+    "label": "Reverts with \"Contract: payment required\" on the first buyTokens(0): nothing minted, the pool keeps its 5.6999 WETH"
+  },
+  "fix": {
+    "contract": "0xaa8f35183478b8eced5619521ac3eb3886e98c56",
+    "file": "Contract.sol",
+    "line": 701,
+    "title": "Fix: an unpaid buyTokens(0) is rejected, and there is no free mint left",
+    "text": "buyTokens() now requires amount > 0 and msg.value >= amount * 1 ether, so the zero-ETH buyTokens(0) call reverts here. The branch that minted the whole maxSupply (1e30 DUCKVADER) to any address whose shadow _balances entry is 0 is gone, so even a paid call mints nothing beyond the supply the constructor created."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 55,
+      "title": "Same attack: deploy a fresh helper",
+      "text": "attack() starts its loop exactly as in the vulnerable run, deploying a new AttackContract2 so it has a fresh address to mint with."
+    },
+    {
+      "contract": "exploit",
+      "line": 56,
+      "title": "The helper calls buyTokens(0) with no ETH",
+      "text": "AttackContract2.buy() calls DUCKVADER.buyTokens(0), sending 0 ETH. On the original code this call minted 1e30 DUCKVADER to the helper."
+    },
+    {
+      "contract": "0xaa8f35183478b8eced5619521ac3eb3886e98c56",
+      "file": "Contract.sol",
+      "line": 701,
+      "title": "Fix: the unpaid buy reverts",
+      "text": "require(amount > 0 && msg.value >= amount * 1 ether) fails for amount = 0. The revert propagates through buy() and attack(): no DUCKVADER is minted, nothing is sold, and the DUCKVADER/WETH pool keeps its 5.6999 WETH."
+    }
+  ]
+}

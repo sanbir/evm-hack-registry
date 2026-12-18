@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Debit the pair only once when a liquidity removal is burned",
+  "summary": "When `checkLiquidityRm()` classifies AST leaving the pair as a liquidity removal, `_transfer()` now credits the recipient and burns from the recipient (`_burn(to, amount)`) instead of calling `_burn(from, amount)` on the pair, which `_transfer()` had already debited. The pair loses only the AST that actually left it, so `skim()` can no longer burn the pool's AST reserve and `sync()` has nothing to collapse.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.solidityscan.com/ast-token-hack-analysis-7a2f0400436a",
+    "note": "SolidityScan's analysis names the cause: on a 'liquidity removal' _transfer() debits the pair and then _burn(from, amount) debits the pair a second time without crediting the recipient. Its mitigation is to credit the recipient when liquidity is removed and tokens are burned. No fixed redeploy or fix commit of AST was found; the two-line code change implementing that mitigation is ours. It keeps the token's design (AST paid out on a removal is destroyed, the recipient gets 0) and changes no storage, constructor or interface."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc10e0319337c7f83342424df72e73a70a29579b2",
+      "chainId": 56,
+      "contractName": "AST",
+      "files": ["sol1/ASTToken.sol"]
+    }
+  ],
+  "test": "test/Ast_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts with BEP20: transfer amount exceeds balance: the dust sell returns only ~1.28M BUSD, the 30.015M flash repayment fails, the pair keeps its 80,145 BUSD"
+  },
+  "fix": {
+    "contract": "0xc10e0319337c7f83342424df72e73a70a29579b2",
+    "file": "sol1/ASTToken.sol",
+    "line": 490,
+    "title": "Fix: the skimmed AST is burned once, from the recipient",
+    "text": "skim() still sends the 6.688 AST surplus to the attacker and checkLiquidityRm() still calls it a liquidity removal. But the pair was already debited those 6.688 AST a few lines above, so the patched code credits them to the recipient and burns them there. The original _burn(from, amount) took the same amount out of the pair a second time. Now the pair's AST balance stays equal to its 6.688 AST reserve."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "Same attack: flash-borrow 30,000,000 BUSD",
+      "text": "run() borrows 30M BUSD from the PancakeV3 pool exactly as in the vulnerable run. The callback must repay 30,015,000 BUSD by the end of the transaction."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "Direct deposit still books a phantom add",
+      "text": "After dumping the 30M BUSD for AST (pool AST down to 6.688), the exploit sends 1 BUSD and 6.688 AST straight to the pair. checkLiquidityAdd() is unchanged, so the attacker still gets a phantom lastBalance credit without minting any LP."
+    },
+    {
+      "contract": "0xc10e0319337c7f83342424df72e73a70a29579b2",
+      "file": "sol1/ASTToken.sol",
+      "line": 684,
+      "title": "skim() is still read as a liquidity removal",
+      "text": "skim() pushes the 6.688 AST surplus to the attacker. In AST's hook the attacker's LP balance (0) is below its phantom credit, so checkLiquidityRm() returns true, as before."
+    },
+    {
+      "contract": "0xc10e0319337c7f83342424df72e73a70a29579b2",
+      "file": "sol1/ASTToken.sol",
+      "line": 490,
+      "title": "Fix: burned once, from the recipient",
+      "text": "The 6.688 AST were already taken from the pair. They are credited to the attacker and burned there, instead of being burned out of the pair a second time. The attacker still receives 0 AST; the pair loses only the surplus."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "sync() finds nothing to collapse",
+      "text": "The pair's AST balance equals its reserve, so sync() keeps 30,080,145 BUSD / 6.688 AST. In the vulnerable run it wrote an AST reserve of 1 wei here."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "The dust sell pays a fair price",
+      "text": "Selling the leftover 0.299 AST (after the 4% sell fee) into 6.688 AST of reserve returns about 1,284,459 BUSD, not the whole 30.08M BUSD reserve."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "The flash loan cannot be repaid",
+      "text": "The exploit holds about 1.28M BUSD but owes 30,015,000. BUSD's transfer reverts with 'BEP20: transfer amount exceeds balance', unwinding the whole attack; the pair keeps its 80,145 BUSD."
+    }
+  ]
+}

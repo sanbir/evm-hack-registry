@@ -1,0 +1,89 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let stuckToken() grant the tax wallet an allowance only over the token's own balance",
+  "summary": "`stuckToken(_stuck)` wrote `_allowances[_stuck][_oracex]` for any `_stuck`, so anyone could give the hard-coded `_oracex` address unlimited spending rights over the Uniswap pair's ORAAI. It now requires `_stuck == address(this)`: the rescue allowance can only cover tokens stuck in the ORAAI contract itself, and nobody, the owner included, can authorise spending of another holder's balance.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/TenArmorAlert/status/1851445795918118927",
+    "note": "TenArmor's alert classifies the ORAAI drain as a rug pull and gives no code-level fix; the token was abandoned, so there is no fix commit or redeploy. On-chain history (Etherscan txlist of the token) shows the mechanism: the deployer renounced ownership at block 21,073,522, then called the unprotected stuckToken(pair) at block 21,074,057, and the attack transaction at block 21,074,245 was sent by the attacker EOA to _oracex itself (0xD15E...959b, an unverified contract whose code calls balanceOf, transferFrom, sync and the router's fee-on-transfer swap). The code fix is ours. It removes the cause rather than adding onlyOwner (write-up remediation item 1): onlyOwner alone would not stop a deployer who calls stuckToken before renouncing, which is what this backdoor was built for; restricting the grant to the token's own balance is remediation item 2 (a token must never write allowances over other holders' balances). One line is added; no storage, constructor or interface change. Replay model: the original PoC and the Playground's vulnerable run never call stuckToken (they write the end-state allowance straight to the attack contract). The patched replay runs the real call instead: setup stores the attack contract's address into ORAAI's _oracex slot (slot 6), standing in for the attacker's own contract that sits at _oracex on mainnet, and the recorded script calls stuckToken(pair) and then the unchanged attack(). test_vulnerable_drainViaStuckToken runs the same model on the original code and drains the pool."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb0f34ba1617bb7c2528e570070b8770e544b003e",
+      "chainId": 1,
+      "contractName": "ORAAI",
+      "files": [
+        "ORAAI.sol"
+      ]
+    }
+  ],
+  "test": "test/BUBAI_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stuckToken: only the token's own balance",
+    "label": "Reverts with stuckToken: only the token's own balance: no allowance over the pair is granted, the drain's transferFrom reverts (ERC20: transfer amount exceeds allowance) and the pool keeps its 94,697,708.62 ORAAI and 45.93 WETH"
+  },
+  "fix": {
+    "contract": "0xb0f34ba1617bb7c2528e570070b8770e544b003e",
+    "file": "ORAAI.sol",
+    "line": 294,
+    "title": "Fix: stuckToken() only covers the token's own balance",
+    "text": "stuckToken(UniswapV2Pair) now hits `require(_stuck == address(this))` and reverts. On the original code this call set `_allowances[pair][_oracex]` to the whole supply (1,000,000,000 ORAAI), giving `_oracex` spending rights over the pool's 94.7M ORAAI."
+  },
+  "story": [
+    {
+      "contract": "0xb0f34ba1617bb7c2528e570070b8770e544b003e",
+      "file": "ORAAI.sol",
+      "line": 294,
+      "title": "Fix: the pool allowance is refused",
+      "text": "The attack first calls stuckToken(UniswapV2Pair), which anyone may call. In this replay the attack contract stands in for `_oracex`, the attacker's own contract on mainnet. The patched check `require(_stuck == address(this))` reverts with stuckToken: only the token's own balance, so `_allowances[pair][_oracex]` stays 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 53,
+      "title": "The drain runs anyway",
+      "text": "attack() starts exactly as before: it approves the router for the swap it plans after draining the pair."
+    },
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "transferFrom(pair) without an allowance",
+      "text": "AttackerC asks ORAAI for transferFrom(UniswapV2Pair, this, pairBal - 100), 94,697,708.62 ORAAI minus 100 wei, as in the original attack. This time no allowance over the pair exists."
+    },
+    {
+      "contract": "0xb0f34ba1617bb7c2528e570070b8770e544b003e",
+      "file": "ORAAI.sol",
+      "line": 210,
+      "title": "Reverts: transfer amount exceeds allowance",
+      "text": "transferFrom subtracts the amount from `_allowances[pair][AttackerC]`, which is 0, and reverts with ERC20: transfer amount exceeds allowance. The pool keeps its ORAAI, sync() never runs, and its 45.93 WETH stays put."
+    }
+  ],
+  "setup": {
+    "steps": [
+      {
+        "kind": "storeSlot",
+        "address": "0xB0f34bA1617BB7C2528e570070b8770E544b003E",
+        "slot": "0x6",
+        "value": "0x56c147e72000e4a700f6ba2a177203e7091f65e9",
+        "note": "ORAAI._oracex (slot 6) = exploit (AttackerC's CREATE address): the attack contract plays the attacker's contract at _oracex. Replaces the vulnerable run's direct write of _allowances[pair][exploit]."
+      }
+    ]
+  },
+  "callScript": [
+    {
+      "to": "0xB0f34bA1617BB7C2528e570070b8770E544b003E",
+      "sig": "stuckToken(address)",
+      "args": ["0x6DABCbd75B29bf19C98a33EcAC2eF7d6E949D75D"],
+      "record": true,
+      "note": "the permissionless grant: _allowances[pair][_oracex] = _maxTxAmount (the step the fix stops)"
+    },
+    {
+      "to": "exploit",
+      "sig": "attack()",
+      "record": true,
+      "note": "the original attack call"
+    }
+  ]
+}

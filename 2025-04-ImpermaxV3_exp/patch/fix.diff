@@ -1,0 +1,31 @@
+--- a/TokenizedUniswapV3Position.sol
++++ b/TokenizedUniswapV3Position.sol
+@@ -1384,11 +1384,6 @@
+ 		INFTLP.RealXYs memory realXYs
+ 	) {
+ 		Position memory position = positions[tokenId];
+-		
+-		// trigger update of fee growth
+-		address pool = getPool(position.fee);
+-		IUniswapV3Pool(pool).burn(position.tickLower, position.tickUpper, 0);
+-		(uint256 feeCollectedX, uint256 feeCollectedY) = _getFeeCollected(position, pool);
+ 	
+ 		require(safetyMarginSqrt >= 1e18, "TokenizedUniswapV3Position: INVALID_SAFETY_MARGIN");
+ 		_requireOwned(tokenId);
+@@ -1404,16 +1399,6 @@
+ 		(realXYs.lowestPrice.realX, realXYs.lowestPrice.realY) = LiquidityAmounts.getAmountsForLiquidity(lowestPrice, pa, pb, position.liquidity);
+ 		(realXYs.currentPrice.realX, realXYs.currentPrice.realY) = LiquidityAmounts.getAmountsForLiquidity(currentPrice, pa, pb, position.liquidity);
+ 		(realXYs.highestPrice.realX, realXYs.highestPrice.realY) = LiquidityAmounts.getAmountsForLiquidity(highestPrice, pa, pb, position.liquidity);
+-		
+-		uint256 feeCollectedWeightedX = feeCollectedX.mul(FEE_COLLECTED_WEIGHT).div(1e18);
+-		uint256 feeCollectedWeightedY = feeCollectedY.mul(FEE_COLLECTED_WEIGHT).div(1e18);
+-		
+-		realXYs.lowestPrice.realX += feeCollectedWeightedX;
+-		realXYs.lowestPrice.realY += feeCollectedWeightedY; 
+-		realXYs.currentPrice.realX += feeCollectedX;
+-		realXYs.currentPrice.realY += feeCollectedY;
+-		realXYs.highestPrice.realX += feeCollectedWeightedX;
+-		realXYs.highestPrice.realY += feeCollectedWeightedY;
+ 	}
+  
+ 	/*** Interactions ***/

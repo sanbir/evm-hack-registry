@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make swapProfitFees() callable only by the owner",
+  "summary": "`swapProfitFees()` now starts with `onlyOwner();`, the contract's own check that its admin functions already use. An outsider can no longer make the casino sell its funds and buy LINK at whatever WBNB/LINK price they have just set inside their own transaction.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/1878008055717376068",
+    "note": "No post-mortem, fix commit or patched redeploy of RoulettePotV2 was found (searched the web for the incident; the only public analysis is TenArmor's alert, filed by DeFiHackLabs as price manipulation). HashEx's pre-launch audit of BNBPot Roulette (https://github.com/HashEx/public_audits/blob/master/BNBPot%20Roulette/BNBPot%20Roulette.pdf, finding C2-04 'Swaps with 100% slippage and no deadline') was acknowledged with the reply that slippage cannot be computed on-chain and could only come from the caller; a caller-supplied minimum is useless while anyone can call the function, so the fix gates the caller instead. This is remediation item 3 of the write-up and the write-up's own missing-auth class: one added line using the existing internal onlyOwner() check. No storage, constructor or interface change; finishRound() stays permissionless (it only settles bets with the VRF result). Storage override: RoulettePotV2 slot 15 (`owner`) is set to its real value 0xa30f2b0174d2caeac945a3da146d9d0ee7d6edb4. The vulnerable run never reads that slot, so the sparse fork dump lacks it, but the added check does. Value from `cast storage 0xf573748637E0576387289f1914627d716927F90f 15 --block 45668285` on a BSC archive RPC (the fork block); the latest block returns the same address."
+  },
+  "storageOverrides": {
+    "0xf573748637e0576387289f1914627d716927f90f": {
+      "0xf": "0x000000000000000000000000a30f2b0174d2caeac945a3da146d9d0ee7d6edb4"
+    }
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf573748637e0576387289f1914627d716927f90f",
+      "chainId": 56,
+      "contractName": "RoulettePotV2",
+      "files": [
+        "contracts/Roulette/RouletteV2.sol"
+      ]
+    }
+  ],
+  "test": "test/RoulettePotV2_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "owner",
+    "label": "Reverts with owner: swapProfitFees() refuses the attacker, the flash loan unwinds, no WBNB profit and the casino keeps its funds"
+  },
+  "fix": {
+    "contract": "0xf573748637e0576387289f1914627d716927f90f",
+    "file": "contracts/Roulette/RouletteV2.sol",
+    "line": 754,
+    "title": "Fix: only the owner may trigger the fee swap",
+    "text": "swapProfitFees() now begins with onlyOwner(). The attacker's contract is not the owner, so the call reverts with 'owner' before the casino quotes LINK against the cornered pool or sells any of its tokens. The revert unwinds the whole flash-loan callback, so the pool manipulation is undone too."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 55,
+      "title": "Same attack: flash-borrow 4,203.73 WBNB",
+      "text": "run() flash-borrows 4,203.73 WBNB from the PancakeSwap V3 pool and has it sent to the WBNB/LINK pair, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 66,
+      "title": "Corner the WBNB/LINK pair",
+      "text": "The callback pulls ~17,527.80 LINK out of the pair. LINK now looks ~70x more expensive on the pair's spot price, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "finishRound() still settles the round",
+      "text": "finishRound() stays open to anyone: it only settles the pending bets with the VRF result, and it does so here as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Trigger the fee swap",
+      "text": "The attacker now calls swapProfitFees(), the step that made the casino buy LINK at the manipulated price."
+    },
+    {
+      "contract": "0xf573748637e0576387289f1914627d716927f90f",
+      "file": "contracts/Roulette/RouletteV2.sol",
+      "line": 754,
+      "title": "Fix: the caller is not the owner",
+      "text": "The added onlyOwner() check compares msg.sender with the casino owner. The attacker's contract is not the owner, so swapProfitFees() reverts with 'owner' before any quote or swap. The whole transaction unwinds: no LINK bought, no WBNB donated to the pool, no profit."
+    }
+  ]
+}

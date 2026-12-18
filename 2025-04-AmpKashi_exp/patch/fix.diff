@@ -1,0 +1,26 @@
+--- a/KashiPairMediumRiskV1.sol
++++ b/KashiPairMediumRiskV1.sol
+@@ -967,9 +967,15 @@
+     /// @dev Checks if the user is solvent in the closed liquidation case at the end of the function body.
+     modifier solvent() {
+         _;
++        _updateExchangeRateIfBorrower();
+         require(_isSolvent(msg.sender, false, exchangeRate), "KashiPair: user insolvent");
+     }
+ 
++    /// @dev Refreshes `exchangeRate` from the oracle before a solvency check. Skipped without debt: `_isSolvent` does not read the rate then.
++    function _updateExchangeRateIfBorrower() private {
++        if (userBorrowPart[msg.sender] != 0) updateExchangeRate();
++    }
++
+     /// @notice Gets the exchange rate. I.e how much collateral to buy 1e18 asset.
+     /// This function is supposed to be invoked if needed because Oracle queries can be expensive.
+     /// @return updated True if `exchangeRate` was updated.
+@@ -1320,6 +1326,7 @@
+         }
+ 
+         if (status.needsSolvencyCheck) {
++            _updateExchangeRateIfBorrower();
+             require(_isSolvent(msg.sender, false, exchangeRate), "KashiPair: user insolvent");
+         }
+     }

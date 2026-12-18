@@ -1,0 +1,11 @@
+--- a/FixedTokenBSwap.sol
++++ b/FixedTokenBSwap.sol
+@@ -956,7 +956,7 @@
+     }
+ 
+     function swap(address[] calldata path, uint256 amountInMax) external whenNotPaused nonReentrant dailyLimitCheck(msg.sender) {
+-        require(path.length >= 2 && path[path.length - 1] == tokenB, "Invalid path");
++        require(path.length == 2 && path[0] == WETH && path[1] == tokenB, "Invalid path"); // FIX: pay only in WETH, priced by the canonical WETH/tokenB pair
+         address tokenA = path[0];
+         require(tokenA != tokenB, "TokenA cannot be TokenB");
+ 

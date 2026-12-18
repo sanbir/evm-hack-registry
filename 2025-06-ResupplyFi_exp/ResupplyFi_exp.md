@@ -330,6 +330,76 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Reject an absurd oracle price before inverting it into the exchange rate.**
+`_updateExchangeRate()` now reads the oracle price into `priceFromOracle` and reverts with a new
+`InvalidOraclePrice()` error when it is above `1e22`, before computing `1e36 / price`. Nothing else
+changes: no storage layout change, no interface change, `BasicVaultOracle` is untouched. This is
+the fix Resupply shipped after the incident
+([commit d84b3bf](https://github.com/resupplyfi/resupply/commit/d84b3bf6319e974980b45b8b126ac93614836500)),
+applied verbatim to the verified `ResupplyPair` source.
+
+```diff
+         // Get the latest exchange rate from the oracle
++        uint256 priceFromOracle = IOracle(_exchangeRateInfo.oracle).getPrices(address(collateral));
++        //all prices should *normally* be within the 1e18 (or 1e15 for curvelend) range
++        //reject any prices that are well beyond that
++        if(priceFromOracle > 1e22){
++            revert InvalidOraclePrice();
++        }
++
+         //convert price of collateral as debt is priced in terms of collateral amount (inverse)
+-        _exchangeRate = 1e36 / IOracle(_exchangeRateInfo.oracle).getPrices(address(collateral));
++        _exchangeRate = 1e36 / priceFromOracle;
+```
+
+```diff
+     error OnlyProtocolOrOwner();
++    error InvalidOraclePrice();
+ }
+```
+
+**Why it stops the exploit.** The attack needs `1e36 / price` to truncate to `0`, which takes a
+price above `1e36`; the attacker's 1-wei first deposit pushes the empty vault's
+`convertToAssets(1e18)` to ~2e36. A healthy CurveLend share price is ~1e15 (1e18 for ordinary
+ERC-4626 vaults), so any price that can zero the rate is at least 1e14 times above the new `1e22`
+ceiling. `borrow()` now reverts with `InvalidOraclePrice()` while updating the exchange rate,
+before any reUSD is minted; the revert unwinds the Morpho flash loan, so the attacker ends with
+0 USDC instead of 9,806,396.36 USDC, no reUSD is minted and the stored exchange rate stays at its
+previous value (1e21).
+
+**Provenance.** Resupply's own post-incident commit d84b3bf ("revert on abnormal price",
+7 Jul 2025) on `ResupplyPairCore.sol` and `ResupplyPairConstants.sol`. The same commit also adds a
+new `BorrowLimitController` operator contract (ramping borrow limits), which is not part of this
+fix and is left out. Remediation item 1 above (`require(_exchangeRate != 0)`) would also block
+this attack; Resupply chose a price ceiling instead, which keeps rejecting prices that are absurd
+but not quite large enough to zero the rate. That commit adds no minimum-collateral check.
+
+**Verified with Foundry.** The patched sources
+([ResupplyPairCore.sol](patch/src/src/protocol/pair/ResupplyPairCore.sol),
+[ResupplyPairConstants.sol](patch/src/src/protocol/pair/ResupplyPairConstants.sol)) are compiled
+with the on-chain contract's exact compiler settings, immutables carried over, and etched over the
+live `ResupplyPair` at the fork block
+([patch/runtime/](patch/runtime/0x6e90c85a495d54c6d7e1f3400fef1f6e59f86bd6.hex)).
+[test/ResupplyFi_patch.sol](test/ResupplyFi_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-06-ResupplyFi_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_borrowsAgainstOneWei` (control, original code) | PASS: stored exchange rate 0, 10,000,000 reUSD minted against 1 wei of collateral, attacker ends with 9,806,396.356376 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `InvalidOraclePrice()`; attacker 0 USDC, reUSD supply unchanged, no debt, exchange rate stays 1e21 |
+| `test_patched_honestBorrowStillWorks` (functionality) | PASS: a 3,000 crvUSD deposit prices at 1e15, the rate is set to 1e21 and 1,000 reUSD is borrowed; an over-LTV borrow still reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pair. "Go to the fix" jumps to the `InvalidOraclePrice()` revert
+inside `borrow()`, right after the oracle returns the inflated price.
+
+---
+
 ## How to reproduce
 
 ```bash

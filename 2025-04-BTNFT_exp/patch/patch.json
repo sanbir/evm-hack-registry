@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Check the caller's authorization before paying out a token's vested reward",
+  "summary": "The `to == address(this)` branch of `_update()` now calls `_checkAuthorized(previousOwner, auth, tokenId)` before `claimReward()`, the check the skipped `super._update()` would have run. `transferFrom(owner, BTNFT, id)` from anyone but the owner or an approved operator reverts with `ERC721InsufficientApproval`, so nobody can harvest other holders' BTT.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/btnft-incident-improper-validation",
+    "note": "Verichains' analysis names the cause: when the receiver is the BTNFT contract itself, _update() calls claimReward(), which pays BTT to the caller without checking that the caller owns the NFT. It gives no code fix, and no fixed redeploy or fix commit of BTNFT was found. The one-line authorization check is ours: it restores, for the claim branch, exactly the OpenZeppelin _checkAuthorized() call that the override skips. No storage, interface or immutable changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x0fc91b6fea2e7a827a8c99c91101ed36c638521b",
+      "chainId": 56,
+      "contractName": "BTNFT",
+      "files": [
+        "BTNFT.sol"
+      ]
+    }
+  ],
+  "test": "test/BTNFT_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC721InsufficientApproval",
+    "label": "Reverts with ERC721InsufficientApproval on the first tokenId: no BTT harvested, the reward pot stays in BTNFT"
+  },
+  "fix": {
+    "contract": "0x0fc91b6fea2e7a827a8c99c91101ed36c638521b",
+    "file": "BTNFT.sol",
+    "line": 3918,
+    "title": "Fix: the claim branch checks the caller's authorization",
+    "text": "_update() now runs _checkAuthorized(previousOwner, auth, tokenId) before claimReward(). auth is the caller of transferFrom (the exploit contract), which neither owns tokenId 1 nor is approved for it, so the call reverts with ERC721InsufficientApproval before any BTT moves. The owner of an NFT, or an operator the owner approved, can still claim by sending it to the contract."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 41,
+      "title": "Same attack: read BTNFT's total supply",
+      "text": "attackTx1() starts exactly as in the vulnerable run: it reads totalSupply() to know how many tokenIds to loop over."
+    },
+    {
+      "contract": "exploit",
+      "line": 44,
+      "title": "Look up the owner of tokenId 1",
+      "text": "ownerOf(1) returns the real holder. The attacker still has no approval from that holder."
+    },
+    {
+      "contract": "exploit",
+      "line": 45,
+      "title": "transferFrom(owner, BTNFT, 1)",
+      "text": "The exploit names the real owner as `from` and the BTNFT contract as `to`, which routes _update() into the reward-claim branch, as before."
+    },
+    {
+      "contract": "0x0fc91b6fea2e7a827a8c99c91101ed36c638521b",
+      "file": "BTNFT.sol",
+      "line": 3918,
+      "title": "Fix: the caller is not authorized, so the claim reverts",
+      "text": "_checkAuthorized() finds that the exploit contract is neither the owner of tokenId 1 nor approved for it and reverts with ERC721InsufficientApproval. claimReward() never runs, no BTT leaves BTNFT, and attackTx1() reverts as a whole, so the attacker has nothing to sell."
+    }
+  ]
+}

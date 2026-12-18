@@ -424,6 +424,58 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Pay decrease-order collateral with a 2300-gas stipend, falling back to WETH.** `PositionManager.executeDecreaseOrder` enables leverage on the Vault, calls `OrderBook.executeDecreaseOrder`, and disables it again. Inside that window the OrderBook unwrapped the released WETH collateral and paid it to the order's account with `sendValue`, which forwards all remaining gas. The patch changes only that payout in `OrderBook.sol`: it now uses `send` (2300 gas) and pays WETH instead when the account cannot take ETH within that limit. Storage layout, the external interface and every other payout are unchanged.
+
+```diff
+         // transfer released collateral to user
+         if (order.collateralToken == weth) {
+-            _transferOutETH(amountOut, payable(order.account));
++            _transferOutETHWithGasLimitFallbackToWeth(amountOut, payable(order.account));
+         } else {
+             IERC20(order.collateralToken).safeTransfer(order.account, amountOut);
+         }
+```
+
+```diff
+     function _transferOutETH(uint256 _amountOut, address payable _receiver) private {
+         IWETH(weth).withdraw(_amountOut);
+         _receiver.sendValue(_amountOut);
+     }
+ 
++    // executeDecreaseOrder runs while PositionManager holds the Vault's leverage window open:
++    // pay the account with the 2300-gas stipend so it cannot call back into the Vault, and
++    // pay WETH instead if the account cannot take ETH within that limit
++    function _transferOutETHWithGasLimitFallbackToWeth(uint256 _amountOut, address payable _receiver) private {
++        IWETH(weth).withdraw(_amountOut);
++        if (!_receiver.send(_amountOut)) {
++            IWETH(weth).deposit{value: _amountOut}();
++            IERC20(weth).safeTransfer(_receiver, _amountOut);
++        }
++    }
++
+```
+
+**Why it stops the exploit.** Every round of the attack starts in the exploit's `fallback()`, run by this ETH payout while leverage is still enabled. From there it calls `Vault.increasePosition` directly, so the BTC shorts it opens are never recorded by `ShortsTracker`, whose average price `GlpManager.getAum` uses. With 2300 gas the fallback cannot make that call: the send fails, the exploit receives its released collateral (0.0996 ETH) as WETH, and BTC short interest and the BTC average short price (1.0876e35) stay exactly as they were. No BTC decrease request is queued, so `gmxPositionCallback` never queues the next ETH decrease order, and the next keeper round reverts on the already-executed order (`VaultPriceFeed: invalid price feed`, from the zeroed index token). Nothing is drained: every Vault balance is at least what it was, and the exploit keeps its 3,001 USDC and gains none. On the original code the same contract drives the average down to 1.1222e33 and nets 9,569,659.68 USDC plus 3,209 WETH, 9.75M FRAX and the other basket tokens.
+
+**Provenance.** GMX's write-up ([GLP funds on Arbitrum fully recovered](https://gmxio.substack.com/p/glp-funds-on-arbitrum-fully-recovered)) gives the cause as a re-entrancy from `OrderBook`. Its link points at this collateral payout. `OrderBook`'s `nonReentrant` only covers OrderBook's own functions, so the attacker could call `Vault.increasePosition` directly instead of through PositionRouter/PositionManager, which keep the average short price correct. GMX's response was operational: GMX v1 trading, order execution and GLP minting/redemption were disabled. The `gmx-contracts` repository has no code fix for this bug, so this code fix is ours. It applies GMX's own pattern for ETH payouts in the same deployment: `BasePositionManager._transferOutETHWithGasLimitIgnoreFail` sends with the 2300-gas stipend. The one difference is that a failed send here pays WETH rather than leaving the ETH stuck in the OrderBook. Only this payout changes. It is the only ETH sent to an order's account while leverage is enabled: swap orders run outside the window, and execution fees go to the keeper's chosen receiver. Note that `GlpManager.getGlobalShortAveragePrice` reads `ShortsTracker`'s average at the fork block (`isGlobalShortDataReady` = true, full weight), not the Vault's. GMX's analysis puts the cause in the re-entrant direct `Vault.increasePosition` that bypasses `ShortsTracker`. The open/close asymmetry in the Vault's own `globalShortAveragePrices`, which the Root cause and Remediation sections above describe, is not where it puts the cause.
+
+**Verified with Foundry.** Patched source: [patch/src/contracts/core/OrderBook.sol](patch/src/contracts/core/OrderBook.sol). Its runtime ([patch/runtime/](patch/runtime/), built by [patch/build-runtime.py](patch/build-runtime.py) with solc 0.6.12, optimizer runs 1, the settings under which the verified source reproduces the on-chain bytecode exactly) is etched over the OrderBook in [test/gmx_patch.sol](test/gmx_patch.sol). The test replays the PoC's own exploit contract (`ContractTest`).
+
+```bash
+_shared/run_poc.sh 2025-07-gmx_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsVault` (control, original code) | PASS: BTC average short price 1.0876e35 → 1.1222e33; attacker +9,569,659.68 USDC; Vault −3,209.18 WETH, −9,571,707.31 USDC, −9,746,504.07 FRAX |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: no ETH reaches `fallback()`, the 0.0996 collateral is paid as WETH; BTC short size and average (1.0876e35) unchanged; next round reverts; all 9 Vault balances ≥ before, attacker USDC unchanged |
+| `test_patched_eoaTraderClosesLongForEth` (functionality) | PASS: an EOA opens a 0.1 ETH long via the OrderBook, closes half and receives the released 0.0498 in native ETH, no WETH |
+| `test_patched_contractAccountPaidInWeth` (functionality) | PASS: a contract account whose `receive()` needs more than 2300 gas gets the 0.0498 as WETH; the OrderBook keeps nothing beyond paying the keeper fee |
+
+The EVM Playground on this page has no Patched mode: the fix is in GMX's OrderBook, and the Playground has no source view for that contract. The patch is verified with Foundry only.
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated PoCs

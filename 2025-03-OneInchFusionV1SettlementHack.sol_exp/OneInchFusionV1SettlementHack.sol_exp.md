@@ -447,6 +447,82 @@ The official 1inch post-mortem and Decurity write-up reach the same root cause:
 
 ---
 
+## Fix
+
+**Reject an interaction whose length does not fit inside the order calldata.** Before it copies the
+calldata, `_settleOrder` now checks that the interaction's length word and bytes lie inside `data`
+and otherwise reverts with `IncorrectCalldataParams()`, an error the contract already declared but
+never used. This is remediation item 1 above, and nothing more: no storage, interface, constructor
+or immutable change, and the suffix is still appended in the same Yul.
+
+```diff
+     bytes4 private constant _FILL_ORDER_TO_SELECTOR = 0xe5d7bde6; // IOrderMixin.fillOrderTo.selector
+     bytes4 private constant _WRONG_INTERACTION_TARGET_SELECTOR = 0x5b34bf89; // WrongInteractionTarget.selector
++    bytes4 private constant _INCORRECT_CALLDATA_PARAMS_SELECTOR = 0x969d9818; // IncorrectCalldataParams.selector
+ 
+...
+                 }
+             }
+ 
++            // Fix: the interaction (length word and bytes) must lie inside `data`, so the
++            // length and offset arithmetic below can never wrap around
++            if or(or(gt(interactionLengthOffset, data.length), gt(interactionLength, data.length)), gt(add(interactionOffset, interactionLength), data.length)) {
++                mstore(0, _INCORRECT_CALLDATA_PARAMS_SELECTOR)
++                revert(0, 4)
++            }
++
+             // Copy calldata and patch interaction.length
+             let ptr := mload(0x40)
+             mstore(ptr, _FILL_ORDER_TO_SELECTOR)
+```
+
+**Why it stops the exploit.** The attack depends on order 6 claiming an interaction of
+`0xfff…fe00` bytes (-512), which wraps `add(interactionLength, suffixLength)` to 0 and moves the
+suffix write 512 bytes back into the attacker's padding. With the check, a length larger than
+`data` (or an offset past it) reverts before anything is copied, so the suffix can only ever be
+written at the real end of the interaction, where `decodeSuffix` reads back the values `Settlement`
+wrote itself. Bounding both values by `data.length` first also keeps the third term,
+`interactionOffset + interactionLength`, from wrapping. Orders 1 to 5 are well-formed and pass the
+check; order 6 reverts with `IncorrectCalldataParams()`, which unwinds the whole chain:
+`TrustedVolumes` keeps its 2,953,577.80 USDC and the funds receiver gets nothing. On the original
+code the same calldata takes **2,000,000** USDC from the victim, not 1,000,000 as the accounting
+table above says: the forged `tokensAndAmounts` already holds `(USDC, 1e12)` and `Settlement`
+appends `(USDC, 1e12)` again, the resolver pays both entries, 1,000,000 goes to the funds receiver
+and 1,000,000 stays in `Settlement` (the trace in [output.txt](output.txt) shows the two transfers
+at L1662 and L1672).
+
+**Provenance.** Decurity's post-mortem
+([Yul calldata corruption](https://www.decurity.io/research/yul-calldata-corruption-1inch-postmortem))
+names this cause but describes no code fix: Fusion V1 had been deprecated in 2023 without being
+destroyed, and the incident ended in a negotiation with the attacker. A later version of
+the same contract in 1inch's repository ([limit-order-settlement, `Settlement.sol` at `669e761`, May 2023](https://github.com/1inch/limit-order-settlement/blob/669e761660f35c2acf9628940e2d1864a6e21a15/contracts/Settlement.sol))
+no longer reads the length in Yul: it takes the interaction as a Solidity calldata slice
+(`args.interaction`), whose decoder rejects an offset or length that does not fit in the calldata.
+The patch adds that same bound to the V1 Yul as one check; the code change is ours.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Settlement.sol](patch/src/contracts/Settlement.sol))
+compiles to the on-chain bytecode when unpatched (solc 0.8.17, optimizer 1,000,000 runs), and the
+patched runtime, immutables carried over, is etched over `Settlement` at the fork block
+([patch/runtime/](patch/runtime/0xa88800cd213da5ae406ce248380802bd53b47647.hex)).
+[test/OneInchFusionV1SettlementHack.sol_patch.sol](test/OneInchFusionV1SettlementHack.sol_patch.sol)
+builds the PoC's six-order calldata the same way and runs it against both versions:
+
+```bash
+_shared/run_poc.sh 2025-03-OneInchFusionV1SettlementHack.sol_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_resolverDrained` (control, original code) | PASS: funds receiver +1,000,000 USDC; victim resolver −2,000,000 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `IncorrectCalldataParams()`; victim keeps 2,953,577.80 USDC, receiver gets 0 |
+| `test_patched_honestSettlementStillWorks` (functionality) | PASS: a whitelisted resolver settles a signed 100 USDT → 99 USDC order (maker gets 99 USDC, resolver 100 USDT, nothing left in `Settlement`); a non-whitelisted resolver is still rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Settlement`. "Go to the fix" stops on the new bound check in order 6,
+the sixth time `_settleOrder` runs, where it reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

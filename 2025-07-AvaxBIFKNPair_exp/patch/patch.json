@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove flashSwap() so no caller code runs while the pool's assets are out",
+  "summary": "The pair no longer has `flashSwap()`, the only place where it hands AVAX and tokens out and then runs caller code before checking repayment. Without that window, `addLiquidity()` can never price LP shares against reserves drained mid-swap, and the exploit's `flashSwap` call reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://snowtrace.io/address/0xcffb862299f971121e731422090e318f529363dd#code",
+    "note": "No public post-mortem was found. The BIFKN314 deployer (0x5568938bf4188bb868dbf31614091062c4a44b1e, which also created the victim pair) verified a new BIFKN314 at Avalanche block 66,199,542, about 18,500 blocks after the attack. Its contracts/BIFKN314.sol is the victim's file with flashSwap() and its two doc-comment mentions removed, plus one unrelated getAmountOut fee-rounding change (factoryFee = protocolFee) that this patch leaves out. The BIFKN314Mintable contracts the same deployer verified in October 2025 (e.g. 0x8360944a284e10fc6d79e65bd6c1c39c85e47cd1) also have no flashSwap(). An earlier BIFKN314 release on Ethereum (0xba8deefe84adbfbad2278665e90237a819795bc9, June 2024) declared flashSwap() `nonReentrant`, which would also have blocked the addLiquidity() re-entry; the Avalanche version dropped that modifier."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x5b5913eec2031c9d8383e3afcfd269217e481ce1",
+      "chainId": 43114,
+      "contractName": "BIFKN314Mintable",
+      "files": ["contracts/BIFKN314.sol"]
+    }
+  ],
+  "test": "test/AvaxBIFKNPair_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts at the flashSwap call: no LP is minted and the BIFKN314 pair keeps its AVAX and tokens"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 178,
+    "title": "Fix: the pair has no flashSwap() any more",
+    "text": "The exploit sends the same `flashSwap(exploit, 92.90 AVAX, 2,444.78 tokens, \"\")` call as before. The patched pair has no function for that selector and no fallback (only `receive()`, which does not take calldata), so the call reverts with empty data before any AVAX or token leaves the pool. The callback that ran `addLiquidity()` against the drained reserves never starts, and the revert unwinds the RadioShack flash swap and the Aave flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "Same attack: flash-loan 1,000 WAVAX from Aave v3",
+      "text": "execute() opens the same Aave v3 flashLoanSimple for 1,000 WAVAX as in the vulnerable run. Nothing here touches the pair."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Borrow pair tokens from RadioShack",
+      "text": "Inside the Aave callback the exploit flash-swaps ~10,150.75 pair tokens out of the RadioShack pair, as before, and enters uniswapV2Call."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "Unwrap the WAVAX",
+      "text": "The 1,000 WAVAX are unwrapped to native AVAX, ready to repay the BIFKN314 flash swap later."
+    },
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "Fix: flashSwap() no longer exists",
+      "text": "The exploit asks the BIFKN314 pair for 92.90 AVAX and 2,444.78 tokens up front. The patched pair has no flashSwap(), so the call reverts with empty data. Nothing is paid out, addLiquidity() never runs against drained reserves, and the whole transaction rolls back: the pair keeps its AVAX and tokens."
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse a sale whose price is below the market value of the WKEY it releases",
+  "summary": "`buy()` now values the `immediateReleaseTokens` it is about to mint at WKEY's main PancakeSwap pair and reverts with `Price below market` when `currentSaleInfo.price` is lower. A stale or mis-set fixed price can no longer hand out instantly resellable WKEY for less than the pool pays for it.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/webkeydao-hack-analysis",
+    "note": "Verichains attributes the loss to the operator's setSaleInfo() configuration: a fixed price with a non-zero immediateReleaseTokens that buy() delivered at once, far below WKEY's market price. It recommends only operational measures (parameter checks, key management, monitoring). WebKey later upgraded the proxy to an unverified implementation (0xde659ef6a1190ac0678fe61ccf44ee6d5c2034a8), so no shipped code fix can be adopted. The code fix is ours: one check in buy() (remediation item 4 of the write-up) plus a view helper and two interfaces appended after buy(); the market price is read from the pool the WKEY token itself names as mainPair(). No storage layout, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc39c54868a4f842b02a99339f4a57a44efc310b8",
+      "chainId": 56,
+      "contractName": "WebKeyProSales",
+      "files": [
+        "contracts/webkey/Sales.sol"
+      ]
+    }
+  ],
+  "test": "test/wKeyDAO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Price below market",
+    "label": "Reverts with \"Price below market\": the first buy() is refused, no WKEY is minted and the attacker gains nothing"
+  },
+  "fix": {
+    "contract": "0xc39c54868a4f842b02a99339f4a57a44efc310b8",
+    "file": "contracts/webkey/Sales.sol",
+    "line": 126,
+    "title": "Fix: buy() refuses to sell WKEY below its market value",
+    "text": "buy() now prices the 230 WKEY it releases at the WKEY/USDT main pair before minting anything. At the fork block the pool values them at about 13,584 USDT, while the sale asks a fixed 1,159 USDT, so the require fails with \"Price below market\". The revert unwinds the payment, the flash-loan callback and the whole attack."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 51,
+      "title": "Same attack: flash-loan 1,200 BUSD",
+      "text": "fire() borrows 1,200 BUSD from the DODO pool exactly as in the vulnerable run; the attack runs inside the DVMFlashLoanCall callback."
+    },
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "Approve the presale and the router",
+      "text": "The callback approves wKeyDaoSell to pull BUSD and the PancakeSwap router to move WKEY, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "First buy() at the fixed price",
+      "text": "The loop's first iteration calls buy(), which takes the fixed 1,159 BUSD price for 230 immediately released WKEY."
+    },
+    {
+      "contract": "0xc39c54868a4f842b02a99339f4a57a44efc310b8",
+      "file": "contracts/webkey/Sales.sol",
+      "line": 126,
+      "title": "Fix: the price is below the market value",
+      "text": "The new check values the 230 WKEY at the main pair's reserves (about 13,584 USDT) and the fixed price (1,159 USDT) does not cover it. buy() reverts with \"Price below market\" before any WKEY is minted; the revert unwinds the callback and the flash loan, so nothing is bought, dumped or taken from the pool."
+    }
+  ]
+}

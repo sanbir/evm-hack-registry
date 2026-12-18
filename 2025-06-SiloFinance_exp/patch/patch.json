@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Run the swap's arbitrary call from a separate swap module that holds no approvals",
+  "summary": "The leverage helper no longer makes the caller-chosen `exchangeProxy.call(swapCallData)` itself. It hands the sell tokens to a separate `GeneralSwapModule` contract, which makes the call and returns the bought tokens. Users' debt-share receive approvals and ERC-20 approvals point at the helper, never at the module, so a forged \"swap\" that calls `Silo.borrow(…, borrower = victim)` runs with no allowance behind it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/silo-finance/silo-contracts-v3/commit/fb9b0134b963bfb850e247004e658858018f556f",
+    "note": "Silo's own fix, commit fb9b013 'silo-core: fix leverage (#1434)' of 27 Jun 2025 (CHANGELOG: 'fix leverage bug with swap abusing debt share token receive allowance and ERC-20 approval'). GeneralSwapModule.sol is taken verbatim. One adaptation in LeverageUsingSiloFlashloanWithGeneralSwap.sol: Silo deploys the module in the constructor and stores it in an immutable SWAP_MODULE; a patch etched over the live helper cannot add an immutable or run a constructor, so the patched helper deploys the same module with CREATE2 (salt 0) on first use and SWAP_MODULE() returns that deterministic address. The fix does not touch the onFlashLoan lender check or the fake-silo deposit path; Silo later moved to per-user leverage contracts (LeverageRouter, #1479), which is a redesign, not part of this patch."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xcbee4617abf667830fe3ee7dc8d6f46380829df9",
+      "chainId": 1,
+      "contractName": "LeverageUsingSiloFlashloanWithGeneralSwap",
+      "files": [
+        "silo-core/contracts/leverage/LeverageUsingSiloFlashloanWithGeneralSwap.sol",
+        "silo-core/contracts/leverage/modules/GeneralSwapModule.sol"
+      ]
+    }
+  ],
+  "test": "test/SiloFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "FailedCall()",
+    "label": "Reverts with FailedCall(): the helper must hand the sell token to its swap module first. 0 WETH to the attacker, no new debt on the victim"
+  },
+  "fix": {
+    "contract": "0xcbee4617abf667830fe3ee7dc8d6f46380829df9",
+    "file": "silo-core/contracts/leverage/LeverageUsingSiloFlashloanWithGeneralSwap.sol",
+    "line": 49,
+    "title": "Fix: the swap runs in a separate module, not in the helper",
+    "text": "_fillQuote() no longer calls swapArgs.exchangeProxy from the helper. It transfers the sell token to the swap module, which makes the caller-chosen call. The attacker's fake sell token has no transfer(), so SafeERC20 reverts right here with FailedCall(). An attacker who adds one only gets the module to call WETH Silo.borrow(224 WETH, attacker, victim): the victim's borrow approval is for the helper, not the module, so Silo reverts with AmountExceedsAllowance (shown in the forge test)."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "Same attack: call the public leverage helper with itself as every role",
+      "text": "SiloFinanceAttack.execute() calls openLeveragePosition() with flashloanTarget = itself, silo = itself and empty swap args, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "The helper still calls the fake flash lender",
+      "text": "The patch does not validate the flash lender: the helper calls flashLoan() on the attacker's contract as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "The forged swap still targets the real WETH Silo",
+      "text": "The callback builds SwapArgs with exchangeProxy = WETH Silo and swapCallData = borrow(224 WETH, attacker, victim), and hands them to onFlashLoan."
+    },
+    {
+      "contract": "0xcbee4617abf667830fe3ee7dc8d6f46380829df9",
+      "file": "silo-core/contracts/leverage/LeverageUsingSiloFlashloanWithGeneralSwap.sol",
+      "line": 46,
+      "title": "The helper deploys its swap module",
+      "text": "On first use the patched helper creates GeneralSwapModule at a fixed CREATE2 address. The module holds no user approvals: nobody approves it, by design."
+    },
+    {
+      "contract": "0xcbee4617abf667830fe3ee7dc8d6f46380829df9",
+      "file": "silo-core/contracts/leverage/LeverageUsingSiloFlashloanWithGeneralSwap.sol",
+      "line": 49,
+      "title": "Fix: the sell token goes to the module, which makes the call",
+      "text": "Instead of calling exchangeProxy itself, the helper transfers the sell token to the module. The fake token has no transfer(), so SafeERC20 reverts with FailedCall() and the whole attack unwinds: no borrow, 0 WETH to the attacker, no debt on the victim."
+    }
+  ]
+}

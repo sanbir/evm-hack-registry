@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop inheriting the ERC-6492 universal validator; check smart-wallet signatures with a plain ERC-1271 staticcall",
+  "summary": "`SignatureValidator` no longer inherits Ambire's `UniversalSigValidator`, so the router loses the public `isValidSigImpl` / `isValidSigWithSideEffects` / `isValidSig` functions and their `create2Factory.call(factoryCalldata)`. EIP-1271 order signatures are checked with OpenZeppelin's `SignatureChecker.isValidERC1271SignatureNow`, a `staticcall` to the order owner that cannot move the router's tokens.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://basescan.org/address/0xedeafdef0901ef74ee28c207be8424d3b353d97a#code",
+    "note": "Odos redeployed OdosLimitOrderRouter right after the exploit (the Ethereum instance 0x5F79636fa7bc622eA48802E6cf80A5dae814daE1 was created on 24 Jan 2025 00:58 UTC; the Base instance 0xeDeAfdEf0901eF74Ee28c207BE8424D3B353D97A is the 'Limit Order V2 Router' listed in the Odos SDK, with the same verified source). That source differs from the vulnerable one only in the signature validator: the Ambire ERC-6492 code is replaced by OpenZeppelin's IERC1271 + SignatureChecker, SignatureValidator no longer inherits UniversalSigValidator, _getOrderOwnerOrRevert calls SignatureChecker.isValidERC1271SignatureNow, and InvalidEip1271Signature takes (account, orderHash, signature). The patch applies the functional part of that change: the inheritance is dropped and the check goes through SignatureChecker.isValidERC1271SignatureNow (OpenZeppelin v4.9 code, reusing the file's IERC1271Wallet interface, which has the same selector). The now-unused Ambire contracts stay in the file (they are no longer compiled into the router) and the error's argument order is left as it was, to keep the diff small. Storage layout is unchanged: UniversalSigValidator had no state."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb6333e994fd02a9255e794c177efbdeb1fe779c7",
+      "chainId": 8453,
+      "contractName": "OdosLimitOrderRouter",
+      "files": [
+        "OdosLimitOrderRouter.sol"
+      ]
+    }
+  ],
+  "test": "test/ODOS_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts with empty data: the router has no isValidSigImpl any more and keeps its 15,578.33 USDC"
+  },
+  "fix": {
+    "contract": "0xb6333e994fd02a9255e794c177efbdeb1fe779c7",
+    "file": "OdosLimitOrderRouter.sol",
+    "line": 2387,
+    "title": "Fix: the router has no isValidSigImpl to call",
+    "text": "The call lands in the patched router's function dispatcher. `OdosLimitOrderRouter` now inherits a `SignatureValidator` without Ambire's ERC-6492 `UniversalSigValidator`, so no function matches the `isValidSigImpl` selector, and `receive()` only accepts empty calldata. The router reverts with empty data, `run()` reverts with it, and the router keeps its 15,578.334373 USDC."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 49,
+      "title": "Same attack: read the router's USDC balance",
+      "text": "run() starts exactly as in the vulnerable run and reads the router's 15,578.334373 USDC, the amount it wants to steal."
+    },
+    {
+      "contract": "exploit",
+      "line": 51,
+      "title": "The same fake ERC-6492 signature",
+      "text": "It encodes (USDC, transfer(exploit, balance), 0x01) and appends the 0x6492… suffix: the disguised 'counterfactual wallet deploy' payload, unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "The call goes out",
+      "text": "It calls isValidSigImpl with the codeless signer 0x04 and allowSideEffects = true, the same selector and arguments as in the vulnerable run."
+    },
+    {
+      "contract": "0xb6333e994fd02a9255e794c177efbdeb1fe779c7",
+      "file": "OdosLimitOrderRouter.sol",
+      "line": 2387,
+      "title": "Fix: no function matches, the call reverts",
+      "text": "The patched router checks smart-wallet order signatures only internally, with a read-only ERC-1271 `staticcall`, and exposes no ERC-6492 entry point. The selector is unknown, the router reverts with empty data, and the attack unwinds with no USDC moved."
+    }
+  ]
+}

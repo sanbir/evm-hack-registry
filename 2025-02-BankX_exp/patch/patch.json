@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Consume the price check before the swap body runs",
+  "summary": "The Router's `blockDelay` modifier now calls `pid_controller.setPriceCheck(msg.sender)` before `_;` instead of after it. The BNB refund inside `swapXSDForETH` can still call back into the caller, but a re-entrant swap now finds `pricecheck == false` and reverts with `ROUTER:BLOCKDELAY`, so one price check buys exactly one swap.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/TenArmorAlert/status/1888141223094821215",
+    "note": "TenArmor's alert attributes the BSC/ETH/OP loss to reentrancy in Router.swapXSDForETH. No BankX post-mortem, fix commit or fixed Router redeploy was found (searched the web, BankXio on GitHub, Immunefi). The code fix is ours: the modifier's existing effect (clearing the price check) moves before the body (Checks-Effects-Interactions). Two lines swap places; no storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xaadae9117df8b5d584378a41a105cc4862a16e99",
+      "chainId": 56,
+      "contractName": "Router",
+      "files": [
+        "contracts/UniswapFork/Router.sol"
+      ]
+    }
+  ],
+  "test": "test/BankX_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "did not over-extract BNB via reentrancy",
+    "label": "Reverts: the re-entrant swap is refused with ROUTER:BLOCKDELAY, so run() gets only the 5 BNB of its one allowed swap and its own over-extraction check reverts the whole attack"
+  },
+  "fix": {
+    "contract": "0xaadae9117df8b5d584378a41a105cc4862a16e99",
+    "file": "contracts/UniswapFork/Router.sol",
+    "line": 51,
+    "occurrence": 29,
+    "title": "Fix: the re-entrant swap fails the price-check guard",
+    "text": "The outer swapXSDForETH already cleared lastPriceCheck[attacker].pricecheck on its way in, before any BNB left the Router. When receive() re-enters swapXSDForETH, the blockDelay require sees pricecheck == false and reverts with ROUTER:BLOCKDELAY. The attacker's try/catch swallows the revert, but the second swap never happens."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 43,
+      "title": "Same attack: approve the Router for all XSD",
+      "text": "run() starts exactly as in the vulnerable run. Setup already dealt 500,000 XSD to the exploit, zeroed block_delay and ran PID.priceCheck() as the exploit, so lastPriceCheck[exploit].pricecheck is true."
+    },
+    {
+      "contract": "exploit",
+      "line": 51,
+      "title": "Outer swapXSDForETH for 5 BNB",
+      "text": "The exploit calls swapXSDForETH(5 ether, 200_000 ether, deadline). The blockDelay guard passes: this is the one swap the price check allows."
+    },
+    {
+      "contract": "0xaadae9117df8b5d584378a41a105cc4862a16e99",
+      "file": "contracts/UniswapFork/Router.sol",
+      "line": 52,
+      "occurrence": 1,
+      "title": "Fix: the price check is used up on entry",
+      "text": "blockDelay now calls pid_controller.setPriceCheck(msg.sender) before the swap body runs, so pricecheck is false before any BNB leaves the Router. The original code cleared it only after the body."
+    },
+    {
+      "contract": "0xaadae9117df8b5d584378a41a105cc4862a16e99",
+      "file": "contracts/UniswapFork/Router.sol",
+      "line": 188,
+      "occurrence": 1,
+      "title": "The BNB refund still calls the attacker",
+      "text": "The swap body is unchanged: 200,000 XSD go into the pool, 5 WBNB come out, are unwrapped and sent to msg.sender with safeTransferETH, still before burnpoolXSD. That hands control to the exploit's receive()."
+    },
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "receive() re-enters swapXSDForETH for 2 BNB",
+      "text": "As in the vulnerable run, receive() calls swapXSDForETH(2 ether, 200_000 ether, deadline) inside a try/catch while the outer swap is still running."
+    },
+    {
+      "contract": "0xaadae9117df8b5d584378a41a105cc4862a16e99",
+      "file": "contracts/UniswapFork/Router.sol",
+      "line": 51,
+      "occurrence": 29,
+      "title": "Fix: the re-entrant swap is refused",
+      "text": "The blockDelay require reads pricecheck == false for the exploit and reverts with ROUTER:BLOCKDELAY. The try/catch swallows it: no second 200,000 XSD pulled, no second 2 BNB paid out. The outer swap then finishes its burn normally."
+    },
+    {
+      "contract": "exploit",
+      "line": 55,
+      "title": "Only 5 BNB: the attack reverts",
+      "text": "The exploit holds just the 5 BNB of its one allowed swap, so require(balance > 5 BNB) fails with 'did not over-extract BNB via reentrancy' and the whole run() reverts. The profit measure is 0 BNB."
+    }
+  ]
+}

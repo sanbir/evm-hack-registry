@@ -1,0 +1,44 @@
+--- a/contracts/Token.sol
++++ b/contracts/Token.sol
+@@ -244,7 +244,7 @@
+ 
+     // only listed token can do erc20 transfer functions
+     function _beforeTokenTransfer(address from, address to, uint256 amount) internal override {
+-        if  (!listed && to == pair && from != address(this)) {
++        if  (!listed && to == pair && (from != address(this) || msg.sender != IPump(manager).getUniswapV2Router())) {
+             revert TokenNotListed();
+         }
+         return super._beforeTokenTransfer(from, to, amount);
+--- a/contracts/Token.sol
++++ b/contracts/Token.sol
+@@ -244,7 +244,7 @@
+ 
+     // only listed token can do erc20 transfer functions
+     function _beforeTokenTransfer(address from, address to, uint256 amount) internal override {
+-        if  (!listed && to == pair && from != address(this)) {
++        if  (!listed && to == pair && (from != address(this) || msg.sender != IPump(manager).getUniswapV2Router())) {
+             revert TokenNotListed();
+         }
+         return super._beforeTokenTransfer(from, to, amount);
+--- a/contracts/Token.sol
++++ b/contracts/Token.sol
+@@ -244,7 +244,7 @@
+ 
+     // only listed token can do erc20 transfer functions
+     function _beforeTokenTransfer(address from, address to, uint256 amount) internal override {
+-        if  (!listed && to == pair && from != address(this)) {
++        if  (!listed && to == pair && (from != address(this) || msg.sender != IPump(manager).getUniswapV2Router())) {
+             revert TokenNotListed();
+         }
+         return super._beforeTokenTransfer(from, to, amount);
+--- a/contracts/Token.sol
++++ b/contracts/Token.sol
+@@ -244,7 +244,7 @@
+ 
+     // only listed token can do erc20 transfer functions
+     function _beforeTokenTransfer(address from, address to, uint256 amount) internal override {
+-        if  (!listed && to == pair && from != address(this)) {
++        if  (!listed && to == pair && (from != address(this) || msg.sender != IPump(manager).getUniswapV2Router())) {
+             revert TokenNotListed();
+         }
+         return super._beforeTokenTransfer(from, to, amount);

@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Advance lastBurnTime when the daily pool burn fires",
+  "summary": "The burn branch of `_transfer()` now sets `lastBurnTime = block.timestamp` before it burns, so the 3% pool burn fires at most once per `lastBurnGapTime` (1 day) instead of on every transfer once the first day has passed. A loop of `transfer(self, 0)` can then shave the pool's BBX reserve only once, not compound it towards zero.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://blog.solidityscan.com/bbx-token-hack-analysis-f2e962c00ee5",
+    "note": "No fix commit or patched redeploy of BBXToken was found, and the SolidityScan post-mortem gives no patched code (it recommends stopping forced LP burns, a cooldown between sync() calls, and a minimum-reserve check). The post-mortem says the lastBurnTime cooldown does not stop the manipulation; the reason is that the constructor is the only place that writes lastBurnTime. This patch adds the missing timer update inside the burn branch (the registry write-up's Remediation item 1), so the cooldown works as designed. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x67ca347e7b9387af4e81c36cca4eaf080dcb33e9",
+      "chainId": 56,
+      "contractName": "BBXToken",
+      "files": [
+        "BBXToken.sol"
+      ]
+    }
+  ],
+  "test": "test/BBXToken_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "31033943318671909924",
+    "label": "No profit: the attacker sells back for 15.62 BUSD, half of the 31.03 BUSD its 0.05 BNB seed buy paid; the pair keeps its BUSD"
+  },
+  "fix": {
+    "contract": "0x67ca347e7b9387af4e81c36cca4eaf080dcb33e9",
+    "file": "BBXToken.sol",
+    "line": 1076,
+    "title": "Fix: the burn restarts the daily clock",
+    "text": "The first transfer(self, 0) of the loop finds the gate open and burns 3% of the pair's BBX, as before. But the branch now sets lastBurnTime = block.timestamp first, so the gate closes for the next lastBurnGapTime (1 day). The remaining transfers of the loop skip the burn, and the pair's BBX reserve drops by 3% once instead of shrinking towards zero."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "Same attack: loop transfer(self, 0)",
+      "text": "attack() starts exactly as in the vulnerable run: a tight loop of zero-value BBX transfers to itself, each of which runs BBXToken._transfer()."
+    },
+    {
+      "contract": "0x67ca347e7b9387af4e81c36cca4eaf080dcb33e9",
+      "file": "BBXToken.sol",
+      "line": 1075,
+      "title": "The first transfer finds the daily gate open",
+      "text": "More than a day has passed since lastBurnTime (the setup step mirrors the PoC's 15-minute warp), so the burn branch runs once, as the daily burn is meant to."
+    },
+    {
+      "contract": "0x67ca347e7b9387af4e81c36cca4eaf080dcb33e9",
+      "file": "BBXToken.sol",
+      "line": 1076,
+      "title": "Fix: the burn restarts the clock",
+      "text": "lastBurnTime = block.timestamp is the added line. From now on block.timestamp >= lastBurnTime + lastBurnGapTime is false until a day has passed."
+    },
+    {
+      "contract": "0x67ca347e7b9387af4e81c36cca4eaf080dcb33e9",
+      "file": "BBXToken.sol",
+      "line": 1080,
+      "title": "One 3% burn and sync()",
+      "text": "The branch burns 3% of the pair's BBX (9,931.44 to 9,633.49 BBX) and syncs the pair. This is the token's intended once-a-day burn, and it happens only this one time in the attack."
+    },
+    {
+      "contract": "0x67ca347e7b9387af4e81c36cca4eaf080dcb33e9",
+      "file": "BBXToken.sol",
+      "line": 1075,
+      "occurrence": 4,
+      "title": "The second transfer: gate closed",
+      "text": "On the next iteration the gate check fails because lastBurnTime was just set to this block's timestamp. Every later transfer(self, 0) of the loop moves nothing and burns nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "The sell no longer pays",
+      "text": "The attacker sells its 18.48 BBX into a pair that still holds about 9,600 BBX. After the 30% sell tax it receives 15.62 BUSD, while the 0.05 BNB seed buy put 31.03 BUSD into the pair: a loss. The pair's BUSD is not drained."
+    }
+  ]
+}

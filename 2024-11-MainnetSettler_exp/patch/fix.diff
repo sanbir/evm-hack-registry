@@ -1,0 +1,10 @@
+--- a/src/flat/MainnetFlat.sol
++++ b/src/flat/MainnetFlat.sol
+@@ -2816,6 +2816,7 @@
+                 sellToken.safeApproveIfBelow(pool, amount);
+             }
+         }
++        if (bytes4(data) == IERC20.transferFrom.selector) revert ConfusedDeputy();
+         (success, returnData) = payable(pool).call{value: value}(data);
+         success.maybeRevert(returnData);
+         // forbid sending data to EOAs

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Never drip more than dripPoolBalance into profitPerShare_",
+  "summary": "`distribute()` now clamps the time-based drip to the pool it is drawn from: `if (profit > dripPoolBalance) profit = dripPoolBalance;`. After a long idle period the drip releases at most the whole pool, so every dividend credited to stakers is backed by BTCB that is really in `dripPoolBalance`, never by other stakers' deposits.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/1323",
+    "note": "No post-mortem, fix commit or patched redeploy of this TokenVault (Solidity 0.5.17) was found: the DeFiHackLabs entry cites only a Defimon alert, and web searches turned up no Gangster Finance incident report. The fix is item 2 of the write-up's Remediation (use the clamped profit for both the pool decrement and profitPerShare_), the same one-line clamp as this registry's patches for the BankrollNetworkStack stale-drip incidents of the same week. From the fork-block state: lastPayout was 26,100,425 s (302.09 days) old, so distribute() computed share * elapsed = 9.074 BTCB against a pool of 1.0013 BTCB (the attacker's 1.0 donation plus 0.0012576 of its deposit fee); safeSub() floored dripPoolBalance at 0 but profitPerShare_ still grew by the full 9.074 BTCB, and the attacker's 12.8% of that was paid out of the other stakers' BTCB. One added line in distribute(); no storage, interface or constructor change, and a drip smaller than the pool (under ~33 idle days at 3%/day) is unchanged. The other remediation items (capping the catch-up time, vesting donations) address just-in-time capture of an honest pool, a separate design question this minimal fix does not change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe968d2e4adc89609773571301abec3399d163c3b",
+      "chainId": 56,
+      "contractName": "TokenVault",
+      "files": [
+        "TokenVault.sol"
+      ]
+    }
+  ],
+  "test": "test/Gangsterfinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts on the flash-swap repayment: the attacker harvests 0.1409 BTCB instead of 1.1742, holds 0.1452 of the 1.0227 BTCB it owes the pair, and the vault keeps its 0.1588 BTCB"
+  },
+  "fix": {
+    "contract": "0xe968d2e4adc89609773571301abec3399d163c3b",
+    "file": "TokenVault.sol",
+    "line": 501,
+    "title": "Fix: the drip is capped at the pool",
+    "text": "After 302 idle days the drip formula asks for 9.074 BTCB, but the pool only holds 1.0013 (the attacker's 1.0 donation plus its deposit fee). The new line caps `profit` at `dripPoolBalance`, so `profitPerShare_` grows by 1.0013 BTCB of real pool money instead of 9.074. The attacker's 0.014148 of 0.1105 shares (12.8%) are credited about 0.128 BTCB, not 1.16: most of its own donation now goes to the other stakers."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 49,
+      "title": "Same attack: flash-swap 1.02 BTCB",
+      "text": "run() flash-swaps 1.02 BTCB from the PancakeSwap pair exactly as before; the pair calls back into pancakeCall()."
+    },
+    {
+      "contract": "exploit",
+      "line": 60,
+      "title": "Donate 1.0 BTCB into the drip pool",
+      "text": "donate(1.0 BTCB) still adds 1.0 BTCB to dripPoolBalance. The fix does not touch donations: they stay permissionless."
+    },
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "Deposit a 0.01572 BTCB stake",
+      "text": "depositTo(self, 0.01572 BTCB) mints 0.014148 shares (10% fee) and then runs distribute() on a clock that has not ticked for 302 days."
+    },
+    {
+      "contract": "0xe968d2e4adc89609773571301abec3399d163c3b",
+      "file": "TokenVault.sol",
+      "line": 501,
+      "title": "Fix: the stale drip is capped at the pool",
+      "text": "The stale formula asks for 9.074 BTCB, nine times the 1.0013 BTCB pool. The clamp releases exactly the pool, so the dividends credited to stakers are backed BTCB, and the attacker's 12.8% share of them is far less than the 1.0 BTCB it donated."
+    },
+    {
+      "contract": "exploit",
+      "line": 63,
+      "title": "Harvest pays only backed dividends",
+      "text": "After resolve() credits the 0.0127 BTCB unstake value, harvest() pays the attacker 0.1409 BTCB, not the 1.1742 of the vulnerable run. The other stakers' 0.1588 BTCB is no longer needed to fund the payout."
+    },
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "The flash swap cannot be repaid",
+      "text": "The exploit holds 0.1452 BTCB but owes the pair 1.022652. BTCB's transfer reverts with \"BEP20: transfer amount exceeds balance\", unwinding the callback and the flash swap: no profit, and TokenVault keeps all 0.1588 BTCB."
+    }
+  ]
+}

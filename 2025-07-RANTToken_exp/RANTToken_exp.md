@@ -403,6 +403,87 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop burning RANT out of the liquidity pair on a sell.** `_sellBurnLiquidityPairTokens()` keeps
+its signature and its call sites but no longer moves any RANT out of the RANT/WBNB pair and no
+longer calls `pair.sync()`. A self-transfer still sells through `rant_center.sell_rant()`, now into
+the pair's real reserves. Nothing else changes: no storage layout change, no interface change, and
+the time-gated hourly auto-burn (`_autoBurnLiquidityPairTokens`) is left as it was.
+
+```diff
+     function _sellBurnLiquidityPairTokens(uint256 _amount)  internal isLock() returns (bool) {
+-        
+-        if (!openSellBurn) {
+-            return false;
+-        }
+-        uint256 liquidityPairBalance = this.balanceOf(uniswapPair);
+-        // pull tokens from pancakePair liquidity and move to dead address permanently
+-        
+-        if (liquidityPairBalance > _amount) {
+-            (uint256 noteAmount, uint256 deadAmount) = caculateSellBurnToAmount(
+-                _amount
+-            );
+-            if (liquidityPairBalance > minBurnAmount) {
+-                super._transfer(uniswapPair, address(0xdead), deadAmount);
+-            }
+-            super._transfer(uniswapPair, address(rant_node), noteAmount);
+-            rant_node.depositBonusToken(noteAmount);
+-        } else {
+-            return false;
+-        }
+-        //sync price since this is not in a swap transaction!
+-        IUniswapV2Pair pair = IUniswapV2Pair(uniswapPair);
+-        pair.sync();
+-        emit AutoSellNukeLP();
+-        return true;
++        // FIX: a sell no longer burns RANT out of the liquidity pair. The old body moved
++        // 90% + 10% of the seller-chosen `_amount` from the pair to 0xdead / rant_node and
++        // sync()ed before the sale, so a seller could size `_amount` to the whole RANT reserve
++        // and then sell into a pool holding ~1 RANT against all of its WBNB.
++        return false;
+     }
+```
+
+**Why it stops the exploit.** The attack still buys the pair down to 3,125.63 WBNB / 10,733,971 RANT
+and still self-transfers 10,733,970 RANT to the token. Before the fix that call burned 9,660,573 RANT
+to `0xdead` and 1,073,397 RANT to `rant_node` out of the pair and synced it to 1 RANT, so the
+3,864,229 RANT that `sell_rant()` sold for the attacker fetched 3,125.63 BNB. With the fix the pair
+keeps its RANT, and the same 3,864,229 RANT fetch 825.85 BNB. The attacker owes 2,814.05 WBNB to the
+flash-loan pool, the repayment transfer reverts, the whole transaction reverts, and the pair keeps
+its 311.86 WBNB.
+
+**Provenance.** No official post-mortem, fix commit or patched redeploy of RANT was found.
+[Verichains' analysis](https://blog.verichains.io/p/rant-exploit-analysis) names the cause: the
+sell-burn sizes the burn from the pair by the caller-supplied amount and syncs the pair before the
+sale. The code change is ours and follows Remediation item 1 above. A cap on the burn would not be
+enough: any one-sided burn sized by the sold amount can be triggered again and again in one
+transaction until the WBNB side is gone, so the sell path stops burning from the pair at all. (The
+owner's `changeStatus(false, …)` could switch the same path off through `openSellBurn`; the patch
+removes it from the code instead.)
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/TEST/RANT.sol](patch/src/contracts/TEST/RANT.sol))
+recompiles with the on-chain contract's exact compiler settings, with the `uniswapPair` immutable
+carried over, and is etched over the live `RANTToken` at the fork block
+([patch/runtime/](patch/runtime/0xc321ac21a07b3d593b269acdace69c3762ca2dd0.hex)).
+[test/RANTToken_patch.sol](test/RANTToken_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-07-RANTToken_exp --match-path test/RANTToken_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker nets 311.477265691407652863 BNB; pair WBNB 311.86 → 0.00065 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `start()` reverts; attacker profit 0; pair keeps 311.859453531176912120 WBNB and both reserves are unchanged |
+| `test_patched_selfTransferSellStillWorks` (selling still works) | PASS: selling 1M RANT by self-transfer pays 1.0398 BNB (constant-product quote for all 1M: 2.8714 BNB); the pair's RANT reserve grows 107.34M → 107.79M and nothing goes to `0xdead` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the sell-burn call in `_transfer()`,
+which now leaves the pair alone; the walkthrough ends at the flash-loan repayment that reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

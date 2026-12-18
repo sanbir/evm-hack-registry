@@ -191,6 +191,67 @@ flowchart TD
 4. **Independently re-audit the `_deadWallet` branch** of `_decreaseAllowance`. The `spender != _deadWallet` clause means any non-tax-wallet caller also gets a `0` subtraction when `spender == _deadWallet` and `owner != pair` — a second silent allowance bypass that should be removed for the same reason.
 5. **Pair-side defense in depth.** For pools holding fee/tax tokens, prefer Uniswap V3/V4 hooks or a custom router that sanity-checks reserve movements, and monitor for `sync()` calls that shrink one reserve by an extreme factor while the other is unchanged — a strong signal of an out-of-band token drain.
 
+## Fix
+
+**Always charge transferFrom against the caller's allowance.** The private helper
+`_decreaseAllowance` now returns `amount` for every caller, so `transferFrom` always subtracts the
+moved amount from `_allowances[sender][msg.sender]` and reverts when the caller is not approved.
+That one line is the whole change: no storage layout change, no constructor change, no interface
+change.
+
+```diff
+         address spender,
+         uint256 amount
+     ) private view returns (uint256) {
+-        return msg.sender != _taxWallet && (owner == _uniswapPair || spender != _deadWallet) ? amount : 0;
++        return amount;
+     }
+```
+
+**Why it stops the exploit.** The attack's first step is the tax wallet calling
+`transferFrom(pair, helper, 84,559,358,427,052,373)` with `allowance(pair, taxWallet) == 0`.
+`_transfer` still runs first, but `_decreaseAllowance` now returns the full amount, so
+`0.sub(amount, "ERC20: transfer amount exceeds allowance")` reverts and the whole call is undone. Without the drained
+MCAI there is nothing to `sync()` against and nothing to sell. The pair keeps its
+84,567,815.208573230 MCAI and its 12.029135866662333207 WETH, and the attacker gains nothing.
+The same change also closes the second bypass (remediation item 4): a caller whose `recipient` is
+`0xdead` no longer skips the allowance check either.
+
+**Provenance.** Derived. MCAI has no post-mortem and no fixed redeploy: the only public analysis is
+a DeFiMon detection alert ([t.me/defimon_alerts/409](https://t.me/defimon_alerts/409)), which names
+the attacker and exploit addresses and the balance change but not the cause, and the bypass was
+written into the token by its own deployer. The patch is the standard ERC-20 allowance rule, i.e.
+remediation items 1 and 4 above. The `setTaxWallet` hardening (item 3) is not needed to stop this
+drain and is left out to keep the patch minimal.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Token.sol](patch/src/contracts/Token.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.26, optimizer off) and
+etched over the live MCAI token at the fork block
+([patch/runtime/](patch/runtime/0x810b5902cb2ac2fa63dfe4a6935ea32aed975cc8.hex)).
+[test/MCAI_patch.sol](test/MCAI_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-01-MCAI_exp --match-path test/MCAI_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_taxWalletDrainsPair` (control, original code) | PASS: attacker profit 12.027929333839157338 ETH; pair WETH 12.029135866662333207 → 0.001206532823175869 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `transferFrom` reverts with `ERC20: transfer amount exceeds allowance`; pair MCAI and WETH unchanged, attacker gains 0 |
+| `test_patched_taxWalletNeedsAllowance` (allowances still work) | PASS: the tax wallet moves exactly what a holder approved (400 of 1,000 MCAI) and the allowance drops to 0; unapproved pulls, including to `0xdead`, revert |
+| `test_patched_buyAndSellThroughRouter` (trading still works) | PASS: buying 0.1 ETH of MCAI (695,154.198554996 MCAI) and selling it back pays out 0.099405809997004153 ETH once the router is approved; the unapproved sell reverts |
+
+The sell test runs with `tx.origin` set to the attacker EOA: every MCAI sell forwards ETH to
+`_taxWallet`, which at the fork block is the attacker's contract, and its fallback rejects other
+origins. That is the same on both versions and unrelated to the fix. The original
+`test/MCAI_exp.sol` fails before and after this change with `CreateCollision`: the committed
+`anvil_state.json` already holds an account at its helper's CREATE address, so the patch test
+deploys its copy of the helper with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the corrected `_decreaseAllowance`
+line, and the walkthrough ends at the allowance check that now reverts.
+
 ## How to reproduce
 
 The PoC runs **fully offline** using the shared anvil harness from the committed `anvil_state.json` (no RPC needed). From the registry root:

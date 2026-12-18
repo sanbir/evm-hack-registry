@@ -1,0 +1,10 @@
+--- a/BBXToken.sol
++++ b/BBXToken.sol
+@@ -1073,6 +1073,7 @@
+ 
+     function _transfer(address from, address recipient, uint256 amount) internal override  {
+         if (block.timestamp >= lastBurnTime + lastBurnGapTime) {
++            lastBurnTime = block.timestamp;
+             uint256 totalNum = this.balanceOf(liquidityPool);
+             uint256 burnNum = totalNum * burnRate / 10000;
+             super._transfer(liquidityPool, address(0xdead), burnNum);

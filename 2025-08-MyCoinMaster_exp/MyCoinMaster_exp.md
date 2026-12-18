@@ -207,6 +207,67 @@ flowchart TD
 4. **Add a reserves/balance sanity check and a pause.** `swap` should not pay out more than the contract holds minus a buffer, and `updateSale` (or a new `pauseSwap`) should be wired so any anomalous drain can be halted automatically (e.g. per-tx cap, or a circuit breaker when a large mint+swap pattern is detected).
 5. **Re-audit every `public`/`external` function against the role matrix.** The asymmetry — one privileged function unguarded while its siblings are all guarded — is the exact pattern a diff review must catch. Add a test that every state-changing function either is intentionally public or reverts for a non-admin caller.
 
+## Fix
+
+**Restrict buyBYAdmin() to the admin.** `buyBYAdmin()` now starts with
+`require(msg.sender == admin, "s")`, placed after the two sale checks and before anything is
+locked or minted. It takes the blank line 258, so no other line moves. Nothing else changes:
+same storage layout, same interface, same `buy()`/`swap()` logic. This is the check MyCoinMaster
+itself added: the implementation the proxy points to now,
+[MycoinmasterV16](https://bscscan.com/address/0xf6c214f5fd46461e645ec54aef607e70c75454da#code),
+has the same line in the same place.
+
+```diff
+         uint curDay = getDay(contractDeployMent);
+         require(dayWisesale[curDay].add(_tokens) <= dailyLimit, "Sale is over");
+         require(saleOFFStatus == false, "Sale is Off");
+-
++        require(msg.sender == admin, "s");
+         require(_tokens >= minDeposit, "required!");
+         if (users[_sponsor].totalBuy == 0) {
+             _sponsor = admin;
+```
+
+**Why it stops the exploit.** The attack needs free, transferable MYC, and its only source is
+the 1% airdrop that `buyBYAdmin()` mints to the caller-chosen `_user`. With the guard, the attack
+contract's `buyBYAdmin(1e14, self, self)` reverts with `"s"` before `lock()` or `mintTokens()`
+run. The revert unwinds the whole `run()`, so `swap()` is never reached: the attack contract ends
+with 0 MYC and 0 USDT, and the pool keeps all 653.781332 USDT (vulnerable run: 653.63 USDT
+paid out, 0.1513 USDT left).
+
+**Provenance.** The Mycoinmaster proxy (`0xEF9A10…`) was later upgraded to `MycoinmasterV16`
+(`0xf6c214f5…`, verified on BscScan), whose `buyBYAdmin()` begins with
+`require(msg.sender==admin ,"s");` right after the sale checks. Only that line is adopted here
+(whitespace normalised). V16 also changes other things (it comments out the `minDeposit` check,
+drops the referral loop, adds a 7-day cooldown, a per-swap cap and a "bought before" limit to
+`swap()`, a user blocklist and new admin functions). Those are not part of this fix and are left
+out. No post-mortem from the team was found; the
+[defimon alert](https://t.me/defimon_alerts/1628) names the missing check.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/MycoinmasterV7.sol](patch/src/contracts/MycoinmasterV7.sol)) is compiled
+with the on-chain implementation's exact compiler settings and etched over `MycoinmasterV7`
+(`0x5b0628…`), the implementation behind the proxy, at the fork block
+([patch/runtime/](patch/runtime/0x5b06288303fa4cdf99e53b25e0c880d360160536.hex)).
+[test/MyCoinMaster_patch.sol](test/MyCoinMaster_patch.sol) runs the PoC's `MyCoinMasterAttack`
+against both versions. It deploys the attack contract with CREATE2: in the fork state the test
+contract's first CREATE address already holds code, which is why the original
+`test/MyCoinMaster_exp.sol` currently stops in `setUp()` with `CreateCollision`.
+
+```bash
+_shared/run_poc.sh 2025-08-MyCoinMaster_exp --match-path test/MyCoinMaster_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker gets 653.6299999957 USDT; pool 653.781332 → 0.1513320043 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `"s"`; attacker 0 USDT and 0 MYC; pool stays at 653.781332 USDT; no MYC minted |
+| `test_patched_adminCanStillCreditUser` (functionality) | PASS: a non-admin call reverts; the admin's `buyBYAdmin(1e14, admin, user)` records the 1e14 locked position, mints it to the contract and gives the user the 1,000 MYC airdrop |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `buyBYAdmin()`. "Go to the fix" stops on the new admin check, where
+the attack contract's call reverts.
+
 ## How to reproduce
 
 The PoC runs fully **offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed:

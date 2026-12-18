@@ -224,6 +224,69 @@ flowchart TD
 4. **Cap `depositFeeBP` well below 100%.** A 100% deposit fee that drains the entire deposit is never legitimate user behavior; a hard cap (e.g. 10% / 1000 BP) would have limited the damage even with the auth bug.
 5. **Audit the inheritance chain.** Any contract inheriting `BaseRelayRecipient` must treat `trustedForwarder` as a trust root and protect every mutator on it.
 
+## Fix
+
+**Restrict setTrustedForwarder() to the owner.** `setTrustedForwarder()` gets the contract's own
+`onlyOwner` modifier, the same one that already guards `set()`, `add()` and the other admin
+setters. Nothing else changes: no storage layout change, no interface change, no other function
+touched. This is remediation item 1 above.
+
+```diff
+-    function setTrustedForwarder(address _trustedForwarder) external {
++    function setTrustedForwarder(address _trustedForwarder) external onlyOwner {
+         require(_trustedForwarder != address(0));
+         trustedForwarder = _trustedForwarder;
+         emit SetTrustedForwarder(_trustedForwarder);
+```
+
+**Why it stops the exploit.** Every later step of the attack needs the calldata-suffix trick,
+and the trick only works once the attack contract is the trusted forwarder. With the fix, the
+attack's first MasterChef write, `setTrustedForwarder(address(this))`, runs `onlyOwner` while
+`trustedForwarder` is still the legitimate forwarder, so `_msgSender()` is the plain
+`msg.sender` (the attack contract), which is not `owner()`. The call reverts with
+`caller is not the owner` and the whole attack unwinds: the staker keeps all
+10,320,972.557 CRSS, the CRSS/WBNB pair keeps its 9.771726 WBNB, and the attacker gets nothing.
+
+A detail of the fork state: at block 49,186,830 pool 0's `depositFeeBP` is already 10000 and
+`devAddress` / `treasuryAddress` already point at the CRSS/WBNB pair (left there by an earlier
+hijack; in [output.txt](output.txt) the spoofed `set()`, `setDevAddress()` and
+`setTreasuryAddress()` calls write no storage). In this transaction the forwarder hijack is
+what makes the spoofed `deposit()` on the staker's behalf possible, and that is exactly the
+step the fix removes.
+
+**Provenance.** This MasterChef was first exploited through the same function in January 2022
+(~$879K); PeckShield's root-cause analysis, as
+[reported at the time](https://coincodecap.com/crosswise-hacked-leading-to-the-loss-of-879k),
+names the publicly exposed privileged function `setTrustedForwarder()`. Crosswise's response
+was operational (balance snapshots, compensation, audits before a redeploy); no fix commit or
+patched redeploy of this contract was found, and the contract stayed live with its users'
+approvals, which is why it could be drained again in May 2025. The code change that removes
+the named cause is ours.
+
+**Verified with Foundry.** The patched source ([patch/src/MasterChef.sol](patch/src/MasterChef.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.6.12, optimizer 200
+runs; the original source reproduces the on-chain bytecode) and etched over the live
+MasterChef at the fork block
+([patch/runtime/](patch/runtime/0x70873211cb64c1d4ec027ea63a399a7d07c4085b.hex)).
+[test/crosswise_patch.sol](test/crosswise_patch.sol) runs the PoC's attack contract, unchanged,
+against both versions (deployed with CREATE2 because `anvil_state.json` already has code at the
+test contract's first CREATE address):
+
+```bash
+_shared/run_poc.sh 2025-05-crosswise_exp --match-path test/crosswise_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_forwarderHijackDrainsPair` (control, original code) | PASS: attacker gains 4.158211071044910965 WBNB, pair WBNB 9.771726 → 5.613515, staker's CRSS gone |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `caller is not the owner`; attacker 0 WBNB, pair keeps 9.771726308878491704 WBNB, staker keeps 10,320,972.557 CRSS; forwarder, fee, dev and treasury unchanged |
+| `test_patched_ownerCanStillSetForwarder` (admin still works) | PASS: a stranger is rejected, the owner rotates the forwarder |
+| `test_patched_stakerCanStillDeposit` (staking still works) | PASS: the owner resets pool 0's fee to 0, the staker deposits 1000 CRSS and is credited 1000 CRSS |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" jumps to the owner-only
+`setTrustedForwarder()`, where the attack's first step reverts.
+
 ## How to reproduce
 
 The PoC runs fully **offline** via the shared anvil harness backed by the committed `anvil_state.json` (BSC mainnet fork at block `49186830`). No RPC is required.

@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vulnerable code is the RewardsChain implementation 0x904d8c8ac825b70ce893cfdb133899d21e10e8b7 behind the WAL-E Coin proxy. It is verified on BscScan (flat file, solc v0.8.0+commit.c7dfd78e, optimizer 200 runs; sources/RewardsChain_904D8c/RewardsChain.sol), but the Playground bundle has no source view for it: its runtime embeds DividendDistributor's creation code, so it carries two CBOR metadata trailers and the site's bytecode matcher (which strips one) does not match it, and the builder cannot fetch BSC sources with its free Etherscan V2 key. So build-poc-patch.mjs cannot build an overlay. patch/build-runtime.py checks that the verified source reproduces the deployed runtime in anvil_state.json byte for byte with both metadata blocks masked, then compiles the patched copy with the same settings into patch/runtime/<impl>.hex, which the Foundry test etches.",
+  "title": "Refuse to run initialize() on a proxy that is already initialized",
+  "summary": "`initialize()` now starts with `require(_totalSupply == 0, \"ALREADY_INITIALIZED\")`. `initialize()` is the only code that writes `_totalSupply`, so the check passes once per proxy and every later call reverts: an outsider can no longer make itself owner and router of the live token and then drain its BNB through `triggerZeusBuyback`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/1279",
+    "note": "No post-mortem or fix was published (the only public report is the defimon alert); the proxy's EIP-1967 implementation slot on BSC still points to the vulnerable 0x904d8c8a… implementation and the proxy holds 0 BNB. The fix closes the root cause, a re-runnable initialize(), as the write-up's remediation item 1 asks. It deviates in one point: a new `bool initialized` flag (the DividendDistributor pattern) would read false on the live proxy, whose original initialize() never set it, so the next caller, the attacker, would still get through once. The patch instead keys the one-time check on `_totalSupply`, which only initialize() writes and which is already non-zero on the deployed token. No storage, interface or other function changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x904d8c8ac825b70ce893cfdb133899d21e10e8b7",
+      "chainId": 56,
+      "contractName": "RewardsChain",
+      "files": ["RewardsChain.sol"],
+      "verifiedSource": "https://bscscan.com/address/0x904d8c8Ac825B70ce893cfdB133899d21e10e8b7#code",
+      "original": "sources/RewardsChain_904D8c/RewardsChain.sol",
+      "runtimeBuilder": "patch/build-runtime.py",
+      "compiler": "solc 0.8.0, optimizer enabled, 200 runs"
+    }
+  ],
+  "test": "test/WaleCoin_patch.sol"
+}

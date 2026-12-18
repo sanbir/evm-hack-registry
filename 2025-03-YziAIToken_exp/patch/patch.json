@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove the manager's magic-amount mint-and-dump branch from transferFrom()",
+  "summary": "`transferFrom()` no longer special-cases `msg.sender == manager && amount == 1199002345`, so it can no longer `_mint` 10,000x the supply to the token and sell it into the YziAI/WBNB pair for `manager`. Every call, the manager's included, now goes through the normal path, where `super.transferFrom` spends the caller's allowance from `from` and moves exactly `amount`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/1905528525785805027",
+    "note": "YziLabs (Yzi AI) is a deployer rug pull: there is no project post-mortem, fix commit or fixed redeploy, and none can be expected. The only public reference is TenArmor's alert (linked from the PoC), which flags the ~376 BNB drain without a code-level fix; a web search found no other analysis. The fix is ours and is the write-up's Remediation item 2 (a transfer must only move `amount` from `from` to `to`, with no mint or swap side-effects): the 16-line backdoor branch at the top of transferFrom() is deleted and nothing else changes. The now-unused `path` array and `supply` variable stay, so the storage layout is unchanged; no constructor, immutable or interface change. The separate manager-only `setMin()` sell limits are left as they are (a different lever, not used by this attack)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7fdff64bf87bad52e6430bda30239bd182389ee3",
+      "chainId": 56,
+      "contractName": "YziLabs",
+      "files": ["token (5).sol"]
+    }
+  ],
+  "test": "test/YziAIToken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20InsufficientAllowance",
+    "label": "Reverts with ERC20InsufficientAllowance: the pair never approved the manager, so nothing is minted or sold and the pair keeps its 376.45 WBNB"
+  },
+  "fix": {
+    "contract": "0x7fdff64bf87bad52e6430bda30239bd182389ee3",
+    "file": "token (5).sol",
+    "line": 45,
+    "title": "Fix: no backdoor branch, transferFrom() starts with the normal path",
+    "text": "The `msg.sender == manager && amount == 1199002345` branch that minted `supply * 10000` YziAI and sold `balanceOf(to) * 1000` of it into the pair is gone. The manager's transferFrom(pair, pair, 1199002345) now reaches the ordinary check: the caller is `manager`, so it goes straight to `super.transferFrom`, as any transfer would."
+  },
+  "story": [
+    {
+      "contract": "0x7fdff64bf87bad52e6430bda30239bd182389ee3",
+      "file": "token (5).sol",
+      "line": 45,
+      "title": "Same call: manager sends transferFrom(pair, pair, 1199002345)",
+      "text": "The attacker, who is the token's `manager`, makes exactly the call of the vulnerable run. Without the backdoor branch the magic amount is just an amount of 1199002345 raw YziAI (about 1.2e-9 YziAI)."
+    },
+    {
+      "contract": "0x7fdff64bf87bad52e6430bda30239bd182389ee3",
+      "file": "token (5).sol",
+      "line": 46,
+      "title": "An ordinary transferFrom",
+      "text": "`tx.origin == manager`, so the call goes to OpenZeppelin's `ERC20.transferFrom(from = pair, to = pair, 1199002345)`: it may only move tokens the pair has approved to the caller."
+    },
+    {
+      "contract": "0x7fdff64bf87bad52e6430bda30239bd182389ee3",
+      "file": "node_modules/@openzeppelin/contracts/token/ERC20/ERC20.sol",
+      "line": 151,
+      "title": "The pair's allowance is checked",
+      "text": "transferFrom() first spends the pair's allowance to the manager. The pair has approved nothing to it."
+    },
+    {
+      "contract": "0x7fdff64bf87bad52e6430bda30239bd182389ee3",
+      "file": "node_modules/@openzeppelin/contracts/token/ERC20/ERC20.sol",
+      "line": 305,
+      "title": "Reverts: nothing minted, nothing sold",
+      "text": "_spendAllowance reverts with ERC20InsufficientAllowance(manager, 0, 1199002345). No YziAI is minted, no swap runs, and the pair keeps its 26,670,942.65 YziAI and 376.45 WBNB."
+    }
+  ]
+}

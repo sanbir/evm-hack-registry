@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Cap the caller-supplied slippage override at 20%",
+  "summary": "depositFromPairedLpToken() now rejects any `_slippageOverride` above 200 (20%) with MAXSLIP, and the automatic slippage escalation after a failed swap also stops at 20%. A caller can no longer switch off the TWAP-based minimum-out check, so the forced sale cannot clear at a manipulated spot price.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/peapodsfinance/contracts/commit/9f2f0357661f41506a8bd9150a4e7c87d7ee143e",
+    "note": "Peapods added `require(_slippageOverride <= 200, 'MAXSLIP')` to TokenRewards.depositFromPairedLpToken() and lowered the catch-branch escalation cap from 1000 to 200 in commit 9f2f035 (Feb 2024). The exploited TokenRewards (0x7d48...f9Eb) is an older deployment of the same code, with an escalation cap of 500. The patch applies both runtime lines of that commit; its third change (the `_rewardsSwapSlippage` initializer 10 -> 20) is constructor-only and has no effect on a deployed contract, so it is left out. The SolidityScan post-mortem (https://blog.solidityscan.com/peapods-finance-hack-analysis-bdc5432107a5) names the unvalidated `_slippageOverride` as the cause and recommends bounding it."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7d48d6d775fada207291b37e3eaa68cc865bf9eb",
+      "chainId": 1,
+      "contractName": "TokenRewards",
+      "files": [
+        "contracts/TokenRewards.sol"
+      ]
+    }
+  ],
+  "test": "test/PeapodsFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "MAXSLIP",
+    "label": "Reverts with MAXSLIP: no forced sale, TokenRewards keeps its 375.68 pOHM, the flash-swap unwinds"
+  },
+  "fix": {
+    "contract": "0x7d48d6d775fada207291b37e3eaa68cc865bf9eb",
+    "file": "contracts/TokenRewards.sol",
+    "line": 133,
+    "title": "Fix: a 99.9% slippage override is rejected",
+    "text": "depositFromPairedLpToken() now checks `_slippageOverride <= 200` (at most 20% below the TWAP-expected output) before it touches any balance. The attacker passes 999, so the call reverts with MAXSLIP. TokenRewards never sells its pOHM into the skewed pool, and the revert unwinds the attacker's dump and the Uniswap V2 flash-swap with it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "Same attack: flash-swap 9,420 pOHM",
+      "text": "attack() borrows 9,420 pOHM from the Uniswap V2 pair exactly as in the vulnerable run, to be repaid inside uniswapV2Call."
+    },
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "The pool is still skewed",
+      "text": "The borrowed pOHM is dumped into the pOHM/PEAS V3 1% pool for PEAS, pushing the pOHM spot price down. The fix does not stop anyone trading on Uniswap; it stops TokenRewards from following them at any price."
+    },
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "The forced sale is requested with 999",
+      "text": "The attacker calls depositFromPairedLpToken(0, 999), asking TokenRewards to accept 0.1% of the TWAP-expected PEAS for its whole pOHM balance."
+    },
+    {
+      "contract": "0x7d48d6d775fada207291b37e3eaa68cc865bf9eb",
+      "file": "contracts/TokenRewards.sol",
+      "line": 133,
+      "title": "Fix: MAXSLIP",
+      "text": "require(_slippageOverride <= 200) fails before the swap is built. The revert propagates through uniswapV2Call and the V2 swap, so the whole attack is rolled back: no pOHM is sold, no PEAS is bought back, no profit."
+    }
+  ]
+}

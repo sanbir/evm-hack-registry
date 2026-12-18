@@ -319,6 +319,95 @@ This is the same root cause that hit multiple ERC-6492 universal-validator integ
 
 ---
 
+## Fix
+
+**Stop inheriting the ERC-6492 universal validator; check smart-wallet signatures with a plain
+ERC-1271 staticcall.** `SignatureValidator` no longer inherits Ambire's `UniversalSigValidator`,
+so the router loses the public `isValidSigImpl`, `isValidSigWithSideEffects` and `isValidSig`
+functions, and with them the `create2Factory.call(factoryCalldata)`. EIP-1271 order signatures in
+`_getOrderOwnerOrRevert` are checked with OpenZeppelin's `SignatureChecker.isValidERC1271SignatureNow`,
+a `staticcall` to the order owner. This is the change Odos shipped in its redeployed router
+([verified source on BaseScan](https://basescan.org/address/0xedeafdef0901ef74ee28c207be8424d3b353d97a#code)).
+Nothing else changes: no storage (the removed base contract had none), and every other function
+of the router keeps its interface.
+
+```diff
++// OpenZeppelin Contracts (last updated v4.9.0) (utils/cryptography/SignatureChecker.sol)
++// (only the ERC-1271 check, as used by the redeployed Odos router)
++library SignatureChecker {
++    function isValidERC1271SignatureNow(
++        address signer,
++        bytes32 hash,
++        bytes memory signature
++    ) internal view returns (bool) {
++        (bool success, bytes memory result) = signer.staticcall(
++            abi.encodeWithSelector(IERC1271Wallet.isValidSignature.selector, hash, signature)
++        );
++        return (success &&
++            result.length >= 32 &&
++            abi.decode(result, (bytes32)) == bytes32(IERC1271Wallet.isValidSignature.selector));
++    }
++}
++
+ error InvalidEip1271Signature(bytes32 orderHash, address account, bytes signature);
+ error OrderNotPresigned(bytes32 orderHash, address account);
+ error InvalidPresignLength(uint256 expectedLength, uint256 actualLength);
+ 
+ /// @notice Limit order signature validator
+-contract SignatureValidator is UniversalSigValidator {
++contract SignatureValidator {
+@@
+       bytes calldata signature = encodedSignature[20:];
+ 
+-      if (!isValidSig(account, orderHash, signature)) {
++      if (!SignatureChecker.isValidERC1271SignatureNow(account, orderHash, signature)) {
+         revert InvalidEip1271Signature(orderHash, account, signature);
+       }
+```
+
+**Why it stops the exploit.** The attack is a single call to `isValidSigImpl(0x04, 0x0, signature, true)`
+that makes the router run `USDC.transfer(attacker, 15,578.334373 USDC)` as itself. In the patched
+router no function has that selector, and `receive()` only takes empty calldata, so the call
+reverts with empty data before any USDC moves; the router keeps all 15,578.334373 USDC. The only
+remaining smart-wallet check is a read-only `staticcall` to the order owner, which can neither call
+other contracts as the router nor change state.
+
+**Provenance.** Odos replaced the router right after the exploit: the Ethereum instance
+`0x5F79636fa7bc622eA48802E6cf80A5dae814daE1` was created on 24 Jan 2025, 00:58 UTC, and the Base
+instance `0xeDeAfdEf0901eF74Ee28c207BE8424D3B353D97A` (the "Limit Order V2 Router" in the Odos SDK)
+has the same verified source. That source differs from the vulnerable one only in the signature
+validator: the Ambire code is replaced by OpenZeppelin's `IERC1271` and `SignatureChecker`, the
+inheritance and the `isValidSig` call are changed as above, and `InvalidEip1271Signature` takes
+`(account, orderHash, signature)`. The patch applies the functional part of that change. To keep
+the diff small, the now-unused Ambire contracts stay in the file (they are no longer compiled into
+the router), the library reuses the file's `IERC1271Wallet` interface (same selector), and the
+error keeps its original argument order. The patched router compiles to the same size as the
+redeployed one (22,739 bytes).
+
+**Verified with Foundry.** The patched source ([patch/src/OdosLimitOrderRouter.sol](patch/src/OdosLimitOrderRouter.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live router at the fork block
+([patch/runtime/](patch/runtime/0xb6333e994fd02a9255e794c177efbdeb1fe779c7.hex)).
+[test/ODOS_patch.sol](test/ODOS_patch.sol) runs the same attack against both versions. The offline
+fork state records one byte of code at the identity precompile `0x04` (on Base it has none), which
+makes the router skip the drain; the test restores the empty code in the local anvil before forking.
+
+```bash
+_shared/run_poc.sh 2025-01-ODOS_exp --match-path test/ODOS_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsRouterUSDC` (control, original code) | PASS: router USDC 15,578.334373 → 0; attacker receives 15,578.334373 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; router keeps 15,578.334373 USDC, attacker gets 0 |
+| `test_patched_erc1271OrderStillFills` (limit orders still work) | PASS: an order signed by an ERC-1271 wallet fills (100 in, 90 out to the wallet, 5 surplus to the router); a wrong-key signature reverts with `InvalidEip1271Signature` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops in the router's dispatcher, where the
+`isValidSigImpl` call finds no function and reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

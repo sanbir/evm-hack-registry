@@ -401,6 +401,67 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Return the minted amount through transient slot 2, keeping slot 1 for the pool address only.**
+`uniswapV3SwapCallback()` hands the minted amount back to `mint()` in transient slot 2 instead of
+overwriting slot 1, and `mint()` reads it from slot 2. Nothing else changes: no storage, no
+interface, no change to the callback check itself. This is the fix SIR shipped after the incident
+([SIR-trading/Core commit 4e9d948](https://github.com/SIR-trading/Core/commit/4e9d948a5d89c051d53be105fcacb71461ef4998),
+"bugfix: slot 1 of transient storage was reused allowing a smart attacker to call uniswapV3SwapCallback").
+
+```diff
+             // Get amount of tokens
+             assembly {
+-                amount := tload(1)
++                amount := tload(2)
+             }
+...
+         // Use the transient storage to return amount of tokens minted to the mint function
+         assembly {
+-            tstore(1, amount)
++            tstore(2, amount)
+         }
+```
+
+**Why it stops the exploit.** The attack turns the first APE mint's return value
+(`95759995883742311247042417521410689` = `uint160(0x…1271551295307acc16ba1e7e0d4281)`) into the
+value of slot 1, then deploys a forwarder at that address to pass `require(msg.sender == tload(1))`.
+With the fix the mint still returns that number, but it lands in slot 2. Slot 1 keeps the address
+of the Uniswap pool the Vault itself swapped against, and only that pool's swap can call back into
+the Vault. The forwarder's USDC call fails the check (the exploit ignores that failed low-level
+call), and the exploit contract's own WBTC call fails it too, which reverts the whole attack. The
+Vault keeps its 17,814.86 USDC, 1.4085 WBTC and 119.87 WETH.
+
+**Provenance.** SIR's commit, applied verbatim to the verified `Vault` source. It removes the
+slot reuse (remediation item 1 and the first half of item 2 above); slot 1 is still not cleared
+when `mint()` returns, but after the fix it can only ever hold a pool address the Vault chose.
+
+**Verified with Foundry.** The patched source ([patch/src/src/Vault.sol](patch/src/src/Vault.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.28, cancun), immutables
+carried over, and etched over the live `Vault` at the fork block
+([patch/runtime/](patch/runtime/0xb91ae2c8365fd45030aba84a4666c4db074e53e7.hex)).
+[test/LeverageSIR_patch.sol](test/LeverageSIR_patch.sol) runs the attack contracts of
+`test/LeverageSIR_exp.sol` against both versions. The state dump stores the addresses the attack
+creates with code `0x00`, so `testPoC()` hits a `CreateCollision` under `_shared/run_poc.sh`; the
+patch test first gives those addresses back their real, empty code.
+
+```bash
+_shared/run_poc.sh 2025-03-LeverageSIR_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_vaultDrained` (control, original code) | PASS: attacker gets 17,814.862676 USDC, 1.40852920 WBTC, 119.871037891574186422 WETH; `Vault` emptied |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with empty data; `Vault` keeps 17,814.862676 USDC, 1.40852920 WBTC, 119.871037891574186422 WETH; attacker gets nothing |
+| `test_patched_debtTokenMintStillWorks` (functionality) | PASS: an honest debt-token mint (1e18 swapped, 999899951241557948 collateral received) returns 833249959367964956 APE on both versions; a direct callback call afterwards reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Vault`. "Go to the fix" stops at `tstore(2, amount)`, where the
+forged amount now lands outside the slot the callback trusts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

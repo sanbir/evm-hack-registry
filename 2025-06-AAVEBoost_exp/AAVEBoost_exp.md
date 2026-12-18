@@ -312,6 +312,82 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Pay the deposit bonus once per recipient, only on a real deposit pulled from the caller.**
+`proxyDeposit()` now pulls the caller's `amount` before choosing a branch, and adds `REWARD` only
+when `amount > 0` and the recipient has not been boosted before. The only state added is one
+`boosted` mapping, declared after `REWARD` (a new slot at the end of the layout). The constructor
+and the external interface are unchanged, apart from the new public `boosted(address)` getter.
+
+```diff
+     uint128 public REWARD;
+-
++    mapping(address => bool) public boosted; // recipients that already received REWARD
+     constructor(
+ ...
+     ) external {
+-        if (aave.balanceOf(address(this)) >= REWARD) {
+-            aave.safeTransferFrom(msg.sender, address(this), amount);
++        aave.safeTransferFrom(msg.sender, address(this), amount);
++        if (amount > 0 && !boosted[recipient] && aave.balanceOf(address(this)) >= amount + REWARD) {
++            boosted[recipient] = true;
+             pool.deposit(asset, recipient, amount + REWARD, false);
+         } else {
+             // fallback to a normal deposit
+```
+
+**Why it stops the exploit.** The attack calls `proxyDeposit(AAVE, itself, 0)` 163 times. On
+the original code each call deposits `0 + REWARD` (0.3 AAVE) out of the booster's own balance and
+mints the exploit 0.3 receipt tokens. With the fix, `amount > 0` fails, so the call falls through
+to `pool.deposit(asset, recipient, 0)`, which the pool rejects with `INVALID_AMOUNT`. The whole
+call reverts, and the exploit discards the failure. After all 163 calls `AaveBoost` still holds
+its 48.9486 AAVE and the exploit has no free receipt tokens. Pulling the deposit before the branch
+also closes the fallback path. That path deposited the caller's `amount` from the booster's
+balance without collecting it, so once the reserve was below `REWARD` anyone could take the rest.
+
+**Provenance.** No fix or redeploy of `AaveBoost` was published, and the Bribe Protocol audit
+(Trail of Bits, [bribeprotocol/bribe-audits](https://github.com/bribeprotocol/bribe-audits)) does
+not cover this contract. The cause is the one in the
+[CertiK alert](https://x.com/CertiKAlert/status/1933011428157563188): `REWARD` is paid from the
+booster's own balance on zero-amount deposits, with no limit. The code change is ours: it applies
+remediation items 2 and 3 above (require real user capital; a per-address quota) in their
+smallest form. Pool withdrawals are instant, so a per-address bonus can still be collected through
+many separate recipient contracts that each make a real deposit. Closing that needs an
+eligibility list or a vesting period, which is a design change rather than a patch. The
+walkthrough above is slightly off: the loop makes 163 successful calls, not 162. They move
+163 × 0.3 = 48.9 AAVE out of the booster and leave 0.0486 AAVE, not 0.3486
+(`test_vulnerable_reserveDrained` below).
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/AaveBoost.sol](patch/src/contracts/AaveBoost.sol)) is compiled with the
+on-chain contract's exact compiler settings (solc 0.8.4, 200 runs) and etched over the live
+`AaveBoost` at the fork block
+([patch/runtime/](patch/runtime/0xd2933c86216dc0c938ffafeca3c8a2d6e633e2ca.hex)).
+[test/AAVEBoost_patch.sol](test/AAVEBoost_patch.sol) runs the PoC's attack against both versions.
+It deploys the exploit with CREATE2, because the offline state already has code at the original
+test's CREATE address:
+
+```bash
+_shared/run_poc.sh 2025-06-AAVEBoost_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reserveDrained` (control, original code) | PASS: `AaveBoost` 48.9486 → 0.0486 AAVE; the exploit's receipt tokens 48.9 (dealt) → 97.8 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `AaveBoost` keeps 48.9486 AAVE, the pool receives nothing, receipt tokens stay at the dealt 48.9, the attacker gets back only the dealt 48.9 AAVE |
+| `test_patched_realDepositBoostedOnce` (booster still works) | PASS: a 10 AAVE deposit is credited 10.3, a second 5 AAVE deposit is credited 5 with no bonus, and 15.3 receipts redeem for 15.3 AAVE |
+| `test_patched_fallbackPullsDepositorFunds` (fallback branch) | PASS: with the reserve below `REWARD`, a 0.04 AAVE deposit is paid by the depositor; the booster's balance stays at 0.0486 |
+
+The original `testPoC()` fails offline with `CreateCollision` whether or not the patch test is
+present. Its `new AttackerC()` address already has code in `anvil_state.json`.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `proxyDeposit()`. "Go to the fix" jumps to the new bonus condition,
+where each zero-amount call falls through to a deposit that the pool rejects.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

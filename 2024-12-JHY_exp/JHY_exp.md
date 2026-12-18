@@ -295,6 +295,63 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Credit the dividend tracker with the JHY actually sent to it.** On a taxed transfer into the
+pair, `JHYToken._transfer` now passes `amount.mul(sellLP).div(100)` to
+`distributeCAKEDividends`, the same 1% it transfers to the tracker on the line above. This is
+remediation item 1 above and nothing more: one expression on one line, no storage layout,
+constructor or interface change, and the (unverified) dividend tracker is untouched.
+
+```diff
+             super._transfer(from, _deadWalletAddress,amount.mul(sellDead).div(100));
+             super._transfer(from, address(dividendLPTracker),amount.mul(sellLP).div(100));
+-            TokenDividendTracker(dividendLPTracker).distributeCAKEDividends(amount.mul(sellLP));
++            TokenDividendTracker(dividendLPTracker).distributeCAKEDividends(amount.mul(sellLP).div(100));
+            // sellLPAmount = sellLPAmount.add(amount.mul(sellLP).div(100));
+             try TokenDividendTracker(dividendLPTracker).setBalance(payable(from), IERC20(uniswapPair).balanceOf(address(from))) {} catch {}
+```
+
+**Why it stops the exploit.** The attack is paid by the tracker's `process()`: as the dominant
+LP holder, the attacker withdraws what its own sell credited. On the original code the first
+sell of 101,964 JHY escrows 1,019.64 JHY but credits 101,964, and `process()` hands the attacker
+98,905 JHY out of the tracker's escrow. With the fix the same sell credits 1,019.64 JHY and the
+attacker gets back only that 1% (989.05 JHY after the token's 3% transfer deduction). It then
+holds 32,284 JHY instead of 130,201 for the second sell, ends with 23,468.44 USDT, and cannot
+repay the 25,012.5 USDT flash loan: the repayment reverts with
+`BEP20: transfer amount exceeds balance` and the whole transaction unwinds. The tracker keeps its
+103,908 JHY (the original attack leaves it 7,657).
+
+**Provenance.** No post-mortem, fix commit or fixed redeploy of `JHYToken` was found; the PoC
+header lists the post-mortem as N/A and the only public analysis is
+[TenArmor's alert](https://x.com/TenArmorAlert/status/1867950089156575317). The patch is the
+minimal correction of the credited amount. It does not address remediation item 3 (dividend
+share = instantaneous LP balance); with correct accounting that share can only claim JHY that
+was really paid in.
+
+**Verified with Foundry.** The patched source ([patch/src/JHYToken.sol](patch/src/JHYToken.sol))
+recompiles with the on-chain contract's exact compiler settings and is etched over the live
+`JHYToken` at the fork block ([patch/runtime/](patch/runtime/0x30bea8ce5cd1ba592eb13fccd8973945dc8555c5.hex)).
+[test/JHY_patch.sol](test/JHY_patch.sol) runs the PoC's own `AttackContract1` against both
+versions (deployed with CREATE2: the fork state already has code at the test contract's first
+CREATE address, which is why the original `testExploit()` stops with `CreateCollision`):
+
+```bash
+_shared/run_poc.sh 2024-12-JHY_exp --match-path test/JHY_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: attacker profit 11,204.84 USDT; tracker JHY 103,907.94 → 7,656.58 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `BEP20: transfer amount exceeds balance`; attacker, pool, flash pool and tracker balances unchanged |
+| `test_patched_sellCreditsOnePercentDividend` (token still trades) | PASS: 1,000 USDT buys 7,000.62 JHY; selling it burns 2%, credits the tracker exactly 70.006 JHY (1%) and returns 936.27 USDT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `JHYToken`. "Go to the fix" stops on the first sell's
+`distributeCAKEDividends` call, which now credits 1,019.64 JHY instead of 101,964.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several unrelated PoCs that fail to compile under `forge test`'s whole-project build):

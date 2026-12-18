@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only claim TraderJoe V2 rewards from whitelisted pairs",
+  "summary": "`claimReward(ILBPair,uint256[])` now starts with `require(isPairWhitelisted(address(pair)))`, the check every other TraderJoe V2 function of the facet already has. An attacker-deployed fake pair can no longer name its own \"rewarder\", so there is no callback into attacker code and no balance delta to pay out as a reward.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/DeltaPrimeLabs/deltaprime-contracts/blob/9a2f353ae085cfdc152fc1f0d7397b906519c716/contracts/facets/TraderJoeV2Facet.sol#L123-L125",
+    "note": "DeltaPrime's published TraderJoeV2Facet (public release v1.0.0, still present in v1.2.0) adds `require(isPairWhitelisted(address(pair)), \"TraderJoeV2PoolNotWhitelisted\")` to claimReward(ILBPair,uint256[]); post-incident analyses (Halborn, CertiK) name the unvalidated, attacker-supplied pair in claimReward as the root cause. The same release also adds noBorrowInTheSameBlock/remainsSolvent and keeps the reward inside the loan instead of sending it to the owner; only the whitelist line, the part that removes this bug's cause, is adopted, verbatim, into the verified facet source at 0xd6002c… No fix commit history is public (the repository starts at the v1.0.0 release)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd6002c3f5a53107cb11cc0b8de5f76f61f18cb5d",
+      "chainId": 42161,
+      "contractName": "TraderJoeV2ArbitrumFacet",
+      "files": [
+        "contracts/facets/TraderJoeV2Facet.sol"
+      ]
+    }
+  ],
+  "test": "test/DeltaPrime_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts: claimReward rejects the fake pair, the exploit has no WETH to repay Balancer, and the whole attack (loan, 66.62 WETH borrow, flash loan) is rolled back; the WETH pool keeps its 99.59 WETH"
+  },
+  "fix": {
+    "contract": "0xd6002c3f5a53107cb11cc0b8de5f76f61f18cb5d",
+    "file": "contracts/facets/TraderJoeV2Facet.sol",
+    "line": 92,
+    "title": "Fix: claimReward only accepts whitelisted pairs",
+    "text": "claimReward(ILBPair,uint256[]) now checks the pair against the facet's own TraderJoe V2 whitelist before it asks LBHooksLens for the pair's hooks. The attacker's FakePairContract is not on the list, so the call reverts with TraderJoeV2PoolNotWhitelisted: the fake rewarder's claim() is never called, wrapNativeToken() is never re-entered, and no WETH balance delta is paid out as a reward."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Same attack: open a loan and flash-borrow Balancer's WETH",
+      "text": "testExploit() creates a fresh SmartLoan, deploys the FakePairContract and flash-borrows Balancer's whole 2,859.95 WETH, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "The flash-loaned ETH goes into the loan",
+      "text": "receiveFlashLoan() unwraps the WETH and sends all 2,859.95 ETH to the SmartLoan. The exploit itself now holds no WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "The forged debt swap still borrows 66.62 WETH",
+      "text": "swapDebtParaSwap() is unchanged by the fix: the loan borrows 66.62 WETH from the WETH pool and the forged ParaSwap payload unwraps it into ETH inside the loan. The loan is still solvent, so this step succeeds."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "claimReward() is called with the fake pair",
+      "text": "The exploit calls claimReward(fakePair, [0]) through an unchecked low-level call, hoping the fake rewarder's claim() re-enters wrapNativeToken() and the loan pays out its WETH as a reward."
+    },
+    {
+      "contract": "0xd6002c3f5a53107cb11cc0b8de5f76f61f18cb5d",
+      "file": "contracts/facets/TraderJoeV2Facet.sol",
+      "line": 92,
+      "title": "Fix: the fake pair is not whitelisted",
+      "text": "The new first line of claimReward() rejects any pair outside the facet's whitelist. The call reverts with TraderJoeV2PoolNotWhitelisted before any external call, so nothing is re-entered and nothing is paid out. The exploit's low-level call swallows the revert and carries on."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "No WETH to repay the flash loan: everything reverts",
+      "text": "The ETH is still locked in the loan as collateral, so the exploit holds 0 WETH and WETH.transfer(Balancer, 2,859.95 WETH) reverts with \"ERC20: transfer amount exceeds balance\". The flash loan, the borrow and the loan creation are all rolled back; the WETH pool keeps its 99.59 WETH."
+    }
+  ]
+}

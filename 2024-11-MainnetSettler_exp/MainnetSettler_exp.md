@@ -374,6 +374,80 @@ again.
 
 ---
 
+## Fix
+
+**Refuse to forward a transferFrom from BASIC.** `basicSellToPool` gets one new line, right
+before it calls the pool: if the calldata it is about to send starts with the standard
+`transferFrom` selector (`0x23b872dd`), it reverts with `ConfusedDeputy`, the error the function
+already uses for restricted targets such as Permit2. Nothing else changes: no storage,
+immutables, constructor or interface change. `BASIC` still forwards any other call, so swaps
+where the pool pulls the Settler's own tokens with the approval the Settler gives it keep
+working. What it closes is narrower than "no allowance spending through `BASIC`": it stops a
+standard `transferFrom`, not non-standard pull functions (see Provenance).
+
+```diff
+                 sellToken.safeApproveIfBelow(pool, amount);
+             }
+         }
++        if (bytes4(data) == IERC20.transferFrom.selector) revert ConfusedDeputy();
+         (success, returnData) = payable(pool).call{value: value}(data);
+         success.maybeRevert(returnData);
+```
+
+The check sits after the amount rewrite on purpose. Before the call, `basicSellToPool` writes a
+32-byte amount into `data` at a caller-chosen `offset`, and in the ERC-20 branch that amount is
+`sellToken.balanceOf(Settler) * bps / 10000` for a caller-chosen `sellToken`. With `offset = 0`
+the write covers the selector, so a check on `data` at the top of the function could be bypassed:
+pass calldata starting with `0x00000000` and a fake token whose `balanceOf` returns the first 32
+bytes of `transferFrom(victim, attacker, amount)`. Checking the bytes that are actually sent
+closes that path.
+
+**Why it stops the exploit.** The attack is one `BASIC` action whose `data` is
+`Hold.transferFrom(victim, attacker, 308,453,642.48e18)`, sent to the `Hold` token so that the
+Settler, which holds the victim's unlimited approval, is `msg.sender`. The Settler itself never
+needs to call `transferFrom` through `BASIC`: tokens it sells are its own, moved with `transfer`
+or pulled by the pool. With the fix the check sees the `transferFrom` selector and `execute()`
+reverts with `ConfusedDeputy` before the Settler calls `Hold`. The exploit ignores the failed
+low-level call, so its deploy still succeeds, but the attacker receives 0 `Hold`, the victim
+keeps all 308,453,642.48 `Hold`, and its allowance to the Settler is untouched.
+
+**Provenance.** 0x shipped no code change for this: `Settler` is permissionless by design, and
+0x's stated position is to never set allowances on Settler, only on Permit2 or AllowanceHolder
+([0xProject on X](https://x.com/0xProject/status/1956155868279660757)). The current
+`src/core/Basic.sol` in [0x-settler](https://github.com/0xProject/0x-settler) still forwards
+arbitrary calldata and blocks only restricted targets. The code fix here is ours: it extends the
+Settler's own confused-deputy guard to calldata that would spend an allowance held by the
+Settler, which is remediation item 2 above limited to `transferFrom`. `transfer` and `approve` are
+left alone because they only move the Settler's own (in-flight) balance. The guard covers the
+standard ERC-20 (and ERC-721) `transferFrom`; non-standard pull functions on other tokens are not
+covered, so the user-side advice (no direct approvals to the Settler) still applies.
+
+**Verified with Foundry.** The patched source ([patch/src/src/flat/MainnetFlat.sol](patch/src/src/flat/MainnetFlat.sol))
+compiles with the on-chain contract's exact settings (solc 0.8.25, via-IR, 10,000 runs, cancun;
+the original source reproduces the deployed bytecode) and is etched over `MainnetSettler` at the
+fork block ([patch/runtime/](patch/runtime/0x70bf6634ee8cb27d04478f184b9b8bb13e5f4710.hex)).
+[test/MainnetSettler_patch.sol](test/MainnetSettler_patch.sol) runs the PoC's payload against
+both versions (deployed with CREATE2, because the PoC's own `new AttackerC()` hits a
+`CreateCollision` in the fork state):
+
+```bash
+_shared/run_poc.sh 2024-11-MainnetSettler_exp --match-path test/MainnetSettler_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsVictimApproval` (control, original code) | PASS: attacker 0 → 308,453,642.48 `Hold`, victim → 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker 0 `Hold`, victim keeps 308,453,642.48, allowance still `type(uint256).max`; a direct `execute()` with the payload reverts with `ConfusedDeputy` |
+| `test_patched_rewrittenSelectorBlocked` (amount-rewrite variant, patched code) | PASS: calldata starting with `0x00000000` plus a fake `sellToken` whose `balanceOf` rewrites it into `transferFrom(victim, …)`: `execute()` reverts with `ConfusedDeputy`, attacker 0 `Hold`, victim keeps 308,453,642.48, allowance unchanged |
+| `test_patched_basicSellToPoolStillWorks` (functionality) | PASS: an honest `BASIC` sell of 1,000 `Hold` to a pool that pulls them by `transferFrom` pays 1,000,000,000 wei to the taker through the slippage check |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `basicSellToPool`. "Go to the fix" jumps to the new check right
+before the pool call, where the `transferFrom` calldata is rejected before the Settler calls the
+`Hold` token.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

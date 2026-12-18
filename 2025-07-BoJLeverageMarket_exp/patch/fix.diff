@@ -1,0 +1,111 @@
+--- a/@aave/core-v3/contracts/protocol/tokenization/AToken.sol
++++ b/@aave/core-v3/contracts/protocol/tokenization/AToken.sol
+@@ -252,5 +252,31 @@
+   function rescueTokens(address token, address to, uint256 amount) external override onlyPoolAdmin {
+     require(token != _underlyingAsset, Errors.UNDERLYING_CANNOT_BE_RESCUED);
+     IERC20(token).safeTransfer(to, amount);
++  }
++
++  /**
++   * @dev Supplying rounds the minted shares down: a supplier never gets more than it paid for.
++   * Treasury accruals arrive as `accruedToTreasury.rayMul(index)`; half-up division mints exactly that.
++   */
++  function _getMintScaledAmount(
++    address onBehalfOf,
++    uint256 amount,
++    uint256 index
++  ) internal view override returns (uint256) {
++    return onBehalfOf == _treasury ? amount.rayDiv(index) : amount.rayDivFloor(index);
++  }
++
++  /**
++   * @dev Withdrawing rounds the burned shares up, capped at the balance (the Pool's withdraw-all
++   * amount is the balance rounded half up)
++   */
++  function _getBurnScaledAmount(
++    address user,
++    uint256 amount,
++    uint256 index
++  ) internal view override returns (uint256) {
++    uint256 amountScaled = amount.rayDivCeil(index);
++    uint256 scaledBalance = super.balanceOf(user);
++    return amountScaled > scaledBalance ? scaledBalance : amountScaled;
+   }
+ }
+--- a/@aave/core-v3/contracts/protocol/tokenization/base/ScaledBalanceTokenBase.sol
++++ b/@aave/core-v3/contracts/protocol/tokenization/base/ScaledBalanceTokenBase.sol
+@@ -69,7 +69,7 @@
+     uint256 amount,
+     uint256 index
+   ) internal returns (bool) {
+-    uint256 amountScaled = amount.rayDiv(index);
++    uint256 amountScaled = _getMintScaledAmount(onBehalfOf, amount, index);
+     require(amountScaled != 0, Errors.INVALID_MINT_AMOUNT);
+ 
+     uint256 scaledBalance = super.balanceOf(onBehalfOf);
+@@ -97,7 +97,7 @@
+    * @param index The variable debt index of the reserve
+    */
+   function _burnScaled(address user, address target, uint256 amount, uint256 index) internal {
+-    uint256 amountScaled = amount.rayDiv(index);
++    uint256 amountScaled = _getBurnScaledAmount(user, amount, index);
+     require(amountScaled != 0, Errors.INVALID_BURN_AMOUNT);
+ 
+     uint256 scaledBalance = super.balanceOf(user);
+@@ -153,4 +153,26 @@
+ 
+     emit Transfer(sender, recipient, amount);
+   }
++
++  /**
++   * @notice Scaled amount minted for `amount` underlying. Rounds half up; the AToken overrides it.
++   */
++  function _getMintScaledAmount(
++    address,
++    uint256 amount,
++    uint256 index
++  ) internal view virtual returns (uint256) {
++    return amount.rayDiv(index);
++  }
++
++  /**
++   * @notice Scaled amount burned for `amount` underlying. Rounds half up; the AToken overrides it.
++   */
++  function _getBurnScaledAmount(
++    address,
++    uint256 amount,
++    uint256 index
++  ) internal view virtual returns (uint256) {
++    return amount.rayDiv(index);
++  }
+ }
+--- a/@aave/core-v3/contracts/protocol/libraries/math/WadRayMath.sol
++++ b/@aave/core-v3/contracts/protocol/libraries/math/WadRayMath.sol
+@@ -91,6 +91,27 @@
+     }
+   }
+ 
++  function rayDivCeil(uint256 a, uint256 b) internal pure returns (uint256 c) {
++    assembly {
++      // Overflow check: Ensure a * RAY does not exceed uint256 max
++      if or(iszero(b), iszero(iszero(gt(a, div(not(0), RAY))))) {
++        revert(0, 0)
++      }
++      let scaled := mul(a, RAY)
++      c := add(div(scaled, b), iszero(iszero(mod(scaled, b))))
++    }
++  }
++
++  function rayDivFloor(uint256 a, uint256 b) internal pure returns (uint256 c) {
++    assembly {
++      // Overflow check: Ensure a * RAY does not exceed uint256 max
++      if or(iszero(b), iszero(iszero(gt(a, div(not(0), RAY))))) {
++        revert(0, 0)
++      }
++      c := div(mul(a, RAY), b)
++    }
++  }
++
+   /**
+    * @dev Casts ray down to wad
+    * @dev assembly optimized for improved gas savings, see https://twitter.com/transmissions11/status/1451131036377571328

@@ -356,6 +356,66 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Stop old offers from being filled: an offer expires 30 days after it was made.** The `can_buy`
+modifier, which `buyETH` and `buyHEX` both run, now also checks the offer's age against a new
+30-day constant. It reads the `timestamp` that `newOffer()` already stores and that no code
+read before. Nothing else changes: same storage layout, same interface. `cancel` / `kill`
+still work on an expired offer, so its maker can get the escrow back.
+
+```diff
+     uint constant hexDecimals = 8;
++    uint constant MAX_OFFER_AGE = 30 days; //an offer older than this can no longer be taken, only cancelled
+     uint public last_offer_id;
+ 
+     modifier can_buy(uint id) {
+         require(isActive(id), "cannot buy, offer ID not active");
++        require(now <= offers[id].timestamp + MAX_OFFER_AGE, "cannot buy, offer expired");
+         _;
+     }
+```
+
+**Why it stops the exploit.** Both offers the attacker fills are years old. The fork state
+stores timestamp `1616964780` (28 Mar 2021) for offer `0x43` and `1585842690` (2 Apr 2020) for
+offer `0x2b`. Their prices were set back then; since then HEX has fallen against ETH, so the
+offers now quote 2.5× to 10× spot. With the fix, `take(0x43)` → `buyETH` → `can_buy` reverts with
+`cannot buy, offer expired` before any HEX or ETH moves. The whole attack unwinds, and HEXOTC's
+escrow stays at 0.15942201 ETH, with the 0.06942 ETH and 0.09 ETH still owned by their makers.
+
+**Provenance.** This fix is ours (derived). The only incident reference is a Defimon alert
+(https://t.me/defimon_alerts/1757), and no fixed version or redeploy of `HEXOTC` was found. The
+patch is remediation item 2 above: expire stale offers. The 30-day lifetime is our choice.
+Remediation item 1 (check the price against an oracle) would need a new oracle address. That
+means a new immutable or new state variable, which the patched runtime cannot have because it is
+etched over the deployed contract. Note on the incident: the makers' losses come from their own
+old limit bids, which the contract let anyone fill at the stored price, however long ago that
+price was set.
+
+**Verified with Foundry.** The patched source
+([patch/src/hex-otc.sol](patch/src/hex-otc.sol)) is compiled with the on-chain contract's exact
+compiler settings (solc 0.4.26, optimizer 200 runs; the original reproduces the on-chain bytecode)
+and etched over the live `HEXOTC` at the fork block
+([patch/runtime/](patch/runtime/0x204b937feaec333e9e6d72d35f1d131f187ecea1.hex)).
+[test/Hexotic_patch.sol](test/Hexotic_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-08-Hexotic_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitFillsStaleOffers` (control, original code) | PASS: attacker turns its 0.037 ETH seed into 0.15942 ETH; HEXOTC pays out 0.15942 ETH; both offers deleted |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `cannot buy, offer expired`; HEXOTC escrow stays at 0.15942201 ETH; offers `0x43` and `0x2b` still active |
+| `test_patched_expiredOfferCanBeCancelled` (makers keep access) | PASS: the maker of expired offer `0x43` kills it and gets the 0.06942 ETH back |
+| `test_patched_freshOfferFillsAndExpires` (the market still works) | PASS: a new 1 ETH offer is taken 29 days after it was made (taker gets 1 ETH, maker gets 1,000,000 HEX); a second offer left for more than 30 days reverts with `cannot buy, offer expired` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `HEXOTC`. "Go to the fix" stops on the new age check in `can_buy`,
+which rejects offer `0x43` before `buyETH` moves any funds.
+
+---
+
 ## How to reproduce
 
 ```bash

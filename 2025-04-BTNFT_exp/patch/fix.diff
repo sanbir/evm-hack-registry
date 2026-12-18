@@ -1,0 +1,10 @@
+--- a/BTNFT.sol
++++ b/BTNFT.sol
+@@ -3915,6 +3915,7 @@
+     function _update(address to, uint256 tokenId, address auth) internal override returns (address) {
+         address previousOwner = _ownerOf(tokenId);
+         if (to == address(this)) {
++            _checkAuthorized(previousOwner, auth, tokenId); // FIX: only the owner or an approved operator may claim
+             claimReward(tokenId);
+         }else {
+             previousOwner = super._update(to, tokenId, auth);

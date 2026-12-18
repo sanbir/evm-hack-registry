@@ -226,6 +226,74 @@ flowchart TD
 4. **Audit the two sibling entry points.** `buyGamesFrom(uint256, GameOwnership[])` (line 4516) and `buyGames` (line 4417) repeat the exact `payable(this).call{value: price}` + `_distributeBuyTax` pattern and need the identical fix.
 5. **Gate vendor registration** (KYC / operator allowlist) so a permissionless attacker cannot self-register as both vendor and referrer — defense in depth on top of the payment fix.
 
+## Fix
+
+**Require the ticket price as `msg.value` instead of checking the buyer's wallet balance.** The
+`hasETHBalance` modifier, which guards `buyGames` and both `buyGamesFrom` overloads, now reverts
+unless the call attaches exactly `gamePrice * amount`, using the `IncorrectPaymentAmount()` error the
+contract already declares but never used. Nothing else changes: no storage layout change, no
+interface change; the purchase functions themselves are untouched.
+
+```diff
+     modifier hasETHBalance(uint256 _gameAmount){
+         InformationStorage storage $ = _getInformationStorage();
+ 
+-        address _buyer = _msgSender();
+-        uint256 balance = _buyer.balance;
+         uint256 price = $.gamePrice * _gameAmount;
+         
+-        if(balance < price) revert InsufficientBalance();
++        // the buyer must attach the exact ticket price; a wallet balance is not a payment
++        if(msg.value != price) revert IncorrectPaymentAmount();
+ 
+         _;
+     } 
+```
+
+**Why it stops the exploit.** The attack's first `buyGamesFrom(805)` asks for 0.6279 ETH of games
+with `msg.value` 0. On the old code the flash-loaned 0.7 ETH in the exploit's wallet passed the
+balance check and the vendor and referrer cuts came out of the proxy's pool. Now the modifier
+reverts before a ticket is booked or a cut is paid, the revert unwinds the vendor registration and
+the flash swap, and the proxy keeps all 0.628696 ETH. With the price actually attached, the
+remaining `payable(this).call{value: price}` only moves the buyer's own payment out of and back
+into the contract (as it did for honest buyers on-chain), and the 1% + 1% cuts are paid out of
+that payment.
+
+**Provenance.** Derived. No PegaBall post-mortem or fixed redeploy was found: the proxy's
+implementation slot still points at the vulnerable `PegaBallV1Implementation` and the only public
+source is the [Defimon alert](https://t.me/defimon_alerts/1229). The patch is the smallest change
+that removes the cause named there and in Remediation item 1: the payment gate reads `msg.value`
+instead of `_msgSender().balance`. Because the gate is the shared modifier, the two sibling entry
+points (item 4) are fixed by the same line. Dropping the self-transfer and gating vendor
+registration (item 5) are not needed to stop the drain and are left out.
+
+**Verified with Foundry.** The patched source
+([patch/src/PegaBallV1Implementation.sol](patch/src/PegaBallV1Implementation.sol)) is compiled with
+the on-chain contract's exact compiler settings, immutables carried over, and etched over the
+implementation the proxy delegatecalls into
+([patch/runtime/](patch/runtime/0x29003dd6b9970ad658314fffb61e42f352c41630.hex)).
+[test/PegaBall_patch.sol](test/PegaBall_patch.sol) runs the PoC's `PegaBallAttack` against both
+versions:
+
+```bash
+_shared/run_poc.sh 2025-06-PegaBall_exp --match-path test/PegaBall_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_freeBuysDrainProxy` (control, original code) | PASS: attacker +0.578378 ETH, proxy 0.628696 → 0.047518 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `execute()` reverts with `IncorrectPaymentAmount()`; attacker gains nothing, proxy stays at 0.628696 ETH, `platformPool` unchanged |
+| `test_patched_paidVendorPurchaseStillWorks` (vendor flow) | PASS: unpaid and underpaid `buyGamesFrom(10)` revert; paying 0.0078 ETH pays receiver and referrer 0.000078 ETH each, the proxy keeps 0.007644 ETH and `platformPool` grows by the remaining 8% of the price |
+| `test_patched_playerBuyGamesStillWorks` (player flow) | PASS: `buyGames(25)` with the exact 0.0195 ETH succeeds and the whole payment stays in PegaBall |
+
+The PoC's own `testExploit` fails on the offline fork with `CreateCollision` (the recorded state
+already has code at the test contract's first CREATE address), with or without the patch test;
+the patch test deploys the same attack contract with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the payment check that rejects
+the first unpaid `buyGamesFrom`.
+
 ## How to reproduce
 
 The PoC runs fully **offline** via the shared anvil harness, replaying the committed fork state in `anvil_state.json` (no RPC needed). The fork is Ethereum mainnet at block **22,626,977**.

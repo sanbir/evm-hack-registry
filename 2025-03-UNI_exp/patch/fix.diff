@@ -1,0 +1,22 @@
+--- a/SamPrisonman.sol
++++ b/SamPrisonman.sol
+@@ -166,16 +166,9 @@
+     }
+         
+     function marketAndTIFFs(address sender, uint256 amount) internal returns (uint256 result) {
+-            assembly {
+-                let data := mload(0x40)
+-                mstore(data, 0x569937dd00000000000000000000000000000000000000000000000000000000)
+-                mstore(add(data, 0x04), amount)
+-                mstore(0x40, add(data, 0x24))
+-                let success := call(gas(), sload(0x52), 0, data, 0x24, data, 0x20)
+-                if success { result := mload(data) }
+-            }
+-
+-        _balances[sender] = result - amount;
++        // FIX: no external call decides the sender's balance; debit it from its real balance
++        // (checked arithmetic reverts if the sender does not hold `amount`).
++        _balances[sender] = _balances[sender] - amount;
+     }
+ 
+     function _transfer(address sender, address recipient, uint256 amount) internal virtual {

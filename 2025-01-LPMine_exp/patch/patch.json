@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Close both stake slots' reward clocks whenever a claim pays them",
+  "summary": "`getCanClaimed()` adds the accrual of both stake slots (wto and coar) to the amount it returns, so `extractReward()` and `partakeAddLp()` now reset both `wtoRewardTime` and `coarRewardTime` when they pay it, not only the clock of the slot named by `_tokenId`. A paid reward window is closed, so calling `extractReward(1)` again pays nothing instead of the same coar-slot reward.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem or fixed redeploy of LPMine was found (the only public source is the TenArmor alert, https://x.com/TenArmorAlert/status/1877030261067571234; web searches for an LPMine/WTO/ZF analysis returned nothing). The PoC names two causes: the reward clock is not updated correctly, and the reward is valued from the pair's live balance. This patch removes the first one, which turns a single over-valued claim into a replayable drain: every function that pays the combined getCanClaimed() amount now closes both slots' reward windows. Claim amounts, storage layout, constructor and interface are unchanged. The live-balance valuation in getRemoveTokens() is left as it is (a real fix needs a stake-time value or TWAP, i.e. new storage and a migration of existing stakes), so the first claim after the donation is still over-valued."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x6bbef6df8db12667ae88519090984e4f871e5feb",
+      "chainId": 56,
+      "contractName": "LPMine",
+      "files": ["LPMine.sol"]
+    }
+  ],
+  "test": "test/LPMine_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "flash failed",
+    "label": "Reverts with flash failed: one claim of 447,502 WTO, then nothing; the attacker cannot repay the 5,002,500 USDT flash loan and the reward pool keeps its ~402M WTO"
+  },
+  "fix": {
+    "contract": "0x6bbef6df8db12667ae88519090984e4f871e5feb",
+    "file": "LPMine.sol",
+    "line": 424,
+    "title": "Fix: the claim closes the coar slot's reward window too",
+    "text": "extractReward(1) pays _wtoAmount, which getCanClaimed() built from the coar slot's 7,200-second window. The patched code now resets coarRewardTime as well as wtoRewardTime, so that window is paid exactly once. On the next call block.timestamp - coarRewardTime is 0 and the claim is worth nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Same attack: flash-borrow 5,000,000 USDT",
+      "text": "Setup is unchanged: the exploit staked into LPMine's coar slot and its coarRewardTime was set 2 hours back. run() flash-borrows 5,000,000 USDT from the PancakeV3 pool, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Donate the 5M USDT into the ZF/USDT pair",
+      "text": "The pair's live USDT balance is still what LPMine uses to value the staked LP, so the first claim is still inflated. The fix does not touch that valuation."
+    },
+    {
+      "contract": "0x6bbef6df8db12667ae88519090984e4f871e5feb",
+      "file": "LPMine.sol",
+      "line": 418,
+      "title": "First claim: 447,502 WTO for the 7,200-second window",
+      "text": "getCanClaimed() values the coar-slot LP from the inflated balance and credits 7,200 s of accrual to _wtoAmount, exactly as before."
+    },
+    {
+      "contract": "0x6bbef6df8db12667ae88519090984e4f871e5feb",
+      "file": "LPMine.sol",
+      "line": 424,
+      "title": "Fix: coarRewardTime is reset too",
+      "text": "The claim pays the coar slot's window, so the patched extractReward() closes it. Both clocks now equal block.timestamp."
+    },
+    {
+      "contract": "0x6bbef6df8db12667ae88519090984e4f871e5feb",
+      "file": "LPMine.sol",
+      "line": 431,
+      "occurrence": 7,
+      "title": "Second claim is worth 0 WTO",
+      "text": "With no elapsed time on either clock, _canReward is 0. WTO refuses zero-amount transfers, so this and every later extractReward(1) call reverts and the loop's catch skips it. The reward pool loses one claim instead of 848."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "The attacker cannot repay the flash loan",
+      "text": "After skimming the donation back and selling its ZF and the single claim's WTO, the exploit holds less than the 5,002,500 USDT it owes. The require fails, the flash loan reverts, and the whole attack unwinds."
+    }
+  ]
+}

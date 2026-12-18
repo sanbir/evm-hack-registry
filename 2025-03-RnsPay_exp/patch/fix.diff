@@ -1,0 +1,20 @@
+--- a/Rnspay.sol
++++ b/Rnspay.sol
+@@ -765,6 +765,7 @@
+   // Custom errors
+   error PaymentDeadlineReached();
+   error WrongAmountPaidIn();
++  error ExchangeNotApproved();
+   error ExchangeCallMissing();
+   error ExchangeCallFailed();
+   error ForwardingPaymentFailed();
+@@ -908,6 +909,9 @@
+   }
+ 
+   function _convert(IRnsPay.Payment calldata payment) internal {
++    if(!exchanges[payment.dexRouterContractAddress]) {
++      revert ExchangeNotApproved();
++    }
+  
+     bool success;
+     if(payment.payTokenContractAddress == NATIVE) {

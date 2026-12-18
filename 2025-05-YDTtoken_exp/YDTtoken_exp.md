@@ -302,6 +302,71 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Authorize `proxyTransfer` by `msg.sender`, not by the `callerModule` argument.** The require in
+`proxyTransfer()` now compares the five module addresses with `msg.sender` instead of with the
+caller-supplied `callerModule`. Nothing else changes: the 4-argument signature stays (the deployed
+`TaxModule` and `DeflationModule` call it as `proxyTransfer(..., address(this))` and keep working),
+and there is no storage, constructor or interface change.
+
+```diff
+         address callerModule // 调用方模块地址（需为子合约）
+     ) external {
+-        // 校验调用者必须为子合约
++        // 校验调用者必须为子合约 (FIX: check the real caller, msg.sender; callerModule is kept only for ABI compatibility)
+         require(
+-            address(taxModule) == callerModule ||
+-                address(referralModule) == callerModule ||
+-                address(deflationModule) == callerModule ||
+-                address(liquidityModule) == callerModule ||
+-                address(lpTrackingModule) == callerModule,
++            address(taxModule) == msg.sender ||
++                address(referralModule) == msg.sender ||
++                address(deflationModule) == msg.sender ||
++                address(liquidityModule) == msg.sender ||
++                address(lpTrackingModule) == msg.sender,
+             "Only sub-modules allowed"
+         );
+```
+
+**Why it stops the exploit.** The attack's first step is
+`proxyTransfer(pair, attacker, 16,173,813.84 YDT, taxModule)` sent from the attack contract. With
+the fix the check sees the real caller, which is not a module, and reverts with
+`Only sub-modules allowed`, so no YDT leaves the pair. The PoC makes that call with a low-level
+`call` and ignores the failure; `sync()` then changes nothing, the attacker sells a tenth of its
+YDT balance (0), and the router reverts with `PancakeLibrary: INSUFFICIENT_INPUT_AMOUNT`. The pair
+keeps all 16,174,813.84 YDT and 41,365.77 USDT. Honest sells still pay the 10% tax, because the
+`TaxModule` is itself the caller when it moves the tax.
+
+**Provenance.** No official YDT post-mortem, fix commit or patched redeploy was found; third-party
+analyses ([BuildBear](https://buildbear.io/blog/ydt-hack)) name the same cause. The patch is ours and
+follows Remediation item 1 above, with one deviation: it keeps the `callerModule` parameter (now
+unused) instead of removing it, because removing it changes the selector that the already-deployed
+modules call, and the sell tax would stop working.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/YDTToken/YDTMainContract.sol](patch/src/contracts/YDTToken/YDTMainContract.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live YDT token
+at the fork block ([patch/runtime/](patch/runtime/0x3612e4cb34617bcac849add27366d8d85c102efd.hex)).
+[test/YDTtoken_patch.sol](test/YDTtoken_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-05-YDTtoken_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_pairDrained` (control, original code) | PASS: pair USDT 41,365.77 → 28.47; attacker gets 41,337.30 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: direct forged `proxyTransfer` reverts with `Only sub-modules allowed`; the attack reverts with `PancakeLibrary: INSUFFICIENT_INPUT_AMOUNT`; pair keeps 16,174,813.84 YDT and 41,365.77 USDT, attacker gets nothing |
+| `test_patched_sellTaxStillCollectedByModule` (modules still work) | PASS: selling 10,000 YDT sends 1,000 YDT tax to `addressA` through the `TaxModule`'s `proxyTransfer`; the seller receives 22.95 USDT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the require in `proxyTransfer()` that
+now rejects the attack contract as caller.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated PoCs that fail to compile under a whole-project `forge test`):

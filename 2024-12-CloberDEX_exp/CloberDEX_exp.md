@@ -371,6 +371,130 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Write the reserves to storage before calling the strategy hook.** `_burn()` now burns the
+shares, settles the pool, computes the payout and writes `pool.reserveA/B -= withdrawal` to storage
+before `pool.strategy.burnHook(...)` runs. `_rebalance()` likewise writes the settled reserves
+before `pool.strategy.rebalanceHook(...)` (and in the `catch` branch), instead of writing a reserve
+cached at the top of the function after the hook has returned. The payout formula should give the
+same value as before: the settled reserve already includes the claimed and canceled amounts, so
+subtracting `canceledAmount` before the pro-rata split gives the same number. That equivalence is
+argued from the code. The tests only run it with no open orders (claimed = canceled = 0). Storage
+layout and the external interface are unchanged. This is the fix Clober shipped the day after the
+exploit ([commit 7c5b798](https://github.com/clober-dex/clober-liquidity-vault/commit/7c5b7980d2e6a597c4d6ce79e001096d68473d57),
+[PR #31](https://github.com/clober-dex/clober-liquidity-vault/pull/31)).
+
+```diff
+         Pool storage pool = _pools[key];
+         uint256 supply = totalSupply[uint256(key)];
++        _burn(user, uint256(key), burnAmount);
+ 
+-        (uint256 canceledAmountA, uint256 canceledAmountB, uint256 claimedAmountA, uint256 claimedAmountB) =
+-            _clearPool(key, pool, burnAmount, supply);
++        IBookManager.BookKey memory bookKeyA = bookManager.getBookKey(pool.bookIdA);
+ 
+-        uint256 reserveA = pool.reserveA;
+-        uint256 reserveB = pool.reserveB;
++        {
++            (uint256 canceledAmountA, uint256 canceledAmountB,,) = _clearPool(key, pool, burnAmount, supply);
++            pool.reserveA = _settleCurrency(bookKeyA.quote, pool.reserveA);
++            pool.reserveB = _settleCurrency(bookKeyA.base, pool.reserveB);
+ 
+-        withdrawalA = (reserveA + claimedAmountA) * burnAmount / supply + canceledAmountA;
+-        withdrawalB = (reserveB + claimedAmountB) * burnAmount / supply + canceledAmountB;
++            withdrawalA = (pool.reserveA - canceledAmountA) * burnAmount / supply + canceledAmountA;
++            withdrawalB = (pool.reserveB - canceledAmountB) * burnAmount / supply + canceledAmountB;
++        }
+ 
+-        _burn(user, uint256(key), burnAmount);
++        pool.reserveA -= withdrawalA;
++        pool.reserveB -= withdrawalB;
++
+         pool.strategy.burnHook(msg.sender, key, burnAmount, supply);
+         emit Burn(user, key, withdrawalA, withdrawalB, burnAmount);
+ 
+-        IBookManager.BookKey memory bookKeyA = bookManager.getBookKey(pool.bookIdA);
+-
+-        pool.reserveA = _settleCurrency(bookKeyA.quote, reserveA) - withdrawalA;
+-        pool.reserveB = _settleCurrency(bookKeyA.base, reserveB) - withdrawalB;
+-
+         if (withdrawalA > 0) {
+             bookKeyA.quote.transfer(user, withdrawalA);
+         }
+```
+
+```diff
+             _setLiquidity(bookKeyA, liquidityA, pool.orderListA);
+             _setLiquidity(bookKeyB, liquidityB, pool.orderListB);
+ 
++            pool.reserveA = _settleCurrency(bookKeyA.quote, reserveA);
++            pool.reserveB = _settleCurrency(bookKeyA.base, reserveB);
++
+             pool.strategy.rebalanceHook(msg.sender, key, liquidityA, liquidityB);
+             emit Rebalance(key);
+         } catch {
+             _clearPool(key, pool, 1, 1);
+-        }
+ 
+-        pool.reserveA = _settleCurrency(bookKeyA.quote, reserveA);
+-        pool.reserveB = _settleCurrency(bookKeyA.base, reserveB);
++            pool.reserveA = _settleCurrency(bookKeyA.quote, reserveA);
++            pool.reserveB = _settleCurrency(bookKeyA.base, reserveB);
++        }
+     }
+```
+
+**Why it stops the exploit.** The attack needs the re-entrant burn to see the pool's full
+`reserveB` (267.42 WETH) while the supply has already halved. With the fix, the outer burn of
+133.71 LP stores `reserveB = 133.71` before the hook runs, so the re-entrant burn of the other
+133.71 LP is paid 133.71 WETH instead of 267.42. Together the two burns return exactly the
+267.42 WETH the attacker deposited. After repaying Morpho the exploit holds no WETH, its final
+`withdraw(133.71 WETH)` reverts, and the Rebalancer keeps all 133.707875556674808577 WETH. The
+attacker can still pick the strategy and still re-enter. Both state-changing hook calls
+(`burnHook`, `rebalanceHook`) now run after the pool's reserves are written, as `mintHook`
+already did, so no stale cached reserve is written back after the strategy returns.
+(`computeOrders` is a `view` call, and `open()` rejects books with hooks.) The `_rebalance()`
+change comes from Clober's commit and is argued from the code; it is not exercised by a separate
+exploit test here.
+
+**Provenance.** Clober's `fix: fix reentrancy bug` commit (PR #31, merged 11 Dec 2024), applied
+verbatim to the verified Rebalancer source: both of its hunks, `_burn()` and `_rebalance()`,
+formatted as in the repository after its follow-up `forge fmt` commit. The rest of PR #31 added
+OpenZeppelin's `ReentrancyGuardTransient` to `open`/`mint`/`burn`/`rebalance` and moved both hooks
+to the very end of `mint`/`burn` (remediation items 1 and 2 above). Those later commits are left
+out. The guard would need a library file that is not part of the verified source. Moving the
+hooks is defence in depth, and the reserve reorder alone removes the stale-reserve cause. Clober
+did not add a strategy allow-list in that PR (item 3).
+
+**Verified with Foundry.** The patched source ([patch/src/src/Rebalancer.sol](patch/src/src/Rebalancer.sol))
+is compiled with the on-chain contract's exact compiler settings (the builder reproduces the
+deployed bytecode), immutables carried over, and etched over the live Rebalancer at the fork block
+([patch/runtime/](patch/runtime/0x6a0b87d6b74f7d5c92722f6a11714dbeda9f3895.hex)).
+[test/CloberDEX_patch.sol](test/CloberDEX_patch.sol) runs the Playground's exploit contract
+([test/2024-12-CloberDEX.sol](test/2024-12-CloberDEX.sol)) against both versions:
+
+```bash
+_shared/run_poc.sh 2024-12-CloberDEX_exp --match-path test/CloberDEX_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsRebalancer` (control, original code) | PASS: Rebalancer WETH 133.707875556674808577 → 0; attacker gains 133.707875556674808577 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts; Rebalancer keeps 133.707875556674808577 WETH, attacker gains nothing |
+| `test_patched_reentrantBurnPaysOnlyTheDeposit` (same sequence, measured) | PASS: both burns pay 267.415751113349617154 WETH (the deposit); 0 WETH left after repaying Morpho |
+| `test_patched_honestMintAndBurnPayProRata` (functionality) | PASS: two LPs mint 10 and 5 WETH/token, burn in steps and get exactly their deposits back; other pools' WETH untouched |
+
+The PoC's own `test/CloberDEX_exp.sol` now fails in `setUp()` with `CreateCollision` (the fork
+state already holds code at the address where it deploys `FakeToken`; seen with `-vvvv`), so the patch test deploys its contracts
+with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Rebalancer. "Go to the fix" jumps to the reserve write that now
+happens before `burnHook`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Only call executors the router owner registered",
+  "summary": "`swap()` now requires `isExecutor[params.executor]`, an owner-managed allow-list, before the low-level call. A caller can no longer point the router at the USDC token, so the router never becomes the `msg.sender` of a `transferFrom` against users' approvals.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://kameagg.substack.com/p/post-mortem-kame-aggregator-exploit",
+    "note": "Kame's post-mortem names the cause (swap() called params.executor with params.executeParams, with no validation of either) and lists as the lesson that user approvals must be paired with strict executor whitelisting and calldata validation. The response was operational only (users told to revoke approvals; the router has no pause or upgrade; part of the funds returned); no fixed router was published and the original source is unverified, so the code fix is ours, applied to the Playground's MiniAggregationRouter model: an owner-managed executor allow-list checked before the call. The patched router runtime installed at the router address (patch/codeoverride/*.hex, via extraCodeOverrides) is the forge build of the patched file in this folder; the same build reproduces the config's original MiniAggregationRouter shim bytecode apart from the metadata hash."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/2025-09-Kame.sol",
+      "patched": "patch/src/test/2025-09-Kame.sol"
+    }
+  ],
+  "extraCodeOverrides": {
+    "0x14bb98581ac1f1a43fd148db7d7d793308dc4d80": "patch/codeoverride/0x14bb98581ac1f1a43fd148db7d7d793308dc4d80.hex"
+  },
+  "test": "test/Kame_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "executor not allowed",
+    "label": "Reverts with \"executor not allowed\": the victim keeps its 18,167.88 USDC"
+  },
+  "fix": {
+    "contract": "0x14bb98581ac1f1a43fd148db7d7d793308dc4d80",
+    "file": "test/2025-09-Kame.sol",
+    "line": 99,
+    "title": "Fix: USDC is not a registered executor",
+    "text": "swap() checks isExecutor[params.executor] before the low-level call. The attacker's executor is the USDC token, which no owner ever registered, so the call reverts with \"executor not allowed\" and the transferFrom(victim, attacker, balance) is never sent."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "Same attack: executor = the USDC token",
+      "text": "run() builds the same SwapParams as before: amount 0, executor = USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "Same calldata: transferFrom(victim, this, balance)",
+      "text": "executeParams again asks USDC to move the victim's full 18,167.88 USDC to the exploit contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "The exploit calls router.swap",
+      "text": "KameDrain calls AggregationRouter.swap(params); the victim's unlimited USDC approval to the router is still in place."
+    },
+    {
+      "contract": "0x14bb98581ac1f1a43fd148db7d7d793308dc4d80",
+      "file": "test/2025-09-Kame.sol",
+      "line": 99,
+      "title": "Fix: the executor check reverts",
+      "text": "isExecutor[USDC] is false, so swap() reverts with \"executor not allowed\" before the call. The revert unwinds the whole attack: the victim keeps 18,167.88 USDC and the attacker gets nothing."
+    }
+  ]
+}

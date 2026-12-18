@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only call exchanges the owner has approved",
+  "summary": "`_convert()` now reverts with `ExchangeNotApproved()` unless `exchanges[dexRouterContractAddress]` is true, the check of the DePay Router V2 that RnsPay was forked from. A caller can no longer make RnsPay call an arbitrary contract such as USDC, so a forged `transferFrom(victim, attacker, amount)` never runs with RnsPay as `msg.sender`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/DePayFi/depay-evm-router/blob/8f01bd84b1e2f2d0aaa5e78f466620feacbbdcd8/contracts/DePayRouterV2.sol#L226-L229",
+    "note": "No RnsPay post-mortem, fix commit or patched redeploy was found (the only public analysis is the defimon alert, https://t.me/defimon_alerts/562). RnsPay is a fork of DePay Router V2: same Payment flow, same pre/post balance checks, same `exchanges` mapping and owner-only `enable()`. DePay's `_convert()` starts with `if(!exchanges[payment.exchangeAddress]) revert ExchangeNotApproved();`; RnsPay dropped that check, leaving the allow-list unused. The patch restores DePay's check and error verbatim (renamed field) and changes nothing else: no storage layout change, no interface change. At the fork block `exchanges(USDC)` is false on chain (eth_call at block 21,988,705)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4c7f92d77b331ea74092e2e347c9fd026faa1c3f",
+      "chainId": 1,
+      "contractName": "RnsPay",
+      "files": [
+        "Rnspay.sol"
+      ]
+    }
+  ],
+  "test": "test/RnsPay_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ExchangeNotApproved()",
+    "label": "Reverts with ExchangeNotApproved(): USDC is not an approved exchange, the victim keeps its 76,558.30 USDC"
+  },
+  "fix": {
+    "contract": "0x4c7f92d77b331ea74092e2e347c9fd026faa1c3f",
+    "file": "Rnspay.sol",
+    "line": 912,
+    "title": "Fix: the exchange target must be on the allow-list",
+    "text": "_convert() first checks `exchanges[payment.dexRouterContractAddress]`. The attacker set the \"exchange\" to the USDC contract, which the owner never enabled, so the call reverts with ExchangeNotApproved() before RnsPay calls anything. The forged USDC.transferFrom(victim, attacker, 1,050 USDC) never runs, and the revert unwinds the whole pay() call."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "Same attack: deploy the fake token",
+      "text": "attack() deploys FakeToken, whose balanceOf() always returns 1, exactly as in the vulnerable run. It will be both the pay token and the receipt token, so RnsPay's balance checks see no change."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Encode USDC.transferFrom against the victim",
+      "text": "The \"exchange calldata\" is transferFrom(victim, exploit, 1,050 USDC). The victim had approved RnsPay to spend its USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Call pay() with USDC as the exchange",
+      "text": "pay() runs as before: the deadline and balance pre-checks pass on the fake token and RnsPay pulls 1 FakeToken (a no-op), then reaches _convert()."
+    },
+    {
+      "contract": "0x4c7f92d77b331ea74092e2e347c9fd026faa1c3f",
+      "file": "Rnspay.sol",
+      "line": 912,
+      "title": "Fix: USDC is not an approved exchange",
+      "text": "exchanges[USDC] is false, so _convert() reverts with ExchangeNotApproved() before the low-level call. pay() reverts, no USDC leaves the victim, and there is nothing to swap or forward to the attacker."
+    }
+  ]
+}

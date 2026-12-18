@@ -200,6 +200,77 @@ flowchart TD
 5. **Validate the liquidity-add actually minted LP.** `addLiquidityETH` returned `(0,0,0)` here; checking `liquidity > 0` (or that the factory-pair balance of `address(this)` increased) would have caught the fake router.
 6. **Recover the stuck balances.** Any pre-existing LP balances TokenFactory is custodian of should be swept to a known-safe owner/recipient before redeploying, since the same trick can target any pair TokenFactory holds.
 
+## Fix
+
+**Require the pair returned by the caller's factory to contain the new token.**
+`createTokenAndAddLiquidity()` asks the pair that `swapFactory.getPair()` returned for its
+`token0()` and `token1()` and reverts unless one of them is the token the call just created.
+The only other change is a two-function `IUniswapV2Pair` interface the check needs: no storage
+layout change, no constructor change, no change to the external interface.
+
+```diff
+     function setFeeTo(address) external;
+     function setFeeToSetter(address) external;
++}
++
++interface IUniswapV2Pair {
++    function token0() external view returns (address);
++    function token1() external view returns (address);
+ }
+ 
+ contract TokenFactory is Ownable{
+...
+         pairAddress = IUniswapV2Factory(swapFactory).getPair(tokenAddress, weth);
+         require(pairAddress != address(0), "Pair not created");
++        require(IUniswapV2Pair(pairAddress).token0() == tokenAddress || IUniswapV2Pair(pairAddress).token1() == tokenAddress, "Pair does not contain token");
+ 
+         tokenToWallet[tokenAddress] = msg.sender;
+         walletToTokens[msg.sender].push(tokenAddress);
+```
+
+**Why it stops the exploit.** The attack needs TokenFactory to record the HODOGE/WBNB pair as the
+pair of the attacker's throwaway token. The fake factory still returns that pair, but its
+`token0()` is HODOGE and its `token1()` is WBNB, neither of them the token created in this call,
+so the launch reverts with `Pair does not contain token` and nothing is registered. The
+follow-up `transferPair()` then reverts with `Not authorized` (no token belongs to the attacker)
+and `burn()` on the pair reverts with `Pancake: INSUFFICIENT_LIQUIDITY_BURNED` (no LP was sent
+to it). TokenFactory keeps its 31,622.78 HODOGE/WBNB LP (`31622776601683793318988`) and the
+attacker gains 0 WBNB instead of 1.006282412426986461. Every other launch's pair holds that
+launch's token, never the one just created, so `transferPair()` / `dropPair()` can no longer be
+pointed at LP of other launches.
+
+**Provenance.** The only public report is the [defimon alert](https://t.me/defimon_alerts/1242);
+no post-mortem, fix commit or patched TokenFactory redeploy was found. The fix is ours: the
+token-membership half of remediation item 2 above. Its `weth` check is left out, because `weth`
+is a caller-supplied argument as well and checking against it adds no protection.
+
+**Verified with Foundry.** The patched source ([patch/src/TokenFactory.sol](patch/src/TokenFactory.sol))
+is compiled with the on-chain contract's exact compiler settings (the builder reproduced the
+deployed bytecode from the verified source) and etched over the live TokenFactory at the fork
+block ([patch/runtime/](patch/runtime/0xe4997f98e84c1891e7b57069e177fccf5f4f6094.hex)).
+[test/TokenFactory_patch.sol](test/TokenFactory_patch.sol) runs the same attack against both
+versions, plus an honest launch through the real PancakeFactory (with a test stand-in for
+the router, which is not in the committed fork state):
+
+```bash
+_shared/run_poc.sh 2025-06-TokenFactory_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_stuckLpDrained` (control, original code) | PASS: HODOGE/WBNB pair recorded for the fake token; attacker +1.006282412426986461 WBNB; TokenFactory LP 31622776601683793318988 → 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Pair does not contain token`; TokenFactory keeps 31622776601683793318988 LP; attacker WBNB change 0 |
+| `test_patched_honestLaunchAndTransferPair` (launch still works) | PASS: the real pair of the new token is recorded, TokenFactory holds 999999999999999999000 LP and `transferPair` moves exactly that to the creator; the HODOGE/WBNB LP is untouched |
+
+The PoC's own `testExploit` fails on the committed state with or without the patch test
+(`CreateCollision`: the state holds placeholder code at the attacker's next CREATE address and
+at the fake token's address); the patch test deploys the helpers from the test contract and
+clears the fake token's placeholder.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `createTokenAndAddLiquidity()`. "Go to the fix" stops on the new
+`require`, where the HODOGE/WBNB pair is rejected.
+
 ## How to reproduce
 
 The PoC runs fully **OFFLINE** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed. From the registry root:

@@ -1,0 +1,11 @@
+--- a/PresaleBEP20.sol
++++ b/PresaleBEP20.sol
+@@ -768,7 +768,7 @@
+         emit Deposited(msg.sender, msg.value);
+     }
+ 
+-     function set(address payable _address) external {
++     function set(address payable _address) external onlyOwner {
+         withdrawAddress = _address;
+     }
+ 

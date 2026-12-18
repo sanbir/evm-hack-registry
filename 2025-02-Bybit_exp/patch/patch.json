@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse DelegateCall to any target except the MultiSend library",
+  "summary": "`execTransaction()` now reverts with `This call is restricted` when `operation` is `DelegateCall` and `to` is not the canonical Safe v1.1.1 `MultiSend` library. A signed transaction can no longer run arbitrary code in the Safe's own storage, so it cannot overwrite the proxy's `masterCopy` slot.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://safefoundation.org/blog/safe-ecosystem-foundation-statement",
+    "note": "The post-mortem (Safe Ecosystem Foundation statement) puts the cause off-chain: a compromised Safe{Wallet} developer machine served signers a malicious DelegateCall transaction; the contracts were not changed. The code fix is ours. It inlines Safe's own DelegateCallTransactionGuard (safe-global/safe-smart-account, contracts/examples/guards/DelegateCallTransactionGuard.sol: `require(operation != Enum.Operation.DelegateCall || to == ALLOWED_TARGET, \"This call is restricted\")`) into execTransaction(), because Safe v1.1.1 has no guard hook. ALLOWED_TARGET is a constant (etch: no immutables), the canonical v1.1.1 MultiSend 0x8D29bE29923b68abfDD21e541b9374737B49cdAD from safe-global/safe-deployments (src/assets/v1.1.1/multi_send.json). Module transactions (execTransactionFromModule) are unchanged, as with a Safe transaction guard."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x34cfac646f301356faa8b21e94227e3583fe3f5f",
+      "chainId": 1,
+      "contractName": "GnosisSafe",
+      "files": [
+        "GnosisSafe.sol"
+      ]
+    }
+  ],
+  "test": "test/Bybit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "This call is restricted",
+    "label": "Reverts with This call is restricted: masterCopy stays the Safe, the attacker sweeps nothing"
+  },
+  "fix": {
+    "contract": "0x34cfac646f301356faa8b21e94227e3583fe3f5f",
+    "file": "GnosisSafe.sol",
+    "line": 803,
+    "title": "Fix: DelegateCall only to the MultiSend library",
+    "text": "The three owner signatures are valid, so checkSignatures() passes exactly as before. The new check then looks at what was signed: `operation` is DelegateCall and `to` is the Trojan 0x96221423…, not the MultiSend library, so execTransaction() reverts with `This call is restricted`. The Trojan's `masterCopy = to` never runs, slot 0 keeps the GnosisSafe address, and the nonce increment is rolled back."
+  },
+  "story": [
+    {
+      "contract": "0x34cfac646f301356faa8b21e94227e3583fe3f5f",
+      "file": "GnosisSafe.sol",
+      "line": 795,
+      "title": "Same attack: the signed DelegateCall is relayed",
+      "text": "The attacker submits the same execTransaction() calldata as in the vulnerable run: `operation` DelegateCall, `to` the Trojan 0x96221423…, `data` transfer(backdoor, 0), with nonce 71 and three pre-computed owner signatures. The Safe hashes the transaction exactly as before."
+    },
+    {
+      "contract": "0x34cfac646f301356faa8b21e94227e3583fe3f5f",
+      "file": "GnosisSafe.sol",
+      "line": 800,
+      "title": "The owner signatures are valid",
+      "text": "checkSignatures() recovers three owners over the transaction hash and passes. The signers really did sign this hash; the compromised UI had shown them a different transaction. Signature checks alone cannot tell the two apart."
+    },
+    {
+      "contract": "0x34cfac646f301356faa8b21e94227e3583fe3f5f",
+      "file": "GnosisSafe.sol",
+      "line": 803,
+      "title": "Fix: the DelegateCall target is not allowed",
+      "text": "The patched Safe now checks what was signed. A DelegateCall may only target the MultiSend library 0x8D29bE29…; the Trojan is not it, so execTransaction() reverts with `This call is restricted`. execute() and the delegatecall on line 110 are never reached, slot 0 keeps the GnosisSafe address, and the nonce increment is rolled back."
+    },
+    {
+      "contract": "0x34cfac646f301356faa8b21e94227e3583fe3f5f",
+      "file": "GnosisSafe.sol",
+      "line": 497,
+      "occurrence": 1,
+      "title": "sweepETH reaches the real Safe, not a Backdoor",
+      "text": "The attacker still calls sweepETH(attacker) on the wallet. masterCopy is unchanged, so the proxy delegates to GnosisSafe, which has no such function: the call falls into the Safe's fallback."
+    },
+    {
+      "contract": "0x34cfac646f301356faa8b21e94227e3583fe3f5f",
+      "file": "GnosisSafe.sol",
+      "line": 507,
+      "occurrence": 1,
+      "title": "Nothing moves",
+      "text": "In this fork state no fallback handler is set, so the fallback returns without doing anything. The same happens to the three sweepERC20 calls: the attacker's ETH balance does not change and the cold wallet keeps its 401,346.77 ETH, 8,000 mETH, cmETH and stETH."
+    }
+  ]
+}

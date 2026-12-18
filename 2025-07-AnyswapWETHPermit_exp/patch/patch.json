@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only pull underlying from the caller in the permit swap-out functions",
+  "summary": "The three `*WithPermit` swap-out functions now require `from == msg.sender`. The router no longer relies on `permit()` to authorize pulling a third party's underlying, so a no-op `permit` (WETH's fallback) plus the victim's standing router approval can no longer be used to move someone else's WETH.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/anyswap/anyswap-v1-core/commit/36d85e128401f362c4d194714006914cf0cf6690",
+    "note": "This is the same router (0x6b7a…1522, same verified AnyswapV4Router source, byte-identical) that was exploited the same way in January 2022; it stayed deployed, so holders with standing approvals to it remained exposed in July 2025. Multichain's post-mortem of the 2022 incident (https://medium.com/multichainorg/multichain-contract-vulnerability-post-mortem-d37bfab237c8) and Dedaub's disclosure (https://dedaub.com/blog/phantom-functions-and-the-billion-dollar-no-op/) put the cause in the router plus an underlying whose missing permit() is accepted as a no-op. The router Multichain shipped afterwards (AnyswapV6Router, added in anyswap-v1-core commit 36d85e1 on 10 Feb 2022) has no `from`-taking permit entry points and pulls underlying only from msg.sender. We enforce that same invariant in place (`require(from == msg.sender)` in the three `*WithPermit` functions) instead of deleting them, so the interface and the rest of the contract stay unchanged; the same patch as this registry's 2022-01-Anyswap and 2022-11-NUM pages. The `*WithTransferPermit` variants are left as they are: they call transferWithPermit, which declares a bool return, so a phantom fallback (empty return data) reverts. No token whitelist was added (V6 has none either)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x6b7a87899490ece95443e979ca9485cbe7e71522",
+      "chainId": 1,
+      "contractName": "AnyswapV4Router",
+      "files": ["AnyswapV4Router.sol"]
+    }
+  ],
+  "test": "test/AnyswapWETHPermit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AnyswapV3Router: from is not sender",
+    "label": "Reverts with \"from is not sender\": the victim keeps its 200 WETH, the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0x6b7a87899490ece95443e979ca9485cbe7e71522",
+    "line": 272,
+    "title": "Fix: the router only spends the caller's own underlying",
+    "text": "anySwapOutUnderlyingWithPermit now starts with `require(from == msg.sender)`. Here `from` is the victim and `msg.sender` is the attacker's EOA, so the call reverts before `underlying()`, the no-op `permit` on WETH or the `transferFrom` run. The victim's standing MAX approval to the router can no longer be spent by anyone else."
+  },
+  "story": [
+    {
+      "contract": "0x6b7a87899490ece95443e979ca9485cbe7e71522",
+      "line": 261,
+      "title": "Same attack: the router is asked to spend the victim's WETH",
+      "text": "The attacker calls anySwapOutUnderlyingWithPermit exactly as before: `from` = the victim, `token` = the fake AnySwap token (whose `underlying()` is WETH), `amount` = 200 WETH and an all-zero signature. `msg.sender` is the attacker, not the victim."
+    },
+    {
+      "contract": "0x6b7a87899490ece95443e979ca9485cbe7e71522",
+      "line": 272,
+      "title": "Fix: `from` must be the caller",
+      "text": "The new first line compares `from` (the victim) with `msg.sender` (the attacker). They differ, so the router reverts with \"AnyswapV3Router: from is not sender\". The phantom `permit` on WETH and the `transferFrom` that drained the victim never run: the victim keeps its 200 WETH and there is nothing for `sweep()` to forward."
+    }
+  ]
+}

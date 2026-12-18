@@ -328,6 +328,76 @@ The decisive fix is operational; the contract-level mitigations are defense-in-d
 
 ---
 
+## Fix
+
+**Stop the BASIC action from making the Settler call `transferFrom`.** Just before the external
+call, `basicSellToPool()` now reverts with the contract's existing `ConfusedDeputy()` error when the
+calldata it is about to forward to `pool` starts with the `transferFrom(address,address,uint256)`
+selector. Two lines are added; nothing else changes (no storage, no immutables, no interface change).
+
+```diff
+             if (address(sellToken) != pool) {
+                 sellToken.safeApproveIfBelow(pool, amount);
+             }
+         }
++        // Settler holds no allowances by design: never let it spend one (checked after any `data` patching)
++        if (bytes4(data) == IERC20.transferFrom.selector) revert ConfusedDeputy();
+         (success, returnData) = payable(pool).call{value: value}(data);
+         success.maybeRevert(returnData);
+         // forbid sending data to EOAs
+```
+
+**Why it stops the exploit.** The attack needs the Settler, which the Coinbase fee account had
+approved for an unlimited amount of ANDY, to send `transferFrom(feeAccount, attacker, 105,493.58 ANDY)`
+to ANDY. With the fix, the `address(0)` branch still passes `data` through untouched, but the new
+check sees selector `0x23b872dd` and reverts with `ConfusedDeputy()` before ANDY is ever called. The
+whole `execute()` call unwinds: the fee account keeps its 105,493.58 ANDY and its allowance, the
+attacker gets nothing. The check sits after all three branches rather than inside the `address(0)`
+branch because the ETH and token branches write an amount into `data` at a caller-chosen `offset`;
+with `offset = 0` that write replaces the selector word. Ordinary BASIC calls (swaps, a `transfer`
+out of the Settler) are unaffected.
+
+**Provenance.** Derived; neither 0x nor Coinbase changed contract code. 0x's response was "never set
+allowances on Settler" and to use Permit2 or AllowanceHolder instead
+([rekt.news](https://rekt.news/drained-by-design)); Coinbase's response was operational. The
+[0x-settler README](https://github.com/0xProject/0x-settler/blob/master/README.md) says Settler
+"can be more lax with the calls that it makes to other contracts because it does not hold TVL or
+allowances", and `src/core/Basic.sol` on master still has the same `address(0)` branch and the same
+Permit2/AllowanceHolder-only deny-list. The patch turns that design rule into a check: the Settler
+refuses to issue the one ERC-20 call that spends an allowance. It is the same two-line change as
+the patch for the March 2025 incident on an earlier MainnetSettler deployment (2025-03-ZeroExSettler).
+It is a deny-list of one selector, so it does not cover other allowance-spending functions (for
+example DAI's `pull`/`move`); it does cover every ERC-20 `transferFrom`. The operational fixes in
+**Remediation** above (revoke the approval, approve Permit2 instead) remain the primary response.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/flat/MainnetTakerSubmittedFlat.sol](patch/src/src/flat/MainnetTakerSubmittedFlat.sol))
+is compiled with the on-chain contract's exact settings (solc 0.8.25, via-IR, optimizer 2000 runs,
+cancun; the original source reproduces the deployed bytecode) and etched over the live Settler at
+the fork block ([patch/runtime/](patch/runtime/0xdf31a70a21a1931e02033dbba7deace6c45cfd0f.hex)).
+[test/coinbase_patch.sol](test/coinbase_patch.sol) runs the PoC's `AttackContract` attack against
+both versions:
+
+```bash
+_shared/run_poc.sh 2025-08-coinbase_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_feeAccountDrained` (control, original code) | PASS: the fee account loses 105,493.58 ANDY, the attacker gains 105,493.58 ANDY |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ConfusedDeputy()`; the fee account still holds 105,493.58 ANDY, the attacker 0, the allowance is unchanged |
+| `test_patched_basicActionStillForwards` (functionality) | PASS: a BASIC call with `sellToken = pool = ANDY` still forwards the Settler's 1,000 ANDY to a recipient via `transfer` |
+
+The test contracts are deployed with CREATE2 because the fork state already has code at the test
+contract's first CREATE address; for the same reason the original `testExploit` currently fails
+with `CreateCollision` when run offline.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `basicSellToPool()`. "Go to the fix" stops on the new selector check,
+the step where the Settler reverts instead of calling ANDY.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

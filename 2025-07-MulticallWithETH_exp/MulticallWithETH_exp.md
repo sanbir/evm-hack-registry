@@ -323,6 +323,86 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Let a forwarded token pull take only the caller's own assets.** Before `aggregate()` forwards
+a call, it now reads the call's selector: a `transferFrom` / `safeTransferFrom` /
+`safeBatchTransferFrom` (ERC-20, ERC-721, ERC-1155; `from` is the first argument of each) must
+name `msg.sender` as `from`, or the whole batch reverts. One line replaces the blank line before
+the forwarded call and one private function is appended. No storage, constructor or interface
+change; lines 1-77 keep their numbers.
+
+```diff
+         for (uint256 i = 0; i < length; i++) {
+             totalSent += calls[i].value;
+-
++            _requireFromIsCaller(calls[i].callData); // FIX: a forwarded token pull may only take the caller's own assets
+             (bool success, bytes memory ret) = calls[i].target.call{value: calls[i].value}(calls[i].callData);
+ 
+             if (!success && !calls[i].allowFailure) {
+@@
+             balances[i] = addresses[i].balance;
+         }
+     }
++
++    // FIX: the forwarded calls run as this contract, so any allowance granted to it could be
++    // spent by anyone. A token pull (ERC-20/721 transferFrom, ERC-721/1155 safeTransferFrom,
++    // ERC-1155 safeBatchTransferFrom; `from` is the first argument of each) must name the caller.
++    function _requireFromIsCaller(bytes calldata data) private view {
++        if (data.length < 4) return;
++        bytes4 selector = bytes4(data[:4]);
++        if (
++            selector == 0x23b872dd || // transferFrom(address,address,uint256)
++            selector == 0x42842e0e || // safeTransferFrom(address,address,uint256)
++            selector == 0xb88d4fde || // safeTransferFrom(address,address,uint256,bytes)
++            selector == 0xf242432a || // safeTransferFrom(address,address,uint256,uint256,bytes)
++            selector == 0x2eb2c2d6 // safeBatchTransferFrom(address,address,uint256[],uint256[],bytes)
++        ) {
++            require(data.length >= 36 && address(bytes20(data[16:36])) == msg.sender, "from is not the caller");
++        }
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack is one forwarded `USDC.transferFrom(victim, attacker,
+10,536.885633853077370507 USDC)` that succeeds only because it runs as the Multicall, which the
+victim had approved without limit. With the fix, `from` (the victim) is not `msg.sender` (the
+attacker), so `aggregate()` reverts with `from is not the caller` before USDC is ever called, even
+with `allowFailure = true`. The victim keeps all 10,536.885633853077370507 USDC and the allowance is
+untouched. An approver can still batch pulls of its own tokens through the Multicall, and calls
+that are not token pulls are forwarded as before.
+
+**Provenance.** No post-mortem, fix commit or redeployed contract was found: the DeFiHackLabs entry
+(20250726) links no analysis, and `MulticallWithETH` has no owner and no named project. The patch
+is ours. It implements remediation items 3 and 4 above in their narrowest form: bind the `from` of
+a forwarded token pull to the caller. An owner gate (item 2) has nothing to point at, since the
+contract has no owner. The check covers the standard token pulls whose first argument is `from`;
+other allowance spenders (for example Permit2 or `burnFrom`) are not covered. Item 1 still holds:
+a public multicall should not be given standing approvals at all.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/MulticallWithETH.sol](patch/src/contracts/MulticallWithETH.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`MulticallWithETH` at the fork block
+([patch/runtime/](patch/runtime/0x3da0f00d5c4e544924bc7282e18497c4a4c92046.hex)).
+[test/MulticallWithETH_patch.sol](test/MulticallWithETH_patch.sol) runs the same attack against
+both versions:
+
+```bash
+_shared/run_poc.sh 2025-07-MulticallWithETH_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsApprovedUSDC` (control, original code) | PASS: attacker receives 10,536.885633853077370507 USDC, victim left with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `from is not the caller` (also with `allowFailure = true`); victim keeps 10,536.885633853077370507 USDC, attacker 0, allowance unchanged |
+| `test_patched_callerCanStillBatchOwnPulls` (functionality) | PASS: the victim batches `transferFrom(victim, bob, 1,000 USDC)` plus a `balanceOf` call; bob receives 1,000 USDC and the plain call returns it |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `aggregate()`. "Go to the fix" stops on the `require` that rejects
+the victim as `from`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

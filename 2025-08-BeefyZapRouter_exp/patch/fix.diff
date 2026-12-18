@@ -1,0 +1,30 @@
+--- a/contracts/zaps/BeefyZapRouter.sol
++++ b/contracts/zaps/BeefyZapRouter.sol
+@@ -179,6 +179,7 @@
+                 }
+             }
+ 
++            if (bytes4(callData) == IERC20.transferFrom.selector) revert TransferFromForbidden(stepTarget);
+             (bool success, bytes memory result) = stepTarget.call{value: value}(callData);
+             if (!success) _propagateError(stepTarget, value, callData, result);
+ 
+@@ -272,6 +273,7 @@
+                 revert InsufficientRelayValue(address(this).balance, relayValue);
+             }
+ 
++            if (bytes4(relaydata) == IERC20.transferFrom.selector) revert TransferFromForbidden(relayTarget);
+             (bool success, bytes memory result) = relayTarget.call{value: relayValue}(relaydata);
+             if (!success) _propagateError(relayTarget, relayValue, relaydata, result);
+ 
+@@ -325,4 +327,11 @@
+      * @dev Allow receiving of native tokens
+      */
+     receive() external payable {}
++
++    /**
++     * @dev A step or the relay tried to make the router call transferFrom. The router never pulls
++     * tokens itself (the TokenManager and Permit2 do), so such a call could only spend an
++     * allowance that someone granted to the router
++     */
++    error TransferFromForbidden(address target);
+ }

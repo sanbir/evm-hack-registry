@@ -357,6 +357,72 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Check the staking lock in `_burn` so the flash-loan repayment cannot burn staked VISTA.**
+`VistaFinance`'s existing `_burn` override now requires `getFreeBalance(account) >= amount`, the
+same lock (and the same `'Tokens are Staked'` message) that `transfer` and `transferFrom` already
+apply. That one line is the whole change: no storage layout change, no constructor change, no
+interface change. It covers every burn path: the `flashLoan` repayment, `burn` and `burnFrom`.
+
+```diff
+     function _burn(address account, uint256 amount)
+         internal
+         override(ERC20, ERC20Votes)
+     {
++        require(getFreeBalance(account) >= amount, 'Tokens are Staked');
+         super._burn(account, amount);
+     }
+```
+
+**Why it stops the exploit.** The attack still flash-mints 1,497 VISTA and still sells the
+"free" balance this creates: the buyback pulls 1,496.999999999999999999 VISTA and pays
+34,221.42 USDT. The exploit's profit depended on the next step, where `flashLoan` repaid itself
+by burning 1,497 VISTA from the attacker's remaining balance, which was by then the staked ICO
+tokens. With the fix, that burn checks the lock: the attacker holds 1,497 VISTA plus 1 wei, 1,497
+of it is staked, so the free balance is 1 wei and `_burn` reverts with `Tokens are Staked`. The
+whole `flashLoan` reverts, and the sale and its USDT payout roll back with it. The exploit
+ignores the failed low-level call, but it now has no USDT to repay its 1,500 USDT PancakeSwap
+flash loan (the USDT became BUSD, then staked VISTA), so `USDT.transfer` reverts with
+`BEP20: transfer amount exceeds balance` and the whole transaction unwinds. The buyback keeps
+all 36,454.60 USDT. A flash loan is still free to use: a borrower can repay out of the minted
+tokens or out of any VISTA that is not staked.
+
+**Provenance.** Verichains' analysis
+([Vista Finance Hack Analysis](https://blog.verichains.io/p/vista-finance-hack-analysis)) names
+the cause: `_burn` subtracts from the raw balance instead of using `getFreeBalance`, so staked
+tokens repay the flash loan, and the exploit is prevented if the repayment respects the free
+balance. It gives no code. No fix commit, redeploy or post-mortem from Vista was found, so the code
+change is ours. It is remediation item 3 above, done with the contract's own `getFreeBalance`.
+The check uses `>=` where `transfer` uses `>`, so a borrower whose minted tokens are untouched can
+still repay with exactly its free balance (an honest flash loan with no other VISTA).
+Moving the lock into a transfer hook (item 1) or dropping `ERC20FlashMint` (item 2) would also
+work but changes more code.
+
+**Verified with Foundry.** The patched source ([patch/src/VistaFinance.sol](patch/src/VistaFinance.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.18, 200 runs),
+immutables carried over, and etched over the live VISTA token at the fork block
+([patch/runtime/](patch/runtime/0x493361d6164093936c86dcb35ad03b4c0d032076.hex)).
+[test/VISTA_patch.sol](test/VISTA_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-10-VISTA_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsBuyback` (control, original code) | PASS: attacker ends with 32,720.67 USDT; the buyback loses 34,221.42 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; the buyback keeps 36,454.60 USDT, the attacker gets 0, VISTA supply unchanged |
+| `test_patched_flashLoanCannotBurnStakedTokens` (root cause, no swallowed call) | PASS: a holder with 1,497 staked ICO VISTA that flash-mints and sells gets `Tokens are Staked`; the buyback pays nothing |
+| `test_patched_flashLoanStillWorks` (flash mint still works) | PASS: an honest borrower receives 1,000,000 VISTA and repays; supply restored |
+| `test_patched_burnAndTransferOfFreeTokensWork` (burn / transfer still work) | PASS: free tokens burn and transfer; burning staked tokens reverts with `Tokens are Staked` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the new `require` in `_burn`, where
+the flash-loan repayment now stops.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project:

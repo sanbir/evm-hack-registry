@@ -397,6 +397,116 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Reward a pair transfer only for the H2O the buyer paid USDT for.** `transfer()` no longer hands
+every pair-sent transfer to the reward routine. A new internal `_calulateOnBuy()` takes the USDT
+the pair holds above its reserve (what the buyer has already paid in), prices it the way
+PancakeSwap's `getAmountOut` does (0.25% fee), and rewards at most that much H2O, and never more
+than the H2O that left the pair's reserve. `_calulate()` itself, the storage layout and the
+external interface are unchanged.
+
+```diff
+         _spendAllowance(owner, to, 0);
+         _transfer(owner, to, amount);
+         if(pair == msg.sender){
+-            _calulate(to,amount);
++            _calulateOnBuy(to,amount); // FIX: reward only a real buy, not skim() or other pair transfers
+         }
+         return true;
+     }
+```
+
+```diff
+     receive() external payable {}
++
++    // FIX: a pair-sent transfer is rewarded only for the H2O the buyer has already paid for:
++    // the USDT the pair holds above its reserve, priced like PancakeLibrary.getAmountOut. skim(),
++    // liquidity removal and flash swaps repaid in H2O pay no USDT in, so they earn no reward.
++    function _calulateOnBuy(address to, uint256 amount) internal {
++        (uint112 r0, uint112 r1,) = IUniswapV2Pair(pair).getReserves();
++        bool h2oIs0 = IUniswapV2Pair(pair).token0() == address(this);
++        uint256 h2oReserve = h2oIs0 ? r0 : r1;
++        uint256 quoteReserve = h2oIs0 ? r1 : r0;
++        uint256 h2oLeft = _balances[pair];
++        if (h2oLeft >= h2oReserve) return; // no H2O left the reserve (skim)
++        uint256 usdtIn = IERC20(usdt).balanceOf(pair);
++        if (usdtIn <= quoteReserve) return; // nothing paid in yet (flash swap)
++        usdtIn -= quoteReserve;
++        uint256 paidFor = usdtIn * 9975 * h2oReserve / (quoteReserve * 10000 + usdtIn * 9975);
++        uint256 bought = h2oReserve - h2oLeft;
++        if (bought > paidFor) bought = paidFor;
++        if (bought > amount) bought = amount;
++        if (bought > 0) _calulate(to, bought);
++    }
+ }
+```
+
+**Why it stops the exploit.** Each cycle of the attack sends H2O to the pair and calls
+`skim()`, which sends back only the H2O above the pair's reserve. The pair's H2O balance is then
+back at its reserve, so `_calulateOnBuy()` returns before `_calulate()`: the 50 cycles mint no
+side tokens and pay no H2O out of the contract's reserve. In the Foundry run the attacker holds
+68,100,189 H2O before and after the loop (149,719,651 after it on the original code), and the
+contract's reserve pays out 1,660,980 H2O instead of 83,280,442.
+
+The check is on payment, not on balances alone, so other ways of making the pair send H2O
+without a buy are closed too. A flash swap that takes H2O out of the pair and repays it in H2O
+inside `pancakeCall`, after donating 1 wei of BSC-USD to the pair, is rewarded like a buy on the
+original code: 40 such swaps of 10,000,000 H2O pay 5,000,000 H2O out of the contract's reserve.
+On the patched code the same 40 swaps pay nothing out of the reserve. The 1 wei donated each time
+buys about 1,950 wei of H2O at the pair's price, so 3,979 wei of side tokens are minted in total,
+and the swapper loses its swap fees. Removing liquidity sends the USDT out before the H2O, so it
+is not rewarded either.
+
+What the attack still makes is the reward for its one real, paid buy, which every buyer gets.
+The ~5% side-token reward and its H2O bonus are worth more than the round-trip swap fees, so the
+attack still ends 388.91 BSC-USD up instead of 22,470.89 (605.23 instead of 22,635.25 in the
+Playground replay). That edge comes from H2O's reward economics (a reward paid out of a reserve,
+with no sell fee), not from the bug, and this fix leaves it alone.
+
+**Provenance.** No fix, patched redeploy or statement from the H2O team was found. Verichains'
+analysis ([Unsafe Transfers Leading to an Attack](https://blog.verichains.io/p/unsafe-transfers-leading-to-an-attack))
+names the cause: the buy reward assumed a transfer from the pair is a buy, and `skim()` makes the
+same transfer without one. The code change is ours. It rewards the USDT actually paid in rather
+than the sender. A router buy prepays the USDT and the router computes the H2O out with the same
+formula, so its reward is unchanged. A flash swap that pays its USDT only inside the callback is
+no longer rewarded. A first version of this patch only compared the pair's balances with its
+reserves; a flash swap repaid in H2O plus a 1-wei donation got past it, which is why the reward
+is now priced on the USDT paid in. The fix reads the `usdt` state variable, which the vulnerable
+run never read, so the sparse fork snapshot lacks it; the test and the Playground overlay set it
+to `0x55d398326f99059fF775485246999027B3197955`, the value of the verified source's initializer
+(`Token.sol:405`; nothing writes it). The predictable `getRandomOnchain()` coin flip is left as
+it is: it only decides which side token a buy mints.
+
+**Verified with Foundry.** The patched source ([patch/src/Token.sol](patch/src/Token.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `H2O` token
+at the fork block ([patch/runtime/](patch/runtime/0xe9c4d4f095c7943a9ef5ec01afd1385d011855a1.hex)).
+[test/H2O_patch.sol](test/H2O_patch.sol) runs the PoC's attack (both `attack()` calls, on the
+losing and the winning coin flip) and the flash-swap variant against both versions:
+
+```bash
+_shared/run_poc.sh 2025-03-H2O_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_skimLoopDrainsReserve` (control, original code) | PASS: the skim loop takes the attacker from 68,100,189 to 149,719,651 H2O; the reserve pays out 83,280,442 H2O; profit 22,470.89 BSC-USD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: 68,100,189 H2O before and after the skim loop; the reserve pays out only the 1,660,980 H2O buy bonus; profit 388.91 BSC-USD |
+| `test_vulnerable_flashSwapDrainsReserve` (control, original code) | PASS: 40 flash swaps repaid in H2O pay 5,000,000 H2O out of the reserve; the swapper ends 3,997,493.73 H2O up |
+| `test_patched_flashSwapNotRewarded` | PASS: the same 40 flash swaps pay 0 H2O out of the reserve and mint 3,979 wei of side tokens; the swapper ends 1,002,506.27 H2O down (fees) |
+| `test_patched_skimIsNotRewarded` | PASS: transferring 1,000,000 H2O to the pair and skimming it back mints no side tokens and leaves the reserve untouched |
+| `test_patched_realBuyStillRewarded` (buy reward still works) | PASS: a 1,000 BSC-USD buy gets 1,951,014.59 H2O and the usual 5% side-token reward (97,550.73) |
+
+The PoC's own `test/H2O_exp.sol` fails offline before the attack starts: the address its
+`new AttackerC()` deploys to already has code in `anvil_state.json` (`CreateCollision`). The patch
+test deploys its copies of the attackers with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops in the first `skim()` cycle, where
+`_calulateOnBuy()` returns without paying a reward.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

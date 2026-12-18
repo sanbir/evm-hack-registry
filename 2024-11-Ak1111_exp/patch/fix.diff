@@ -1,0 +1,10 @@
+--- a/contracts/token/oft/v1/OFT.sol
++++ b/contracts/token/oft/v1/OFT.sol
+@@ -29,6 +29,7 @@
+         uint256 _nonce,
+         bytes memory _payload
+     ) public virtual override {
++        require(_msgSender() == address(this), "NonblockingLzApp: caller must be LzApp"); // FIX: only internal transaction, as in nonblockingLzReceive
+         _creditTo(_srcChainId, _srcAddress, _nonce);
+     }
+ 

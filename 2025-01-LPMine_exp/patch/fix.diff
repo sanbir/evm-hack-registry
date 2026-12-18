@@ -1,0 +1,26 @@
+--- a/LPMine.sol
++++ b/LPMine.sol
+@@ -307,9 +307,11 @@
+                 _pledge.wtoLpAmount += _liquidity;   
+                 _pledge.wtoLpBackTime = wtoOpenBuy;
+                 _pledge.wtoRewardTime = block.timestamp;
++                _pledge.coarRewardTime = block.timestamp;
+             }
+             if(_tokenId == coarTokenId){
+                 _pledge.coarLpAmount += _liquidity;
++                _pledge.wtoRewardTime = block.timestamp;
+                 _pledge.coarRewardTime = block.timestamp;
+             }
+             _pledge.depositTime = block.timestamp;
+@@ -419,9 +421,11 @@
+             if(_tokenId == wtoTokenId){
+                 _canReward = _wtoAmount;
+                 _pledge.wtoRewardTime = block.timestamp;
++                _pledge.coarRewardTime = block.timestamp;
+             }
+             if(_tokenId == coarTokenId){
+                 _canReward = _coarAmount;
++                _pledge.wtoRewardTime = block.timestamp;
+                 _pledge.coarRewardTime = block.timestamp;
+             }
+             rewardPool.claimToken(_token.tokenAddress,_canReward,_msgSender());           

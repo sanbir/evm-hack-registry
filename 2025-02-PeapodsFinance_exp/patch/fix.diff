@@ -1,0 +1,19 @@
+--- a/contracts/TokenRewards.sol
++++ b/contracts/TokenRewards.sol
+@@ -130,6 +130,7 @@
+     uint256 _slippageOverride
+   ) public override {
+     require(PAIRED_LP_TOKEN != rewardsToken, 'LPREWSAME');
++    require(_slippageOverride <= 200, 'MAXSLIP'); // 20%
+     if (_amountTknDepositing > 0) {
+       IERC20(PAIRED_LP_TOKEN).safeTransferFrom(
+         _msgSender(),
+@@ -198,7 +199,7 @@
+         IERC20(rewardsToken).balanceOf(address(this)) - _rewardsBalBefore
+       );
+     } catch {
+-      if (_rewardsSwapSlippage < 500) {
++      if (_rewardsSwapSlippage < 200) {
+         _rewardsSwapSlippage += 10;
+       }
+       IERC20(PAIRED_LP_TOKEN).safeDecreaseAllowance(V3_ROUTER, _amountTkn);

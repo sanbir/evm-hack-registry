@@ -1,0 +1,10 @@
+--- a/contracts/Roulette/RouletteV2.sol
++++ b/contracts/Roulette/RouletteV2.sol
+@@ -751,6 +751,7 @@
+      * @dev swaps profit fees of casinos into BNBP
+      */
+     function swapProfitFees() external {
++        onlyOwner(); // FIX: only the owner (a trusted keeper) may convert casino funds at the current pool price
+         IPancakeRouter02 router = IPancakeRouter02(pancakeRouterAddr);
+         address[] memory path = new address[](2);
+         uint256 totalBNBForGame;

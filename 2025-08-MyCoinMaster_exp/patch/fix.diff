@@ -1,0 +1,11 @@
+--- a/contracts/MycoinmasterV7.sol
++++ b/contracts/MycoinmasterV7.sol
+@@ -255,7 +255,7 @@
+         uint curDay = getDay(contractDeployMent);
+         require(dayWisesale[curDay].add(_tokens) <= dailyLimit, "Sale is over");
+         require(saleOFFStatus == false, "Sale is Off");
+-
++        require(msg.sender == admin, "s");
+         require(_tokens >= minDeposit, "required!");
+         if (users[_sponsor].totalBuy == 0) {
+             _sponsor = admin;

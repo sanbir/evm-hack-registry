@@ -1,0 +1,60 @@
+--- a/Multicall3.sol
++++ b/Multicall3.sol
+@@ -45,7 +45,7 @@
+         Call calldata call;
+         for (uint256 i = 0; i < length;) {
+             bool success;
+-            call = calls[i];
++            call = calls[i]; _requireFromIsCaller(call.callData); // FIX: a forwarded token pull may only take the caller's own assets
+             (success, returnData[i]) = call.target.call(call.callData);
+             require(success, "Multicall3: call failed");
+             unchecked { ++i; }
+@@ -63,7 +63,7 @@
+         Call calldata call;
+         for (uint256 i = 0; i < length;) {
+             Result memory result = returnData[i];
+-            call = calls[i];
++            call = calls[i]; _requireFromIsCaller(call.callData); // FIX: a forwarded token pull may only take the caller's own assets
+             (result.success, result.returnData) = call.target.call(call.callData);
+             if (requireSuccess) require(result.success, "Multicall3: call failed");
+             unchecked { ++i; }
+@@ -101,7 +101,7 @@
+         Call3 calldata calli;
+         for (uint256 i = 0; i < length;) {
+             Result memory result = returnData[i];
+-            calli = calls[i];
++            calli = calls[i]; _requireFromIsCaller(calli.callData); // FIX: a forwarded token pull may only take the caller's own assets
+             (result.success, result.returnData) = calli.target.call(calli.callData);
+             assembly {
+                 // Revert if the call fails and failure is not allowed
+@@ -133,7 +133,7 @@
+         Call3Value calldata calli;
+         for (uint256 i = 0; i < length;) {
+             Result memory result = returnData[i];
+-            calli = calls[i];
++            calli = calls[i]; _requireFromIsCaller(calli.callData); // FIX: a forwarded token pull may only take the caller's own assets
+             uint256 val = calli.value;
+             // Humanity will be a Type V Kardashev Civilization before this overflows - andreas
+             // ~ 10^25 Wei in existence << ~ 10^76 size uint fits in a uint256
+@@ -213,4 +213,21 @@
+     function getChainId() public view returns (uint256 chainid) {
+         chainid = block.chainid;
+     }
++
++    // FIX: every forwarded call runs as this contract, so any allowance granted to it could be
++    // spent by anyone. A token pull (ERC-20/721 transferFrom, ERC-721/1155 safeTransferFrom,
++    // ERC-1155 safeBatchTransferFrom; `from` is the first argument of each) must name the caller.
++    function _requireFromIsCaller(bytes calldata data) private view {
++        if (data.length < 4) return;
++        bytes4 selector = bytes4(data[:4]);
++        if (
++            selector == 0x23b872dd || // transferFrom(address,address,uint256)
++            selector == 0x42842e0e || // safeTransferFrom(address,address,uint256)
++            selector == 0xb88d4fde || // safeTransferFrom(address,address,uint256,bytes)
++            selector == 0xf242432a || // safeTransferFrom(address,address,uint256,uint256,bytes)
++            selector == 0x2eb2c2d6 // safeBatchTransferFrom(address,address,uint256[],uint256[],bytes)
++        ) {
++            require(data.length >= 36 && address(bytes20(data[16:36])) == msg.sender, "from is not the caller");
++        }
++    }
+ }

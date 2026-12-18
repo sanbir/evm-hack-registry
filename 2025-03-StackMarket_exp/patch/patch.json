@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop bonding-curve buys at the graduation threshold",
+  "summary": "`_executeBondingCurveSwap()` now fills at most the tokens left until `GRADUATION_THRESHOLD` (50% of supply) and refunds the unused net ETH, so graduation always seeds the Uniswap V3 pool with the 2M tokens the curve was designed for. One flash-funded buy can no longer run the curve dry and leave ~220 tokens to price the pool against all the curve's ETH.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/575",
+    "note": "No post-mortem, fix commit or fixed redeploy of StackMarket was found (the only public record is the Defimon alert). The fix is derived: cap a curve buy at the graduation threshold (pump.fun-style), which is the point the contract's own hard-coded initial pool price assumes (2M tokens for 10 ETH). The capped path goes through _handleRefund(), which refunded msg.value - ethUsed and so returned the buy fee as well; the patch refunds netAmount - ethUsed so the fee is not paid out of other accounts' ETH. No storage, immutable, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x555555555a4161c1c0ba310fc1c993086d3de042",
+      "chainId": 8453,
+      "contractName": "StackMarket",
+      "files": ["src/StackMarket.sol"]
+    }
+  ],
+  "test": "test/StackMarket_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "transferFrom reverted",
+    "label": "Reverts with \"transferFrom reverted\": the round trip returns ~23.10 WETH, 3.78 short of the 26.88 WETH flash loan; the earlier buyers' 1.095 ETH stays in StackMarket"
+  },
+  "fix": {
+    "contract": "0x555555555a4161c1c0ba310fc1c993086d3de042",
+    "file": "src/StackMarket.sol",
+    "line": 540,
+    "title": "Fix: the curve sells only up to the graduation threshold",
+    "text": "Before the fill, the market balance on offer is capped at the tokens left until progression reaches 50% of supply. The attacker's 26.3424 ETH (net of fees) would buy ~4.6M tokens and leave ~220 tokens for the pool; now the buy stops at 2,607,922 tokens, which cost 8.905 ETH on the curve."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Same attack: a 26.88 ETH buy with no slippage limit",
+      "text": "The helper flash-borrows 26.88 WETH from Morpho Blue, unwraps it and calls buy(TARGET_ACCOUNT, minTokens=1, sqrtPriceLimitX96=0), exactly as in the vulnerable run. The account is still on the bonding curve at 23.9% progression."
+    },
+    {
+      "contract": "0x555555555a4161c1c0ba310fc1c993086d3de042",
+      "file": "src/StackMarket.sol",
+      "line": 540,
+      "title": "Fix: the fill stops at the graduation threshold",
+      "text": "The tokens on offer are capped at the 2,607,922 tokens left until 50% progression, instead of the ~4.6M tokens of the whole market balance. They cost 8.905 ETH on the curve."
+    },
+    {
+      "contract": "0x555555555a4161c1c0ba310fc1c993086d3de042",
+      "file": "src/StackMarket.sol",
+      "line": 547,
+      "title": "The unused 17.44 ETH is refunded",
+      "text": "_handleRefund(netAmount - ethUsed) sends 17.437 ETH back to the helper. The 0.5376 ETH fee stays charged, so StackMarket's other ETH is not used to pay it."
+    },
+    {
+      "contract": "0x555555555a4161c1c0ba310fc1c993086d3de042",
+      "file": "src/StackMarket.sol",
+      "line": 759,
+      "title": "Graduation seeds the pool at the curve's price",
+      "text": "Progression is now exactly 50%, so graduation runs with 2M tokens and 10.0 ETH (the earlier buyers' 1.095 ETH plus the attacker's 8.905 ETH): the ratio the contract's initial pool price was set for, not 220 tokens against 27.44 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Dumping into the pool returns only 5.66 WETH",
+      "text": "The helper sells its 2,607,922 tokens into the fresh pool and gets 5.658 WETH. With the 17.437 ETH refund it now holds 23.096 WETH against a 26.88 WETH debt."
+    },
+    {
+      "contract": "0xbbbbbbbbbb9cc5e90e3b3af64bdaf62c37eeffcb",
+      "file": "src/Morpho.sol",
+      "line": 431,
+      "title": "The flash loan cannot be repaid",
+      "text": "Morpho pulls back 26.88 WETH, the helper is 3.78 WETH short, and the whole transaction reverts with \"transferFrom reverted\". The account stays on the curve with its 1.095 ETH intact."
+    }
+  ]
+}

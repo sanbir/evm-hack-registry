@@ -1,0 +1,11 @@
+--- a/Staking.sol
++++ b/Staking.sol
+@@ -126,7 +126,7 @@
+             }
+             _transferToCompound(tokenAddress, amount);
+         } else {
+-            IERC20(tokenAddress).transferFrom(msg.sender, address(this), amount);
++            IERC20(tokenAddress).safeTransferFrom(msg.sender, address(this), amount);
+         }
+ 
+         if (referrer != address(0)) {

@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to price the sale when the pool's spot tick has left its 30-minute TWAP",
+  "summary": "`getV3Price()` now reads the pool's 30-minute time-weighted tick with `observe()` and reverts with `Price deviates from TWAP` when the `slot0` tick is more than 200 ticks (~2%) away from it. A dump inside the buying transaction can no longer set the price `buyWithEth()` sells at: either the pool has no 30-minute history (`observe` reverts `OLD`) or the moved spot fails the deviation check.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://etherscan.io/address/0xe64fe6ca33923673cd20cb2e7088d4044faa5e8f#code",
+    "note": "No post-mortem was found; the only public source is the Defimon alert (https://t.me/defimon_alerts/1688). The protocol's response is on-chain: ~1,700 blocks after the attack (block 23,174,312) the proxy was upgraded to PresaleV6 (final implementation 0xe64fe6ca33923673cd20cb2e7088d4044faa5e8f), which appends staticSaleState/staticSalePrice and, when switched on by the owner or a manager, prices buys at that fixed USD price converted with the Chainlink ETH/USD feed; the protocol's operator address then called setStaticDetails(true, 5.5e13), i.e. $0.000055 per token. That fix only works through two new storage slots set after the attack, which are zero at the fork block, so replaying it here would need invented state, and the existing fixed-round price is unusable (currentStep 59 equals the length of rounds[1], so rounds[1][currentStep] is out of bounds; read with cast storage at block 23,172,638). The code fix is therefore ours: a spot-vs-TWAP deviation bound (the write-up's Remediation items 1-2) in getV3Price(), the single function every buy path prices through. It adds one interface function and two constants; no storage, constructor or external-interface change. The oracle pool keeps a single observation (observationCardinality 1 in slot0 of anvil_state.json); when deploying this fix the protocol must raise it with the permissionless increaseObservationCardinalityNext, or every buy reverts with OLD for 30 minutes after a trade."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x09c135aacd4a82b08890e930dfdc3143b4578d45",
+      "chainId": 1,
+      "contractName": "PresaleV5",
+      "files": [
+        "contracts/ETH/PresaleV2.sol"
+      ]
+    }
+  ],
+  "test": "test/PresaleV5_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "OLD",
+    "label": "Reverts with OLD: the oracle pool has no 30-minute history, so the first price quote after the dump fails; no sale tokens leave the presale and the attacker gains 0 ETH"
+  },
+  "fix": {
+    "contract": "0x09c135aacd4a82b08890e930dfdc3143b4578d45",
+    "file": "contracts/ETH/PresaleV2.sol",
+    "line": 183,
+    "title": "Fix: the quote needs a 30-minute TWAP",
+    "text": "getV3Price() now asks the oracle pool for its tick cumulatives 30 minutes ago and now, and compares the average tick with the slot0 tick. The pool stores a single observation, and the attacker's dump in this block overwrote it, so observe() has nothing 30 minutes old and reverts with OLD. With a longer observation history the same check reverts with Price deviates from TWAP instead: the dump moves the tick by about 950, the bound is 200. Either way buyWithEth() never sells sale tokens at the dumped price."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "Same attack: flash-borrow ~503M sale tokens",
+      "text": "execute() opens the same Uniswap V3 flash() loan of 502,970,865.65 sale tokens from the deep FLASH_POOL as in the vulnerable run. Execution continues in uniswapV3FlashCallback()."
+    },
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "Dump the borrowed tokens into the oracle pool",
+      "text": "The callback sells all borrowed sale tokens into MANIPULATED_POOL, the pool PresaleV5 prices from, for 7.64 WETH. Its slot0 tick moves from 179,527 to 180,481: about 10% more sale tokens per ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "Ask the presale for a quote",
+      "text": "fetchPrice(1 ether) is called to size the first buyWithEth(), exactly as before. In the vulnerable run this returned the dumped spot price."
+    },
+    {
+      "contract": "0x09c135aacd4a82b08890e930dfdc3143b4578d45",
+      "file": "contracts/ETH/PresaleV2.sol",
+      "line": 180,
+      "title": "The spot tick is read, but no longer trusted alone",
+      "text": "getV3Price() still reads slot0, now keeping its tick so it can be checked against the pool's time-weighted price before any price is returned."
+    },
+    {
+      "contract": "0x09c135aacd4a82b08890e930dfdc3143b4578d45",
+      "file": "contracts/ETH/PresaleV2.sol",
+      "line": 183,
+      "title": "Fix: observe() finds no 30-minute history and reverts",
+      "text": "The dump wrote the pool's only observation in this block, so a 30-minute lookback is older than anything the pool remembers: observe() reverts with OLD. The whole transaction rolls back, including the flash loan and the dump; the presale keeps its 7,815,102,407 sale tokens and the attacker gets 0 ETH."
+    }
+  ]
+}

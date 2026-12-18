@@ -372,6 +372,78 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Use checked SafeCast downcasts when recording minted shares and collateral.** In
+`_collateralizedMint()` the two raw `uint128(...)` casts become `collateral.toUint128()` and
+`shares.toUint128()`, using the OpenZeppelin `SafeCast` library the contract already imports and
+`using`s (lines 18, 32) but never called. Nothing else changes: same storage layout, same
+interface, no new state.
+
+```diff
+         uint256 collateral = PoolMaths.collateral(true, poolParams.floor, poolParams.cap, shares, index.decimals());
+ 
+-        sState.collateralMinted += uint128(collateral);
++        sState.collateralMinted += collateral.toUint128();
+ 
+         SafeERC20.safeTransferFrom(IERC20(poolParams.payoutToken), payer, address(this), collateral);
+ 
+@@
+             shortRecipient = msg.sender;
+         }
+ 
+-        sState.sharesMinted += uint128(shares);
++        sState.sharesMinted += shares.toUint128();
+ 
+         _mint(longRecipient, toLongTokenId(poolHash), shares, "");
+         _mint(shortRecipient, toShortTokenId(poolHash), shares, "");
+```
+
+**Why it stops the exploit.** The attack needs `sharesMinted` to record far fewer shares than the
+ERC-1155 tokens it mints: `uint128(2¹²⁸ + 1)` wrapped to `1`, so 2 kept short shares redeemed
+against a denominator of 1. With the checked cast, `shares = 2¹²⁸ + 1` reverts with
+`SafeCastOverflowedUintDowncast(128, 340282366920938463463374607431768211457)` before any long or
+short token is minted. The revert unwinds Morpho's flash loan, so `startPool`, `endPool` and
+`redeemShort` never run. In the replay the attacker ends with 0 WBTC and `SilicaPools` keeps its
+1.14015390 WBTC (the vulnerable run drains all of it). The collateral cast passes in this run
+(170,141,184 fits in 128 bits); it is patched too because it has the same flaw, and with both
+casts checked `sharesMinted` can never fall below the issued share supply. Once mints are bounded
+this way, the remaining raw `uint128(shares)` in `_collateralRefund()` can no longer wrap either,
+because no balance can exceed `type(uint128).max`.
+
+**Provenance.** [Verichains' analysis](https://blog.verichains.io/p/alkimiya-hack-analysis)
+names the cause: the unsafe cast at `SilicaPools.sol` line 837 that records `2¹²⁸ + 1` shares as
+one. No Alkimiya post-mortem, fix commit or patched redeploy of `SilicaPools` was found, so the
+code fix is ours. It is item 1 of the Remediation above. The fake `index` (`decimals() = 31`,
+item 4) is left as it is: it only makes the deposit cheap, and without the wrapped
+`sharesMinted` the payout stays bounded by the collateral deposited.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/SilicaPools.sol](patch/src/contracts/SilicaPools.sol))
+is compiled with the on-chain contract's exact settings (solc 0.8.20, optimizer 200 runs, via-IR;
+the original source reproduces the deployed bytecode), immutables carried over, and etched over
+`SilicaPools` at the PoC's fork block
+([patch/runtime/](patch/runtime/0xf3f84ce038442ae4c4dcb6a8ca8bacd7f28c9bde.hex)).
+[test/Alkimiya_io_patch.sol](test/Alkimiya_io_patch.sol) runs the PoC's `AttackerC` against both
+versions. It deploys `AttackerC` with CREATE2, because the fork state already has code at the
+test's first CREATE address, and answers the ERC-1155 acceptance call to `address(1)`, because
+the fork state stores placeholder code there that mainnet does not have:
+
+```bash
+_shared/run_poc.sh 2025-03-Alkimiya_io_exp --match-path test/Alkimiya_io_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_truncatedSharesDrainPool` (control, original code) | PASS: attacker profit 1.14015390 WBTC; `SilicaPools` loses 1.14015390 WBTC (all it held) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `SafeCastOverflowedUintDowncast(128, 2¹²⁸ + 1)`; attacker 0 WBTC, `SilicaPools` stays at 1.14015390 WBTC |
+| `test_patched_mintAndRedeemStillWork` (functionality) | PASS: a 3-share mint pulls 30 units of WBTC; after the pool ends half-way between floor and cap, long and short redeem 15 + 15 = 30, exactly the collateral |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `SilicaPools`. "Go to the fix" jumps to `shares.toUint128()` on
+line 837, where the mint now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

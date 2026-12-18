@@ -1,0 +1,20 @@
+--- a/src/Vault.sol
++++ b/src/Vault.sol
+@@ -242,7 +242,7 @@
+ 
+             // Get amount of tokens
+             assembly {
+-                amount := tload(1)
++                amount := tload(2)
+             }
+         }
+     }
+@@ -297,7 +297,7 @@
+ 
+         // Use the transient storage to return amount of tokens minted to the mint function
+         assembly {
+-            tstore(1, amount)
++            tstore(2, amount)
+         }
+     }
+ 

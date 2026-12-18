@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restrict claim() to the Lock's owner",
+  "summary": "`claim()` now carries the contract's own `onlyOwner` modifier, which was defined but never applied. Only the owner (the account that deployed the Lock) can release the 110,000 BTC24H after the release date; any other caller reverts with `Not authorized` before a single token moves.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/1868845296945426760",
+    "note": "No post-mortem, fix commit or patched redeploy of Lock was found (only the TenArmor alert and incident-database listings). The fix applies the contract's existing, unused onlyOwner modifier to claim(): the owner (0x88538ab0…, set to the deployer in the constructor) is the only identity the contract records, so it becomes the only account that can release the tokens. This is item 1 of the write-up's Remediation. No storage, constructor or interface change; tokens still go to msg.sender, which can now only be the owner. storageOverrides: the sparse fork dump never captured Lock slot 1 (owner), which only the patched claim() reads; its value 0x88538ab036824f5b8b904f3e3c6015d125aa629e is from eth_getStorageAt(Lock, 0x1) on a public Polygon RPC and matches owner() in the write-up's cast read at block 65,560,668. Slot 1 is written only in the constructor (Lock has no owner setter), so the current value is the value at the fork block."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x968e1c984a431f3d0299563f15d48c395f70f719",
+      "chainId": 137,
+      "contractName": "Lock",
+      "files": [
+        "contracts/Lock.sol"
+      ]
+    }
+  ],
+  "test": "test/BTC24H_patch.sol",
+  "storageOverrides": {
+    "0x968e1c984a431f3d0299563f15d48c395f70f719": {
+      "0x1": "0x00000000000000000000000088538ab036824f5b8b904f3e3c6015d125aa629e"
+    }
+  },
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Not authorized",
+    "label": "Reverts with Not authorized: the Lock keeps its 110,000 BTC24H, no USDT or WBTC is taken from the pools"
+  },
+  "fix": {
+    "contract": "0x968e1c984a431f3d0299563f15d48c395f70f719",
+    "file": "contracts/Lock.sol",
+    "line": 21,
+    "title": "Fix: claim() checks the caller is the owner",
+    "text": "claim() now runs the onlyOwner modifier first. msg.sender is the attack contract, not the owner, so require(msg.sender == owner) fails with Not authorized. The revert unwinds start(): no BTC24H leaves the Lock and the two swaps never happen."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "Same attack: start() runs as before",
+      "text": "The attacker EOA calls attackContract.start(), exactly as in the vulnerable run. The release date has passed and the lock is still unclaimed."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "The attack contract calls Lock.claim()",
+      "text": "ILock(LOCK).claim() is the first and only step that gets tokens for free. Everything after it (the two swaps) depends on the 110,000 BTC24H it is meant to return."
+    },
+    {
+      "contract": "0x968e1c984a431f3d0299563f15d48c395f70f719",
+      "file": "contracts/Lock.sol",
+      "line": 51,
+      "title": "claim() now carries onlyOwner",
+      "text": "The function is the same apart from the modifier list: onlyOwner runs before the time gate and the claimed flag."
+    },
+    {
+      "contract": "0x968e1c984a431f3d0299563f15d48c395f70f719",
+      "file": "contracts/Lock.sol",
+      "line": 21,
+      "title": "Fix: the caller is not the owner",
+      "text": "require(msg.sender == owner, 'Not authorized') fails for the attack contract. The whole transaction reverts: the Lock keeps 110,000 BTC24H, claimed stays false, and the BTC24H/USDT and BTC24H/WBTC pools keep their liquidity."
+    }
+  ]
+}

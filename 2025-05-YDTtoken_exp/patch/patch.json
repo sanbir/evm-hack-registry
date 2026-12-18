@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Authorize proxyTransfer by msg.sender, not by the callerModule argument",
+  "summary": "proxyTransfer() now compares `msg.sender` with the five module addresses instead of the caller-supplied `callerModule` argument. Only the real modules can move YDT without tax or allowance, so an outside caller can no longer pull the pair's YDT and break its reserves.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://buildbear.io/blog/ydt-hack",
+    "note": "No official YDT post-mortem, fix commit or patched redeploy was found; third-party analyses (BuildBear) name the cause: proxyTransfer trusts the callerModule argument. The fix is ours: the same require on msg.sender (the write-up's Remediation item 1), but the 4-argument signature is kept, because the deployed TaxModule and DeflationModule call proxyTransfer(..., address(this)) through that selector and cannot be redeployed in this model. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x3612e4cb34617bcac849add27366d8d85c102efd",
+      "chainId": 56,
+      "contractName": "YDTMainContract",
+      "files": [
+        "contracts/YDTToken/YDTMainContract.sol"
+      ]
+    }
+  ],
+  "test": "test/YDTtoken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "PancakeLibrary: INSUFFICIENT_INPUT_AMOUNT",
+    "label": "Reverts with PancakeLibrary: INSUFFICIENT_INPUT_AMOUNT: the forged proxyTransfer is refused, the attacker holds no YDT to sell, and the pair keeps all 16,174,813.84 YDT and 41,365.77 USDT"
+  },
+  "fix": {
+    "contract": "0x3612e4cb34617bcac849add27366d8d85c102efd",
+    "file": "contracts/YDTToken/YDTMainContract.sol",
+    "line": 252,
+    "title": "Fix: the module check is on msg.sender",
+    "text": "proxyTransfer() now compares `msg.sender` with the five module addresses. The attacker still passes the tax module's address as `callerModule`, but the call comes from the attack contract, which is none of the modules, so the require fails with \"Only sub-modules allowed\" and no YDT leaves the pair. The real TaxModule still passes, because it is the caller when it moves the sell tax."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 49,
+      "title": "Same attack: read the pair's YDT balance",
+      "text": "run() starts exactly as before: the pair holds 16,174,813.84 YDT, and the attacker plans to take all of it except 1,000 YDT."
+    },
+    {
+      "contract": "exploit",
+      "line": 54,
+      "title": "The forged proxyTransfer call",
+      "text": "proxyTransfer(pair, attacker, 16,173,813.84 YDT, taxModule) is sent with the tax module's public address as `callerModule`, as in the vulnerable run. It is a low-level call, so the exploit does not check whether it worked."
+    },
+    {
+      "contract": "0x3612e4cb34617bcac849add27366d8d85c102efd",
+      "file": "contracts/YDTToken/YDTMainContract.sol",
+      "line": 252,
+      "title": "Fix: the caller is not a module",
+      "text": "The require now looks at `msg.sender`, the attack contract, not at the `callerModule` argument. No module matches, so proxyTransfer reverts with \"Only sub-modules allowed\". The pair's YDT does not move."
+    },
+    {
+      "contract": "exploit",
+      "line": 59,
+      "title": "sync() changes nothing",
+      "text": "Pair.sync() writes the pair's balances into its reserves, but the balances are unchanged: 16,174,813.84 YDT and 41,365.77 USDT. The constant-product invariant still holds."
+    },
+    {
+      "contract": "exploit",
+      "line": 65,
+      "title": "Nothing to sell",
+      "text": "The attacker sells a tenth of its YDT balance, which is 0. The router transfers 0 YDT to the pair, so it sees no input."
+    },
+    {
+      "contract": "0x10ed43c718714eb63d5aa57b78b54704e256024e",
+      "line": 315,
+      "title": "The swap reverts: no USDT leaves the pair",
+      "text": "getAmountOut() requires a positive input and reverts with PancakeLibrary: INSUFFICIENT_INPUT_AMOUNT. The whole attack transaction reverts; the pair keeps its 41,365.77 USDT."
+    }
+  ]
+}

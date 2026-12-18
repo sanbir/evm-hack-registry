@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Enforce a protocol-side sUSDS floor on the USD0++ deposit swap",
+  "summary": "For a USD0++ deposit, `deposit()` now computes the sUSDS the unwrapped USD0 is worth at sUSDS's own exchange rate (`previewDeposit`), minus 0.5%, and uses it as the swap's minimum output whenever it is higher than the caller's `minTokensToReceive`. A caller-chosen route into a dust pool can no longer pass with `minTokensToReceive = 1`: the router gets 5 wei of sUSDS against a 1,795,143.49 sUSDS floor and the deposit reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x4f6e3115d607a10a68c9ab35102016cc92b178fd#code",
+    "note": "Usual paused the router and redeployed it (Usual blog 'Sky Vault Arbitrage Recap', https://usual.money/blog/sky-vault-arbitrage-recap: 'patch review and redeployment of the router'). The redeployed VaultRouter 0x4f6e3115d607a10a68c9ab35102016cc92b178fd (verified; set active on the vault 0x67ec31a4... at block 23089311, the old router deactivated at 23089234) adds `_computeMinTokensToReceive` (sUSDS `previewDeposit` minus `MAX_EXCHANGE_RATE_DEVIATION_BPS`, deployed as 5000 = 0.5% of BPS_DIVIDER) and takes `Math.max(minTokensToReceiveUser, minTokensToReceiveDao)` in `deposit()`; Cantina's June 2025 review of that code (finding 3.3.4) describes it as the fix for the May 27 exploit. The patch adopts only that deposit-side floor. Deviations, all forced by etching over the deployed bytecode or by keeping the PoC's interface: MAX_EXCHANGE_RATE_DEVIATION_BPS is a constant (5000, the redeploy's constructor argument) instead of an immutable; the max is an inline comparison because Math.sol is not part of the old router's verified sources; the helper keeps only the USD0 -> sUSDS branch that deposit() uses; `deposit()` keeps its old parameter order. Not adopted (separate hardening in the same redeploy): the Chainlink USD0/USDS peg modifier, the deposit->withdraw cooldown, the withdraw-side floor. The patched code reads sUSDS's `chi`/`rho` (slot 5) and `ssr` (slot 6), which the sparse fork dump never captured: the storageOverrides values are the real ones at fork block 22,575,929 -- slot 5 = rho 1748370635 | chi 0x03670baca1d4ce75489a34cb from the last sUSDS Drip event before the fork block (block 22,575,923, tx 0x437f78a2e503f8d6a06769befa362db3ce7cb78bc28a7f7a82db7d90f9a19dd7, timestamp 1748370635); slot 6 = ssr 0x033b2e3cb32f424693241a53 from the last File('ssr') event (block 22,117,224, tx 0xfa915f838ad5b31fe05d1f31669af9496e65c5cc0656695298bd14dc8b6793ab), cross-checked with eth_getStorageAt at block 22,575,929."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe033cb1bb400c0983fa60ce62f8ecdf6a16fce09",
+      "chainId": 1,
+      "contractName": "VaultRouter",
+      "files": [
+        "src/VaultRouter.sol"
+      ]
+    }
+  ],
+  "storageOverrides": {
+    "0xa3931d71877c0e7a3148cb7eb4463524fec27fbd": {
+      "0x5": "0x00000000683604cb00000000000000000000000003670baca1d4ce75489a34cb",
+      "0x6": "0x0000000000000000000000000000000000000000033b2e3cb32f424693241a53"
+    }
+  },
+  "test": "test/UsualMoney_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InsufficientAmountReceivedAfterSwap()",
+    "label": "Reverts with InsufficientAmountReceivedAfterSwap(): 5 wei of sUSDS against a 1,795,143.49 sUSDS floor; the flash loan unwinds, no ETH taken"
+  },
+  "fix": {
+    "contract": "0xe033cb1bb400c0983fa60ce62f8ecdf6a16fce09",
+    "file": "src/VaultRouter.sol",
+    "line": 189,
+    "title": "Fix: the router sets its own floor",
+    "text": "For a USD0++ deposit, deposit() now prices the unwrapped USD0 at sUSDS's own exchange rate (previewDeposit, minus 0.5%) and replaces the caller's minTokensToReceive with that floor when it is higher. The attacker's minTokensToReceive = 1 becomes 1,795,143.49 sUSDS. The caller still picks the route, but the route now has to pay a fair price."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "Same attack: flash-loan ~1.9M USD0++ from Morpho",
+      "text": "The degenerate USD0/sUSDS pool was created and seeded before the recorded call, exactly as in the vulnerable run. run() borrows 1,899,838.47 USD0++ from Morpho."
+    },
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "Deposit with minTokensToReceive = 1 and a route into the attacker's pool",
+      "text": "The callback calls VaultRouter.deposit() with the same arguments: the USD0 -> sUSDS swap is routed through ParaSwap's directUniV3Swap into the attacker's own pool, and the slippage floor is 1 wei."
+    },
+    {
+      "contract": "0xe033cb1bb400c0983fa60ce62f8ecdf6a16fce09",
+      "file": "src/VaultRouter.sol",
+      "line": 399,
+      "title": "The router prices the swap itself",
+      "text": "_computeMinTokensToReceive() asks sUSDS how many shares 1,899,838.47 USD0 (taken 1:1 as USDS) buys: about 1.80M sUSDS. It subtracts the 0.5% tolerance, giving a floor of 1,795,143.49 sUSDS."
+    },
+    {
+      "contract": "0xe033cb1bb400c0983fa60ce62f8ecdf6a16fce09",
+      "file": "src/VaultRouter.sol",
+      "line": 189,
+      "title": "Fix: the floor replaces the caller's 1 wei",
+      "text": "The router's floor is higher than the caller's minTokensToReceive = 1, so minTokensToReceive becomes 1,795,143.49 sUSDS before the USD0++ is unwrapped and swapped."
+    },
+    {
+      "contract": "0xe033cb1bb400c0983fa60ce62f8ecdf6a16fce09",
+      "file": "src/VaultRouter.sol",
+      "line": 443,
+      "title": "The swap still runs through the attacker's pool",
+      "text": "The caller-supplied swapData is executed unchanged: the router's 1,899,838.47 USD0 goes into the degenerate pool, which pays out 9 wei of sUSDS; ParaSwap keeps 4 wei as positive-slippage fee and the router gets 5 wei, as before."
+    },
+    {
+      "contract": "0xe033cb1bb400c0983fa60ce62f8ecdf6a16fce09",
+      "file": "src/VaultRouter.sol",
+      "line": 463,
+      "title": "5 wei is not 1,795,143.49 sUSDS: revert",
+      "text": "amountReceived (5 wei) is below the router's floor, so deposit() reverts with InsufficientAmountReceivedAfterSwap(). The revert unwinds the unwrap, the swap and the flash loan: the router's 1:1 unwrap allowance is not spent, no USD0 stays in the attacker's pool and no ETH leaves."
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+--- a/contracts/DCF.sol
++++ b/contracts/DCF.sol
+@@ -145,7 +145,6 @@
+         if (to == pairAddress && !swapping) {
+             swapping = true;
+             uint256 fee = (amount * 5) / 100; // 5%
+-            uint256 deadAmount = (amount - fee) / deadCfg;
+             amount -= fee;
+             super._transfer(from, address(this), fee);
+ 
+@@ -155,9 +154,7 @@
+                 initialUsdtBalance;
+             liquidityHelper.addLiquidity(newUsdtBalance);
+             swapping = false;
+-            if (balanceOf(pairAddress) > deadAmount) {
+-                burnPair(deadAmount);
+-            }
++            // FIX: no burn from the pair: the pair's DCF reserve only moves via swaps and LP
+         }
+ 
+         // proceed transfer
+@@ -176,13 +173,6 @@
+             _to,
+             block.timestamp
+         );
+-    }
+-
+-    function burnPair(uint256 _deadAmount) private {
+-        if (_deadAmount > 0) {
+-            _burn(pairAddress, _deadAmount);
+-        }
+-        IUniswapV2Pair(pairAddress).sync();
+     }
+ 
+     function distributeTokenPeriodic() public {

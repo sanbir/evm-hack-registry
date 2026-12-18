@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop counting uncollected Uniswap V3 fees as collateral",
+  "summary": "`getPositionData()` now values a position on its liquidity only: it no longer adds the uncollected fees (100% at the oracle price, 95% at the safety-margin prices). Fees the attacker generates by wash-trading through the pool no longer raise borrowing power, so the full-pool `borrow()` fails `canBorrow()` and the self-restructure never starts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Impermax-Finance/impermax-v3-core/commit/05f1369acf1cc04b3c2b45efb89b84bdd333d108",
+    "note": "Impermax's post-incident changes to TokenizedUniswapV3Position in impermax-v3-core: baa5e5e (11 May 2025, \"Reduce FEE_COLLECTED_WEIGHT to 0\") removed the weighted fees from the lowest/highest-price amounts, and 05f1369 (13 Jun 2025, \"Remove feeCollected from underwater math\") removed them from the current-price amounts; bcb1106 then dropped the now-unused burn(0)/fee read. The patch applies that end state of getPositionData() to the verified source and nothing else from those commits (the same series also removed reinvest() and added a manual claim(), which are not needed to remove this cause). FEE_COLLECTED_WEIGHT stays declared (unused) to keep the public interface. Third-party analyses (Verichains, QuillAudits) name the same cause: uncollected fees valued as collateral."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa68f6075ae62ebd514d1600cb5035fa0e2210ef8",
+      "chainId": 8453,
+      "contractName": "TokenizedUniswapV3Position",
+      "files": ["TokenizedUniswapV3Position.sol"]
+    }
+  ],
+  "test": "test/ImpermaxV3_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ImpermaxV3Borrowable: INSUFFICIENT_LIQUIDITY",
+    "label": "Reverts with INSUFFICIENT_LIQUIDITY at the full-pool borrow: nothing borrowed, nothing restructured, the WETH pool keeps its 34.61 WETH"
+  },
+  "fix": {
+    "contract": "0xa68f6075ae62ebd514d1600cb5035fa0e2210ef8",
+    "file": "TokenizedUniswapV3Position.sol",
+    "line": 1401,
+    "occurrence": 4,
+    "title": "Fix: the position is valued on its liquidity, not its wash-traded fees",
+    "text": "canBorrow() asks getPositionData() for the position's token amounts. The patched function returns only what the liquidity is worth at the three prices (about 59.86 WETH and 0 USDC at the lowest price) and stops right here: the original went on to add the uncollected fees, about 368,656 USDC at 95% weight, which is what made the position look able to carry a 201.6 WETH loan. Without them the position is liquidatable at that debt and canBorrow() returns false."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Same attack: flash-loan WETH and USDC from Morpho",
+      "text": "run() flash-borrows 10,544.81 WETH and, inside the callback, 22,539,727.99 USDC, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "Build the LP position and post it as collateral",
+      "text": "The attacker mints Uniswap V3 liquidity in the 0.02% WETH/USDC pool, wraps it as NFT 255 and deposits it into ImpermaxV3Collateral. The patch does not touch any of this."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "Wash-trade to pile up fees",
+      "text": "100 pairs of swaps through the same pool accrue roughly 388,000 USDC of fees to the position. On the original code these counted as collateral; on the patched code they are still owed to the position (paid out on redeem) but are worth nothing to canBorrow()."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "Deposit as the dominant lender",
+      "text": "166.99 WETH goes into ImpermaxV3Borrowable via mint(), taking the pool's cash to 201.60 WETH, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Try to borrow the whole pool",
+      "text": "borrow(255, …, 201.60 WETH) sends the WETH optimistically and then asks the collateral contract whether position 255 can carry that debt."
+    },
+    {
+      "contract": "0xa68f6075ae62ebd514d1600cb5035fa0e2210ef8",
+      "file": "TokenizedUniswapV3Position.sol",
+      "line": 1401,
+      "occurrence": 4,
+      "title": "Fix: collateral = liquidity only",
+      "text": "getPositionData() returns the liquidity's amounts and nothing more. The ~368,656 USDC of weighted fees the original added at the lowest price are gone, leaving about 59.86 WETH of collateral against a 201.60 WETH loan."
+    },
+    {
+      "contract": "0x5d93f216f17c225a8b5ffa34e74b7133436281ee",
+      "line": 1081,
+      "occurrence": 2,
+      "title": "The borrow reverts",
+      "text": "canBorrow() returns false and borrow() reverts with ImpermaxV3Borrowable: INSUFFICIENT_LIQUIDITY. The revert unwinds the whole transaction: no loan, no restructureBadDebt(), and the pool keeps its 34.61 WETH."
+    }
+  ]
+}

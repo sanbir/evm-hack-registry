@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Never drip more than dripPoolBalance into profitPerShare_",
+  "summary": "`distribute()` now clamps the time-based drip to the pool it is drawn from: `if (profit > dripPoolBalance) profit = dripPoolBalance;`. After a long idle period the drip releases at most the whole pool, so every dividend credited to stakers is backed by WBNB that is really in `dripPoolBalance`, never by other stakers' deposits.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/1324",
+    "note": "No post-mortem, fix commit or patched redeploy of this TokenVault (0x5b68Ef…, Solidity 0.5.17) was found. The only public notes are Defimon alerts: post 1324 says Gangster Finance fell to the same bug as the Bankroll Network exploit of the day before, and attributes that one to the `_taxedTokens * magnitude` term of the payout update, which is the vault's normal way of crediting unstaked principal and does not explain the numbers in the trace. The fix is derived from the fork-block state: `lastPayout` was 47,870,233 s (~554 days) old and `dripRate` is 3 (%/day), so the `distribute()` run by the attacker's `depositTo()` computed `share * elapsed` = 35.03 WBNB, 16.6x the 2.1075 WBNB in `dripPoolBalance` (2.0 of it the attacker's donation). `safeSub()` floored the pool at 0 but `profitPerShare_` still grew by the full 35.03 WBNB, and the attacker's 20.6% of it was paid out of the other stakers' WBNB. The same one-line clamp is this registry's patch for the identical TokenVault source in 2025-06-Gangsterfinance_exp and for the BankrollNetworkStack stale-drip incidents of the same week; it is the code form of the write-up's Remediation item 5 (bound the drip release per call). No storage, interface or constructor change; a drip smaller than the pool (under ~33 idle days at 3%/day) is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x5b68efe78d9951a8c347a5dc807998c40934cd14",
+      "chainId": 56,
+      "contractName": "TokenVault",
+      "files": ["TokenVault.sol"]
+    }
+  ],
+  "test": "test/TokenVault_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "unexpected harvest",
+    "label": "Reverts with \"unexpected harvest\": harvest() pays 1.3359 WBNB instead of 8.1081, the attacker could not repay the 4.0104 WBNB flash swap, and TokenVault keeps its 4.9967 WBNB"
+  },
+  "fix": {
+    "contract": "0x5b68efe78d9951a8c347a5dc807998c40934cd14",
+    "file": "TokenVault.sol",
+    "line": 501,
+    "title": "Fix: the stale drip is capped at the pool",
+    "text": "TokenVault had not paid out for ~554 days, so `share * (now - lastPayout)` comes to 35.03 WBNB at 3%/day, 16.6x the 2.1075 WBNB in `dripPoolBalance` (2.0 of it the attacker's donation). The original code still added all 35.03 WBNB to `profitPerShare_`. The new line caps `profit` at `dripPoolBalance`, so only the real 2.1075 WBNB is released and the attacker's 1.00269 of 4.8745 shares (20.6%) are credited about 0.43 WBNB instead of about 7.2."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "Same attack: flash-swap 4 WBNB",
+      "text": "execute() flash-swaps 4 WBNB from the PancakeSwap WBNB/USDT pair exactly as before; the pair calls back into pancakeCall(), which must return 4.0104 WBNB."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Donate 2 WBNB into the drip pool",
+      "text": "donate(2 WBNB) still raises dripPoolBalance from 0.0184 to 2.0184 WBNB. The fix does not touch donations: they stay permissionless."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Deposit 1.1141 WBNB for 1.00269 shares",
+      "text": "depositTo(self, 1.1141 WBNB) mints 1.00269 shares (10% fee) and then runs distribute() on a payout clock that has not ticked for ~554 days."
+    },
+    {
+      "contract": "0x5b68efe78d9951a8c347a5dc807998c40934cd14",
+      "file": "TokenVault.sol",
+      "line": 501,
+      "title": "Fix: the stale drip is capped at the pool",
+      "text": "The stale formula asks for 35.03 WBNB, 16.6x the 2.1075 WBNB pool. The clamp releases exactly the pool, so the dividends credited to stakers are backed WBNB, and the attacker's 20.6% share of them (about 0.43 WBNB) is far less than the 2 WBNB it donated."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Resolve the fresh shares",
+      "text": "resolve(1.00269 shares) burns the shares and credits their 0.902421 WBNB unstake value (after the 10% exit fee) as withdrawable earnings, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Harvest pays only backed dividends",
+      "text": "harvest() now pays 1.3359 WBNB (the 0.9024 unstake value plus about 0.43 of real drip), not the 8.1081 of the vulnerable run. The attacker has put 3.1141 WBNB into the vault and gets back less than half."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "The exploit's own check reverts",
+      "text": "The PoC checks that harvest() paid exactly 8.1081 WBNB; it paid 1.3359, so the call reverts with \"unexpected harvest\" and the whole flash swap unwinds. Even without the check the attacker would hold 2.2218 WBNB against 4.0104 owed. TokenVault keeps its 4.9967 WBNB."
+    }
+  ]
+}

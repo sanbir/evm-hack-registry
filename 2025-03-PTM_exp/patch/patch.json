@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make addLiquidity() internal so only swapAndLiquify() can spend the contract's tokens",
+  "summary": "`addLiquidity(uint256,uint256)` changes from `public` to `internal`. Its only legitimate caller, the internal `swapAndLiquify()`, still adds the fee liquidity, but no outside caller can make the router pull the PTM contract's own PTM and USDT into the pair.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/556",
+    "note": "No official post-mortem, fix commit or patched redeploy of PTM was found; the only public analysis is the defimon alert, which names the public addLiquidity() as the cause. The patch is remediation item 1 of the write-up: one visibility keyword on line 1236. No storage layout change and no constructor change; the only interface change is that the addLiquidity(uint256,uint256) selector is no longer callable from outside."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x2e13771622b967e9afbf0dc6c7736c6b7544b0b7",
+      "chainId": 56,
+      "contractName": "PTM",
+      "files": [
+        "PTM.sol"
+      ]
+    }
+  ],
+  "test": "test/PTM_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "flash failed",
+    "label": "Reverts with \"flash failed\": the forced addLiquidity() call has no target, the flash loan unwinds and PTM keeps its fee PTM and USDT"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 84,
+    "title": "Fix: addLiquidity() is no longer callable from outside",
+    "text": "The exploit sends the same `addLiquidity(contractPtm, contractUsdt)` call as before, but in the patched PTM the function is `internal`: no function matches the selector and PTM has no fallback, so the call reverts with empty data. The revert unwinds the flash callback and the flash loan, and `run()` stops at `require(success, \"flash failed\")`. The PTM contract's own PTM and USDT stay where they were."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Same attack: flash-borrow 70,000 USDT",
+      "text": "run() asks the PancakeV3 USDT/USDC pool for the same 70,000 USDT flash loan as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "Buy PTM with the whole loan",
+      "text": "The callback swaps all 70,000 USDT for PTM through the Pancake Router, exactly as before. The patch does not touch transfers, fees or swaps."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "Read the PTM contract's own balances",
+      "text": "The exploit reads how much PTM and USDT the PTM token contract holds from accumulated fees, to pass them to addLiquidity()."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Fix: the forced liquidity call reverts",
+      "text": "addLiquidity() is now internal, so this external call matches no function and reverts. Nothing is added to the pair, the attacker never gets to sell into a re-priced pool, and the whole flash loan is rolled back."
+    }
+  ]
+}

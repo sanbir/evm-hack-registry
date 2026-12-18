@@ -1,0 +1,10 @@
+--- a/contracts/LimitOrderProtocol.sol
++++ b/contracts/LimitOrderProtocol.sol
+@@ -106,6 +106,7 @@
+     }
+ 
+     function transferTokens(address token, address from, address to, uint256 amount) external {
++        require(msg.sender == address(this), "LOP: only self");
+         IERC20Upgradeable(token).safeTransferFrom(from, to, amount);
+     }
+ 

@@ -1,0 +1,23 @@
+--- a/contracts/AaveBoost.sol
++++ b/contracts/AaveBoost.sol
+@@ -13,7 +13,7 @@
+     IERC20 public aave;
+ 
+     uint128 public REWARD;
+-
++    mapping(address => bool) public boosted; // recipients that already received REWARD
+     constructor(
+         IAavePool aavePool_,
+         IERC20 aave_,
+@@ -45,8 +45,9 @@
+         address recipient,
+         uint128 amount
+     ) external {
+-        if (aave.balanceOf(address(this)) >= REWARD) {
+-            aave.safeTransferFrom(msg.sender, address(this), amount);
++        aave.safeTransferFrom(msg.sender, address(this), amount);
++        if (amount > 0 && !boosted[recipient] && aave.balanceOf(address(this)) >= amount + REWARD) {
++            boosted[recipient] = true;
+             pool.deposit(asset, recipient, amount + REWARD, false);
+         } else {
+             // fallback to a normal deposit

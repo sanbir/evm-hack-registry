@@ -417,6 +417,107 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Enforce a protocol-side sUSDS floor on the USD0++ deposit swap.** For a USD0++ deposit,
+`deposit()` now prices the unwrapped USD0 at sUSDS's own exchange rate
+(`sUSDS.previewDeposit(amountIn)`), takes 0.5% off, and uses that as the swap's minimum output
+whenever it is higher than the caller's `minTokensToReceive`. The caller still chooses the ParaSwap
+route; it just has to pay a fair price now. Nothing else changes: no storage, no new immutable, the
+same `deposit()` signature, and the sUSDS deposit path and `withdraw()` are untouched.
+
+```diff
+         if (receiver == address(0)) {
+             revert NullAddress();
++        }
++        if (tokenIn == USD0PP) {
++            uint256 minTokensToReceiveDao =
++                _computeMinTokensToReceive(amountIn);
++            if (minTokensToReceiveDao > minTokensToReceive) {
++                minTokensToReceive = minTokensToReceiveDao;
++            }
+         }
+         uint256 tokensAmount = _convertToTokens(
+             augustus, tokenIn, amountIn, minTokensToReceive, swapData
+         );
+ 
++    function _computeMinTokensToReceive(uint256 amountIn)
++        internal
++        view
++        returns (uint256 minTokensToReceive)
++    {
++        minTokensToReceive = IERC4626(address(SUSDS)).previewDeposit(amountIn);
++
++        uint256 maxDeviation =
++            minTokensToReceive * MAX_EXCHANGE_RATE_DEVIATION_BPS / BPS_DIVIDER;
++
++        return minTokensToReceive - maxDeviation;
++    }
+```
+
+(plus `uint256 public constant MAX_EXCHANGE_RATE_DEVIATION_BPS = 5000;`, 0.5% of `BPS_DIVIDER`
+= 1,000,000, and the `BPS_DIVIDER` import from `constants.sol`).
+
+**Why it stops the exploit.** The attack relies on the router accepting whatever the
+caller-chosen route returns, as long as it beats the caller's own `minTokensToReceive = 1`. With
+the fix, 1,899,838.47 USD0 is worth about 1,804,164 sUSDS at sUSDS's rate at the fork block, so the
+router's floor is 1,795,143.49 sUSDS. The swap still goes through the attacker's pool, which pays
+out 9 wei (ParaSwap keeps 4 wei as positive-slippage fee and the router gets 5 wei), and
+`_executeParaswap()` reverts with `InsufficientAmountReceivedAfterSwap()`. The revert unwinds the
+unwrap, the swap and the Morpho flash loan: the router's 1:1 unwrap allowance is not spent and the
+attacker ends with 0 ETH instead of 15.925 ETH.
+
+**Provenance.** This is the fix Usual shipped. After the incident Usual paused the router and
+redeployed it ([Sky Vault Arbitrage Recap](https://usual.money/blog/sky-vault-arbitrage-recap));
+the new `VaultRouter`
+([`0x4f6e3115d607a10a68c9ab35102016cc92b178fd`](https://etherscan.io/address/0x4f6e3115d607a10a68c9ab35102016cc92b178fd#code),
+made the vault's active router at block 23,089,311, when the exploited router was deactivated)
+computes `_computeMinTokensToReceive()` from `sUSDS.previewDeposit` minus
+`MAX_EXCHANGE_RATE_DEVIATION_BPS` (deployed as 5000) and takes
+`Math.max(minTokensToReceiveUser, minTokensToReceiveDao)` in `deposit()`. Cantina's June 2025 review
+of that router ([report](https://cdn.cantina.xyz/reports/cantina_usual_sync_vault_june2025.pdf),
+finding 3.3.4) describes this oracle-based minimum as the protection against the May 27 exploit.
+The patch adopts only that deposit-side floor, adapted to being placed over the deployed bytecode:
+the deviation is a constant instead of a constructor-set immutable, the max is an inline comparison
+(`Math` is not among the old router's sources), the helper keeps only the USD0 to sUSDS branch that
+`deposit()` uses, and `deposit()` keeps its old parameter order. The redeploy's other additions (a
+Chainlink USD0/USDS peg check, a 60-second deposit-to-withdraw cooldown, a withdraw-side floor) are
+separate hardening and are not included. Remediation item 2 above is this fix; item 1 (a fixed
+route) is not what Usual did, since the redeployed router still executes caller-supplied
+`swapData`. One correction to the walkthrough: the router's `amountReceived` was 5 wei, not 9 wei
+(9 wei left the pool, 4 wei went to ParaSwap's fee claimer); either way it passed the 1-wei floor.
+
+**Verified with Foundry.** The patched source ([patch/src/src/VaultRouter.sol](patch/src/src/VaultRouter.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `VaultRouter` at the fork block
+([patch/runtime/](patch/runtime/0xe033cb1bb400c0983fa60ce62f8ecdf6a16fce09.hex)).
+[test/UsualMoney_patch.sol](test/UsualMoney_patch.sol) runs the same attack against both versions.
+It writes the real sUSDS `chi`/`rho` and `ssr` at the fork block (from sUSDS's last `Drip` and
+`File("ssr")` events), which the patched code reads and the state dump never captured, and clears a
+placeholder account at the attack pool's address in `anvil_state.json` (see below).
+
+```bash
+_shared/run_poc.sh 2025-05-UsualMoney_exp --match-path test/UsualMoney_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: attacker 0 → 15.925452345403740016 ETH; the router's whole 1,899,838.47 USD0++ unwrap allowance is used |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `InsufficientAmountReceivedAfterSwap()` against a 1,795,143.49 sUSDS floor; attacker 0 ETH, 0 WETH, 0 vault shares; unwrap allowance unchanged |
+| `test_patched_fairUSD0ppDepositStillWorks` (honest deposit) | PASS: 10,000 USD0++ through a fairly priced USD0/sUSDS pool via the same ParaSwap path, with `minTokensToReceive = 1`, clears the 9,448.93 sUSDS floor and mints 9,532.75 vault shares |
+
+The original `test/UsualMoney_exp.sol` fails on the bundled `anvil_state.json` with or without the
+patch test: the dump has a placeholder account (code `0x00`) at the address of the USD0/sUSDS pool
+the attack creates, so `createPool` hits `CreateCollision`. The patch test clears that account
+before running the attack.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" jumps to the line where the router's floor
+replaces the attacker's 1 wei; the walkthrough follows the swap into the attacker's pool to the
+revert.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

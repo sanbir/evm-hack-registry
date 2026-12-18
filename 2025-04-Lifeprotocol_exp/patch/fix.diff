@@ -1,0 +1,11 @@
+--- a/LifeProtocolContract.sol
++++ b/LifeProtocolContract.sol
+@@ -1221,7 +1221,7 @@
+             emit SellOrderCreated(sellOrderId, uint256(amount), uint256(sellPrice), msg.sender);
+         }
+         buyBack();
+-        
++        currentPrice = currentPrice.sub(calculatePriceIncrease(requiredUSDT));
+     }
+ 
+     function buyBack() internal {

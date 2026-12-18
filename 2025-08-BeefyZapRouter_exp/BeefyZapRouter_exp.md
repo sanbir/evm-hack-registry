@@ -193,6 +193,89 @@ flowchart TD
 5. **Proactively revoke/zero the router's standing allowances** as part of an emergency fix, and pause the contract (`pause()` is already `onlyOwner`) until a patched router is deployed. Inform users to revoke any direct approvals to the ZapRouter.
 6. **Backstop: emit and monitor for `transferFrom`-shaped `Step` calls.** Even with a whitelist, telemetry that flags any `Step` whose decoded selector matches a token-move primitive gives early warning of misuse.
 
+## Fix
+
+**Refuse route steps and relays that make the router call transferFrom.** `_executeSteps()` and
+`_executeRelay()` now revert with `TransferFromForbidden(target)` when the final payload starts
+with the ERC20 `transferFrom` selector. The router never pulls tokens itself (inputs come through
+the TokenManager or Permit2), so a `transferFrom` sent by the router can only spend an allowance
+that someone granted to the router directly. Nothing else changes: no storage, immutable,
+constructor or interface change; one custom error is declared at the end of the contract.
+
+```diff
+                 }
+             }
+ 
++            if (bytes4(callData) == IERC20.transferFrom.selector) revert TransferFromForbidden(stepTarget);
+             (bool success, bytes memory result) = stepTarget.call{value: value}(callData);
+             if (!success) _propagateError(stepTarget, value, callData, result);
+ 
+@@
+                 revert InsufficientRelayValue(address(this).balance, relayValue);
+             }
+ 
++            if (bytes4(relaydata) == IERC20.transferFrom.selector) revert TransferFromForbidden(relayTarget);
+             (bool success, bytes memory result) = relayTarget.call{value: relayValue}(relaydata);
+             if (!success) _propagateError(relayTarget, relayValue, relaydata, result);
+ 
+@@
+     receive() external payable {}
++
++    /**
++     * @dev A step or the relay tried to make the router call transferFrom. The router never pulls
++     * tokens itself (the TokenManager and Permit2 do), so such a call could only spend an
++     * allowance that someone granted to the router
++     */
++    error TransferFromForbidden(address target);
+ }
+```
+
+**Why it stops the exploit.** The theft is the router calling
+`transferFrom(victim, attacker, amount)` on the two vault tokens as itself, spending the
+allowances both victims had given the router (Victim A's was unlimited). With the fix the first
+step's payload is rejected right before the call, so `run()` reverts with
+`TransferFromForbidden(0x25071C…3F93)` (Vault A) and the whole order unwinds: Victim A keeps
+2,782.48 Vault A mooTokens, Victim B keeps 2,779.11 Vault B mooTokens, and the attack contract
+gets nothing. The check runs after the balance splice, so a `StepToken` cannot write the selector
+into the payload afterwards, and the relay, the router's other arbitrary call, gets the same
+check. The `msg.sender == order.user` check is left as it is: zapping your own tokens with an
+arbitrary route is the router's purpose, and the order's inputs are still pulled from
+`order.user` only.
+
+**Provenance.** Derived. No Beefy post-mortem, fix commit or redeployed router was found; the
+incident was reported by on-chain alert bots, and Beefy's developer docs describe the
+`BeefyZapRouter` as unchanged for Zap V4. The contract header already tells users to approve the
+TokenManager, not the router; both victims had approved the router directly. The patch enforces
+that rule in code, following remediation item 3 above limited to `transferFrom` (`transfer` and
+`approve` sent by the router only move its own transient balance). Item 1 alone would not stop
+this attack: the Permit2 path also runs a caller-chosen route, and an attacker can sign an
+empty-input order as themselves. The patch does not cover other allowance-spending functions
+(`burnFrom`, NFT `safeTransferFrom`); the complete fix is item 4, running route calls from a
+contract that holds no allowances.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/zaps/BeefyZapRouter.sol](patch/src/contracts/zaps/BeefyZapRouter.sol)) is
+compiled with the on-chain contract's exact compiler settings (0.8.19, 1,000,000 runs),
+immutables carried over, and etched over the live router at the fork block
+([patch/runtime/](patch/runtime/0xf49f7bb6f4f50d272a0914a671895c4384696e5a.hex)).
+[test/BeefyZapRouter_patch.sol](test/BeefyZapRouter_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2025-08-BeefyZapRouter_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_victimsDrained` (control, original code) | PASS: attacker takes 2,782.482 Vault A + 2,779.111 Vault B mooTokens from the two victims |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `TransferFromForbidden(Vault A)`; victims keep 2,782.482 and 2,779.111 mooTokens, attacker 0, Victim A's allowance to the router unspent |
+| `test_patched_relayTransferFromBlocked` (same theft via the relay) | PASS: reverts with `TransferFromForbidden(Vault A)`, Victim A's balance unchanged |
+| `test_patched_honestZapStillWorks` (zaps still work) | PASS: input pulled through the TokenManager, a step sends 40 of 100 to a payee, 60 returned to the recipient, router keeps 0; a second order with a balance-spliced step also succeeds |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the new check in `_executeSteps()`,
+where the first `transferFrom` step reverts.
+
 ## How to reproduce
 
 The PoC is designed to run fully **offline** via the shared anvil harness, loading the committed `anvil_state.json` (Arbitrum, fork block **368,133,328**) so no RPC is required:

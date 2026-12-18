@@ -352,6 +352,58 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse to modify a sale order that is no longer active.** `modifySaleOrder()` gets the
+`require(sale.active)` check that `cancelSaleOrder()`, `purchase()` and the bulk-cancel helpers
+already make (remediation item 2 above). That is the whole change: one added line, no storage
+layout change, no interface change, no constructor change.
+
+```diff
+     ) external nonReentrant {
+         require(_modifyAmount > 0, "Amount must be greater than 0");
+         require(sales[_saleId].seller == msg.sender);
++        require(sales[_saleId].active, "Sale inactive");
+ 
+         uint256 feeAmount = sellFee > 0 ? (_modifyAmount * sellFee) / 1000 : 0;
+```
+
+**Why it stops the exploit.** The attack needs a second refund from an order that
+`cancelSaleOrder()` has already paid out and marked `active = false`. Its `remaining` is still
+43,782.41 USDT, but `modifySaleOrder(4796, 43,782.41, false)` now reverts with `Sale inactive`
+before it reaches the refund. The revert unwinds the cancel, the deposit and the flash loan, so
+the attacker gets nothing and Stepp2p keeps all 43,782.41 USDT of other sellers' escrow. Active
+orders can still be grown and shrunk as before. The guard sits in the only fund-moving path that
+lacked it, so it also covers orders closed by `cancelSelectedSales` / `cancelAllSales`, which
+leave `remaining` stale in the same way.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of Stepp2p was found; the
+incident is known from the [TenArmor alert](https://x.com/TenArmorAlert/status/1946887946877149520),
+and the DeFiHackLabs entry lists the post-mortem as N/A. The patch is derived. Zeroing `remaining`
+on cancel (item 1) would also work, but it must be repeated in all five cancel paths; the single
+`active` check in `modifySaleOrder()` closes the double refund on its own.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Stepp2p.sol](patch/src/contracts/Stepp2p.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`Stepp2p` at the fork block ([patch/runtime/](patch/runtime/0x99855380e5f48db0a6babeae312b80885a816dce.hex)).
+[test/Stepp2p_patch.sol](test/Stepp2p_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-07-Stepp2p_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsEscrow` (control, original code) | PASS: Stepp2p 43,782.41 → 0 USDT; attacker keeps 43,757.41 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Sale inactive`; Stepp2p keeps 43,782.41 USDT, attacker 0 |
+| `test_patched_modifyActiveOrderAndCancelOnce` (escrow still works) | PASS: an active order is grown 600 → 700 and shrunk to 450 (250 refunded); cancel refunds the 450; a second refund via `modifySaleOrder` reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `modifySaleOrder()`. "Go to the fix" stops on the new `active` check,
+where the second refund is refused.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

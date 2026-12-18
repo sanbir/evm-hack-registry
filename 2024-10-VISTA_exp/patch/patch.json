@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Check the staking lock in _burn so the flash-loan repayment cannot burn staked VISTA",
+  "summary": "VistaFinance's `_burn` override now requires `getFreeBalance(account) >= amount`, the same lock `transfer`/`transferFrom` already apply. The flash-loan repayment burn (and `burn`/`burnFrom`) can then only destroy free tokens, so an account whose VISTA is all staked cannot sell the flash-minted copies and repay the loan with its locked balance.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/vista-finance-hack-analysis",
+    "note": "Verichains' analysis names the cause: `_burn` subtracts from the raw balance instead of using `getFreeBalance`, so staked tokens repay the flash loan; it says the exploit is prevented if the repayment uses the free balance. No code fix, redeploy or protocol post-mortem from Vista was found, so the code change is ours: one `require` in the existing `_burn` override, reusing the contract's own `getFreeBalance` and revert message. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x493361d6164093936c86dcb35ad03b4c0d032076",
+      "chainId": 56,
+      "contractName": "VistaFinance",
+      "files": [
+        "VistaFinance.sol"
+      ]
+    }
+  ],
+  "test": "test/VISTA_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts: the VISTA flash loan unwinds (Tokens are Staked), so the buyback pays nothing and the attacker cannot repay its 1,500 USDT flash loan"
+  },
+  "fix": {
+    "contract": "0x493361d6164093936c86dcb35ad03b4c0d032076",
+    "file": "VistaFinance.sol",
+    "line": 4056,
+    "title": "Fix: the repayment burn must come out of the free balance",
+    "text": "flashLoan ends with _burn(attacker, 1497 VISTA). The patched _burn first asks getFreeBalance: after the sell the attacker holds 1,497 VISTA plus 1 wei, and 1,497 of it is staked, so the free balance is 1 wei and the require fails with 'Tokens are Staked'. The whole flashLoan reverts, taking the sell and its 34,221 USDT payout with it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 36,
+      "title": "Same attack: flash-borrow 1,500 USDT",
+      "text": "pool.flash(self, 1500 USDT) as in the vulnerable run; the attacker starts with no capital."
+    },
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "Buy 1,497 VISTA in the ICO, all of it staked",
+      "text": "presale.stake(1497, self) sends 1,497 VISTA and locks 20 x 5% of it. Free balance: 0. The patch does not touch this path."
+    },
+    {
+      "contract": "exploit",
+      "line": 52,
+      "title": "Flash-mint 1,497 VISTA",
+      "text": "VISTA.flashLoan(self, VISTA, 1497e18) mints 1,497 VISTA: balance 2,994, staked 1,497, so getFreeBalance now reports 1,497 free."
+    },
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "The phantom free balance is still sold",
+      "text": "Inside onFlashLoan the exploit calls sale.sell(1497 x 22.86 USDT - 1). transferFrom's lock check passes on the inflated balance exactly as before: the patch leaves transfer and transferFrom alone. The buyback pays 34,221 USDT for now."
+    },
+    {
+      "contract": "0x493361d6164093936c86dcb35ad03b4c0d032076",
+      "file": "VistaFinance.sol",
+      "line": 4056,
+      "title": "Fix: the repayment burn hits the lock",
+      "text": "flashLoan repays with _burn(attacker, 1497 VISTA). The attacker's remaining 1,497 VISTA are the staked ones, so getFreeBalance returns 1 wei and _burn reverts with 'Tokens are Staked'. The flash loan, the sell and its USDT payout all roll back."
+    },
+    {
+      "contract": "exploit",
+      "line": 55,
+      "title": "No USDT to repay the Pancake flash loan",
+      "text": "The exploit ignores the failed flashLoan call and tries to return 1,500.75 USDT, but it holds none (its USDT became BUSD, then staked VISTA). USDT reverts with 'BEP20: transfer amount exceeds balance' and the whole attack unwinds; the buyback keeps its USDT."
+    }
+  ]
+}

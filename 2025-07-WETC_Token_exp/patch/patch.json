@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Return after the whitelisted transfer so it is not processed a second time",
+  "summary": "`_transfer` now returns right after moving the tokens for a whitelisted sender or recipient. Before, it fell through and ran the buy/sell path as well, so a `skim()` to the whitelisted address `0xB213…` took the excess WETC out of the pair twice; with the `return`, `skim()` removes exactly the excess, `sync()` changes nothing and the final swap fails the pair's `K` check.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/the-wetc-double-spend",
+    "note": "Verichains' post-mortem names the root cause: WETC's `_transfer` runs the transfer twice when the sender or recipient is whitelisted, and the attacker `skim()`s to a whitelisted address so the pair's WETC is debited twice. No fix commit or fixed redeploy of WETC was found; the code fix is ours: the missing `return;` at the end of the whitelist branch. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe7f12b72bfd6e83c237318b89512b418e7f6d7a7",
+      "chainId": 56,
+      "contractName": "WETC",
+      "files": [
+        "contracts/WETC.sol"
+      ]
+    }
+  ],
+  "test": "test/WETC_Token_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pancake: K",
+    "label": "Reverts with Pancake: K: the WETC reserve is never crushed, the dump swap cannot take the pool's USDT, and the whole flash loan unwinds"
+  },
+  "fix": {
+    "contract": "0xe7f12b72bfd6e83c237318b89512b418e7f6d7a7",
+    "file": "contracts/WETC.sol",
+    "line": 62,
+    "title": "Fix: a whitelisted transfer is processed once",
+    "text": "skim() sends the pair's excess WETC to 0xB213…, which WETC has whitelisted. This line moves the full excess to it, and the new return on the next line ends _transfer there. Before the fix execution fell through into transferBuy, which took the same amount out of the pair a second time for the fee wallets. Now the pair loses exactly the excess, its balance equals its reserve again, and the following sync() has nothing to write."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 44,
+      "title": "Same attack: flash-loan 1,000,000 USDT",
+      "text": "run() borrows USDT from the PancakeSwap V3 pool exactly as in the vulnerable run. The patch does not touch the pool, the pair or the exploit."
+    },
+    {
+      "contract": "exploit",
+      "line": 51,
+      "title": "Buy ~6.99M WETC out of the pair",
+      "text": "The flash swap works as before: 250,000 USDT in, 6,994,608 WETC out, reserves 351,589 USDT / 2,849,424 WETC."
+    },
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "Donate WETC to the pair, then skim() to the whitelisted address",
+      "text": "The attacker sends 3,533,285 WETC to the pair (2,826,628 arrive after the 20% sell tax) and calls skim(0xB213…), an address WETC has whitelisted."
+    },
+    {
+      "contract": "0xe7f12b72bfd6e83c237318b89512b418e7f6d7a7",
+      "file": "contracts/WETC.sol",
+      "line": 62,
+      "title": "Fix: the whitelisted transfer returns",
+      "text": "The excess goes to 0xB213… in full here, and the added return right after it ends _transfer. The buy-tax path no longer runs on top of it, so the pair is debited once, not twice."
+    },
+    {
+      "contract": "exploit",
+      "line": 59,
+      "title": "sync() has nothing to ratify",
+      "text": "The pair's WETC balance equals its reserve again, so sync() writes the same 2,849,424 WETC reserve back. The second transfer-skim-sync round does the same: the reserve is not crushed to ~912."
+    },
+    {
+      "contract": "0x8e2cc521b12deba9a20edea829c6493410dad0e3",
+      "file": "PancakePair.sol",
+      "line": 475,
+      "occurrence": 5,
+      "title": "The dump swap fails the K check",
+      "text": "Against a ~2.85M WETC reserve, 3.43M WETC is worth only a fraction of the pool's USDT. Asking for 351,495 USDT breaks the constant product, so swap() reverts with Pancake: K and the whole flash loan unwinds: the pool keeps its USDT."
+    }
+  ]
+}

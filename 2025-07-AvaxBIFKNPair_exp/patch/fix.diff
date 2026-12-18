@@ -1,0 +1,133 @@
+--- a/contracts/BIFKN314.sol
++++ b/contracts/BIFKN314.sol
+@@ -16,7 +16,7 @@
+  * @dev This is a contract that implements the core functionality of the BIFKN314 token.
+  * The contract is used to create a token that can be used for liquidity provision and swapping.
+  * It follows the Automated Market Maker (AMM) model using the constant product formula.
+- * The contract allows users to add and remove liquidity, swap tokens, and perform flash swaps.
++ * The contract allows users to add and remove liquidity, and swap tokens.
+  * The contract also accrues fees and distributes them to the feeTo address.
+  * The contract is initialized with a supply cap.
+  * The contract also maintains a reference to the BIFKN314LP contract for LP token management.
+@@ -327,7 +327,7 @@
+      * Overrides the internal transfer function from the inherited contract.
+      * Calls the transfer function from the inherited contract.
+      * This function is specifically used when transferring tokens to the contract
+-     * for the purpose of adding liquidity, swapping, or flash swapping.
++     * for the purpose of adding liquidity or swapping.
+      * @param from The address to transfer tokens from.
+      * @param to The address to transfer tokens to.
+      * @param value The amount of tokens to transfer.
+@@ -589,112 +589,6 @@
+         amounts[0] = tokensSold;
+         amounts[1] = nativeBought;
+         emit Swap(sender, tokensSold, 0, 0, nativeBought, false);
+-    }
+-
+-    /**
+-     * @dev Executes a flash swap transaction.
+-     * @param recipient The address of the recipient of the flash swap.
+-     * @param amountNativeOut The amount of native currency to be sent to the recipient.
+-     * @param amountTokenOut The amount of tokens to be sent to the recipient.
+-     * @param data Additional data to be passed to the recipient.
+-     */
+-    function flashSwap(
+-        address recipient,
+-        uint256 amountNativeOut,
+-        uint256 amountTokenOut,
+-        bytes calldata data
+-    ) external preventAutoSwap {
+-        if (!isInitialized) revert ContractIsNotInitialized();
+-        if (!tradingEnabled) revert SwapNotEnabled();
+-
+-        if (amountNativeOut == 0 && amountTokenOut == 0)
+-            revert AmountMustBeGreaterThanZero();
+-
+-        if (recipient == address(0) || recipient == address(this))
+-            revert InvalidRecipient();
+-
+-        (uint256 nativeReserve, uint256 tokenReserve) = getReserves();
+-
+-        if (amountNativeOut > nativeReserve || amountTokenOut > tokenReserve)
+-            revert InsufficientLiquidity();
+-
+-        address sender = _msgSender();
+-
+-        if (amountNativeOut > 0) {
+-            // Sending native currency
+-            _transferNative(recipient, amountNativeOut);
+-        }
+-        if (amountTokenOut > 0) {
+-            // Sending token
+-            _checkMaxWallet(recipient, amountTokenOut);
+-            super._transfer(address(this), recipient, amountTokenOut);
+-        }
+-
+-        IBIFKN314CALLEE(recipient).BIFKN314CALL(
+-            sender,
+-            amountNativeOut,
+-            amountTokenOut,
+-            data
+-        );
+-
+-        (uint256 nativeReserveAfter, uint256 tokenReserveAfter) = getReserves();
+-
+-        uint amountNativeIn = nativeReserveAfter > nativeReserve
+-            ? nativeReserveAfter - nativeReserve
+-            : 0;
+-        uint amountTokenIn = tokenReserveAfter > tokenReserve
+-            ? tokenReserveAfter - tokenReserve
+-            : 0;
+-
+-        if (amountNativeIn == 0 && amountTokenIn == 0) {
+-            revert TokenRepaymentFailed();
+-        }
+-
+-        {
+-            uint256 totalFees = factory.getBaseSwapRate(address(this)) +
+-                tradingFeeRate;
+-
+-            uint256 nativeReserveAdjusted = (nativeReserveAfter *
+-                SCALE_FACTOR) - (amountNativeIn * totalFees);
+-            uint256 tokenReserveAdjusted = (tokenReserveAfter * SCALE_FACTOR) -
+-                (amountTokenIn * totalFees);
+-
+-            if (
+-                nativeReserveAdjusted * tokenReserveAdjusted <
+-                nativeReserve * tokenReserve * (SCALE_FACTOR ** 2)
+-            ) {
+-                revert DecreasesK();
+-            }
+-        }
+-
+-        (, , uint256 protocolFeeNative) = factory.getFees(
+-            address(this),
+-            amountNativeIn
+-        );
+-        (, , uint256 protocolFeeToken) = factory.getFees(
+-            address(this),
+-            amountTokenIn
+-        );
+-
+-        uint256 tradingFeeNative = _calculateTradingFee(amountNativeIn);
+-        uint256 tradingFeeToken = _calculateTradingFee(amountTokenIn);
+-
+-        accruedNativeTradingFees += tradingFeeNative;
+-        accruedTokenTradingFees += tradingFeeToken;
+-
+-        _handleFactoryFees(protocolFeeNative, true);
+-        _handleFactoryFees(protocolFeeToken, false);
+-
+-        _updatePrices();
+-
+-        emit Swap(
+-            sender,
+-            amountTokenIn,
+-            amountNativeIn,
+-            amountTokenOut,
+-            amountNativeOut,
+-            true
+-        );
+     }
+ 
+     /**

@@ -191,6 +191,83 @@ flowchart TD
 4. **Bound the victim exposure at the allowance layer.** Encourage (or enforce via a per-deposit permit) per-transaction allowances rather than `uint256.max`; this caps the blast radius of any future aggregator bug. (Defense-in-depth only — not a fix for the logic flaw.)
 5. **Revoke and redeploy.** The deployed `TSAggregatorGeneric` should be paused/deprecated and all users instructed to revoke their allowances immediately; the proxy's `isOwner` gating does not help because the exploit never touches the proxy.
 
+## Fix
+
+**Only let swapIn() call owner-approved swap routers.** `swapIn()` now requires `swapRouter` to
+be on an allowlist, `allowedSwapRouters`, that only the aggregator's owners can change through
+`setSwapRouter()` (guarded by the contract's existing `isOwner` modifier). This is remediation
+item 1 above. The new mapping is appended after the last state variable (slot 5, after
+`tokenTransferProxy`); no existing variable moves and `swapIn()`'s signature is unchanged.
+
+```diff
+     ) public nonReentrant {
+         require(swapRouter != address(tokenTransferProxy), "no calling ttp");
++        require(allowedSwapRouters[swapRouter], "swap router not allowed");
+         tokenTransferProxy.transferTokens(token, msg.sender, address(this), amount);
+         token.safeApprove(address(swapRouter), 0); // USDT quirk
+         token.safeApprove(address(swapRouter), amount);
+ ...
+         emit SwapIn(msg.sender, token, amount, out+getFee(out), getFee(out), vault, memo);
+     }
++
++    // DEX routers swapIn may call. Only owners add them, so a caller can no longer aim the
++    // call at a token and spend allowances users granted to this aggregator.
++    event SwapRouterSet(address swapRouter, bool allowed);
++
++    mapping(address => bool) public allowedSwapRouters;
++
++    function setSwapRouter(address swapRouter, bool allowed) external isOwner {
++        allowedSwapRouters[swapRouter] = allowed;
++        emit SwapRouterSet(swapRouter, allowed);
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack needs the aggregator to make its low-level call to the
+USDT token, with `transferFrom(victim, helper, 1,300 USDT)` as the "swap" data. With the fix the
+call target must be a router an owner has approved. USDT was never added, so `swapIn()` reverts
+with `swap router not allowed` before it pulls, approves or calls anything. No `transferFrom`
+runs: the victim keeps all 1,300 USDT and its allowance, and the attacker gains 0 USDT. The attacker
+cannot add USDT to the list either: `setSwapRouter()` reverts with `Unauthorized` for anyone
+who is not an owner.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy was found. The only public report
+is the [defimon alert](https://t.me/defimon_alerts/1278), and THORSwap's later generic contracts
+(`TSAggregatorGeneric_V1` and `TSSwapGeneric_V2` in
+[thorswap/evm-contracts](https://github.com/thorswap/evm-contracts)) still call any
+caller-chosen router with only the `!= tokenTransferProxy` check. The patch is our own minimal
+version of remediation item 1, the same kind of router allowlist that LI.FI shipped after the
+same bug class. On the fork block the allowlist is empty, so on the real chain every `swapIn()`
+would revert until an owner adds the DEX routers the front end uses.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/TSAggregatorGeneric.sol](patch/src/src/TSAggregatorGeneric.sol)) is compiled
+with the on-chain contract's exact compiler settings (solc 0.8.10, 10,000 runs; the original
+source reproduces the on-chain bytecode) and etched over the live aggregator at the fork block
+([patch/runtime/](patch/runtime/0xb6fa6f1dcd686f4a573fd243a6fabb4ba36ba98c.hex)).
+[test/TSAggregatorGeneric_patch.sol](test/TSAggregatorGeneric_patch.sol) runs the same attack
+against both versions. It deploys the attack contract with CREATE2, because the fork state
+already has code at the test contract's CREATE address.
+
+```bash
+_shared/run_poc.sh 2025-06-TSAggregatorGeneric_exp --match-path test/TSAggregatorGeneric_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsVictimAllowance` (control, original code) | PASS: victim USDT 1,300 → 0, attacker +1,300 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `swap router not allowed`; victim keeps 1,300 USDT and its allowance, attacker +0 |
+| `test_patched_onlyOwnerSetsSwapRouter` | PASS: a non-owner's `setSwapRouter(USDT, true)` reverts with `Unauthorized`; with another router allowlisted, the attack still reverts |
+| `test_patched_honestSwapThroughAllowedRouter` (functionality) | PASS: an owner allowlists a WBNB→BNB router, a user swaps 1 WBNB and the THORChain router mock forwards 1 BNB to the vault; once the router is removed, `swapIn` reverts again |
+
+The test uses stand-ins where the fork dump has no data: one address is marked as an owner
+with `vm.store` (the dump holds no owner entry), and a mock DEX router and a mock THORChain
+router take the place of the real ones.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the new allowlist check, where the
+call reverts before the aggregator reaches `swapRouter.call(data)`.
+
 ## How to reproduce
 
 The PoC runs **fully offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed:

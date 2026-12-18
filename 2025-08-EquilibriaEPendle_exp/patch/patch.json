@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make stk-ePendle shares non-transferable",
+  "summary": "VaultEPendle overrides `_beforeTokenTransfer` and reverts any share movement that is not a mint or a burn. Shares can then only change hands through `deposit`/`withdraw`, which settle reward debt first, so a fresh account can no longer receive shares with `userRewardPerTokenPaid == 0` and claim the whole reward history.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xcf0946eb559e4fa469cebaeef628121151520d85#code",
+    "note": "Equilibria upgraded the stk-ePendle proxy (0xd30d6fD662c0d92B49F3C3E478e125BA1D968059) to a new verified VaultEPendle implementation, 0xcf0946eb559e4fa469cebaeef628121151520d85. Diffed against the exploited implementation 0x615b0b54…c956, it adds this `_beforeTokenTransfer` override (verbatim here, same position before `receive()`) and, separately, a PausableUpgradeable base with `whenNotPaused` on deposit/withdraw/harvest/queueNewRewards/getReward. Only the transfer block is adopted: it removes the root cause, while the pause switch (namespaced-storage PausableUpgradeable plus a PAUSER_ROLE) is an operational emergency control that does not change reward accounting. `getReward(address)` stays public in the protocol's fix and here."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x615b0b54e585ab83ba1c94a734cd4499dec1c956",
+      "chainId": 1,
+      "contractName": "VaultEPendle",
+      "files": ["contracts/Tools/VaultEPendle.sol"]
+    }
+  ],
+  "test": "test/EquilibriaEPendle_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "VaultEPendle: transfer not allowed",
+    "label": "Reverts with \"VaultEPendle: transfer not allowed\" on the first share transfer: no reward is claimed and the vault keeps its native ETH"
+  },
+  "fix": {
+    "contract": "0x615b0b54e585ab83ba1c94a734cd4499dec1c956",
+    "file": "contracts/Tools/VaultEPendle.sol",
+    "line": 427,
+    "title": "Fix: a share transfer between two accounts reverts",
+    "text": "`_beforeTokenTransfer` now runs on every stk-ePendle balance change. Mints (`from == 0`) and burns (`to == 0`) pass, because `deposit` and `withdraw` checkpoint reward debt before them. A plain `transfer` to the fresh `RewardReceiver` has both ends non-zero and reverts, so the receiver never holds shares and `getReward(receiver)` is never reached."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "Same attack: seed ePendle and harvest",
+      "text": "The 0.01 ETH seed becomes WETH, then PENDLE, then ePendle, and `harvest()` refreshes the vault's rewards, exactly as in the vulnerable run. The patch does not touch this path."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Mint stk-ePendle shares with the flash loan",
+      "text": "Inside the Balancer flash loan, `depositAll()` mints ~17,037 stk-ePendle shares. The mint goes through the new hook with `from == address(0)`, so it is allowed; `deposit` already checkpointed the attacker's reward debt."
+    },
+    {
+      "contract": "0x615b0b54e585ab83ba1c94a734cd4499dec1c956",
+      "file": "contracts/Tools/VaultEPendle.sol",
+      "line": 426,
+      "occurrence": 1,
+      "title": "The new hook lets mints through",
+      "text": "`_beforeTokenTransfer(address(0), attacker, shares)`: one side is the zero address, so the check passes and the shares are minted."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Transfer the shares to a fresh receiver",
+      "text": "The loop deploys its first `RewardReceiver` and calls `transfer(receiver, shareAmount)`, the step that used to hand the shares to an account with zero reward debt."
+    },
+    {
+      "contract": "0x615b0b54e585ab83ba1c94a734cd4499dec1c956",
+      "file": "contracts/Tools/VaultEPendle.sol",
+      "line": 427,
+      "title": "Fix: the transfer reverts",
+      "text": "Both `from` and `to` are non-zero, so `_beforeTokenTransfer` reverts with \"VaultEPendle: transfer not allowed\". The revert unwinds the flash loan and the whole `execute()` call: no `getReward(receiver)`, no ETH paid out."
+    }
+  ]
+}

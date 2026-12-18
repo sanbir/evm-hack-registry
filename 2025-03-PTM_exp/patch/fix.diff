@@ -1,0 +1,11 @@
+--- a/PTM.sol
++++ b/PTM.sol
+@@ -1233,7 +1233,7 @@
+         distributor.transferUSDT(address(this), amount);
+     }
+ 
+-    function addLiquidity(uint256 tokenAmount, uint256 usdtAmount) public {
++    function addLiquidity(uint256 tokenAmount, uint256 usdtAmount) internal {
+         // add the liquidity
+ 
+         uniswapV2Router.addLiquidity(

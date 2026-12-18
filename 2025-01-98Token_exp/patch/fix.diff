@@ -1,0 +1,20 @@
+--- a/Main.sol
++++ b/Main.sol
+@@ -38,7 +38,7 @@
+         return amountOut;
+     }
+ 
+-    function swapTokensForTokens(address[] memory path, uint256 tokenAmount,uint256 tokenOutMin, address to) public {
++    function swapTokensForTokens(address[] memory path, uint256 tokenAmount,uint256 tokenOutMin, address to) internal {
+         _IPancakeRouter.swapExactTokensForTokensSupportingFeeOnTransferTokens(
+             tokenAmount,
+             tokenOutMin, 
+@@ -48,7 +48,7 @@
+         );
+     }
+ 
+-    function addLiquidity(address tokenA, address tokenB, uint256 amountADesired, uint256 amountBDesired, uint256 amountAMin, uint256 amountBMin, address to) public {
++    function addLiquidity(address tokenA, address tokenB, uint256 amountADesired, uint256 amountBDesired, uint256 amountAMin, uint256 amountBMin, address to) internal {
+         _IPancakeRouter.addLiquidity(
+             tokenA,
+             tokenB,

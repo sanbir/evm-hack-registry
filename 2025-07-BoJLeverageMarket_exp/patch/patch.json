@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Round aToken mints down and burns up, so a supply/withdraw cycle cannot take out more cbBTC than it put in",
+  "summary": "The AToken implementation behind every BoJ aToken now mints `floor(amount / index)` shares on a supply (`rayDivFloor`) and burns `ceil(amount / index)` shares on a withdrawal (`rayDivCeil`, capped at the balance), the aToken rounding of Aave v3.5. At the inflated cbBTC index (1 share = 526,644,751 wei) withdrawing 789,967,125 wei now burns 2 shares instead of 1, so the recovery loop can no longer pull the donated cbBTC back out from under the attacker's collateral share.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/aave-dao/aave-v3-origin/blob/main/src/contracts/protocol/libraries/helpers/TokenMath.sol",
+    "note": "No BoJ post-mortem, fix commit or patched redeploy was found (searched the web for the protocol, the pool address and the defimon alert the PoC cites). Upstream Aave fixed this rounding class in Aave v3.5 (TokenMath: aToken mints round down with rayDivFloor, aToken burns round up with rayDivCeil); rayDivFloor/rayDivCeil are copied verbatim from aave-v3-origin's WadRayMath. The two rules go into the BoJ AToken through two virtual hooks in ScaledBalanceTokenBase whose default keeps half-up rounding, so the VariableDebtToken, which shares that base, is unchanged. Two deviations: v3.5 burns the whole scaled balance on a withdraw-all inside the Pool's logic library, a separate unverified contract here, so the AToken caps the rounded-up burn at the user's scaled balance; and v3.5 passes treasury accruals as a scaled amount, while this Pool passes `accruedToTreasury.rayMul(index)`, so treasury mints keep half-up division, which returns exactly the accrued shares. The patched sources recompile to the on-chain runtime byte for byte before the change (solc 0.8.10, 100,000 runs, berlin). Every BoJ aToken proxy delegates to this implementation, so the fix covers all reserves. Not changed: the index inflation itself (`cumulateToLiquidityIndex` over a 1-share supply in the separately linked, unverified FlashLoanLogic library); with no rounding profit the inflated index only reprices the attacker's own fees and donation. Aave v3.1 also blocks that path in `validateFlashloanSimple` (`aToken.totalSupply() >= amount`), but that code is in the same unverified library and cannot be patched here. aToken transfers keep their rounding (they move shares, they do not create them)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x3e72d6c394e212c69b540d4ceef4cdb424670fd6",
+      "chainId": 8453,
+      "contractName": "AToken",
+      "files": [
+        "@aave/core-v3/contracts/protocol/tokenization/AToken.sol",
+        "@aave/core-v3/contracts/protocol/tokenization/base/ScaledBalanceTokenBase.sol",
+        "@aave/core-v3/contracts/protocol/libraries/math/WadRayMath.sol"
+      ]
+    }
+  ],
+  "test": "test/BoJLeverageMarket_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "32",
+    "maxProfitWei": "0",
+    "label": "Reverts with Aave error 32 (NOT_ENOUGH_AVAILABLE_USER_BALANCE): the helper's 1.5-shares withdrawal burns 2 shares, the next one finds 1 share's worth, and the whole attack unwinds, so no AERO, USDC, WETH, MORPHO, DEGEN or VIRTUAL leaves the pool"
+  },
+  "fix": {
+    "contract": "0x3e72d6c394e212c69b540d4ceef4cdb424670fd6",
+    "file": "@aave/core-v3/contracts/protocol/tokenization/AToken.sol",
+    "line": 278,
+    "occurrence": 3,
+    "title": "Fix: the withdrawal burns its shares rounded up",
+    "text": "The helper withdraws 789,967,125 cbBTC wei while 1 share is worth 526,644,751: 1.4999999972 shares. Half-up `rayDiv` burned 1 share for that, a 263,322,374-wei profit per cycle. `rayDivCeil` now burns 2, both of the helper's shares, so the withdrawal is paid for at full value."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 59,
+      "title": "Same attack: flash-borrow cbBTC from Morpho",
+      "text": "`execute()` borrows 10,537,110,432 cbBTC wei from Morpho Blue exactly as in the vulnerable run. Everything below happens inside `onMorphoFlashLoan`."
+    },
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "The cbBTC reserve is still cut to 1 share",
+      "text": "Deposit 100, withdraw 99. At the starting index of exactly 1.0 floor, ceil and half-up rounding all agree, so the attack contract keeps 1 share, the reserve's whole supply. The patch does not change this step."
+    },
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "The index still inflates",
+      "text": "After the 7,024,740,288-wei donation, 150 self-paid flash loans fold their fees onto that single share. The index reaches ~5.27e35: 1 share is worth 526,644,751 cbBTC wei (5.27 cbBTC). The patch leaves the index math alone."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "The borrows still go through",
+      "text": "WETH, USDC, AERO, MORPHO, DEGEN and VIRTUAL are borrowed against the 1 share. At this point the share is still really backed: the aToken holds the attacker's donation and fees. The theft needs the next step, which takes that cbBTC back out."
+    },
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "The helper starts its supply/withdraw loop",
+      "text": "A fresh helper supplies 1,053,289,502 wei, 2 shares' worth, and gets 2 shares (the floor agrees with half-up here). On the original code each following withdrawal of 1.5 shares' worth burned only 1 share."
+    },
+    {
+      "contract": "0x3e72d6c394e212c69b540d4ceef4cdb424670fd6",
+      "file": "@aave/core-v3/contracts/protocol/tokenization/AToken.sol",
+      "line": 278,
+      "occurrence": 3,
+      "title": "Fix: 1.5 shares' worth burns 2 shares",
+      "text": "`_getBurnScaledAmount` divides with `rayDivCeil`: 789,967,125 / 526,644,751 = 1.4999999972, rounded up to 2. The helper keeps no share and pockets no rounding profit."
+    },
+    {
+      "contract": "0x3e72d6c394e212c69b540d4ceef4cdb424670fd6",
+      "file": "@aave/core-v3/contracts/protocol/tokenization/AToken.sol",
+      "line": 266,
+      "occurrence": 7,
+      "title": "The next cycle has nothing to gain",
+      "text": "The loop's 526,644,751-wei supply mints `floor(1.0000000000)` = 1 share. Its withdrawal of 789,967,125 wei exceeds that share's value, so the Pool rejects it with `32` (NOT_ENOUGH_AVAILABLE_USER_BALANCE) and the whole transaction, borrows included, unwinds."
+    }
+  ]
+}

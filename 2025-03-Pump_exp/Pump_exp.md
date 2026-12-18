@@ -364,6 +364,70 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Let only the listing's router pull move tokens into the pair before listing.** The pre-listing
+guard in `_beforeTokenTransfer()` exempted every transfer *from* the token contract. It now exempts
+such a transfer only when the caller is the DEX router, which is how `_makeLiquidityPool()`'s
+`addLiquidityETH` pulls the 200M `liquidityAmount`. `buyToken()`'s `this.transfer(receiver, …)` is
+made by the token contract itself, so a bonding-curve buy with `receiver = pair` now reverts. One
+line changes; storage layout, constructor and external interface are unchanged. The four victim
+tokens run identical bytecode, so the same patched `Token.sol` is etched over all four.
+
+```diff
+     // only listed token can do erc20 transfer functions
+     function _beforeTokenTransfer(address from, address to, uint256 amount) internal override {
+-        if  (!listed && to == pair && from != address(this)) {
++        if  (!listed && to == pair && (from != address(this) || msg.sender != IPump(manager).getUniswapV2Router())) {
+             revert TokenNotListed();
+         }
+         return super._beforeTokenTransfer(from, to, amount);
+```
+
+**Why it stops the exploit.** The attack needs a non-empty pair before listing: it buys 0.001 BNB
+of curve tokens with `receiver = pair`, adds 1 WBNB and `mint()`s itself in as the first LP at a
+ratio it chose. With the fix, that first `buyToken()` reaches `this.transfer(pair, …)` and the
+guard reverts with `TokenNotListed()`: the token is not listed, the recipient is the pair, and the
+caller is the token, not the router. The revert unwinds the whole flash-loan transaction. No pair
+is seeded, no token is force-listed, and the attacker gets 0 BNB instead of 11.29 BNB. The router's
+pull still passes because the token approves the router only inside `_makeLiquidityPool()`, so
+that `transferFrom` is the listing itself.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy was found. The only public report is
+the [TenArmor alert](https://x.com/TenArmorAlert/status/1897115993962635520), and the `Pump` factory
+([contracts_Pump.sol](sources/Pump_a77253/contracts_Pump.sol)) deploys the same `Token.sol`. The
+fix is ours. It implements item 1 of the Remediation above: the `address(this)` exemption is limited
+to the listing path. Instead of the suggested `_listing` flag it checks the caller, so no state
+variable is added. Items 2–5 would also help, but this single change already keeps the pair empty
+until listing.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/Token.sol](patch/src/contracts/Token.sol)) is compiled with the on-chain
+contract's exact compiler settings and etched over the four tokens at the fork block
+([patch/runtime/](patch/runtime/0x09762e00ce0de8211f7002f70759447b1f2b1892.hex)).
+[test/Pump_patch.sol](test/Pump_patch.sol) runs the same `AttackContract` against both versions:
+
+```bash
+_shared/run_poc.sh 2025-03-Pump_exp --match-path test/Pump_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: attacker nets 11.290895446051366537 BNB; all four tokens force-listed |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `TokenNotListed()`; attacker profit 0; every pair still holds 0 tokens and its WBNB, `bondingCurveSupply` and `listed` unchanged |
+| `test_patched_buyAndListingStillWork` (functionality) | PASS: a 0.1 BNB curve buy works; a holder still cannot transfer into the pair before listing; the buy that completes the curve lists `TEST` with the full 200,000,000 tokens and 20.0000003 WBNB in the pair; transfers into the pair work after listing |
+
+Both attack tests deploy `AttackContract` with CREATE2, because the fork state already holds code
+at the test contract's first CREATE address. That collision is also why the original
+`testExploit()` currently fails under `_shared/run_poc.sh` (`CreateCollision`), with or without the
+patch test.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the guard that reverts the first
+`buyToken()` aimed at the pair.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

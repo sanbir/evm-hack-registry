@@ -303,6 +303,64 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Check the caller's authorization before paying out a token's vested reward.** The
+`to == address(this)` branch of `_update()` now calls `_checkAuthorized(previousOwner, auth, tokenId)`
+before `claimReward()`: the OpenZeppelin owner/approval check that `super._update()` would have run,
+and that the override skipped. Nothing else changes: same storage layout, same external interface,
+the claim-by-sending-to-the-contract flow keeps working for the holder.
+
+```diff
+     function _update(address to, uint256 tokenId, address auth) internal override returns (address) {
+         address previousOwner = _ownerOf(tokenId);
+         if (to == address(this)) {
++            _checkAuthorized(previousOwner, auth, tokenId); // FIX: only the owner or an approved operator may claim
+             claimReward(tokenId);
+         }else {
+             previousOwner = super._update(to, tokenId, auth);
+```
+
+**Why it stops the exploit.** The attack calls `transferFrom(owner, BTNFT, id)` for every tokenId
+without any approval from the owners. `transferFrom` passes the caller as `auth`, so the new check
+sees that the attacker contract neither owns tokenId 1 nor is approved for it and reverts with
+`ERC721InsufficientApproval` before `claimReward()` runs. `attackTx1()` reverts as a whole: the
+attacker harvests 0 BTT (19,158.41 BTT on the original code), the BTNFT contract keeps its
+92,365.51 BTT, and there is nothing to sell for BUSD.
+
+**Provenance.** [Verichains' incident analysis](https://blog.verichains.io/p/btnft-incident-improper-validation)
+names the cause: when the receiver is the BTNFT contract itself, `_update()` calls `claimReward()`,
+which sends BTT to the caller without checking that the caller owns the NFT. It gives no code fix,
+and no fixed redeploy or fix commit of BTNFT was found, so the code change is ours. It restores the
+missing authorization check only. `claimReward()` still pays `msg.sender`, which after the check is
+the holder or an operator the holder approved for that token (remediation item 3 above, paying the
+holder in every case, would be a further hardening, not needed to stop this attack).
+
+**Verified with Foundry.** The patched source ([patch/src/BTNFT.sol](patch/src/BTNFT.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `BTNFT` at
+the fork block ([patch/runtime/](patch/runtime/0x0fc91b6fea2e7a827a8c99c91101ed36c638521b.hex)).
+[test/BTNFT_patch.sol](test/BTNFT_patch.sol) runs the PoC's `AttackerC` (deployed with CREATE2,
+because the fork state already has code at its CREATE address) against both versions:
+
+```bash
+_shared/run_poc.sh 2025-04-BTNFT_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_rewardPotDrained` (control, original code) | PASS: attacker harvests 19,158.41 BTT and sells it for 19,025.92 BUSD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attackTx1()` reverts with `ERC721InsufficientApproval(<attacker contract>, 1)`; attacker 0 BTT, BTNFT keeps 92,365.51 BTT, token 1's `claimedAmount` unchanged |
+| `test_patched_ownerCanStillClaim` (claiming still works) | PASS: the holder of token 1 claims its 29.05 vested BTT and keeps the NFT; an approved operator can claim token 2; a stranger's claim on token 3 reverts; ordinary transfers work |
+
+The original `test/BTNFT_exp.sol` fails with `CreateCollision` on the shared fork state, with or
+without this patch (its `AttackerC` CREATE address already has code there).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `BTNFT`. "Go to the fix" stops on the authorization check that
+reverts the first `transferFrom`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into this standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated PoCs that fail to compile under a whole-project `forge build`):

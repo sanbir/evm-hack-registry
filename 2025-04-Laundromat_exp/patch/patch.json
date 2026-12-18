@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Require the fixed payment on every deposit",
+  "summary": "deposit() enforces `msg.value == payment` again (the check was shipped commented out), so each ring slot is backed by a real 1 ETH deposit. The attacker's zero-value deposits throw, the ring stays at 1/5, and the honest depositor's 1 ETH stays in the mixer.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/blackyblack/laundromat/blob/master/contracts/Laundromat.sol",
+    "note": "The mixer was abandoned in 2016 and never redeployed or fixed: in the author's public repository (blackyblack/laundromat) the payment check is commented out in every commit of contracts/Laundromat.sol, including master. The only public analysis is the TenArmor alert linked from the PoC (https://x.com/TenArmorAlert/status/1909814943290884596). The fix re-enables the author's own commented-out line, unchanged; no storage, interface or other code changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x934cbbe5377358e6712b5f041d90313d935c501c",
+      "chainId": 1,
+      "contractName": "Laundromat",
+      "files": ["Laundromat.sol"]
+    }
+  ],
+  "test": "test/Laundromat_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the first free deposit: the ring stays at 1/5 and the mixer keeps its 1 ETH"
+  },
+  "fix": {
+    "contract": "0x934cbbe5377358e6712b5f041d90313d935c501c",
+    "file": "Laundromat.sol",
+    "line": 83,
+    "title": "Fix: a deposit must pay the fixed amount",
+    "text": "deposit() now throws unless msg.value equals payment (1 ETH). The attacker's first deposit sends 0 ETH, so it throws before its public key is pushed or gotParticipants is incremented. Filling the 4 free slots would now cost 4 ETH, one deposit per withdrawal, instead of nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Same attack: a free deposit into ring slot 1",
+      "text": "run() starts exactly as before: it calls Laundromat.deposit() with its own public key and sends 0 ETH."
+    },
+    {
+      "contract": "0x934cbbe5377358e6712b5f041d90313d935c501c",
+      "file": "Laundromat.sol",
+      "line": 83,
+      "title": "Fix: the payment check runs",
+      "text": "The re-enabled check compares msg.value (0) with payment (1 ETH) and throws. Nothing is written: pubkeys1, pubkeys2 and gotParticipants keep their values and the ring stays at 1 of 5 members."
+    },
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "The attack stops at the first deposit",
+      "text": "The low-level call returns false, so require(s1) reverts the whole run(). The attacker never fills the ring, so withdrawStart() and withdrawFinal() are never reached and the honest depositor's 1 ETH stays in the mixer."
+    }
+  ]
+}

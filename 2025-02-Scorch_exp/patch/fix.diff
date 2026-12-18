@@ -1,0 +1,12 @@
+--- a/Scorch.sol
++++ b/Scorch.sol
+@@ -844,6 +844,9 @@
+     // msg.sender burns tokens and recieve uniswap rate TAX FREE, instead of selling.
+     function scorch(uint256 amount) public returns (bool) {
+         require(balanceOf(_msgSender()) >= amount, "not enough funds to burn");
++        // price only against reserves that were not moved in this block
++        (, , uint32 pairUpdatedAt) = IUniswapV2Pair(uniswapPair).getReserves();
++        require(pairUpdatedAt != uint32(block.timestamp), "pair reserves moved this block");
+ 
+         address[] memory path = new address[](2);
+         path[0] = address(this);

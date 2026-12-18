@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restrict setTrustedForwarder() to the owner",
+  "summary": "`setTrustedForwarder()` gets the contract's own `onlyOwner` modifier. A stranger can no longer make itself the trusted forwarder, so `_msgSender()` keeps returning the real `msg.sender` for its calls and none of the spoofed owner, dev, treasury or staker calls can follow.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://coincodecap.com/crosswise-hacked-leading-to-the-loss-of-879k",
+    "note": "The same MasterChef was first exploited through this function in January 2022 (~$879K); PeckShield's root-cause analysis, as reported, names the publicly exposed privileged function setTrustedForwarder(). Crosswise's response was operational (balance snapshots, compensation, audits before a redeploy); no fix commit or patched redeploy of this contract was found, and the contract stayed live, which is why it was drained again in May 2025. The code change that removes the named cause, adding the contract's existing onlyOwner modifier, is ours. No storage, interface or other function changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x70873211cb64c1d4ec027ea63a399a7d07c4085b",
+      "chainId": 56,
+      "contractName": "MasterChef",
+      "files": [
+        "MasterChef.sol"
+      ]
+    }
+  ],
+  "test": "test/crosswise_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "caller is not the owner",
+    "label": "Reverts with \"caller is not the owner\": the forwarder is not changed, no CRSS is pulled from the staker, and the pair keeps its 9.77 WBNB"
+  },
+  "fix": {
+    "contract": "0x70873211cb64c1d4ec027ea63a399a7d07c4085b",
+    "file": "MasterChef.sol",
+    "line": 3195,
+    "title": "Fix: only the owner may change the trusted forwarder",
+    "text": "setTrustedForwarder() now carries onlyOwner. The attack contract is not the forwarder yet, so _msgSender() returns its own address, which is not the owner, and the call reverts with \"caller is not the owner\". Without the forwarder role there is no calldata suffix to forge, so the owner, dev, treasury and staker spoofs that follow can never happen."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "Same attack: read the real owner",
+      "text": "run() starts exactly as before and reads MasterChef.owner(), the address it plans to impersonate once it is the trusted forwarder."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "Try to become the trusted forwarder",
+      "text": "run() calls MasterChef.setTrustedForwarder(address(this)), the call that hands over every identity on the vulnerable contract."
+    },
+    {
+      "contract": "0x70873211cb64c1d4ec027ea63a399a7d07c4085b",
+      "file": "MasterChef.sol",
+      "line": 3195,
+      "title": "Fix: setTrustedForwarder() is owner-only",
+      "text": "The patched function runs the contract's onlyOwner modifier before touching trustedForwarder."
+    },
+    {
+      "contract": "0x70873211cb64c1d4ec027ea63a399a7d07c4085b",
+      "file": "MasterChef.sol",
+      "line": 2619,
+      "title": "The owner check sees the real caller",
+      "text": "trustedForwarder is still the legitimate forwarder, so _msgSender() is plain msg.sender: the attack contract. owner() != attack contract, so the require fails with \"caller is not the owner\" and the whole run() reverts. The staker's 10.32M CRSS and the pair's 9.77 WBNB stay where they were."
+    }
+  ]
+}

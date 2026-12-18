@@ -400,6 +400,75 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Run the pair burn only while the bonding curve is active.** `removeLiquidityWhenKIncreases()`
+now starts with `require(bondingCurve, ...)`, the same condition its only internal caller (the
+transfer hook `handleTaxSellAndLpKValue`) already checks. That one line is the whole patch: no
+storage layout change, no interface change, no constructor change.
+
+```diff
+ function removeLiquidityWhenKIncreases() public {
++require(bondingCurve, "K maintenance only runs on the bonding curve");
+ (uint256 tokenReserve, uint256 wethReserve) = getReservesSorted();
+ uint256 currentK = tokenReserve * wethReserve;
+ if (currentK > (105 * INITIAL_UNISWAP_K / 100)) {
+ IUniswapV2Pair pair = IUniswapV2Pair(uniswapV2Pair);
+ _balances[uniswapV2Pair] -= tokenReserve * (currentK - INITIAL_UNISWAP_K) / currentK;
+ pair.sync();
+```
+
+(The verified source has no indentation and pads lines with stray carriage returns; the blank
+lines are left out above. [patch/fix.diff](patch/fix.diff) is the byte-exact diff.)
+
+**Why it stops the exploit.** The K-maintenance burn is part of the launch-phase price curve:
+the token itself only runs it `if (bondingCurve)`. LAURA had already graduated: `bondingCurve` is
+`false` at the fork block (the patch test asserts it, and the attacker's buy and `addLiquidity`
+transfers in [output.txt](output.txt) run no curve or K logic). From then on the pair is an
+ordinary Uniswap pool with outside LPs, and the only way to reach the burn was the public entry
+point, which skipped the check. With the fix the attacker's direct call reverts before reading the
+reserves, so the 13,107.5 LAURA are never deleted from the pair, `sync()` never runs, and the
+revert unwinds the whole flash-loan transaction: profit 0 (vs 12.34 ETH), and the pair keeps its
+6,099,572.13 LAURA / 16.466 WETH reserves.
+
+**Provenance.** No post-mortem, fix commit or patched `PumpToken` redeploy was found; the patch is
+derived. Remediation item 3 above (gate or remove the public entry point) is the direction taken;
+making the function `internal` would block the same thing, but keeping it `public` with the guard
+leaves the interface intact and makes the call revert with a reason. The guard does not change the
+launch-phase design, where any transfer already triggers the burn, so a third party who adds
+liquidity before graduation remains exposed to it; that is a flaw of the curve design itself, not
+of this entry point. The Preconditions section above says `bondingCurve == true` at the fork
+block; on-chain it is `false`, which is exactly why the burn is reachable only through the public
+call.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/PumpToken.sol](patch/src/contracts/PumpToken.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the `PumpToken`
+implementation (`0x539d5407…`) that the LAURA clone delegatecalls into
+([patch/runtime/](patch/runtime/0x539d54074e052ae82de4936ae6bb213ab773559e.hex)).
+[test/LAURAToken_patch.sol](test/LAURAToken_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-01-LAURAToken_exp --match-path test/LAURAToken_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker profit 12.340357077284305206 ETH; pair WETH 16.466 → 4.126 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `K maintenance only runs on the bonding curve`; profit 0, pair reserves unchanged (6,099,572.13 LAURA / 16.466 WETH) |
+| `test_patched_graduatedPoolCannotBeBurned` | PASS: with K pushed above the trigger by a 100 WETH donation, the direct call reverts and the pair's LAURA is untouched |
+| `test_patched_tradingStillWorks` | PASS: 1 WETH buys 348,236.21 LAURA, a plain transfer works, selling half returns 0.5117 WETH |
+| `test_patched_curvePhaseKMaintenanceStillWorks` | PASS: with `bondingCurve` set to true, the call trims the pair's LAURA so K returns to `INITIAL_UNISWAP_K` |
+
+The folder's original `testPoC()` fails with `CreateCollision` on the offline fork state (its
+first `new` lands on an address that already has code), with or without the patch test; the patch
+test deploys its copy of the attacker with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the `require` that reverts the
+attacker's direct call.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several unrelated

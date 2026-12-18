@@ -330,6 +330,61 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Make `addFixedDay()` owner-only.** `addFixedDay()` gets the `onlyOwner` modifier that every
+other admin setter of `ABCCApp` already carries (`setPartUSDT`, `setClaimFee`, `setSettlePrice`, …).
+This is remediation item 1 above and nothing more: one line changes, with no storage layout,
+constructor or interface change, and the vesting formula in `getCanClaimUSDT()` is untouched.
+
+```diff
+-    function addFixedDay(uint target) public {
++    function addFixedDay(uint target) public onlyOwner {
+```
+
+**Why it stops the exploit.** The attack only pays because the depositor can move the vesting
+clock itself: `addFixedDay(1_000_000_000)` between `deposit()` and `claimDDDD()` turns a
+150 BUSD/day vest into the full 25,000 BUSD credit at once. With the fix the exploit contract is
+not the owner, so that call reverts with `OwnableUnauthorizedAccount(<exploit contract>)` before
+`fixedDay` changes. The revert unwinds the deposit and the Moolah flash loan: `ABCCApp` keeps all
+2,983,610.63 DDDD of its reserve, `fixedDay` stays 0 and the attacker gains 0 BUSD (vs
++10,062.26 BUSD and a reserve left with 24,422.74 DDDD on the original code). An honest
+depositor still vests one daily share per real day, and the owner can still set the offset.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of `ABCCApp` was found: the
+DeFiHackLabs entry links only the
+[TenArmorAlert alert](https://x.com/TenArmorAlert/status/1959457212914352530). The patch is our
+own minimal fix of the named cause, using the OpenZeppelin v5 `Ownable` the contract already
+inherits. The sparse fork state does not hold `Ownable._owner` (slot 0), which only the fixed
+line reads; the test and the Playground overlay set it to its real value at the fork block,
+`0x58b0525c68f1e9fd7fc5b7d21ab5c235320b1a48` (`cast storage … 0 --block 58615054`; the latest
+block returns the same EOA).
+
+**Verified with Foundry.** The patched source
+([patch/src/contract/abcc/ABCCApp.sol](patch/src/contract/abcc/ABCCApp.sol)) is compiled with
+the on-chain contract's exact compiler settings, immutables carried over, and etched over the
+live `ABCCApp` at the fork block
+([patch/runtime/](patch/runtime/0x1bc016c00f8d603c41a582d5da745905b9d034e5.hex)).
+[test/ABCCApp_patch.sol](test/ABCCApp_patch.sol) runs the same `AttackContract` against both
+versions (deployed with CREATE2, because the fork state already has code at the test contract's
+first CREATE address):
+
+```bash
+_shared/run_poc.sh 2025-08-ABCCApp_exp --match-path test/ABCCApp_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reserveDrained` (control, original code) | PASS: attacker +10,062.26 BUSD; `ABCCApp` DDDD 2,983,610.63 → 24,422.74 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `OwnableUnauthorizedAccount`; DDDD reserve unchanged at 2,983,610.63, `fixedDay` 0, attacker +0 BUSD |
+| `test_patched_vestingAndOwnerOffsetStillWork` (functionality) | PASS: a 1,000 BUSD deposit vests 10 BUSD/day, after 10 real days 100 BUSD are claimable and `claimDDDD()` pays them out in DDDD; a depositor's `addFixedDay()` reverts, the owner's works |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `addFixedDay()`. "Go to the fix" jumps to the `onlyOwner` check
+where the clock change is refused.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several unrelated PoCs that fail to compile under a whole-project `forge build`):

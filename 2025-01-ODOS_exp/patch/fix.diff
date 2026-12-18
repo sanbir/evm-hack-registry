@@ -1,0 +1,42 @@
+--- a/OdosLimitOrderRouter.sol
++++ b/OdosLimitOrderRouter.sol
+@@ -2112,12 +2112,29 @@
+   }
+ }
+ 
++// OpenZeppelin Contracts (last updated v4.9.0) (utils/cryptography/SignatureChecker.sol)
++// (only the ERC-1271 check, as used by the redeployed Odos router)
++library SignatureChecker {
++    function isValidERC1271SignatureNow(
++        address signer,
++        bytes32 hash,
++        bytes memory signature
++    ) internal view returns (bool) {
++        (bool success, bytes memory result) = signer.staticcall(
++            abi.encodeWithSelector(IERC1271Wallet.isValidSignature.selector, hash, signature)
++        );
++        return (success &&
++            result.length >= 32 &&
++            abi.decode(result, (bytes32)) == bytes32(IERC1271Wallet.isValidSignature.selector));
++    }
++}
++
+ error InvalidEip1271Signature(bytes32 orderHash, address account, bytes signature);
+ error OrderNotPresigned(bytes32 orderHash, address account);
+ error InvalidPresignLength(uint256 expectedLength, uint256 actualLength);
+ 
+ /// @notice Limit order signature validator
+-contract SignatureValidator is UniversalSigValidator {
++contract SignatureValidator {
+ 
+   /// @dev Storage for keeping pre-signed orders
+   mapping(address account => mapping(bytes32 orderHash => bool preSigned)) public preSignedOrders;
+@@ -2172,7 +2189,7 @@
+       // and the remaining part of the bytes array contains the signature.
+       bytes calldata signature = encodedSignature[20:];
+ 
+-      if (!isValidSig(account, orderHash, signature)) {
++      if (!SignatureChecker.isValidERC1271SignatureNow(account, orderHash, signature)) {
+         revert InvalidEip1271Signature(orderHash, account, signature);
+       }
+     } else { // validationMethod == SignatureValidationMethod.PreSign

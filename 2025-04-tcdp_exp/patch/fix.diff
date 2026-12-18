@@ -1,0 +1,11 @@
+--- a/tCDP.sol
++++ b/tCDP.sol
+@@ -108,7 +108,7 @@
+     */
+     function transferFrom(address from, address to, uint256 value) public returns (bool) {
+         _transfer(from, to, value);
+-        _allowed[msg.sender][to] = _allowed[msg.sender][to].sub(value);
++        _allowed[from][msg.sender] = _allowed[from][msg.sender].sub(value);
+         return true;
+     }
+ 

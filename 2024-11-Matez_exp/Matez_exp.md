@@ -384,6 +384,68 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Reject stake amounts that do not fit the oracle's uint128.** Right after its registration check,
+`stake()` now requires `amnt <= type(uint128).max` (`"Amount exceeds uint128"`), so the `uint128(amnt)` cast that
+prices the deposit can no longer drop the high bits. This is remediation item 1 above and nothing
+more: the new check replaces a whitespace-only line, so no other line moves, and the storage
+layout, the constructor/immutables and the external interface are unchanged.
+
+```diff
+     function stake(uint256 amnt) public {
+         require(users[msg.sender].id != 0  ,"Register Before Deposit!");
+-        
++        require(amnt <= type(uint128).max, "Amount exceeds uint128");
+         users[msg.sender].invest_count++;
+         address sponsor = users[msg.sender].sponsor;
+         if(users[msg.sender].invest_count==1){
+```
+
+**Why it stops the exploit.** The attack needs an `amnt` whose low 128 bits are zero, so that the
+oracle quote, and with it the `transferFrom`, is 0 while the full `amnt` is credited to
+`selfInvest`, `directInvest` and `teamInvest`. Every such `amnt` is at least `2^128`, one more than
+the new bound, so the attacker's first `stake(2^128)` reverts before anything is credited. With the
+bound in place, `uint128(amnt) == amnt`: the MATEZ pulled is always the quote for the same amount
+that is credited. The revert unwinds the whole attack transaction, so the 25 Sybil stakes and the
+`claim(3, 1, 0)` reward never happen; the staking contract keeps its 7377.414873579215273538 MATEZ.
+
+**Provenance.** No post-mortem, fix commit or fixed redeploy of `MatezStakingProgram` was found; the
+only public analysis is [TenArmor's alert](https://x.com/TenArmorAlert/status/1859830885966905670),
+which names the `uint128` truncation. The patch is the minimal checked bound of remediation item 1
+(the same effect as `SafeCast.toUint128`, written inline for Solidity 0.7.6). Item 2 (credit the
+transferred amount) would also remove the mismatch, but the credit is kept in USD units while the
+transfer is in MATEZ, so it would need a wider rewrite of the accounting.
+
+**Verified with Foundry.** The patched source ([patch/src/MatezStakingProgram.sol](patch/src/MatezStakingProgram.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `MatezStakingProgram` at the fork block
+([patch/runtime/](patch/runtime/0x326fb70ef9e70f8f4c38cfbfaf39f960a5c252fa.hex)).
+[test/Matez_patch.sol](test/Matez_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-11-Matez_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_freeStakeClaimsReward` (control, original code) | PASS: `selfInvest` = 2^128 for 0 MATEZ paid, `directs` = 25, attacker receives 1.753044885823151963 MATEZ from the staking contract |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Amount exceeds uint128`; attacker 0 MATEZ, staking contract keeps 7377.414873579215273538 MATEZ, attacker never registered |
+| `test_patched_honestStakeStillWorks` (staking still works) | PASS: a 500e18 stake pulls its 4.382612214557879909 MATEZ quote and credits exactly 500e18 to `selfInvest` and to the sponsor's `directInvest` |
+
+The folder's two original tests fail the same way with or without the patch test, so the failures
+come from the setup, not from the patch: `test/Matez_exp.sol` hits `CreateCollision` on its first helper
+deploy (the saved fork state already has code at that address; the patch test deploys its
+attacker with CREATE2 for this reason), and `test/2024-11-Matez.sol` is the Playground's
+standalone exploit: it creates no fork, so in forge its first call to the staking address (no code
+there) reverts.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `stake()`. "Go to the fix" jumps to the new bound check, where the
+first `stake(2^128)` reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop the BASIC action from making the Settler call transferFrom",
+  "summary": "basicSellToPool() now reverts with `ConfusedDeputy` when the calldata it is about to forward to `pool` starts with the `transferFrom` selector. The check sits after every branch has patched `data`, so no choice of `sellToken`, `offset` or `bps` can make the Settler spend an allowance someone granted it.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/0xProject/0x-settler/blob/master/README.md",
+    "note": "0x shipped no code change: its stance is that Settler holds no allowances ('Settler can be more lax with the calls that it makes to other contracts because it does not hold TVL or allowances', README) and that users must 'never set allowances on Settler' (0x statement quoted by rekt.news, https://rekt.news/drained-by-design). The current master Basic.sol still has the same address(0) branch and the same Permit2/AllowanceHolder-only target deny-list. The fix is ours: it enforces that design rule in code by refusing to forward an allowance-spending transferFrom. It is placed just before the call, after the ETH and token branches have written their amount into data, because those branches can overwrite the selector word (offset 0) and the token branch can be fed any amount through an attacker-minted sellToken; a check only on the address(0) branch could be bypassed that way."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x0d0e364aa7852291883c162b22d6d81f6355428f",
+      "chainId": 1,
+      "contractName": "MainnetSettler",
+      "files": [
+        "src/flat/MainnetTakerSubmittedFlat.sol"
+      ]
+    }
+  ],
+  "test": "test/ZeroExSettler_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ConfusedDeputy()",
+    "label": "Reverts with ConfusedDeputy(): the victim keeps its 3,008 USDT, the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0x0d0e364aa7852291883c162b22d6d81f6355428f",
+    "file": "src/flat/MainnetTakerSubmittedFlat.sol",
+    "line": 5891,
+    "title": "Fix: the Settler refuses to forward a transferFrom",
+    "text": "Just before the external call, basicSellToPool() looks at the first four bytes of the calldata it is about to send. They are `0x23b872dd`, `transferFrom(address,address,uint256)`, so it reverts with `ConfusedDeputy()`. The Settler never calls USDT, so the victim's allowance to it is never spent."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Same attack: forge the transferFrom calldata",
+      "text": "SettlerExploit encodes USDT.transferFrom(victim, attacker, 3,008 USDT), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "Wrap it in BASIC and call execute()",
+      "text": "The calldata goes into BASIC(sellToken=address(0), bps=10_000, pool=USDT, offset=0, data) and the exploit calls MainnetSettler.execute(). Anyone may still call execute()."
+    },
+    {
+      "contract": "0x0d0e364aa7852291883c162b22d6d81f6355428f",
+      "file": "src/flat/MainnetTakerSubmittedFlat.sol",
+      "line": 5853,
+      "title": "basicSellToPool(): the target deny-list still passes",
+      "text": "_isRestrictedTarget(pool) only blocks Permit2 and AllowanceHolder. USDT is neither, so basicSellToPool() goes on with pool, offset and data still attacker-controlled. Nothing up to here has changed."
+    },
+    {
+      "contract": "0x0d0e364aa7852291883c162b22d6d81f6355428f",
+      "file": "src/flat/MainnetTakerSubmittedFlat.sol",
+      "line": 5875,
+      "title": "The address(0) branch is taken, unchanged",
+      "text": "sellToken is address(0), so the branch only checks offset == 0 and leaves data untouched. In the vulnerable code the very next step was the call to USDT."
+    },
+    {
+      "contract": "0x0d0e364aa7852291883c162b22d6d81f6355428f",
+      "file": "src/flat/MainnetTakerSubmittedFlat.sol",
+      "line": 5891,
+      "title": "Fix: transferFrom is refused",
+      "text": "The new check reads the selector of `data`: 0x23b872dd, transferFrom. The Settler reverts with ConfusedDeputy() before calling USDT. The whole execute() call unwinds; the victim's 3,008 USDT and its allowance stay where they were."
+    }
+  ]
+}

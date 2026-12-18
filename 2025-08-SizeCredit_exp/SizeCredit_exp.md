@@ -348,6 +348,74 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Only let GenericRoute call the DEX routers the zap was deployed with.** `_swapGenericRoute()`
+now reverts with `INVALID_ADDRESS(router)` unless the decoded `router` is one of the four router
+immutables the other swap branches already call (`oneInchAggregator`, `unoswapRouter`,
+`uniswapV2Router`, `uniswapV3Router`). The caller still supplies the route calldata, but no
+longer the call target. Nothing else changes: no storage, no new immutables, no interface
+change; the error is Size's existing `Errors.INVALID_ADDRESS(address)`.
+
+```diff
+     function _swapGenericRoute(bytes memory data) internal {
+         GenericRouteParams memory params = abi.decode(data, (GenericRouteParams));
+ 
++        // Only the DEX routers this contract was deployed with may be called, never a token or any other contract
++        if (
++            params.router != address(oneInchAggregator) && params.router != address(unoswapRouter)
++                && params.router != address(uniswapV2Router) && params.router != address(uniswapV3Router)
++        ) {
++            revert Errors.INVALID_ADDRESS(params.router);
++        }
++
+         // Approve router to spend collateral token
+         IERC20(params.tokenIn).forceApprove(params.router, type(uint256).max);
+ 
+```
+
+**Why it stops the exploit.** The theft needs the zap to call the PT-wstUSR token itself, so that
+`transferFrom(victim, attacker, 20,000e18)` runs with `LeverageUp` as the approved spender. With
+the fix, the forged `size` market still gets the attacker through the leverage and token checks,
+but `_swapGenericRoute()` rejects `router` = PT-wstUSR before it approves or calls anything, and
+the whole `leverageUpWithSwap()` call reverts with `INVALID_ADDRESS(0x23E6…1066)`. The victim
+keeps its 25,587.47 PT-wstUSR and its 20,000 PT allowance to the zap. The allowed routers (the
+Uniswap V2 router and SwapRouter02 on this deployment; the two 1inch slots hold the `0xff…ff`
+placeholder) only ever pull tokens from their caller, so a route through them can spend the zap's
+own balance but not a third party's approval.
+
+**Provenance.** Derived. No post-mortem, fix commit or patched redeploy from Size was found: the
+periphery repository is not public, and searches of the web and of the SizeCredit / rheo-xyz
+GitHub organisations found only third-party incident write-ups. The patch is remediation item 1
+above (a router allow-list for `GenericRoute`). Because the fix is applied to the deployed
+runtime, it cannot add immutables or constructor arguments, so the allow-list is the set of
+routers the contract was already constructed with; a redeployed contract could take a governed
+allow-list instead. Items 2-5 (no standing approvals, authenticating `size`, balance checks) are
+hardening and are not needed to close this path.
+
+**Verified with Foundry.** The patched source ([patch/src/src/liquidator/DexSwap.sol](patch/src/src/liquidator/DexSwap.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `LeverageUp` at the fork block
+([patch/runtime/](patch/runtime/0xf4a21ac7e51d17a0e1c8b59f7a98bb7a97806f14.hex)).
+[test/SizeCredit_patch.sol](test/SizeCredit_patch.sol) runs the same exploit contract against both
+versions:
+
+```bash
+_shared/run_poc.sh 2025-08-SizeCredit_exp --match-path test/SizeCredit_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsApproval` (control, original code) | PASS: attacker receives 20,000 PT-wstUSR, victim loses 20,000, allowance drops to 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `INVALID_ADDRESS(PT-wstUSR)`; attacker 0 PT, victim keeps 25,587.465 PT and its 20,000 allowance |
+| `test_patched_genericRouteThroughAllowedRouterStillWorks` (zap still works) | PASS: a user zaps 1,000 borrow tokens into 1,000 collateral through a `GenericRoute` to the zap's `uniswapV3Router` (a 1:1 mock router placed there; mock Size market) and is credited 1,000 collateral; a route to any other target reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `LeverageUp`. "Go to the fix" stops on the router check that
+reverts before the token call.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

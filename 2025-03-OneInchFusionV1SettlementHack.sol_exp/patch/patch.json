@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject an interaction whose length does not fit inside the order calldata",
+  "summary": "`_settleOrder` now reverts with `IncorrectCalldataParams()` unless the interaction's length word and bytes lie inside `data`. A length like `0xfff…fe00` (-512) can no longer wrap `add(interactionLength, suffixLength)` to 0 or slide the suffix-write offset backwards, so the dynamic suffix is always appended at the real end of the interaction and cannot be forged.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.decurity.io/research/yul-calldata-corruption-1inch-postmortem",
+    "note": "Decurity's post-mortem names the cause (unchecked `interactionLength` in the Yul of `_settleOrder` letting `ptr + interactionOffset + interactionLength` underflow) but describes no code fix: Fusion V1 had been deprecated in 2023 and the incident ended in a negotiation with the attacker. A later version of the contract in 1inch's repository (limit-order-settlement commit 669e761660f35c2acf9628940e2d1864a6e21a15, May 2023) no longer reads the length in Yul; it takes the interaction as a Solidity calldata slice (`args.interaction`), whose decoder rejects any offset or length that does not fit the calldata. The patch adds that same bound as one check in the V1 Yul, using the contract's own declared but unused `IncorrectCalldataParams` error; the code fix is ours."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa88800cd213da5ae406ce248380802bd53b47647",
+      "chainId": 1,
+      "contractName": "Settlement",
+      "files": [
+        "contracts/Settlement.sol"
+      ]
+    }
+  ],
+  "test": "test/OneInchFusionV1SettlementHack.sol_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "IncorrectCalldataParams()",
+    "label": "Reverts with IncorrectCalldataParams(): no suffix is forged, the victim resolver keeps all its USDC and the receiver gets nothing"
+  },
+  "fix": {
+    "contract": "0xa88800cd213da5ae406ce248380802bd53b47647",
+    "file": "contracts/Settlement.sol",
+    "line": 131,
+    "occurrence": 6,
+    "title": "Fix: the -512 interaction length is rejected",
+    "text": "Order 6 claims an interaction of `0xfff…fe00` bytes, far more than its `data` holds. The new bound check reverts with `IncorrectCalldataParams()` before the calldata is copied, so the wrapped length and the backwards suffix write never happen. The revert unwinds all six nested fills."
+  },
+  "story": [
+    {
+      "contract": "0xa88800cd213da5ae406ce248380802bd53b47647",
+      "file": "contracts/Settlement.sol",
+      "line": 104,
+      "occurrence": 1,
+      "title": "Same attack: settleOrders() starts the six-order chain",
+      "text": "The attacker contract relays the same crafted calldata to `settleOrders()`. The first fake order passes the resolver check exactly as before: its empty `interactions` read as a public time limit of 0."
+    },
+    {
+      "contract": "0xa88800cd213da5ae406ce248380802bd53b47647",
+      "file": "contracts/Settlement.sol",
+      "line": 131,
+      "occurrence": 1,
+      "title": "The new bound check passes for a well-formed order",
+      "text": "Order 1's interaction lies inside its `data`, so the check passes and the order is filled as usual. Orders 2 to 5, the 1-wei USDT ping-pong fills that grow `tokensAndAmounts`, pass it the same way."
+    },
+    {
+      "contract": "0xa88800cd213da5ae406ce248380802bd53b47647",
+      "file": "contracts/Settlement.sol",
+      "line": 82,
+      "occurrence": 5,
+      "title": "Order 5's callback recurses into order 6",
+      "text": "The fifth `fillOrderInteraction` callback continues the chain and calls `_settleOrder` on order 6, the one carrying the forged suffix."
+    },
+    {
+      "contract": "0xa88800cd213da5ae406ce248380802bd53b47647",
+      "file": "contracts/Settlement.sol",
+      "line": 119,
+      "occurrence": 6,
+      "title": "Order 6 claims an interaction of 0xfff…fe00 bytes",
+      "text": "`interactionLength` is read from the attacker's calldata as `0xfff…fe00`, which is -512 in two's complement. It still passes the old `>= 20` check on line 123."
+    },
+    {
+      "contract": "0xa88800cd213da5ae406ce248380802bd53b47647",
+      "file": "contracts/Settlement.sol",
+      "line": 131,
+      "occurrence": 6,
+      "title": "Fix: the length does not fit inside data",
+      "text": "`interactionLength` is far larger than `data.length`, so the new check fails before the calldata is copied. The wrapped `add(interactionLength, suffixLength)` and the backwards suffix write on lines 140 and 144 never run."
+    },
+    {
+      "contract": "0xa88800cd213da5ae406ce248380802bd53b47647",
+      "file": "contracts/Settlement.sol",
+      "line": 133,
+      "occurrence": 1,
+      "title": "Revert: IncorrectCalldataParams()",
+      "text": "The revert unwinds all six nested fills. `resolveOrders` is never called on TrustedVolumes, which keeps all its USDC, and the funds receiver gets nothing."
+    }
+  ]
+}

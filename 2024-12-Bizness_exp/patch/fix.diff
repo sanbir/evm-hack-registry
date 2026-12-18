@@ -1,0 +1,18 @@
+--- a/src/Locker.sol
++++ b/src/Locker.sol
+@@ -115,7 +115,6 @@
+         address[] memory _whitelist = new address[](2);
+         _whitelist[0] = _lock.token;
+         _whitelist[1] = _lock.beneficiary;
+-        _feeHandler(_whitelist);
+         _lock.amount -= _newAmount;
+         _splitId = lockId;
+         ++lockId;
+@@ -127,6 +126,7 @@
+             unlockTime: _newUnlockTime,
+             withdrawn: false
+         });
++        _feeHandler(_whitelist); /// @dev Fee and ETH refund last: the split is already booked before control leaves
+         emit LockSplit(_id, _splitId);
+     }
+ 

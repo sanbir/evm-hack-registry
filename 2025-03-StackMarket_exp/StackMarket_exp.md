@@ -222,6 +222,96 @@ flowchart TD
 5. **Reconsider fee routing.** The fact that the attacker sells *outside* StackMarket (via the public router) to avoid `_executeUniswapSell`'s re-wrap and fees is itself a signal that the sell path is over-priced relative to direct pool access. A protocol fee taken at the pool level (e.g. a higher `POOL_FEE` or a fee-on-transfer token) would erode the round-trip margin.
 6. **Circuit breaker on graduation.** If the bonding curve / pool price diverges from the seed price beyond a threshold, pause graduated trading until re-seeding.
 
+## Fix
+
+**Stop bonding-curve buys at the graduation threshold.** `_executeBondingCurveSwap()` now offers at
+most the tokens left until progression reaches `GRADUATION_THRESHOLD` (50% of `TOTAL_SUPPLY`) and
+refunds the unused net ETH; a new internal view `_tokensUntilGraduation()` computes that cap. The
+refund itself is corrected to `netAmount - ethUsed`: the old `msg.value - ethUsed` also handed back
+the buy fee, which `_distributeFees()` then paid out of the other accounts' ETH. No storage layout,
+immutable, constructor or external interface change.
+
+```diff
+         uint256 marketBal = this.marketBalance(account);
++        // Sell from the curve only up to the graduation threshold; the rest is refunded.
++        uint256 untilGraduation = _tokensUntilGraduation(account);
++        if (untilGraduation > 0 && untilGraduation < marketBal) marketBal = untilGraduation;
+         if (quote <= marketBal) {
+             tokensReceived = quote;
+             ethUsed = netAmount;
+         } else {
+             tokensReceived = marketBal;
+             ethUsed = BondingCurve.getTokenBuyQuote(getBondingCurveProgression(account), marketBal);
+-            _handleRefund(ethUsed);
++            _handleRefund(netAmount - ethUsed);
+         }
+```
+
+```diff
++    /**
++     * @dev Tokens the curve can still sell before progression reaches GRADUATION_THRESHOLD (0 once reached)
++     */
++    function _tokensUntilGraduation(address account) internal view returns (uint256) {
++        uint256 graduationSupply = (TOTAL_SUPPLY * GRADUATION_THRESHOLD) / 100;
++        uint256 progression = getBondingCurveProgression(account);
++        return progression < graduationSupply ? graduationSupply - progression : 0;
++    }
++
++    /**
+      * @dev Handles ETH refunds
+      */
+-    function _handleRefund(uint256 ethUsed) internal {
+-        uint256 refund = msg.value - ethUsed;
++    function _handleRefund(uint256 refund) internal {
+         if (refund > 0) {
+             SafeTransferLib.safeTransferETH(msg.sender, refund);
+         }
+```
+
+**Why it stops the exploit.** At the fork block the target account was still on the bonding curve
+(23.9% progression, 1.095 ETH of earlier buyers' ETH). On the original code the attacker's single
+26.88 ETH buy took 4,607,701 tokens, leaving 220.7 tokens on the market, and the graduation it
+triggered seeded the Uniswap V3 pool with those 220.7 tokens against all 27.44 ETH of curve
+liquidity. Selling the 4.6M tokens into that pool returned 27.436 WETH, 0.556 WETH more than the
+loan. With the cap the same buy stops at the 2,607,922 tokens left until 50% (8.905 ETH on the
+curve), 17.437 ETH is refunded, and graduation seeds the pool with 2M tokens and 10.0 ETH, the ratio
+the contract's hard-coded initial pool price assumes. Selling the 2.6M tokens back now returns only
+5.658 WETH, so the helper holds 23.096 WETH against the 26.88 WETH it owes Morpho, and the
+transaction reverts with `transferFrom reverted`. Even an attacker who covers the shortfall with
+its own capital loses 3.78 WETH on the round trip.
+
+**Provenance.** No post-mortem, fix commit or fixed redeploy of StackMarket was found; the only
+public record is the [Defimon alert](https://t.me/defimon_alerts/575). The fix is derived: a
+curve buy that crosses the graduation threshold is filled only up to it and the rest refunded
+(the usual launchpad design), so a buyer can no longer choose the token/ETH ratio the pool is
+seeded at. Note that the root cause described above (the graduated-branch `_executeUniswapSwap`
+slippage) does not match the PoC's trace: the account had not graduated, `buy()` took the
+bonding-curve branch, and graduation (`_executeGraduation` → `_createUniswapPosition`) ran inside
+the attacker's own call. Removing the caller-controlled slippage on the graduated branch would not
+stop this attack, so the patch fixes the bonding-curve fill instead.
+
+**Verified with Foundry.** The patched source ([patch/src/src/StackMarket.sol](patch/src/src/StackMarket.sol))
+is compiled with the on-chain contract's exact compiler settings (the original source reproduces
+the deployed bytecode), immutables carried over, and etched over the live StackMarket at the fork
+block ([patch/runtime/](patch/runtime/0x555555555a4161c1c0ba310fc1c993086d3de042.hex)).
+[test/StackMarket_patch.sol](test/StackMarket_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-03-StackMarket_exp --match-path test/StackMarket_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_flashLoanDrainsGraduationEth` (control, original code) | PASS: attacker +0.556089771698476335 WETH; the pool is left with 0.0013 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `transferFrom reverted`; attacker WETH, StackMarket ETH/tokens and the account's 1.095 ETH unchanged |
+| `test_patched_roundTripLosesMoney` (attack pre-funded with 10 WETH) | PASS: the attacker gets back 6.216 WETH of its 10 WETH; the pool keeps 4.34 WETH |
+| `test_patched_graduatingBuyFillsToThresholdAndRefunds` (honest 20 ETH buy) | PASS: fills exactly 2,607,922 tokens, refunds 10.695 ETH, graduates with ~2M tokens and 10.0 WETH in the pool, StackMarket's ETH balance drops by exactly the 1.095 ETH the account held before (no fee leak) |
+| `test_patched_smallBuyAndSellStillWork` (0.5 ETH buy, then sell) | PASS: no refund below the threshold, 0.49 ETH added to the curve, tokens sell back |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the cap in `_executeBondingCurveSwap()`;
+the walkthrough follows the attack to the refund, the 2M-token pool and the failed Morpho repayment.
+
 ## How to reproduce
 
 The PoC is designed to run **fully offline** via the shared anvil harness from the committed `anvil_state.json`, but the **current committed state does not contain the Base WETH contract code at the block the PoC forks**, so the local Foundry run reverts:

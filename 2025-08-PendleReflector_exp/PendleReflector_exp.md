@@ -188,6 +188,143 @@ flowchart TD
 
 Pendle's post-incident fix removed the permissionless `reflect()` path and bound the recycled balances to operator-initiated, validated-market calls only.
 
+## Fix
+
+**Only accept registered Pendle markets, and only tokens their SY takes directly.** Before
+`reflect()` spends Reflector's own balance it now checks the caller-supplied `market` with
+`isValidMarket(market)` on Pendle's Arbitrum market factories and reverts with `INVALID_MARKET` if
+none of them created it. In the SY branches the check is the first line of `_scaleSyInput()`, so
+it runs before `readTokens()`, and the token spent is that market's own SY. In the two token-input
+branches the caller names the token (`TokenInput.tokenIn`), not the market, so a market check alone
+would not help there. Those branches now also require the token to be one the market's SY accepts
+directly: no swap and `tokenIn == tokenMintSy`, or the ETH/WETH wrap, with
+`SY.isValidTokenIn(tokenMintSy)`. Anything else reverts with `INVALID_TOKEN_IN`. `reflect()` stays
+permissionless, and the storage layout and external interface do not change (the factory addresses
+are constants).
+
+```diff
+             ) = abi.decode(data, (address, address, uint256, ApproxParams, TokenInput, LimitOrderData));
+ 
++            _requireMarketTokenInput(v2, v5);
+             value = _scaleTokenInputAndGetValue(v5);
+             newCalldata = abi.encodeWithSelector(selector, v1, v2, v3, v4, v5, v6);
+ ...
+                 (address, address, uint256, uint256, TokenInput)
+             );
+ 
++            _requireMarketTokenInput(v2, v5);
+             value = _scaleTokenInputAndGetValue(v5);
+             newCalldata = abi.encodeWithSelector(selector, v1, v2, v3, v4, v5);
+ ...
+     function _scaleSyInput(address market) internal returns (uint256 res) {
++        _requirePendleMarket(market);
+         (IStandardizedYield SY, , ) = IPMarket(market).readTokens();
+         res = SY.balanceOf(address(this));
+ ...
++
++    // Pendle market factories on Arbitrum (pendle-core-v2-public deployments/42161-core.json)
++    address internal constant MARKET_FACTORY = 0xf5a7De2D276dbda3EEf1b62A9E718EFf4d29dDC8;
++    address internal constant MARKET_FACTORY_V3 = 0x2FCb47B58350cD377f94d3821e7373Df60bD9Ced;
++    address internal constant MARKET_FACTORY_V4 = 0xd9f5e9589016da862D2aBcE980A5A5B99A94f3E8;
++    address internal constant MARKET_FACTORY_V5 = 0xd29e76c6F15ada0150D10A1D3f45aCCD2098283B;
++
++    /// @dev Only a market created by a Pendle market factory may decide which token Reflector spends.
++    function _requirePendleMarket(address market) internal view {
++        bool registered = _isMarketOf(MARKET_FACTORY_V5, market) ||
++            _isMarketOf(MARKET_FACTORY_V4, market) ||
++            _isMarketOf(MARKET_FACTORY_V3, market) ||
++            _isMarketOf(MARKET_FACTORY, market);
++        require(registered, "INVALID_MARKET");
++    }
++
++    function _isMarketOf(address factory, address market) internal view returns (bool) {
++        (bool success, bytes memory ret) = factory.staticcall(
++            abi.encodeWithSignature("isValidMarket(address)", market)
++        );
++        return success && ret.length == 32 && abi.decode(ret, (bool));
++    }
++
++    /// @dev The token Reflector hands to the Router must be one the market's SY takes directly:
++    /// as is (NONE), or as its ETH/WETH counterpart (ETH_WETH). No aggregator route, so no
++    /// caller-chosen pendleSwap/extRouter receives Reflector's balance of an arbitrary token.
++    function _requireMarketTokenInput(address market, TokenInput memory inp) internal view {
++        _requirePendleMarket(market);
++        (IStandardizedYield SY, , ) = IPMarket(market).readTokens();
++        SwapType swapType = inp.swapData.swapType;
++        require(
++            (swapType == SwapType.NONE && inp.tokenIn == inp.tokenMintSy) ||
++                (swapType == SwapType.ETH_WETH && (inp.tokenIn == NATIVE || inp.tokenMintSy == NATIVE)),
++            "INVALID_TOKEN_IN"
++        );
++        require(SY.isValidTokenIn(inp.tokenMintSy), "INVALID_TOKEN_IN");
++    }
+```
+
+**Why it stops the exploit.** The drain needs Reflector to spend a PT token as if it were the
+market's input: the forged market's `readTokens()` names `PT-mPendle-27MAR2025` (then
+`PT-stk-EPendle-27MAR2025`), Reflector approves the Router for it at its full balance, and the
+forged limit router pulls it out of the Router. The attacker's contract is registered with no Pendle
+market factory, so `_scaleSyInput()` now reverts with `INVALID_MARKET` before `readTokens()` is
+called. No balance is read, the Router is never approved for either PT, and the forged
+`limitRouter` is never reached. Reflector keeps its 1,189.91 PT-mPendle and 291.43 PT-stk-EPendle.
+The same PTs could also be taken with a *real* market through the token-input branches. There
+Reflector set `netTokenIn` to its whole balance of whatever `tokenIn` the caller named and approved
+the Router for it, and the Router's aggregator branch (`_swapTokenInput()` in its verified
+`ActionBase.sol`) transfers that amount to the caller-chosen `pendleSwap`. That route is read from
+the source, not replayed: the fork state holds no real market. With the patch, `tokenIn` must be a token the registered market's SY accepts directly,
+and aggregator routes are refused, so that route reverts with `INVALID_TOKEN_IN`.
+
+**Provenance.** Derived; Pendle shipped no code fix for this. The [defimon alert](https://t.me/defimon_alerts/1597)
+that followed the incident reports Pendle's answer that sweeping Reflector's dust "is an intended
+behaviour of the contract". Pendle's redeployed Reflector
+([`0x30544e00…55DD`](https://arbiscan.io/address/0x30544e00Cf296B34A9eE59E5540Ae2f9CCCD55DD#code),
+the same code as `contracts/router/Reflector.sol` in
+[pendle-core-v2-public](https://github.com/pendle-finance/pendle-core-v2-public/blob/main/contracts/router/Reflector.sol))
+keeps `reflect()` permissionless and the market unchecked. It only sends the market's SY/PT/YT
+leftovers to the receiver after each call, which does not protect a balance that is already
+there. So the Remediation section's last sentence (Pendle removed the permissionless path and
+restricted it to validated markets) does not match the deployed code. Restricting `reflect()` to an
+operator (Remediation item 1) would also break its public use through the Router's
+`callAndReflect()`, and allowing the Router as the caller would not help, since anyone can call
+`callAndReflect()`. This patch instead limits what a caller can make Reflector spend: only a
+registered market's SY, or a token that SY accepts directly. Markets are checked with Pendle's own
+registry (`isValidMarket` of `IPMarketFactory`) on the four market factories listed in Pendle's
+Arbitrum deployment file that existed at the fork block (V6 came later). A factory that does not
+answer `true` counts as "not registered". Token inputs are checked with the SY's own
+`isValidTokenIn`. Two limits remain. First, `reflect()` can no longer route a token input through
+an aggregator (KyberSwap/1inch swap types), which removes that use of `callAndReflect()`. Second,
+because Pendle treats Reflector's balance as dust that anyone may claim, a caller can still spend
+Reflector's balance of a real market's SY, or of a token that SY accepts, with any receiver.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/pendle/contracts/router/Reflector.sol](patch/src/contracts/pendle/contracts/router/Reflector.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`Reflector` at the fork block ([patch/runtime/](patch/runtime/0x5039da22e5126e7c4e9284376116716a91782faf.hex)).
+[test/PendleReflector_patch.sol](test/PendleReflector_patch.sol) runs the Playground's exploit
+contract ([test/2025-08-PendleReflector.sol](test/2025-08-PendleReflector.sol)) against both versions.
+The sparse fork state has no real Pendle market, so the market-path tests use a stand-in market and
+SY and mock the V5 factory's `isValidMarket` answer (and the Router's reply where a call is forwarded):
+
+```bash
+_shared/run_poc.sh 2025-08-PendleReflector_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsReflector` (control, original code) | PASS: attacker gains 1,189.913813071220807927 PT-mPendle and 291.426607058787398594 PT-stk-EPendle; Reflector holds 0 of both |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `INVALID_MARKET`; Reflector keeps 1,189.913813071220807926 PT-mPendle and 291.426607058787398594 PT-stk-EPendle, the attacker gains nothing, the Router has no PT allowance |
+| `test_patched_tokenPathRejectsTokenOutsideMarketSY` | PASS: with a registered market, `swapExactTokenForPt` naming Reflector's PT-mPendle reverts with `INVALID_TOKEN_IN` in all three shapes (aggregator route to an attacker `pendleSwap`; `tokenIn` differing from `tokenMintSy`; a PT the SY does not accept); Reflector keeps its PT-mPendle and the Router gets no PT allowance |
+| `test_patched_tokenPathRejectsUnregisteredMarket` | PASS: `swapExactTokenForPt` with an unregistered market reverts with `INVALID_MARKET` |
+| `test_patched_registeredMarketStillReflects` (functionality) | PASS: for a registered market, Reflector rescales `exactSyIn` from 1 to its 123e18 SY balance, approves the Router and forwards the call |
+| `test_patched_tokenPathStillReflectsSyInput` (functionality) | PASS: for a registered market and a token its SY accepts, Reflector sets `netTokenIn` to its 77e18 balance, approves the Router and forwards the call |
+
+The original `testExploit` in [test/PendleReflector_exp.sol](test/PendleReflector_exp.sol) also
+passes in this run (the `CreateCollision` described below no longer occurs).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Reflector`. "Go to the fix" jumps to the market check in
+`_scaleSyInput()`, where the attack now reverts.
+
 ## How to reproduce
 
 The PoC is designed to run fully **offline** via the shared anvil harness from the committed [`anvil_state.json`](anvil_state.json):

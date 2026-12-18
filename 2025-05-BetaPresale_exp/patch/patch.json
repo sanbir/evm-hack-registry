@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restrict set() to the owner",
+  "summary": "`set(address)` now carries the contract's existing `onlyOwner` modifier. Only the owner can move `withdrawAddress`, so a depositor can no longer point it at itself and get its BNB straight back from `deposit()`; every deposit really pays for the BETA it mints.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/1092",
+    "note": "No post-mortem, fix commit or patched redeploy of PresaleBEP20 was found (web search for the incident; the only public analysis is the Defimon alert linked here, which names the unguarded set()). The fix is the write-up's remediation item 1: add the `onlyOwner` modifier that `PresaleBEP20` already inherits from `Ownable` and uses on `recoverBEP20`. One line changes; no storage, constructor or interface change. Storage override: PresaleBEP20 slot 0 (`_owner` of the inherited Ownable) is set to its real value 0xd54a14ad4edc542709504a8f8e6b790843b2a664. The vulnerable run never reads that slot, so the sparse fork dump lacks it, but the modifier does. Value from eth_getStorageAt(0x760c2aaa22220f24b9343b2a91a62dd664953853, 0, block 49951833) on three BSC archive RPCs; the latest block returns the same address."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x760c2aaa22220f24b9343b2a91a62dd664953853",
+      "chainId": 56,
+      "contractName": "PresaleBEP20",
+      "files": [
+        "PresaleBEP20.sol"
+      ]
+    }
+  ],
+  "storageOverrides": {
+    "0x760c2aaa22220f24b9343b2a91a62dd664953853": {
+      "0x0": "0x000000000000000000000000d54a14ad4edc542709504a8f8e6b790843b2a664"
+    }
+  },
+  "test": "test/BetaPresale_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Ownable: caller is not the owner",
+    "label": "Reverts with \"Ownable: caller is not the owner\": no BETA is minted, the flash loan unwinds and the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0x760c2aaa22220f24b9343b2a91a62dd664953853",
+    "file": "PresaleBEP20.sol",
+    "line": 686,
+    "title": "Fix: set() is owner-only",
+    "text": "`set()` now runs the inherited `onlyOwner` check first. The caller is the first freshly deployed cycler contract, not the owner, so `require(_owner == _msgSender())` fails with \"Ownable: caller is not the owner\" before `withdrawAddress` changes. The revert unwinds the cycler call, the DODO flash loan and the whole attack."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "Same attack: flash-loan 100 WBNB from DODO",
+      "text": "run() borrows 100 WBNB from the DODO pool exactly as in the vulnerable run. The rest of the attack runs inside the DPPFlashLoanCall callback."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Unwrap to native BNB",
+      "text": "The borrowed WBNB is unwrapped to 100 BNB so it can be sent as msg.value into the presale's deposit()."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "The first fresh cycler takes the 100 BNB",
+      "text": "The loop deploys the first BetaDepositCycler and calls depositAndSweep with the 100 BNB. Its first step is to point the presale's withdrawAddress at the attack contract."
+    },
+    {
+      "contract": "0x760c2aaa22220f24b9343b2a91a62dd664953853",
+      "file": "PresaleBEP20.sol",
+      "line": 771,
+      "title": "set() now carries onlyOwner",
+      "text": "The cycler calls set(attack contract), the call that redirected withdrawAddress in the vulnerable run. The patched set() runs the inherited onlyOwner modifier before its body."
+    },
+    {
+      "contract": "0x760c2aaa22220f24b9343b2a91a62dd664953853",
+      "file": "PresaleBEP20.sol",
+      "line": 686,
+      "title": "Fix: the caller is not the owner",
+      "text": "The owner is 0xd54a14ad…a664; the caller is the freshly deployed cycler, so the require fails with \"Ownable: caller is not the owner\". withdrawAddress stays at the presale's own 0xF45E…08D5, deposit() is never reached, no BETA is minted, and the revert unwinds the flash loan: the attacker ends with 0 WBNB and 0 BUSD."
+    }
+  ]
+}
