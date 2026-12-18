@@ -1,0 +1,40 @@
+--- a/src/oracles/ChainlinkCompositeOracle.sol
++++ b/src/oracles/ChainlinkCompositeOracle.sol
+@@ -117,6 +117,7 @@
+             multiplierAddress,
+             expectedDecimals
+         );
++        checkMultiplier(quotePrice, expectedDecimals);
+ 
+         /// both quote and base price should be scaled up to 18 decimals by now if expectedDecimals is 18
+         return calculatePrice(basePrice, quotePrice, scalingFactor);
+@@ -153,6 +154,8 @@
+             secondMultiplierAddress,
+             expectedDecimals
+         );
++        checkMultiplier(secondPrice, expectedDecimals);
++        checkMultiplier(thirdPrice, expectedDecimals);
+ 
+         return
+             ((firstPrice * secondPrice * thirdPrice) / scalingFactor)
+@@ -218,4 +221,20 @@
+ 
+         return price;
+     }
++
++    /// @notice revert if an exchange-rate multiplier is implausible
++    /// @dev multipliers are LST/ETH-style exchange rates that sit close to 1.0,
++    /// so a value outside [0.5, 2] means the feed is broken or is not a rate
++    /// @param price The multiplier, already scaled to expectedDecimals
++    /// @param expectedDecimals The amount of decimals the price has
++    function checkMultiplier(
++        int256 price,
++        uint8 expectedDecimals
++    ) internal pure {
++        int256 one = int256(10 ** uint256(expectedDecimals));
++        require(
++            price >= one / 2 && price <= one * 2,
++            "CLCOracle: Multiplier out of bounds"
++        );
++    }
+ }

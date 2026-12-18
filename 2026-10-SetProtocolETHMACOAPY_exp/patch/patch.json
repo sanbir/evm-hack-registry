@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Round the recomputed unitShares down, not up",
+  "summary": "`calculateNewUnitShares()` now uses `div` instead of `divCeil`, the same floor rounding settlement already uses. `actualizeFee()` can then never store a `unitShares` whose redemption value exceeds the base set the Vault actually holds for the rebalancing set, so the 12253 → 12264 bump becomes 12253 → 12263 and the round trip loses money.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy from Set Protocol was found (searched Set Protocol's Medium, the SetProtocol/set-protocol-contracts GitHub repository, whose master still has divCeil in IncentiveFee.calculateNewUnitShares, and news coverage of SlowMist's alert on the sibling 0x54e8 vault, which names actualizeFee()'s calculation as the cause and reports no patch). The legacy v1 sets are no longer maintained. The fix is the minimal change that removes the named cause: one rounding direction, floor, the same direction RebalancingSettlement.calculateNextSetNewUnitShares already uses. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb647a1d7633c6c4d434e22ee9756b36f2b219525",
+      "chainId": 1,
+      "contractName": "RebalancingSetTokenV3",
+      "files": [
+        "RebalancingSetTokenV3.sol"
+      ]
+    }
+  ],
+  "test": "test/SetProtocolETHMACOAPY_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No profit: the round trip ends 5.410919774714593280 WETH short of the 116,000 WETH principal, and that WETH stays in the Vault"
+  },
+  "fix": {
+    "contract": "0xb647a1d7633c6c4d434e22ee9756b36f2b219525",
+    "file": "RebalancingSetTokenV3.sol",
+    "line": 2503,
+    "title": "Fix: the new unitShares is rounded down",
+    "text": "calculateNewUnitShares() now divides with div (round down) instead of divCeil (round up). The donation still lifts the vault balance, so the recomputed rate is 12263, but no longer 12264: the stored unitShares can never promise more base set per natural unit than the Vault holds for the rebalancing set. That one unit was the attacker's whole margin; without it the redeem pays back less than was issued and donated."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Same attack: issue the base set",
+      "text": "run() starts exactly as in the vulnerable run: core.issue(baseSet, BASE_SET_QTY) turns the 116,000 WETH of working capital into 1728.534698486328 base set."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "Issue the rebalancing set at 12253",
+      "text": "core.issue(rSet, RSET_QTY) charges 12253 base set per natural unit, 1727.044582366943992599 base set in total. The fix does not touch issuance."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "Donate the residual base set",
+      "text": "The leftover 1.490116119384007401 base set is deposited and internalTransfer'd onto the rebalancing set's Vault balance, as before. No rSet is minted."
+    },
+    {
+      "contract": "0xb647a1d7633c6c4d434e22ee9756b36f2b219525",
+      "file": "RebalancingSetTokenV3.sol",
+      "line": 4332,
+      "title": "actualizeFee() still runs",
+      "text": "Anyone may still call actualizeFee(); both fees are zero, nothing is minted, and the rate is recomputed from the Vault balance."
+    },
+    {
+      "contract": "0xb647a1d7633c6c4d434e22ee9756b36f2b219525",
+      "file": "RebalancingSetTokenV3.sol",
+      "line": 2503,
+      "title": "Fix: the new rate is rounded down",
+      "text": "currentSetAmount.mul(naturalUnit).div(totalSupply()) floors the ratio to 12263. With divCeil it was 12264; that extra unit, worth 0.140948713161425283 base set over the attacker's position, was what made the round trip pay."
+    },
+    {
+      "contract": "0xb647a1d7633c6c4d434e22ee9756b36f2b219525",
+      "file": "RebalancingSetTokenV3.sol",
+      "line": 4346,
+      "title": "12263 is stored",
+      "text": "unitShares = 12263. The rebalancing set's supply now claims no more base set than the Vault holds for it."
+    },
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "Redeem pays back less than went in",
+      "text": "core.redeem(rSet, RSET_QTY) returns 1728.454069498558245429 base set, 0.080628987769754571 less than the attacker issued plus donated. Unwound to WETH, the attacker ends 5.410919774714593280 WETH below its 116,000 WETH principal."
+    }
+  ]
+}

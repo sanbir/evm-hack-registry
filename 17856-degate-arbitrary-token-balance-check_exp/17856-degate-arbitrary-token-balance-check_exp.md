@@ -60,6 +60,58 @@ flowchart TD
 
 Validate external addresses and returned balances before updating state, and make each one-time transition explicit. Add invariant tests covering zero/deflationary/epoch-boundary inputs.
 
+## Fix
+
+**Credit the balance change the exchange measured, for every token.** `deposit` credits
+`physicalBalance - beforeBalance`, the amount that actually arrived, instead of the nominal
+`amount`. That one line is the whole change: the owner's per-token `checkBalance` flag, the
+storage layout and the interface are as before.
+
+```diff
+         if (checkBalance[token]) {
+             require(physicalBalance - beforeBalance == amount, "balance check");
+         }
+-        creditedBalance += amount;
++        creditedBalance += physicalBalance - beforeBalance; // FIX: credit what arrived, for every token
+     }
+```
+
+**Why it stops the exploit.** The harm needs a token that anyone added and whose balance check
+the owner has not yet turned on: a 100 deposit of a 10%-deflationary token is credited 100
+while only 90 arrives, and the credited 100 can never be withdrawn. With the fix the same
+deposit is credited 90, so credit and holdings stay equal whether or not the flag was set in
+time. The run's check that it was credited 100 (`require(creditedBalance == 100)`) reverts with
+`deposit was not credited`, and the whole run is rolled back: nothing credited, nothing held,
+no locked withdrawal. Repeating the same steps after the revert credits 90 against 90 held.
+
+**Provenance.** Trail of Bits (TOB-DeGate-4) recommended warning users about the limitation or
+disallowing the addition of arbitrary tokens. The report's Detailed Fix Log records the issue as
+"Risk accepted by the client": DeGate added a front-end warning and changed no code, so there is
+no protocol fix to adopt. Restricting `addToken` does not hold in this model (the exploit
+deploys the exchange and there is no owner). The patch is ours and removes the root cause the
+finding names, a balance check that is opt-in per token: it credits the measured balance change
+for every token, which is what DeGate's own `checkBalance` path in
+`DefaultDepositContract.deposit` already computes (`amountReceived = balanceAfter - balanceBefore`).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/17856-degate-arbitrary-token-balance-check.sol](patch/src/test/17856-degate-arbitrary-token-balance-check.sol);
+[test/17856-degate-arbitrary-token-balance-check_patch.sol](test/17856-degate-arbitrary-token-balance-check_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reproduces_audit_harm` (control, original code) | PASS: 100 credited, 90 held, withdrawal of the credited 100 reverts |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `deposit was not credited`; nothing credited or held; the same deposit then credits 90 against 90 held |
+| `test_patched_creditedDepositIsWithdrawable` (functionality) | PASS: deposits of 100 and 50 credit 90 + 45 = 135, all 135 withdraw; the owner's strict `checkBalance` still rejects a short transfer |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed exchange. "Go to the fix" stops on the deposit that is now credited
+at what arrived.
+
 ## How to reproduce
 
 ```bash

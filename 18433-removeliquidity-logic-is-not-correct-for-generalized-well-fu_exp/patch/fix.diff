@@ -1,0 +1,68 @@
+--- a/test/18433-removeliquidity-logic-is-not-correct-for-generalized-well-fu.sol
++++ b/test/18433-removeliquidity-logic-is-not-correct-for-generalized-well-fu.sol
+@@ -36,6 +36,10 @@
+         external
+         view
+         returns (uint lpTokenSupply);
++    function calcLPTokenUnderlying(uint lpTokenAmount, uint[] memory reserves, uint lpTokenSupply, bytes calldata data)
++        external
++        view
++        returns (uint[] memory underlyingAmounts); // FIX: the Well function decides what an LP token redeems for
+ }
+ 
+ struct Call {
+@@ -120,6 +124,19 @@
+             uint delta = (reserves[0] - lpTokenSupply) * PRECISION;
+             return (PRICE_BOUND * PRICE_BOUND - delta.sqrt() * PRECISION) * 2 / PRECISION;
+         }
++    }
++
++    /// @dev FIX: s is linear in b_0 (ds/db_0 = 1) and quadratic in b_1, so the only payout that keeps
++    ///      the invariant AND pays every LP token the same (no gain from exiting first) is l of token 0
++    ///      for l LP, b_1 unchanged. (For constant product the same rule gives the proportional split.)
++    function calcLPTokenUnderlying(uint lpTokenAmount, uint[] memory reserves, uint, bytes calldata)
++        external
++        pure
++        override
++        returns (uint[] memory underlyingAmounts)
++    {
++        underlyingAmounts = new uint[](reserves.length);
++        underlyingAmounts[0] = lpTokenAmount;
+     }
+ 
+     /// @dev residual of the Well's constant function; 0 iff the invariant holds.
+@@ -223,6 +240,15 @@
+         returns (uint lpTokenSupply)
+     {
+         lpTokenSupply = IWellFunction(_wellFunction.target).calcLpTokenSupply(reserves, _wellFunction.data);
++    }
++
++    function _calcLPTokenUnderlying(
++        Call memory _wellFunction,
++        uint lpTokenAmount,
++        uint[] memory reserves,
++        uint lpTokenSupply
++    ) internal view returns (uint[] memory tokenAmounts) {
++        tokenAmounts = IWellFunction(_wellFunction.target).calcLPTokenUnderlying(lpTokenAmount, reserves, lpTokenSupply, _wellFunction.data);
+     }
+ 
+     //////////////////// ADD LIQUIDITY (VERBATIM src/Well.sol L393-424) ////////////////////
+@@ -250,7 +276,7 @@
+     }
+ 
+     //////////////////// REMOVE LIQUIDITY: BALANCED (VERBATIM src/Well.sol L440-463) ////////////////////
+-    // removeLiquidity pays out PROPORTIONALLY, ignoring the Well function -> breaks the invariant.
++    // FIX: removeLiquidity asks the Well function for the outputs (Basin commit 5271e9a).
+ 
+     function removeLiquidity(uint lpAmountIn, uint[] calldata minTokenAmountsOut, address recipient)
+         external
+@@ -263,8 +289,8 @@
+ 
+         tokenAmountsOut = new uint[](_tokens.length);
+         _burn(msg.sender, lpAmountIn);
++        tokenAmountsOut = _calcLPTokenUnderlying(wellFunction(), lpAmountIn, reserves, lpTokenSupply); // FIX
+         for (uint i; i < _tokens.length; ++i) {
+-            tokenAmountsOut[i] = (lpAmountIn * reserves[i]) / lpTokenSupply; // @> VULN: fixed proportional split assumes a LINEAR Well function; wrong for non-linear curves -> LP value mis-distributed
+             if (tokenAmountsOut[i] < minTokenAmountsOut[i]) revert SlippageOut(tokenAmountsOut[i], minTokenAmountsOut[i]);
+             _tokens[i].transfer(recipient, tokenAmountsOut[i]);
+             reserves[i] = reserves[i] - tokenAmountsOut[i];

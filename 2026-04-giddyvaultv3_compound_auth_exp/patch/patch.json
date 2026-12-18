@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Sign every SwapInfo field, not only the swap calldata",
+  "summary": "_validateAuthorization() now hashes each swap as a full EIP-712 SwapInfo struct (fromToken, toToken, amount, aggregator, keccak256(data)), with vaultSwaps and compoundSwaps as two separate signed arrays. A keeper signature no longer validates once the caller swaps in its own token, amount or aggregator, so the strategy never approves the attacker.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blocksec.com/blog/weekly-web3-security-roundup-2026-04-26",
+    "note": "Giddy published no post-mortem we could find. BlockSec's incident analysis names the root cause (_validateAuthorization hashes only SwapInfo.data; aggregator, fromToken, toToken and amount are unsigned) and the fix: include those fields in the signed hash (Verichains' analysis, https://blog.verichains.io/p/when-signing-is-not-secure, says the same). The code is ours. Giddy did upgrade the vault beacon (0x8f9e5658df0eeea5cd7493d0d78d04559b72a47d) after the incident, to implementation 0xd8173ca708e568be1ab8d492ef70b070c4d06711, but its verified source only adds an owner-only emergencyWithdrawal(); _validateAuthorization and VAULTAUTH_TYPEHASH are unchanged and the strategy implementation was not upgraded, so it is not a fix to adopt. The patch hashes each SwapInfo with its own typehash and commits vaultSwaps and compoundSwaps as two arrays (the original concatenated both lists, so a signed swap could also be moved between the vault-side and strategy-side lists). Only constants, one internal pure helper (appended after version()) and _validateAuthorization change: no storage, constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x5f0ad32c00641d1d2bb628ff341e0d4bb4494318",
+      "chainId": 1,
+      "contractName": "GiddyVaultV3",
+      "files": [
+        "contracts/giddyVaultV3/vaults/GiddyVaultV3.sol"
+      ]
+    }
+  ],
+  "test": "test/giddyvaultv3_compound_auth_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidAuthorization(\"Invalid signature\")",
+    "label": "Reverts with InvalidAuthorization(\"Invalid signature\"): no approval is granted and the three strategies keep all their gauge tokens"
+  },
+  "fix": {
+    "contract": "0x5f0ad32c00641d1d2bb628ff341e0d4bb4494318",
+    "file": "contracts/giddyVaultV3/vaults/GiddyVaultV3.sol",
+    "line": 433,
+    "title": "Fix: the whole swap is signed, so the forged fields change the digest",
+    "text": "Each compound swap is now hashed with _hashSwap(): fromToken, toToken, amount, aggregator and keccak256(data) under a SwapInfo typehash. The attacker's swap has fromToken = g(yb-tBTC), aggregator = toToken = the exploit contract and amount = type(uint256).max, none of which the signer committed to, so the digest no longer matches the one that was signed and ecrecover returns an unrelated address."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 50,
+      "title": "Same attack: compound() with a reused signature and forged swap fields",
+      "text": "run() calls compound(auth) exactly as in the vulnerable run. The signature covers only nonce, deadline, amount and the hash of the fakeSwap() calldata; fromToken, aggregator and amount are the attacker's."
+    },
+    {
+      "contract": "0x5f0ad32c00641d1d2bb628ff341e0d4bb4494318",
+      "file": "contracts/giddyVaultV3/vaults/GiddyVaultV3.sol",
+      "line": 277,
+      "title": "compound() is still open to any caller",
+      "text": "compound() still authenticates the signature, not msg.sender. What changes is what the signature has to cover."
+    },
+    {
+      "contract": "0x5f0ad32c00641d1d2bb628ff341e0d4bb4494318",
+      "file": "contracts/giddyVaultV3/vaults/GiddyVaultV3.sol",
+      "line": 433,
+      "title": "Fix: the forged swap is hashed field by field",
+      "text": "The compound swap's hash now includes fromToken, toToken, amount and aggregator. The attacker's values make this hash, and so the EIP-712 digest, differ from what the signer signed."
+    },
+    {
+      "contract": "0x5f0ad32c00641d1d2bb628ff341e0d4bb4494318",
+      "file": "contracts/giddyVaultV3/vaults/GiddyVaultV3.sol",
+      "line": 453,
+      "title": "The recovered signer is not authorized: revert",
+      "text": "ecrecover over the new digest yields an address the strategy factory does not know, so _validateAuthorization reverts with InvalidAuthorization(\"Invalid signature\"). swapRewardTokens() never runs: no forceApprove, no callback, no transferFrom. The strategy keeps its 3.53 g(yb-tBTC), and the cbBTC and WBTC legs fail the same way."
+    }
+  ]
+}

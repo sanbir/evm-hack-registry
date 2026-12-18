@@ -1,0 +1,36 @@
+--- a/test/12294-h-12-attacker-can-prevent-the-system-from-entering-step-5-du.sol
++++ b/test/12294-h-12-attacker-can-prevent-the-system-from-entering-step-5-du.sol
+@@ -97,6 +97,7 @@
+         uint256 underlyingReceived;
+         uint256 fundsReceived;
+         uint256 fundsSent;
++        mapping(uint32 => bool) amountsPushed; // FIX: per-chain sent mark for the current rebalance
+     }
+ 
+     address public dao;
+@@ -160,6 +161,7 @@
+         for (uint256 i; i < chainIds.length; i++) {
+             uint32 chain = chainIds[i];
+             int256 delta = deltas[i];
++            vaultStage[vaultNumber].amountsPushed[chain] = false; // FIX: a new rebalance clears the sent marks
+             if (!(vaults[vaultNumber].currentAllocationPerChain[chain] == 0 && delta == 0)) {
+                 vaults[vaultNumber].chainIdOff[chain] = false;
+                 active += 1;
+@@ -201,6 +203,8 @@
+         virtual
+         onlyWhenUnderlyingsReceived(_vaultNumber)
+     {
++        require(!vaultStage[_vaultNumber].amountsPushed[uint32(_chain)], "xChainController: chain already pushed"); // FIX
++        vaultStage[_vaultNumber].amountsPushed[uint32(_chain)] = true; // FIX: mark the chain as sent
+         address vault = getVaultAddress(_vaultNumber, _chain);
+         require(vault != address(0), "xChainController: not a valid vaultnumber");
+         int256 totalAllocation = vaults[_vaultNumber].totalCurrentAllocation;
+@@ -256,7 +260,7 @@
+         } else if (_amountDeposit >= minimumAmount) {
+             receivingFunds = true;
+             setAmountToDeposit(_vaultNumber, _chainId, _amountDeposit);
+-            // @> VULN: no per-chain sent mark, so a second push increments fundsReceived again
++            // FIX: pushVaultAmounts now checks the sent mark, so this counts each chain once
+             vaultStage[_vaultNumber].fundsReceived++;
+         }
+ 

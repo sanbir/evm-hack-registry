@@ -155,6 +155,74 @@ Make `swap` `nonReentrant`, and validate that every `order.pair` is a
 factory-deployed pair (e.g. `factory.isValidPair(order.pair)`) before calling
 into it. Prefer measured balances over a return-value-driven virtual balance.
 
+## Fix
+
+**Make VeryFastRouter.swap non-reentrant.** `swap()` gets a minimal reentrancy lock: a
+`nonReentrant` modifier backed by one new `bool` (the reduced router had no state before). Its
+interface and the sell, buy and refund logic are unchanged; the diff only replaces the doc
+comment above `swap()` so the line numbers below it stay the same.
+
+```diff
+-    /**
+-     * @dev Performs a batch of sells and buys. Sells first, then buys, then a
+-     *      single ETH refund of the virtual `ethAmount`.
+-     *
+-     *      VULNERABILITY: this function is NOT `nonReentrant` and NEVER checks
+-     *      that `order.pair` is a factory-deployed pair. A malicious pair can
+-     *      therefore re-enter `swap` mid-execution and manipulate the return
+-     *      values that drive the `ethAmount` accounting below.
+-     */
+-    function swap(Order calldata swapOrder) external payable returns (uint256[] memory results) {
++    bool private _entered; // FIX: reentrancy lock for swap()
++    modifier nonReentrant() {
++        require(!_entered, "REENTRANCY"); // FIX: a pair called by swap() cannot call swap() again
++        _entered = true;
++        _;
++        _entered = false;
++    }
++    /// @dev Performs a batch of sells and buys. Sells first, then buys, then a single ETH refund of the
++    ///      virtual `ethAmount`. FIX: `nonReentrant`, so no pair can re-enter and steer that accounting.
++    function swap(Order calldata swapOrder) external payable nonReentrant returns (uint256[] memory results) {
+         uint256 ethAmount = msg.value;
+```
+
+**Why it stops the exploit.** The drain needs a second `swap()` call made from inside the
+first one: EvilPair, holding the victim's 100 ETH, has the Attacker call `swap()` with a sell
+order on EvilPair so the router credits the pair's made-up `outputAmount` to `ethAmount` and
+refunds it to the attacker. With the lock, that nested call reverts with `REENTRANCY` before
+the sell order runs. The revert unwinds EvilPair's call, the victim's buy order and `run()`:
+the attacker ends with 0 ETH instead of 100, and the 100 ETH stays with the caller.
+
+**Provenance.** Cyfrin recommended validating the pairs passed to `swap()` and making it
+non-reentrant. Sudoswap acknowledged the finding and shipped no change (pairs are validated
+client-side); the latest `VeryFastRouter.sol` in
+[sudoswap/lssvm2](https://github.com/sudoswap/lssvm2/blob/main/src/VeryFastRouter.sol) still
+has neither a guard nor a pair check in `swap()`. The patch applies the non-reentrant half of the
+recommendation. The pair-validation half (`factory.isValidPair(order.pair)`) needs the LSSVM
+pair factory, which this reduced model leaves out: the Exploit deploys the router without one.
+Without that check a malicious pair can still keep the ETH an order sends to it directly; what the
+lock removes is the re-entry that lets it rewrite the router's `ethAmount` accounting, which is
+the subject of this finding.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18412-malicious-pair-can-re-enter-veryfastrouter-to-drain-original.sol](patch/src/test/18412-malicious-pair-can-re-enter-veryfastrouter-to-drain-original.sol);
+[test/18412-malicious-pair-can-re-enter-veryfastrouter-to-drain-original_patch.sol](test/18412-malicious-pair-can-re-enter-veryfastrouter-to-drain-original_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_maliciousPairReentersRouterToDrainCaller` (control, original code) | PASS: the attacker holds the victim's full 100 ETH, the victim 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `REENTRANCY`; attacker 0 ETH, router and pair 0 ETH, the 100 ETH stake back with the caller |
+| `test_patched_honestSwapStillWorks` (router still works) | PASS: a recycled 1 ETH sell plus a 2 ETH buy sent with 5 ETH refunds 4 ETH, the router keeps nothing, and a second swap goes through after the lock is released |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the lock check that reverts the
+re-entrant `swap()` call.
+
 ## How to reproduce
 
 ```bash

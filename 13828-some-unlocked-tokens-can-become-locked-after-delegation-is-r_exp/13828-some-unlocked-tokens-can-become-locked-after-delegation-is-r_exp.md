@@ -98,6 +98,77 @@ flowchart TD
 
 Remember how much of the delegation was taken from `_purchased`. On reject, add only that slice back. Tokens that were unlocked before the request stay unlocked.
 
+## Fix
+
+**Record the purchased slice each delegation takes and restore only that slice on reject.**
+`initProposed` now stores how much of the delegation it took from `_purchased`, which is
+`min(purchased, amount)`, in a new `_purchasedTaken` mapping. `purchasedProposedToPurchased` adds
+back that stored slice instead of `delegation.amount`. The mapping is appended after the last state
+variable. The existing variables, the `_isPurchased` flag and the external interface are unchanged.
+This follows the per-delegation accounting SKALE shipped in
+[skale-manager#92](https://github.com/skalenetwork/skale-manager/pull/92).
+
+```diff
+     uint public nextId;
++    mapping(uint => uint) private _purchasedTaken; // FIX: the purchased slice each delegation took from _purchased
+ 
+         if (_purchased[delegation.holder] > 0) {
+             _isPurchased[delegationId] = true;
+             if (_purchased[delegation.holder] > delegation.amount) {
++                _purchasedTaken[delegationId] = delegation.amount; // FIX: the whole delegation came from purchased
+                 _purchased[delegation.holder] -= delegation.amount;
+             } else {
++                _purchasedTaken[delegationId] = _purchased[delegation.holder]; // FIX: only the purchased balance did
+                 _purchased[delegation.holder] = 0;
+             }
+ 
+         state = State.COMPLETED;
+         _state[delegationId] = state;
+         _timelimit[delegationId] = 0;
+-        // @> VULN: the rejected delegation adds its full amount back into _purchased, re-locking tokens that were unlocked.
+-        _purchased[delegation.holder] += delegation.amount;
+-        // FIX: add back only the purchased slice initProposed actually subtracted.
++        // FIX: add back only the purchased slice initProposed subtracted; the unlocked rest stays unlocked.
++        _purchased[delegation.holder] += _purchasedTaken[delegationId];
+     }
+```
+
+**Why it stops the exploit.** The harm comes from the reject writing the full 100e18 delegation into
+`_purchased` when only 40e18 of it was purchased. With the fix, `initProposed` records 40e18 for the
+delegation, and the reject restores 40e18. Purchased goes from 0 back to 40e18, withdrawable stays
+60e18, and the transfer of those 60e18 succeeds. The run's check that the full amount was re-locked
+(`require(purchasedAfter == BALANCE)`) reverts with `full amount was not re-locked` and the whole run
+is rolled back. Replaying the same steps on the patched contract after the revert leaves purchased at
+40e18, and the 60e18 transfer reaches the sink.
+
+**Provenance.** ConsenSys Diligence recommends that a rejected delegation not change the status of
+its tokens. SKALE marked the finding fixed by
+[skale-manager#92](https://github.com/skalenetwork/skale-manager/pull/92), a redesign merged on
+2020-02-25 that removed TokenState's state machine. In that code, the new
+`TokenLaunchLocker.handleDelegationAdd` caps the amount taken from the locked balance at
+`fromLocked = min(amount, locked)` and stores it per delegation in `_delegationAmount[delegationId]`.
+`handleDelegationRemoving` then removes only that stored amount. This patch applies the same
+per-delegation accounting to the audited `TokenState` model instead of porting the whole redesign.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/13828-some-unlocked-tokens-can-become-locked-after-delegation-is-r.sol](patch/src/test/13828-some-unlocked-tokens-can-become-locked-after-delegation-is-r.sol).
+[test/13828-some-unlocked-tokens-can-become-locked-after-delegation-is-r_patch.sol](test/13828-some-unlocked-tokens-can-become-locked-after-delegation-is-r_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_reject_relocks_60e18_that_was_withdrawable` (control, original code) | PASS: purchased grows from 40e18 to 100e18, withdrawable falls from 60e18 to 0, the 60e18 transfer reverts |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `full amount was not re-locked`; the same steps then leave purchased at 40e18 and withdrawable at 60e18, and the 60e18 transfer reaches the sink |
+| `test_patched_rejectRestoresPreviousStatus` (functionality) | PASS: a fully purchased 100e18 delegation (150e18 purchased) returns all 100e18 to purchased on reject; a delegation with nothing purchased returns to unlocked and its 100e18 can be transferred |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed contract. "Go to the fix" stops on the reject adding back only the 40e18
+purchased slice.
+
 ## How to reproduce
 
 ```bash

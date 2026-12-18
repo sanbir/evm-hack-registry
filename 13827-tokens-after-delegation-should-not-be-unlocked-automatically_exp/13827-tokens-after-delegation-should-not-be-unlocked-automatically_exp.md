@@ -97,6 +97,64 @@ On delegation end, add the amount back to `purchased` and decrease `totalDelegat
  }
 ```
 
+## Fix
+
+**Return ended delegations to purchased and unlock only once totalDelegated >= purchased.**
+`BuggyState.onDelegationEnd` adds the ended amount back to `purchased` instead of `unlocked`, and
+moves `purchased` to `unlocked` only when `totalDelegated >= purchased`. Nothing else changes: the
+storage layout, the interface, `claim` and the `Exploit` are as before.
+
+```diff
+     function onDelegationEnd(address holder, uint256 amount) external {
+         totalDelegated[holder] -= amount;
+-        // @> VULN: delegation end unlocks the tokens even though delegated is below purchased
+-        unlocked[holder] += amount;
++        // FIX: the ended amount goes back to purchased; unlock only once totalDelegated >= purchased
++        purchased[holder] += amount;
++        if (totalDelegated[holder] >= purchased[holder]) {
++            unlocked[holder] += purchased[holder];
++            purchased[holder] = 0;
++        }
+     }
+```
+
+**Why it stops the exploit.** The attack ends a 1,000 SKL delegation while 5,000 SKL is purchased
+and claims the 1,000 straight away. With the fix the 1,000 goes back to `purchased` (now 6,000),
+`totalDelegated` is 0, so `totalDelegated >= purchased` is false and `unlocked` stays 0. The
+holder's `claim` reverts with `locked`, the whole run is rolled back, the holder receives 0 SKL and
+the state keeps the 1,000.
+
+**Provenance.** ConsenSys Diligence's recommendation: put the ended amount back into `_purchased`
+and unlock only when `_totalDelegated >= _purchased`. SKALE resolved the finding inside a larger
+redesign ([skale-manager PR #92](https://github.com/skalenetwork/skale-manager/pull/92), merge
+`18f67d2`) that replaced this lock with `TokenLaunchLocker`: there, removing a delegation only
+takes it out of the delegated amount, so the tokens count as locked again, and the lock is released
+only in `calculateLockedAmount` once `delegated * 2 >= locked` for 3 months. That month-based
+model does not map onto this reduction, so the patch applies the recommendation. The Remediation
+section above (and the PoC's `FixedState` control) sets `unlocked = purchased` without clearing
+`purchased`, which would leave the released tokens counted as locked too. The patch follows the
+original `purchasedToUnlocked`, which zeroes `_purchased`, so the lock is released once.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/13827-tokens-after-delegation-should-not-be-unlocked-automatically.sol](patch/src/test/13827-tokens-after-delegation-should-not-be-unlocked-automatically.sol);
+[test/13827-tokens-after-delegation-should-not-be-unlocked-automatically_patch.sol](test/13827-tokens-after-delegation-should-not-be-unlocked-automatically_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_delegation_end_unlocks_early_and_control_keeps_lock` (control, original code) | PASS: 1,000 SKL withdrawn while 5,000 is purchased |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `locked`; holder gets 0, the state keeps 1,000; after the end `purchased` is 6,000 and `unlocked` 0 |
+| `test_patched_unlocksWhenDelegatedCoversPurchased` (functionality) | PASS: 500 purchased, 3,000 delegated, 1,000 ends: 1,500 unlocked and claimed, `purchased` cleared |
+| `test_patched_partialEndsStayLockedUntilCondition` (functionality) | PASS: the first end releases the lock once (1,500); a later end that fails the condition stays in `purchased` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed TokenState. "Go to the fix" stops on the line that returns the ended
+1,000 to `purchased`.
+
 ## How to reproduce
 
 ```bash

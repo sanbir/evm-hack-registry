@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Read every deposit in pcvStats instead of skipping excluded ones",
+  "summary": "The `if (!_excluded[d])` / `else` around the deposit read in `pcvStats` is removed, as Fei did when it dropped deposit exclusion. The excluded deposit's 3_000e18 FEI is now protocol-controlled, so `userCirculatingFei` is 3_000e18 instead of 6_000e18 and there is no overstatement to mark.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/fei-protocol/fei-protocol-core/commit/47566f78d36f043eca9d548a2a11f32f1d858810",
+    "note": "ConsenSys Diligence left the fix open (substitute values set by the Governor, or validityStatus=false when too many deposits are excluded). Fei's response was commit 47566f7 \"remove excluded deposits\" in PR #216 (\"V2 phase1 fixes\"): it deletes the excludedDeposits mapping and setDepositExclusion, and pcvStats reads every deposit. The patch applies the pcvStats part. The synthetic contract's _excluded mapping (set in its constructor, read by isExcluded and the PoC's pcvStatsFixed control) is kept so the storage layout and interface are unchanged; pcvStats simply no longer consults it. Because exclusion is gone, the excluded deposit's 5_000e18 collateral is counted too: PCV 11_000e18 and equity 8_000e18, not the write-up's control values (PCV 6_000e18, equity 3_000e18); circulating is 3_000e18 in both."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/13297-collateralizationoracle-fei-in-excluded-deposits-contributes.sol",
+      "patched": "patch/src/test/13297-collateralizationoracle-fei-in-excluded-deposits-contributes.sol"
+    }
+  ],
+  "test": "test/13297-collateralizationoracle-fei-in-excluded-deposits-contributes_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "circ",
+    "label": "Reverts with circ: userCirculatingFei is 3000e18, not the inflated 6000e18, so no CIRC is marked to the sink"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 113,
+    "occurrence": 10,
+    "title": "Fix: the excluded deposit is read too",
+    "text": "The loop no longer checks the exclusion flag. On the second pass it reads the deposit that used to be skipped: 5_000e18 of collateral and 3_000e18 FEI. That FEI is added to controlled, so it is no longer left inside userCirculatingFei."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 186,
+      "title": "Same run: read pcvStats",
+      "text": "Supply is 10_000e18. One deposit holds 6_000e18 of collateral and 4_000e18 FEI. The second holds 5_000e18 of collateral and 3_000e18 FEI and is still flagged as excluded."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 113,
+      "occurrence": 1,
+      "title": "The first deposit counts (unchanged)",
+      "text": "Resistant balance 6_000e18 and resistant FEI 4_000e18 are accumulated, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 113,
+      "occurrence": 10,
+      "title": "Fix: the excluded deposit is read too",
+      "text": "There is no exclusion check any more. Its 3_000e18 FEI joins controlled (7_000e18 in total) and its 5_000e18 collateral joins the balance sum."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 123,
+      "title": "PCV covers both deposits",
+      "text": "Price is $1. PCV is 11_000e18."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 127,
+      "title": "Circulating is supply minus all deposit FEI",
+      "text": "10_000e18 - 7_000e18 = 3_000e18. Equity is 11_000e18 - 3_000e18 = 8_000e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "No overstatement",
+      "text": "userCirculatingFei minus the fair 3_000e18 is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 194,
+      "title": "The inflated figure never appears",
+      "text": "The run requires circulating to be the buggy 6_000e18. It is 3_000e18, so require reverts with circ and the whole run is rolled back: the sink holds 0 CIRC."
+    }
+  ]
+}

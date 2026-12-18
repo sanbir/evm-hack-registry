@@ -436,6 +436,87 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Spend the owner's share allowance when someone else withdraws or redeems.** The overridden
+`withdraw()` and `redeem()` get back the one guard of OpenZeppelin's `ERC4626._withdraw` that the
+rewrite dropped: when the caller is not `owner`, `_spendAllowance(owner, caller, shares)` runs as
+soon as the shares to burn are known, before the position is touched. Nothing else changes: no
+storage layout, constructor, immutable or interface change, and the hybrid-interest accounting is
+untouched.
+
+```diff
+         shares = Math.mulDiv(assets, info.shares, netValue, Math.Rounding.Ceil);
+ 
+         if (shares == 0) revert RWAErrors.ZeroAmount();
++
++        // ERC4626: a caller other than owner must hold and spend owner's share allowance
++        if (_msgSender() != owner) _spendAllowance(owner, _msgSender(), shares);
+ 
+         // Calculate proportional debt to deduct
+```
+
+and the same two lines in `redeem()`:
+
+```diff
+         if (shares == 0) revert RWAErrors.ZeroAmount();
+ 
++        // ERC4626: a caller other than owner must hold and spend owner's share allowance
++        if (_msgSender() != owner) _spendAllowance(owner, _msgSender(), shares);
++
+         // Hybrid system: Calculate gross value using ERC4626 standard
+         uint256 grossValue = convertToAssets(shares);
+```
+
+**Why it stops the exploit.** The attack calls `withdraw(assets, receiver = attack contract,
+owner = depositor)` for depositors who never approved it. With the fix the caller differs from
+`owner`, so the vault spends `owner`'s allowance to the caller; that allowance is 0, and the first
+call (100 USDC from `0xC15D…D51b`) reverts with `ERC20InsufficientAllowance`. The revert unwinds the
+whole transaction, including the interest transfer made earlier in the call: the vault keeps all
+398,656.303037 USDC, no depositor loses a share, and the attacker gets 0 (against 387,763.999994 USDC
+on the original code). Depositors can still withdraw their own positions, and ERC4626 delegated
+withdrawals still work up to the shares an owner approved.
+
+**Provenance.** Defimon's incident alert ([t.me/defimon_alerts/2958](https://t.me/defimon_alerts/2958),
+protocol YieldCoreLabs, 2026-04-28) names the cause: the `ERC4626.withdraw()` override removes the
+allowance check, so anyone can withdraw on behalf of any owner. No official post-mortem, fix commit or
+fixed redeploy was found. The code fix is ours: it restores exactly the guard of the OpenZeppelin
+`ERC4626._withdraw` the contract inherits (remediation item 1 above), in both overrides, since
+`redeem()` has the same omission. The guard sits right after the share computation rather than next
+to `_burn`: under via-IR, identical guard code placed just before `_burn` in both functions was merged
+into one code block attributed to the `redeem()` line, and placing it before the bookkeeping updates
+also keeps checks before effects.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/vault/RWAVault.sol](patch/src/src/vault/RWAVault.sol)) is compiled with the on-chain
+contract's exact compiler settings (v0.8.24, via-IR, 1 run), immutables carried over, and etched over the
+implementation `0x317aa105…` that the vault clone `0xb9c7c84a…` delegatecalls
+([patch/runtime/](patch/runtime/0x317aa10528ff675ef4c358ea6a5b7b5494325733.hex)).
+[test/RWAVault_patch.sol](test/RWAVault_patch.sol) runs the PoC's own `RWAVaultAttack` against both
+versions:
+
+```bash
+_shared/run_poc.sh 2026-04-RWAVault_exp --match-path test/RWAVault_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_depositorsDrained` (control, original code) | PASS: vault USDC 398,656.303037 → 0.830585, attacker +387,763.999994 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20InsufficientAllowance`; vault keeps 398,656.303037 USDC, attacker +0, victims keep their shares |
+| `test_patched_unapprovedRedeemBlocked` | PASS: an unapproved `redeem()` of the largest depositor's shares reverts with `ERC20InsufficientAllowance(thief, 0, shares)` |
+| `test_patched_ownerWithdrawsOwnPosition` (functionality) | PASS: the largest depositor withdraws its own full position, 274,049.999999 USDC, all shares burned |
+| `test_patched_approvedOperatorWithdraws` (functionality) | PASS: with half the shares approved, an operator withdraws 68,512.499999 USDC to a receiver, the allowance drops by the 68,512,500,000 shares burned, and taking the rest reverts |
+
+The attack contract is deployed with CREATE2 because the fork snapshot already has code at the test
+contract's first CREATE address: the PoC's own `testExploit` currently fails in `setUp()` with
+`CreateCollision` for that reason, with or without the patch test.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" jumps to the allowance check in `withdraw()`
+where the first unapproved withdrawal reverts.
+
+---
+
 ## How to reproduce
 
 The PoC runs **offline** against a local anvil fork — the mainnet state at block 24,979,315 is served

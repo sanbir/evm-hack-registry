@@ -1,0 +1,46 @@
+--- a/test/18411-specified-minoutput-will-remain-locked-in-lssvmrouterswapnft.sol
++++ b/test/18411-specified-minoutput-will-remain-locked-in-lssvmrouterswapnft.sol
+@@ -177,10 +177,11 @@
+         outputAmount += msgValue; // was: outputAmount += msg.value;
+ 
+         // Swap ETH for specific NFTs
+-        // cost <= inputValue = outputAmount - minOutput, so outputAmount' = (outputAmount - minOutput - cost) + minOutput >= minOutput
++        // FIX: buy from the full budget, so the refund returns every unspent wei, then check the floor on that refund
+         outputAmount = _swapETHForSpecificNFTs(
+-            trade.tokenToNFTTrades, outputAmount - minOutput, ethRecipient, nftRecipient // @> VULN: minOutput is subtracted from the ETH->NFT input; the refund below is computed from this ALREADY-REDUCED amount, so the minOutput excess is never refunded and stays locked in the router forever. FIX: pass minOutput through to the refund calc: _swapETHForSpecificNFTs(trade.tokenToNFTTrades, outputAmount, ...) and validate the surplus >= minOutput.
+-        ) + minOutput;
++            trade.tokenToNFTTrades, outputAmount, ethRecipient, nftRecipient // FIX: full outputAmount; minOutput is no longer withheld from the refund
++        );
++        require(outputAmount >= minOutput, "outputAmount too low"); // FIX: aggregate slippage check on the ETH actually refunded
+     }
+ 
+     /// @notice Sell every nftToToken trade's NFTs into its pool for WETH, credited
+@@ -203,7 +204,7 @@
+ 
+     /**
+      * @notice Internal function used to swap ETH for a specific set of NFTs.
+-     *     @param inputAmount The total amount of ETH to send (here: outputAmount - minOutput)
++     *     @param inputAmount The total amount of ETH to send (here: the full outputAmount)
+      *     @return remainingValue The unspent token amount
+      */
+     function _swapETHForSpecificNFTs(
+@@ -212,7 +213,7 @@
+         address ethRecipient,
+         address nftRecipient
+     ) internal returns (uint256 remainingValue) {
+-        remainingValue = inputAmount; // seeded with the ALREADY-REDUCED (outputAmount - minOutput)
++        remainingValue = inputAmount; // seeded with the full budget
+ 
+         uint256 pairCost;
+ 
+@@ -236,8 +237,8 @@
+             }
+         }
+ 
+-        // Return remaining value to sender — computed from the reduced inputAmount,
+-        // so the minOutput slice never makes it into this refund.
++        // Return remaining value to sender — computed from the full budget,
++        // so no part of the user's ETH is left behind in the router.
+         if (remainingValue > 0) {
+             weth.transfer(ethRecipient, remainingValue); // was: ethRecipient.safeTransferETH(remainingValue);
+         }

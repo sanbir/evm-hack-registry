@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Ship the verifying key from a Phase 2 contribution, so delta is no longer equal to gamma",
+  "summary": "The verifier's `delta` constants are replaced by `d·G2`, the value a snarkjs Phase 2 contribution (`zkey contribute`) produces, instead of the untouched placeholder `delta == gamma == G2`. With `delta` independent of `gamma`, `e(vk_x, gamma)·e(C, delta)` no longer merges into `e(vk_x + C, gamma)`, so the witness-free proof `A = alpha, B = beta, C = -vk_x` fails and `collect()` reverts with \"Invalid withdraw proof\".",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/Foomclub_/status/2028231845788188747",
+    "note": "FoomCash's post-mortem (1 Mar 2026; quoted by rekt.news, https://rekt.news/the-unfinished-proof) names the cause: the Phase 2 trusted-setup command was never run, leaving delta == gamma == G2 generator. The protocol's public repo (github.com/Terrestrials/foomlottery, makefile target gen_withdraw) shows the same: `snarkjs groth16 setup` is followed directly by `zkey export solidityverifier`, with no `snarkjs zkey contribute` in between. No fixed verifier was redeployed (the repo has no commit after Oct 2025). The code fix is ours: it is the verifier that one Phase 2 contribution yields. A contribution with secret d multiplies delta by d and leaves alpha, beta, gamma and IC[] unchanged, so only the four delta constants change. Here d = keccak256(\"crypto.training/FoomCash/withdraw-phase2-contribution\") mod r and delta' = d·G2 was computed with @noble/curves bn254. Because d is public, this verifier is a teaching model of the fix, not a deployable one: a real deployment must run a Phase 2 ceremony whose d is destroyed."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc043865fb4d542e2bc5ed5ed9a2f0939965671a6",
+      "chainId": 1,
+      "contractName": "WithdrawG16Verifier",
+      "files": [
+        "src/Withdraw.sol"
+      ]
+    }
+  ],
+  "test": "test/FoomCash_Groth16_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Invalid withdraw proof",
+    "label": "Every collect() reverts with \"Invalid withdraw proof\": the attacker gets 0 FOOM and the pool keeps its 19,695,576,810,020.24 FOOM"
+  },
+  "fix": {
+    "contract": "0xc043865fb4d542e2bc5ed5ed9a2f0939965671a6",
+    "file": "src/Withdraw.sol",
+    "line": 78,
+    "title": "Fix: delta is the contributed point, not gamma",
+    "text": "verifyProof's assembly block (the whole block maps to line 78 in this via-IR build) lays out the pairing input as before, but its last G2 point is now `delta' = d·G2` from a Phase 2 contribution, set by the four `delta` constants at lines 40-43, instead of the G2 generator that `gamma` also uses. The attacker's `C = -vk_x` cancels `vk_x` only when both are paired with the same point. Paired with `delta'`, the product becomes `e(vk_x, G2)^(1-d)`, which is not 1, so the forged proof no longer verifies."
+  },
+  "story": [
+    {
+      "contract": "0x239af915abcd0a5dcb8566e863088423831951f8",
+      "file": "src/FoomLottery.sol",
+      "line": 398,
+      "title": "Same attack: a fresh nullifier passes",
+      "text": "collect() #1 is the attacker's own calldata, replayed byte for byte: nullifier 0x174876c0f0, recipient = attacker, rewardbits = 7. The double-spend guard passes as before."
+    },
+    {
+      "contract": "0x239af915abcd0a5dcb8566e863088423831951f8",
+      "file": "src/FoomLottery.sol",
+      "line": 404,
+      "title": "A historical root still passes",
+      "text": "The reused Merkle root exists in roots[], so this check passes too. Everything now depends on the proof."
+    },
+    {
+      "contract": "0xc043865fb4d542e2bc5ed5ed9a2f0939965671a6",
+      "file": "src/Withdraw.sol",
+      "line": 78,
+      "title": "Fix: delta is no longer gamma",
+      "text": "verifyProof lays out (-A,B), (alpha,beta), (vk_x,gamma), (C,delta) as before, but delta is now the contributed point d·G2 (constants at lines 40-43). The forged C = -vk_x is paired with delta while vk_x is paired with gamma, so the two terms no longer cancel."
+    },
+    {
+      "contract": "0xc043865fb4d542e2bc5ed5ed9a2f0939965671a6",
+      "file": "src/Withdraw.sol",
+      "line": 78,
+      "title": "The pairing check returns false",
+      "text": "The ecPairing precompile succeeds but its result is 0: e(-alpha,beta)·e(alpha,beta) is still 1, but e(vk_x,gamma)·e(-vk_x,delta') is not. verifyProof returns false to FoomLottery.",
+      "occurrence": 26
+    },
+    {
+      "contract": "0x239af915abcd0a5dcb8566e863088423831951f8",
+      "file": "src/FoomLottery.sol",
+      "line": 407,
+      "title": "collect() reverts: Invalid withdraw proof",
+      "text": "The require on verifyProof reverts, undoing the nullifier write. The same happens to all 30 collect() calls: the attacker receives 0 FOOM and the pool keeps all 19,695,576,810,020.24 FOOM.",
+      "occurrence": 20
+    }
+  ]
+}

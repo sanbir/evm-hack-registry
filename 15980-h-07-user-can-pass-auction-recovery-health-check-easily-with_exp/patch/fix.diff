@@ -1,0 +1,18 @@
+--- a/test/15980-h-07-user-can-pass-auction-recovery-health-check-easily-with.sol
++++ b/test/15980-h-07-user-can-pass-auction-recovery-health-check-easily-with.sol
+@@ -111,6 +111,7 @@
+ 
+     /// @notice Cancel a pending NFT auction after the borrower recovers above the threshold.
+     function setAuctionValidityTime() external {
++        require(tx.origin == msg.sender, "CALLER_NOT_EOA"); // FIX: no contract (so no flash-loan callback) can call
+         UserConfig storage cfg = userConfig[msg.sender];
+         uint256 erc721HealthFactor = healthFactor(msg.sender);
+         require(
+@@ -118,7 +119,6 @@
+             "ERC721 health factor not above threshold"
+         );
+         cfg.auctionValidityTime = block.timestamp; // @> VULN: instantaneous collateral is enough to cancel
+-        // FIX: hold the collateral for a delay (at least five minutes) before cancelling auctions.
+         cfg.auctionActive = false;
+     }
+ 

@@ -1,0 +1,11 @@
+--- a/AlkemiEarnPublic.sol
++++ b/AlkemiEarnPublic.sol
+@@ -3479,7 +3479,7 @@
+         ][assetCollateral];
+ 
+         // Liquidator might already hold some of the collateral asset
+-
++        require(targetAccount != msg.sender); // FIX: no self-liquidation, so the two supply pointers below never alias
+ 
+             Balance storage supplyBalance_LiquidatorCollateralAsset
+          = supplyBalances[localResults.liquidator][assetCollateral];

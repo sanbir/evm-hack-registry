@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Key deposited Uniswap V3 positions by vault, not by the vault's minter",
+  "summary": "`deposit()` now adds the position to `_underlyingOwners[address(vault)]`, and `balanceOf(vault)` and `transfer()` read that same per-vault list instead of `_underlyingOwners[vault.minter()]`. An NFT deposited into vault 40 then counts only for vault 40, so the minter's other vaults have no collateral to borrow against.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem or fix from Interest Protocol / GFX Labs was found: the DeFiHackLabs entry and the Defimon alert (https://x.com/DefimonAlerts/status/2036449500512891317) only describe the bug, and gfx-labs/ip-contracts has no commit to Univ3CollateralToken.sol after Jan 2024. The fix is remediation item 1 of the write-up, done without a layout change: the existing mapping(address => uint256[]) is keyed by the vault address (the address VaultController passes to balanceOf and the msg.sender of transfer) instead of by vault.minter(). Three lines change; storage layout and interface are unchanged. A real upgrade would also have to move positions already listed under minter keys to their vaults."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x833a17fa29bc2772e4302823b7d39edd7c4bb79a",
+      "chainId": 10,
+      "contractName": "Univ3CollateralToken",
+      "files": ["contracts/lending/wrapper/Univ3CollateralToken.sol"]
+    }
+  ],
+  "test": "test/Univ3CollateralToken_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "1949980589",
+    "label": "Only vault 40's own loan: 1,949.98 USDC borrowed against the 6,499.94 USDi position it keeps; the other vaults borrow nothing and no USDC.e leaves the reserve"
+  },
+  "fix": {
+    "contract": "0x833a17fa29bc2772e4302823b7d39edd7c4bb79a",
+    "file": "contracts/lending/wrapper/Univ3CollateralToken.sol",
+    "line": 76,
+    "title": "Fix: the position is credited to vault 40 only",
+    "text": "`deposit(tokenId, 40)` now pushes the NFT onto `_underlyingOwners[address(vault)]`, the list of vault 40 itself, instead of the list of its minter. The NFT is custodied by vault 40's `VaultNft` as before, and now the accounting matches the custody: no other vault of the same minter has this position in its list."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "Same attack: mint a single-sided WETH position",
+      "text": "run() mints the same Uniswap V3 NFT from the 3 WETH seed (amount1 = 0), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Deposit the NFT against vault 40",
+      "text": "The attack contract deposits the NFT into vault 40, one of the 30 vaults it owns, hoping it will count for all of them."
+    },
+    {
+      "contract": "0x833a17fa29bc2772e4302823b7d39edd7c4bb79a",
+      "file": "contracts/lending/wrapper/Univ3CollateralToken.sol",
+      "line": 76,
+      "title": "Fix: credited to vault 40, not to the minter",
+      "text": "add_to_list(address(vault), tokenId) records the position under vault 40's address. Vault 40 is now worth 6,499.94 USDi, borrowing power 1,949.98."
+    },
+    {
+      "contract": "0x833a17fa29bc2772e4302823b7d39edd7c4bb79a",
+      "file": "contracts/lending/wrapper/Univ3CollateralToken.sol",
+      "line": 132,
+      "occurrence": 4,
+      "title": "Vault 41 values only its own list",
+      "text": "When the attack asks for vault 41's borrowing power, balanceOf(vault 41) reads _underlyingOwners[vault 41], which is empty. Value 0, borrowing power 0 (it was 1,949.98 on the vulnerable code)."
+    },
+    {
+      "contract": "exploit",
+      "line": 163,
+      "occurrence": 4,
+      "title": "The second borrow gets nothing",
+      "text": "borrowUSDCto(41, 0) borrows 0 USDC. Vault 42 and the two USDI vaults (43, 44) also have no collateral, so no USDI is minted and there is nothing to redeem for USDC.e."
+    },
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "Outcome: one loan, backed by the position",
+      "text": "The attacker receives 1,949.98 USDC, vault 40's own loan, while its 6,499.94 USDi position stays locked in vault 40. The reserve makes only this one over-collateralised loan (vulnerable run: 5,849.94 USDC + 3,899.96 USDC.e taken)."
+    }
+  ]
+}

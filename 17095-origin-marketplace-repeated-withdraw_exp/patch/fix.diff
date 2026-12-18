@@ -1,0 +1,16 @@
+--- a/test/17095-origin-marketplace-repeated-withdraw.sol
++++ b/test/17095-origin-marketplace-repeated-withdraw.sol
+@@ -16,9 +16,10 @@
+     function withdrawListing(uint256, address target, bytes32) external {
+         require(msg.sender == depositManager, "Must be depositManager");
+         require(target != address(0), "No target");
+-        // @> VULN: no withdrawn flag is checked before transferring listing.deposit.
+-        marketplaceBalance -= listingDeposit;
+-        balances[target] += listingDeposit;
++        uint256 deposit = listingDeposit;
++        listingDeposit = 0; // FIX: Prevent multiple deposit withdrawals
++        marketplaceBalance -= deposit;
++        balances[target] += deposit;
+     }
+ }
+ 

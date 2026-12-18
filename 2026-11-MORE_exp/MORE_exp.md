@@ -72,6 +72,70 @@ sequenceDiagram
 2. Do not open debt at an e-mode loan-to-value when the stored category is 0.
 3. A liquidation that seizes collateral must leave no debt the seized collateral did not pay for. Add a post-liquidation check that the user's health factor is at least 1, or that the debt decreased by the full borrowed amount when the caller just opened it.
 
+## Fix
+
+**Read the borrower's e-mode category after the flash-loan callback.** The change is in the
+`FlashLoanLogic` library that the Pool delegatecalls
+([`0xbea39a60…cd17b`](https://evm.flowscan.io/address/0xbeA39a60a6265D3Fd2E0C0C222f6cc27909Cd17b)).
+When a flash loan is kept as debt, `executeFlashLoan` now asks the pool for the borrower's
+current category instead of using the copy `Pool.flashLoan` took before the callback. One import
+and one argument change; the Pool, its storage and every external interface stay as they are.
+
+```diff
+ import {IAToken} from '../../../interfaces/IAToken.sol';
++import {IPool} from '../../../interfaces/IPool.sol';
+ ...
+             oracle: IPoolAddressesProvider(params.addressesProvider).getPriceOracle(),
+-            userEModeCategory: params.userEModeCategory,
++            userEModeCategory: IPool(address(this)).getUserEMode(params.onBehalfOf).toUint8(),
+             priceOracleSentinel: IPoolAddressesProvider(params.addressesProvider)
+               .getPriceOracleSentinel()
+```
+
+**Why it stops the exploit.** Each round's callback calls `setUserEMode(0)` before the WFLOW
+flash loan is booked as variable debt. With the fix, `executeBorrow` validates that debt at
+category 0, where ankrFLOW has a 78.5% loan-to-value instead of e-mode 1's 97%. The first
+round's 17,805,278.51 WFLOW borrow against 15,000,000 ankrFLOW fails `validateBorrow` with `36`
+(`COLLATERAL_CANNOT_COVER_NEW_BORROW`) and the whole helper call reverts: the attacker gains
+0 WFLOW and the aWFLOW reserve keeps all 18,629,352.93 WFLOW. Accounts that stay in e-mode still
+open flash-loan debt at the e-mode loan-to-value.
+
+**Provenance.** Derived from upstream Aave. No MORE Markets post-mortem, fix commit or fixed
+redeploy was found. MORE runs Aave V3.0 code, where `FlashLoanLogic` passes
+`params.userEModeCategory`. From v3.1 on, Aave's own
+[`FlashLoanLogic`](https://github.com/aave-dao/aave-v3-origin/blob/main/src/contracts/protocol/libraries/logic/FlashLoanLogic.sol)
+books this debt with `IPool(params.pool).getUserEMode(params.onBehalfOf).toUint8()`, the same
+change as Remediation item 1 above. MORE's `FlashloanParams` has no `pool` field, and adding one
+would also change `Pool.sol`, so the patch uses `address(this)`: the library runs by delegatecall
+from the Pool, so that is the same pool address v3.1 passes. Upstream also re-reads
+`reservesCount` at this point; that is a separate staleness and is left out.
+
+**Verified with Foundry.** The library is verified on Flowscan and Sourcify, and its source
+recompiles to the on-chain runtime apart from the metadata hash.
+[patch/build-runtime.py](patch/build-runtime.py) checks that, compiles
+[patch/src/contracts/protocol/libraries/logic/FlashLoanLogic.sol](patch/src/contracts/protocol/libraries/logic/FlashLoanLogic.sol)
+with the deployed settings (solc 0.8.10, 100,000 optimizer runs, berlin, `BorrowLogic` linked)
+and writes
+[patch/runtime/0xbea39a60a6265d3fd2e0c0c222f6cc27909cd17b.hex](patch/runtime/0xbea39a60a6265d3fd2e0c0c222f6cc27909cd17b.hex).
+[test/MORE_patch.sol](test/MORE_patch.sol) etches that runtime over the library and replays
+the incident call:
+
+```bash
+python3 patch/build-runtime.py            # from this folder
+_shared/run_poc.sh 2026-11-MORE_exp -vv    # from the registry root
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_selfLiquidationDrainsReserve` (control, original code) | PASS: attacker gains 4,547,469.353476318970231022 WFLOW; the reserve loses 5,924,534.690155713161770772 WFLOW |
+| `test_vulnerable_leaveEModeInCallbackBorrowsAtEModeLtv` (control, original code) | PASS: an account that leaves e-mode in the callback still books 1,100 WFLOW of debt on 1,000 ankrFLOW, 89.87% of the collateral value |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the helper call reverts with `36`; attacker gains 0 WFLOW, the reserve keeps 18,629,352.927922184645677240 WFLOW |
+| `test_patched_eModeFlashDebtStillWorks` (functionality) | PASS: an account that stays in e-mode 1 books the same 1,100 WFLOW flash-loan debt (89.87%) |
+| `test_patched_leaveEModeInCallbackUsesNormalLtv` (functionality) | PASS: after leaving e-mode in the callback, 1,100 WFLOW reverts with `36`, while 900 WFLOW (73.53%) is booked at category 0 |
+
+The EVM Playground above has no **Patched** mode for this hack: the page's bundle has no source
+view for the MORE contracts, so the patched library cannot be shown or recompiled there.
+
 ## How to reproduce
 
 Offline, from this folder:

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject FRAX amounts above 2^255 - 1 before the int256 cast",
+  "summary": "`giveFRAXToAMO` now requires `frax_amount <= 2**255 - 1` before `int256(frax_amount)`, as Frax shipped after the Trail of Bits review. A full-width amount can no longer wrap to a negative debt, so the borrow cap sees the true value and no spare FPI capacity appears.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/FraxFinance/frax-solidity/commit/d59e7b61ca9adf8d169aa0f7024d985410a013db",
+    "note": "Trail of Bits (TOB-FRAXFPI-4) recommended validating explicit integer conversions. Frax commit d59e7b6 (11 May 2022) added require(frax_amount <= (2**255 - 1), \"int256 overflow\") to giveFRAXToAMO and receiveFRAXFromAMO, and range checks to setFraxBorrowCap. The PoC's pool has only giveFRAXToAMO, so the patch adopts that one line. It replaces the VULN comment line, so no line numbers move; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/17911-unsafe-integer-conversions-in-fpicontrollerpool-trailofbits.sol",
+      "patched": "patch/src/test/17911-unsafe-integer-conversions-in-fpicontrollerpool-trailofbits.sol"
+    }
+  ],
+  "test": "test/17911-unsafe-integer-conversions-in-fpicontrollerpool-trailofbits_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "int256 overflow",
+    "label": "Reverts with int256 overflow: no negative debt is booked and 0 FPI is minted"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 78,
+    "title": "Fix: the full-width amount is rejected before the cast",
+    "text": "giveFRAXToAMO now requires frax_amount <= 2^255 - 1 before int256(frax_amount). The attack passes 2^256 - 1000e18, which is above that bound, so the call reverts with int256 overflow instead of booking -1000e18 of debt. The revert unwinds the whole run: the FRAX mint into the pool, the AMO registration and the loan, and mintFPI is never reached."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "Same attack: fund the pool with the full-width FRAX amount",
+      "text": "run() starts as before. The pool receives 2^256 - 1000e18 wei of FRAX."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "Mark the caller as an AMO",
+      "text": "giveFRAXToAMO only sends to an approved AMO. The exploit registers itself, unchanged."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 73,
+      "title": "The AMO flag is stored (unchanged)",
+      "text": "amos(exploit) is set. The borrow cap is 10,000,000e18 and the borrowed sum is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Send the full-width amount through giveFRAXToAMO",
+      "text": "The argument is 2^256 - 1000e18, the same value as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 78,
+      "title": "Fix: the amount is above 2^255 - 1, so the call reverts",
+      "text": "require(frax_amount <= 2**255 - 1) fails before the cast runs. No -1000e18 debt is booked, no FRAX leaves the pool and mintFPI never runs, so 0 FPI is minted instead of 10,001,000."
+    }
+  ]
+}

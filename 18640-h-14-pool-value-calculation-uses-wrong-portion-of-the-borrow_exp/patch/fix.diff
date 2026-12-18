@@ -1,0 +1,13 @@
+--- a/test/18640-h-14-pool-value-calculation-uses-wrong-portion-of-the-borrow.sol
++++ b/test/18640-h-14-pool-value-calculation-uses-wrong-portion-of-the-borrow.sol
+@@ -102,8 +102,8 @@
+         uint256 value = longTokenUsd + shortTokenUsd;
+         uint256 totalBorrowingFees = borrowingFeesLong;
+         totalBorrowingFees += borrowingFeesShort;
+-        uint256 borrowingFeeReceiverFactor_ = borrowingFeeReceiverFactor;
+-        value += Precision.applyFactor(totalBorrowingFees, borrowingFeeReceiverFactor_); // @> VULN: fee-receiver slice added as pool value
++        uint256 borrowingFeePoolFactor_ = Precision.FLOAT_PRECISION - borrowingFeeReceiverFactor; // FIX: the pool's factor
++        value += Precision.applyFactor(totalBorrowingFees, borrowingFeePoolFactor_); // FIX: only the pool's slice is added
+         return value;
+     }
+ }

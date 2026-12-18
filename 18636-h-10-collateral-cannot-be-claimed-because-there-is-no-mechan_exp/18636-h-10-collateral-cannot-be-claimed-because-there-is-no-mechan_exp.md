@@ -90,6 +90,83 @@ The trader's 1000 USDC of capped-impact collateral cannot be withdrawn. It stays
 
 Allow `Keys.CLAIMABLE_COLLATERAL_FACTOR` in `Config._initAllowedBaseKeys`, which is the H-10 diff. Also compare with `<=`, as later `MarketUtils.claimCollateral` does. Otherwise a factor of 100% still hits `adjusted >= claimed` and the claim reverts. After both changes, the keeper sets the factor to `1e30` for the market, token, time key, and account, and the trader receives the recorded amount.
 
+## Fix
+
+**Let the config keeper set the claimable collateral factor, and pay claims while some is left.**
+`Config._initAllowedBaseKeys` allows `CLAIMABLE_COLLATERAL_FACTOR`, and `_validateRange` rejects a
+factor above 100% (`1e30`). `MarketBank.claimCollateral` reverts only when `adjusted <= claimed`.
+Nothing else changes: no storage is added or moved, and the external functions are the same
+(`Config` gains one custom error). These are the two commits GMX shipped:
+[3099774](https://github.com/gmx-io/gmx-synthetics/commit/3099774180530ea1518376edb153791c59f709e4)
+for this finding and
+[e5e13fe](https://github.com/gmx-io/gmx-synthetics/commit/e5e13fed04533525de7c4f88f6497049e428fd06)
+for the comparison.
+
+```diff
+         uint256 adjustedClaimableAmount = Precision.applyFactor(claimableAmount, claimableFactor);
+-        // @> VULN: factor is 0 and cannot be configured, so adjusted is 0 and 0 >= claimed reverts
+-        if (adjustedClaimableAmount >= claimedAmount) {
++        // FIX: revert only when nothing is left to claim (GMX commit e5e13fe)
++        if (adjustedClaimableAmount <= claimedAmount) {
+             revert CollateralAlreadyClaimed(adjustedClaimableAmount, claimedAmount);
+         }
+ 
+     error InvalidFeeFactor(bytes32 baseKey, uint256 value);
++    error ConfigValueExceedsAllowedRange(bytes32 baseKey, uint256 value);
+ 
+         allowedBaseKeys[Keys.MIN_COLLATERAL_USD] = true;
+-        // FIX: allowedBaseKeys[Keys.CLAIMABLE_COLLATERAL_FACTOR] = true;
++        allowedBaseKeys[Keys.CLAIMABLE_COLLATERAL_FACTOR] = true; // FIX: the keeper can set the factor (GMX commit 3099774)
+         allowedBaseKeys[Keys.VIRTUAL_TOKEN_ID] = true;
+ 
+         if (baseKey == Keys.POSITION_FEE_FACTOR) {
+             revert InvalidFeeFactor(baseKey, value);
+         }
++        // FIX: the claimable factor is capped at 100% (same commit)
++        if (baseKey == Keys.CLAIMABLE_COLLATERAL_FACTOR && value > Precision.FLOAT_PRECISION) {
++            revert ConfigValueExceedsAllowedRange(baseKey, value);
++        }
+     }
+```
+
+**Why it stops the exploit.** The 1000 USDC was stuck because the keeper's
+`setUint(CLAIMABLE_COLLATERAL_FACTOR, …, 1e30)` reverted `InvalidBaseKey`, and because the `>=`
+check would have reverted even with the factor set. On the patched code the same `setUint` call
+succeeds and stores a factor of `1e30`. The run's own check that the keeper is locked out,
+`require(factorSet == false, "factor set")`, therefore reverts with `factor set`, and the run is
+rolled back. Replaying the same steps on the same contracts, the first claim (factor 0) still
+reverts with `CollateralAlreadyClaimed(0, 0)`, because nothing has been released yet. After the
+keeper sets 100%, the claim pays 1000 USDC to the trader and leaves 0 in the market.
+
+**Provenance.** GMX's response on the Sherlock issue links a pull request (`pull/112`) that now
+resolves to an unrelated 2025 pull request in gmx-synthetics, so the patch cites the commit that
+did the work: 3099774, "add CLAIMABLE_COLLATERAL_FACTOR to Config". It adds the key to
+`allowedBaseKeys` and to the factor keys whose value may not exceed 100%. The PoC's reduced
+`_validateRange` has no such list, so the cap is one `if` with GMX's error name. Allowing the key
+alone is not enough, as the PoC's `runFactorOnly` shows: the audited `>=` still reverts at 100%.
+GMX fixed that comparison in e5e13fe ("fix claiming of collateral", Sherlock issue 136), and the
+patch applies it too. The control contracts already in the file (`ConfigFixed`,
+`MarketBankFixed`) are unchanged. The audit recommendation was the allow-list line only.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18636-h-10-collateral-cannot-be-claimed-because-there-is-no-mechan.sol](patch/src/test/18636-h-10-collateral-cannot-be-claimed-because-there-is-no-mechan.sol);
+[test/18636-h-10-collateral-cannot-be-claimed-because-there-is-no-mechan_patch.sol](test/18636-h-10-collateral-cannot-be-claimed-because-there-is-no-mechan_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_claim_reverts_and_collateral_stays_in_the_market` (control, original code) | PASS: factor 0, keeper cannot set it, 1000 USDC stuck in the market, trader 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `factor set`. Replayed on the same contracts: keeper sets factor `1e30`, claim pays 1000 USDC, market balance 0 |
+| `test_patched_partialClaimAndGuardsStillWork` (functionality) | PASS: 50% pays 500, a repeat claim reverts, 100% pays the other 500. `1e30 + 1` reverts `ConfigValueExceedsAllowedRange`. Other unlisted keys and non-keepers are still rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed code. "Go to the fix" stops on the allow-list check in
+`Config._validateKey`, which now lets the keeper's `setUint` through.
+
 ## How to reproduce
 
 ```bash

@@ -101,6 +101,67 @@ Reject safes that have a module, and do not treat `owners[0]` as authorization. 
 
 Also require that the transaction is authorized by `owners[0]`, not merely sent by a proxy that lists that address.
 
+## Fix
+
+**Refuse to register a safe that has a module enabled.** Before the registry stores a safe under
+`owners[0]`, it now requires `getModules() == address(0)`. The check replaces the comment line
+above the push, so no other line moves. Storage layout, the interface, the proxy checks in
+`getAndValidateSafeFromSender` and `getSafe` are unchanged.
+
+```diff
+     function recordOwnerSafe(address _owner, IGnosisSafe _safe) external {
+         require(msg.sender == address(this), "record");
+-        // @> VULN: stores this safe under owners[0] with no module check and no proof the owner authorized the wallet
++        require(_safe.getModules() == address(0), "Safe has a module"); // FIX: only a module-free safe is driven by its owner alone
+         emit SafeRecorded(_owner, address(_safe)); accountSafes[_owner].push(_safe);
+     }
+```
+
+`recordOwnerSafe` is the reduction's split-out tail of `register()`, so the check runs on every
+registration before the push.
+
+**Why it stops the exploit.** The attack depends on the registry listing a proxy that names the
+victim as owner while the stranger's module controls it. On the patched registry the backdoored
+proxy's `getModules()` returns that module, so registration reverts with `Safe has a module`.
+The safe's `execTransactionFromModule` reports the failed call as `module call failed`, and the
+whole `run()` unwinds. Nothing is listed under the victim, the victim never approves a backdoored
+wallet, and they keep all 2,000 CASH. The module ends with 0 CASH. A module-free safe in this
+model can only call `register()` through its owner's `execTransaction`, so a safe that does get
+listed is one the victim controls.
+
+**Provenance.** This is OpenZeppelin's first suggestion in the
+[report](https://www.openzeppelin.com/news/augur-core-v2-audit-components): accept only safes with
+no modules attached, checked with `getModules`. Augur's actual fix,
+[commit 7787dba1](https://github.com/AugurProject/augur/commit/7787dba1b0b0ba8b93e23e08be5540561c47dc6f),
+was a larger redesign. It removed self-registration through `register()` and added a
+`proxyCreated` callback that only the `ProxyFactory` can call. The callback rebuilds the expected
+`setupForAugur` setup data and the CREATE2 address, so only safes deployed with known parameters
+and no modules are recorded. This reduction has no factory or initializer, so the patch enforces
+the same no-module property with the recommended check. The Remediation section's diff places the
+check in `register()`. The patch puts it at the push in `recordOwnerSafe`, which is the same point
+in the flow.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/11479-c01-anyone-can-register-backdoored-wallets-for-any-owner-in.sol](patch/src/test/11479-c01-anyone-can-register-backdoored-wallets-for-any-owner-in.sol).
+[test/11479-c01-anyone-can-register-backdoored-wallets-for-any-owner-in_patch.sol](test/11479-c01-anyone-can-register-backdoored-wallets-for-any-owner-in_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 11479-c01-anyone-can-register-backdoored-wallets-for-any-owner-in_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_stranger_spends_approved_cash_and_fixed_registry_keeps_the_rest` (control, original code) | PASS: the module takes 1000000000000000000000 CASH, and the victim's real wallet is queued behind the backdoor |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `module call failed`, nothing is listed under the victim, the victim keeps 2000000000000000000000 CASH, the module has 0 |
+| `test_patched_registryRejectsSafeWithModule` (registry's own revert) | PASS: a proxy that passes every original check but has a module reverts with `Safe has a module` |
+| `test_patched_ownerRegistersModuleFreeSafe` (honest flow) | PASS: the victim's module-free safe registers through `execTransaction`, `getSafe` returns it, and the module cannot spend the victim's 1,000 CASH approval |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed registry. "Go to the fix" stops on the module check that refuses the
+backdoored safe.
+
 ## How to reproduce
 
 ```bash

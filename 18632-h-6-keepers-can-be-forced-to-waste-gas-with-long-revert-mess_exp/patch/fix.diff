@@ -1,0 +1,17 @@
+--- a/test/18632-h-6-keepers-can-be-forced-to-waste-gas-with-long-revert-mess.sol
++++ b/test/18632-h-6-keepers-can-be-forced-to-waste-gas-with-long-revert-mess.sol
+@@ -188,10 +188,10 @@
+ 
+         try IOrderCallbackReceiver(order.callbackContract()).afterOrderCancellation{
+             gas: order.callbackGasLimit()
+-        }(key, order) {} catch (bytes memory reasonBytes) {
+-            // @> VULN: keeper copies and logs the full revert blob; the estimate counted callbackGasLimit once
+-            (string memory reason, /* bool hasRevertMessage */) = ErrorUtils.getRevertMessage(reasonBytes);
+-            emit AfterOrderCancellationError(key, order, reason, reasonBytes);
++        }(key, order) {} catch {
++            // FIX (gmx-synthetics b0bac262): the callback's revert data is not copied, decoded
++            // or logged, so the catch costs the same however long the revert is
++            emit AfterOrderCancellationError(key, order, "", "");
+         }
+     }
+ 

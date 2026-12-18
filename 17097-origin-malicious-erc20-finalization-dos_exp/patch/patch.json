@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Settle the offer without calling its currency, and let the recipient pull the payout",
+  "summary": "`finalize()` no longer calls `transfer` on the offer's currency: it credits `owed[currency][msg.sender]` and sets `finalized`. The recipient collects the tokens later with `withdraw(token)`, so a currency that reverts on every transfer can only block its own payout, never the settlement.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/origin.pdf",
+    "note": "Trail of Bits (TOB-Origin-003) recommended, short term, a way to end an accepted offer without any call to the _currency contract and, long term, a whitelist of allowed currencies. The report's Appendix D fix log records the finding as Risk Accepted: Origin said a whitelist would be enforced in its client, so there is no on-chain fix to adopt. The patch implements the short-term intent in this reduced model, where finalize() is the only settlement path: settlement no longer depends on the currency call, and the payout becomes a pull (the report's code-quality appendix also suggests a pull-based design). A whitelist does not hold here: the PoC's Exploit deploys the marketplace, so it would own the list. The original state variables are unchanged; the new owed mapping is appended after them."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/17097-origin-malicious-erc20-finalization-dos.sol",
+      "patched": "patch/src/test/17097-origin-malicious-erc20-finalization-dos.sol"
+    }
+  ],
+  "test": "test/17097-origin-malicious-erc20-finalization-dos_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "malicious currency did not block finalization",
+    "label": "Reverts with \"malicious currency did not block finalization\": the offer finalizes despite the malicious currency, so the settlement DoS never happens"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 64,
+    "title": "Fix: finalize() settles without calling the currency",
+    "text": "The exploit calls marketplace.finalize() exactly as before. The patched finalize() makes no call to the malicious token: it credits the 100-unit payout to owed[currency][caller] and sets finalized = true. The token's always-reverting transfer is never reached, so the call returns normally."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 52,
+      "title": "Same attack: an offer in the malicious currency",
+      "text": "run() starts as before and makes an offer of 100 with MaliciousERC20, a token whose transfer always reverts. The marketplace still accepts any currency address."
+    },
+    {
+      "contract": "exploit",
+      "line": 53,
+      "title": "Attempt to finalize",
+      "text": "The exploit tries to settle the offer through this.finalize(), expecting the malicious transfer to make it fail."
+    },
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "Fix: finalize() makes no currency call",
+      "text": "The patched finalize() records the payout in owed and marks the offer finalized without touching the token. The payout is pulled later with withdraw(token), the only place the token's transfer can still revert."
+    },
+    {
+      "contract": "exploit",
+      "line": 54,
+      "title": "Finalization was not blocked",
+      "text": "finalize() succeeded, so run() takes the \"did not block\" branch and reverts with \"malicious currency did not block finalization\". The DoS invariant is never confirmed."
+    }
+  ]
+}

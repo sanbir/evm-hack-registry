@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Use the rewards processClaim minted as totalRewards",
+  "summary": "`_processClaim()` now returns the amount it minted and `claimRewards()` sets `totalRewards` to that return value instead of `totalBalanceInStaking - totalBalanceOutsideStaking`. The pending 1000 decrease no longer comes back in the subtraction, so `totalRewards` is 100 and the delegator is credited 50, not 550.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AudiusProject/audius-protocol/pull/562",
+    "note": "OpenZeppelin H05 recommends having processClaim return the minted rewards and using that value directly. Audius shipped exactly this in PR #562 (merge commit 3a47277): ClaimsManager.processClaim returns mintedRewards and DelegateManager._validateClaimRewards returns it as totalRewards. The patch adopts that core change. The same PR also stopped subtracting the locked stake from the service-provider factory balance, moved the subtraction into totalActiveFunds and the SP share base, and added a require(mintedRewards == staking - outside) sanity check; in this reduction the locked stake is already subtracted once from the active-funds base, so the shares come out the same (delegator 50, SP 50 of 100) and those restructurings are left out to keep the diff to the root cause."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/11316-h05-rewards-calculation-is-incorrect-when-the-service-provid.sol",
+      "patched": "patch/src/test/11316-h05-rewards-calculation-is-incorrect-when-the-service-provid.sol"
+    }
+  ],
+  "test": "test/11316-h05-rewards-calculation-is-incorrect-when-the-service-provid_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid basis 1100",
+    "label": "Reverts with paid basis 1100: totalRewards is the 100 minted, so the delegator would be paid 50, not 550; the run is rolled back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 87,
+    "title": "Fix: totalRewards is the amount processClaim minted",
+    "text": "claimRewards sets totalRewards to the value _processClaim returned, 100. It no longer subtracts the outside balance (2000, with the locked 1000 removed) from the staking balance (3100, with the locked 1000 still in it), which produced 1100."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Same attack: claim rewards",
+      "text": "run() calls claimRewards exactly as before. The service provider still has 1000 locked in a pending decrease, 1000 unlocked and 1000 delegated."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "title": "processClaim mints 100 (unchanged)",
+      "text": "100 AUDIO is minted into the manager. With the fix, _processClaim also returns that 100 to the caller."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 87,
+      "title": "Fix: totalRewards is stored as 100",
+      "text": "totalRewards takes the minted amount, 100, instead of 3100 - 2000 = 1100. The pending decrease is no longer counted as rewards."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 91,
+      "title": "Delegator credit is the fair 50",
+      "text": "delegatorCredit is stored as 1000 * 100 / 2000 = 50, the same as the fair credit."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 95,
+      "title": "Pay the delegator 50",
+      "text": "50 AUDIO is transferred. It comes out of the 100 just minted, not out of principal."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "The inflated 1100 never appears",
+      "text": "The run requires totalRewards to be 1100. It is 100, so require reverts with paid basis 1100 and the whole run is rolled back: the delegator keeps 0 and the manager keeps its 3000."
+    }
+  ]
+}

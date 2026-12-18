@@ -112,6 +112,78 @@ sequenceDiagram
 
 ---
 
+## Fix
+
+**Cap the principal paid on withdraw at what the order's LP redeems for.** `withdraw()` keeps the
+USDT amount that `vault.redeemLP()` returns for the order's own LP and pays out at most that much
+principal. When the LP is worth at least the principal (the normal case), the user still gets the
+full principal; only the shortfall is no longer taken from other depositors' LP. Two lines of
+`DayContract` change; no storage layout, immutable, constructor or interface change, and
+`SettlementVault` is untouched.
+
+```diff
+         uint256 claimedReward = order.claimedReward;
+         order.isActive = false;
+ 
+-        vault.redeemLP(msg.sender, orderId);
++        uint256 redeemed = vault.redeemLP(msg.sender, orderId);
+ 
+         uint256 returnAmount;
+         if (orderCapped) {
+             returnAmount = principal;
+         } else {
+             uint256 _cap = vault.TOTAL_PAYOUT_CAP();
+             uint256 maxTotalPayout = principal * _cap;
+             uint256 maxReturn = maxTotalPayout > claimedReward ? maxTotalPayout - claimedReward : 0;
+             returnAmount = principal > maxReturn ? maxReturn : principal;
+         }
++        if (returnAmount > redeemed) returnAmount = redeemed;
+ 
+         if (returnAmount > 0) {
+             vault.settlePrincipal(msg.sender, returnAmount, 0);
+```
+
+**Why it stops the exploit.** The attack mints 36 orders at the inflated PSTAR price, dumps PSTAR,
+and withdraws each order's 1,000 USDT face value, which `_ensureUSDTBalance` funds by selling the
+vault's shared LP. With the fix, each inflated order is paid only what its own LP redeems for after
+the dump, about 173.5-176 USDT instead of 1,000; the two fair orders redeem for ~1,050 USDT and are
+still paid their full 1,000. The vault already holds the redeemed USDT, so it sells none of its
+own LP. The same attack ends 19,052.6 USDT down instead of 10,655.3 USDT up, and the vault keeps
+all 376,824.55 of its LP tokens (the original code liquidates 110,515.6 of them).
+
+**Provenance.** [BlockSec's weekly incident roundup](https://blocksec.com/blog/weekly-web3-security-incident-roundup-mar-30-apr-5-2026)
+names the cause: the protocol put user funds into LP positions that move with the market but
+still promised to settle a fixed amount, so withdrawals paid historical face value instead of the
+LP's redeemable value. No protocol post-mortem, fix commit or patched redeploy was found, and
+the roundup gives no remediation, so the code change is ours: it removes that cause where the
+payout is decided. Deposit-side spot pricing (no TWAP) is left as is; on its own it only changes
+how much LP an order gets, and once the payout follows that LP's value, minting at a manipulated
+price no longer draws on other depositors' funds.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/DayContract.sol](patch/src/contracts/DayContract.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `DayContract` at the fork block
+([patch/runtime/](patch/runtime/0x587984549f7e61c0ed8131b1f6614f592573a43c.hex)).
+[test/DayContract_patch.sol](test/DayContract_patch.sol) runs the PoC's attack against both
+versions (inline, as in `DayContract_exp`, because BSC's 55M block gas limit caps a single call):
+
+```bash
+_shared/run_poc.sh 2026-03-DayContract_exp --match-path test/DayContract_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsSharedLP` (control, original code) | PASS: attacker +10,655.26 USDT; vault LP 376,824.55 → 266,308.91 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker -19,052.62 USDT; vault LP unchanged at 376,824.55, vault USDT 16.30 → 119.64 |
+| `test_patched_honestDepositWithdraw` (no manipulation) | PASS: 1,000 USDT deposited, 997.50 USDT withdrawn (the LP's value after pool fees), shared LP untouched |
+| `test_patched_fullPrincipalWhenLPCovers` (price rose after deposit) | PASS: full 1,000 USDT principal paid; the extra 492.04 USDT the LP redeemed for stays in the vault |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `withdraw()`. "Go to the fix" stops at the first inflated-spot order,
+where the 1,000 USDT payout is cut to the ~176 USDT its LP redeemed for.
+
+---
+
 ## References
 
 - ExVul: https://x.com/exvulsec/status/2038606487581495329

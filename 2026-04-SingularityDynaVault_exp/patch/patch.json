@@ -1,0 +1,97 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price only through configured Uniswap pools and revert when no oracle can price a token",
+  "summary": "`UniswapV3Oracle` no longer falls back to the fee-3000 pool of a pair whose fee level was never configured, so the empty token/WETH pools the attacker created stop producing a \"valid\" price of 0. `ReferenceAssetOracle` reverts when neither its preferred nor a fallback oracle can price a token, as its NatSpec already says, instead of returning a value of 0 that the vault counts as worthless.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://blocksec.com/blog/weekly-web3-security-roundup-2026-04-26",
+    "note": "No Singularity Finance post-mortem or fix commit was found. BlockSec's analysis names the cause (fee tier 42, getPool() returns address(0), the oracle returns a zero price instead of reverting) and recommends reverting on a missing pool. On-chain checks (Base RPC) add what that leaves out: at fork block 45,183,966 ReferenceAssetOracle has 3 fallback oracles, the third (0x81e4a1c0...) prices one MetaMorpho Vault C share at 1.106807 USDC, and at block 45,183,890 ReferenceAssetOracle itself still returned 1.106806 USDC. The token/WETH 0.3% pools the oracle read were created empty, at extreme prices, by the attacker EOA through the attack contract in tx 0xbd7be93f... at block 45,183,895, 72 blocks before the attack. They made the preferred UniswapV3Oracle return (0, timestamp), which ReferenceAssetOracle accepts before reaching its fallbacks. The fix is ours: drop the implicit fee-3000 default (an attacker-creatable pool) and fail closed in ReferenceAssetOracle. Reverting inside UniswapV3Oracle on a missing pool, as recommended, would be swallowed by ReferenceAssetOracle's try/catch and still end in a value of 0."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x73b8c192bfc323c3ea224c88219d55dfc319e89f",
+      "chainId": 8453,
+      "contractName": "UniswapV3Oracle",
+      "files": [
+        "contracts/dynavaults/oracles/UniswapV3Oracle.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0x6ea8e22aafdeb8b537b59fa857e2e49320ec5770",
+      "chainId": 8453,
+      "contractName": "ReferenceAssetOracle",
+      "files": [
+        "contracts/dynavaults/oracles/ReferenceAssetOracle.sol"
+      ]
+    }
+  ],
+  "test": "test/SingularityDynaVault_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ReferenceAssetOracle: no valid reference value",
+    "label": "Reverts with \"ReferenceAssetOracle: no valid reference value\": no shares minted, the vault keeps its reserves, no profit"
+  },
+  "fix": {
+    "contract": "0x6ea8e22aafdeb8b537b59fa857e2e49320ec5770",
+    "file": "contracts/dynavaults/oracles/ReferenceAssetOracle.sol",
+    "line": 66,
+    "title": "Fix: an unpriceable reserve reverts instead of counting as 0",
+    "text": "Neither the preferred UniswapV3Oracle nor a fallback oracle returned a price for the MetaMorpho share, so tokenReferenceValue() now reverts instead of returning (0, 0). The vault can no longer value a real reserve at zero, totalAssets() cannot collapse to the idle USDC, and the 100,000 USDC deposit reverts before any share is minted. On Base the third fallback oracle priced this share at ~1.107 USDC at the fork block; its code is not in this replay's recorded state, so here the revert is what you see."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/SingularityDynaVault_exp.sol",
+      "line": 127,
+      "title": "Same attack: flash-borrow 100K USDC",
+      "text": "execute() takes the same Morpho flash loan; the deposit/redeem sequence runs inside onMorphoFlashLoan, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/SingularityDynaVault_exp.sol",
+      "line": 147,
+      "title": "Deposit 100,000 USDC",
+      "text": "dynaVault.deposit(assets) makes the vault value every reserve through ReferenceAssetOracle before minting shares."
+    },
+    {
+      "contract": "0x73b8c192bfc323c3ea224c88219d55dfc319e89f",
+      "file": "contracts/dynavaults/oracles/UniswapV3Oracle.sol",
+      "line": 77,
+      "occurrence": 1,
+      "title": "Direct pool: fee tier 42, no pool (unchanged)",
+      "text": "For the first MetaMorpho reserve the configured token/USDC fee is 42, which no Uniswap V3 pool uses, so getPool() returns address(0) and the direct path has no price, as before the patch."
+    },
+    {
+      "contract": "0x73b8c192bfc323c3ea224c88219d55dfc319e89f",
+      "file": "contracts/dynavaults/oracles/UniswapV3Oracle.sol",
+      "line": 77,
+      "occurrence": 8,
+      "title": "Fix: the attacker's token/WETH pool is not consulted",
+      "text": "No fee is configured for token/WETH. The old code defaulted to 3000 and read the empty pool the attacker created 72 blocks earlier at an absurd price, returning price 0 with a valid timestamp. Now an unconfigured fee means no pool and no price."
+    },
+    {
+      "contract": "0x73b8c192bfc323c3ea224c88219d55dfc319e89f",
+      "file": "contracts/dynavaults/oracles/UniswapV3Oracle.sol",
+      "line": 63,
+      "title": "The oracle says \"cannot price\"",
+      "text": "With no WETH leg, getPrice() returns (0, 0): timestamp 0 is the documented \"not supported\" answer, not \"worth 0\"."
+    },
+    {
+      "contract": "0x6ea8e22aafdeb8b537b59fa857e2e49320ec5770",
+      "file": "contracts/dynavaults/oracles/ReferenceAssetOracle.sol",
+      "line": 60,
+      "title": "ReferenceAssetOracle tries its fallbacks",
+      "text": "The preferred oracle gave no price, so it loops over the fallback oracles. On Base one of them prices the share at ~1.107 USDC; their state is not in this replay, so none answers here."
+    },
+    {
+      "contract": "0x6ea8e22aafdeb8b537b59fa857e2e49320ec5770",
+      "file": "contracts/dynavaults/oracles/ReferenceAssetOracle.sol",
+      "line": 66,
+      "title": "Fix: no price, no deposit",
+      "text": "With no valid price the call reverts with \"ReferenceAssetOracle: no valid reference value\". The revert unwinds the deposit and the flash loan: no shares are minted and the vault's USDC and MetaMorpho reserves stay where they were."
+    }
+  ]
+}

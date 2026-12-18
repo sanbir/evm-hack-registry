@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refresh the exchange rate at the start of leveragedPosition",
+  "summary": "`leveragedPosition` now calls `updateExchangeRate()` before it books debt, as Fraxlend's published `FraxlendPairCore` does. The rate is written to the fresh 2e18 inside Alice's borrow, so Bob's later mint and withdraw price at 2e18 and his 1000 FRAX buys 500 shares, not 1000.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/FraxFinance/fraxlend/blob/6a69b173733c5c4df3fb3e3d4467c176bcec490b/src/contracts/FraxlendPairCore.sol#L1011-L1027",
+    "note": "Trail of Bits (TOB-FRAXLEND-5) recommended calling updateExchangeRate in every function that increases debt. The audited frax-lend commit (ca1a39f) is not public and the report has no fix log; every public FraxlendPairCore, from the first 'Publish code' commit (d1365ad, 15 June 2022) to the pre-deployment version (6a69b17), starts leveragedPosition and repayAssetWithCollateral with _addInterest(); _updateExchangeRate();. The patch adds the updateExchangeRate() call to this reduction's leveragedPosition. The reduction accrues interest through its own accrueInterest() and has no repayAssetWithCollateral, so only that one call is needed."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/17912-leveragedposition-and-repayassetwithcollateral-do-not-update.sol",
+      "patched": "patch/src/test/17912-leveragedposition-and-repayassetwithcollateral-do-not-update.sol"
+    }
+  ],
+  "test": "test/17912-leveragedposition-and-repayassetwithcollateral-do-not-update_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stale mint",
+    "label": "Reverts with stale mint: Bob's 1000 FRAX mints the fair 500 shares, so the run rolls back and Bob keeps exactly his 1000 FRAX"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 101,
+    "title": "Fix: leveragedPosition refreshes the rate before booking debt",
+    "text": "updateExchangeRate() runs first. totalAssets is 2000e18 and totalShares 1000e18, so the stored rate becomes 2e18 and lastTimestamp is set to this block. The solvency check, Bob's mint and Bob's withdraw all read 2e18 from here on."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "Same attack: interest accrues on Alice's 1000 FRAX",
+      "text": "accrueInterest mints 1000 FRAX into the pair. totalAssets becomes 2000e18 and the stored exchangeRate is still 1e18, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "Alice opens a leveraged position",
+      "text": "She books 100 FRAX of debt through leveragedPosition, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 101,
+      "title": "Fix: the rate is refreshed first",
+      "text": "leveragedPosition now calls updateExchangeRate() before touching debt, the order Fraxlend's own code uses."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 85,
+      "title": "exchangeRate is written as 2e18",
+      "text": "2000e18 assets over 1000e18 shares. Solvency now values Alice's collateral at 2000 FRAX against her 100 FRAX of debt."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 106,
+      "title": "Bob's mint gets the fair 500 shares",
+      "text": "1000e18 * 1e18 / 2e18 = 500e18 shares, the same count fairMint predicted. The stale 1000-share mint never happens."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 114,
+      "title": "Bob withdraws only what he put in",
+      "text": "500 shares at 2e18 pay 1000 FRAX. Alice's 1000 shares stay backed by 2000 FRAX."
+    },
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "The stale mint never appears",
+      "text": "The run requires the stale 1000-share mint. It got 500e18, so require(staleShares == 1000 ether) reverts with stale mint and the whole run is rolled back: Bob ends with his 1000 FRAX and no profit."
+    }
+  ]
+}

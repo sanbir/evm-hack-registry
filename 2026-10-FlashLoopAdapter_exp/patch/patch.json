@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse a swap router that has the adapter enabled as a Safe module",
+  "summary": "`_swap()` first asks the `swapRouter` whether it has this adapter enabled as a module and reverts with `UntrustedRouter()` if it does. The adapter can then no longer be made to call `execTransactionFromModule` on a Safe that trusts it, which is the only step of the attack that moves funds.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/SlowMist_Team/status/2105855276536725599",
+    "note": "No fix commit, patched redeploy or developer post-mortem of FlashLoopAdapter was found (press coverage, e.g. https://crypto.news/flashloopadapter-exploit-drains-305k-from-aave-linked-safe-wallets/, reports no fix or remediation). SlowMist's analysis names the two flaws: the self-attested Safe check in open()/close() and the attacker-controlled router.call that reaches execTransactionFromModule on victim Safes. The code fix is ours and targets the second flaw, because fixing the first alone does not remove the harm: anyone can deploy a real Safe, enable the adapter on it and pass an honest isModuleEnabled check, then point swapRouter at someone else's Safe (test_patched_genuineSafeCannotTargetAnotherSafe). The guard asks the router, not the caller: a Safe that enabled the adapter answers true honestly, a router that lies can only refuse itself, and aggregators (no such function) are unaffected. One added custom error and two added lines in _swap(); no storage, constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x16bb8b912da187870c23ec6756bb3fad061283d8",
+      "chainId": 1,
+      "contractName": "FlashLoopAdapter",
+      "files": [
+        "src/FlashLoopAdapter.sol"
+      ]
+    }
+  ],
+  "test": "test/FlashLoopAdapter_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UntrustedRouter()",
+    "label": "Reverts with UntrustedRouter(): Victim Safe #2 keeps its 6.426 weETH, Victim Safe #1 its collateral; the whole flash-loan transaction unwinds"
+  },
+  "fix": {
+    "contract": "0x16bb8b912da187870c23ec6756bb3fad061283d8",
+    "file": "src/FlashLoopAdapter.sol",
+    "line": 192,
+    "title": "Fix: the adapter refuses to call a Safe that trusts it",
+    "text": "Before any approval or call, _swap() asks the swapRouter `isModuleEnabled(address(this))`. The attacker set swapRouter to Victim Safe #2, which genuinely enabled the adapter, so it answers true and the swap reverts with UntrustedRouter(). The injected execTransactionFromModule is never sent. The revert unwinds open(), the attacker's Morpho callback and the flash loan itself."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/FlashLoopAdapter_exp.sol",
+      "line": 239,
+      "title": "Same attack: flash-loan 1400 WETH from Morpho Blue",
+      "text": "attack() takes the same fee-free Morpho Blue WETH flash loan as in the vulnerable run. Everything else happens inside the onMorphoFlashLoan callback."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/FlashLoopAdapter_exp.sol",
+      "line": 251,
+      "title": "Repay Victim #1's Aave debt (unchanged)",
+      "text": "The exploit still repays Victim #1's 1335.26 WETH debt on Aave. Repaying on someone's behalf is permissionless and does not involve the adapter."
+    },
+    {
+      "contract": "0x16bb8b912da187870c23ec6756bb3fad061283d8",
+      "file": "src/FlashLoopAdapter.sol",
+      "line": 92,
+      "title": "The fake Safe still passes the caller check",
+      "text": "The patch leaves _start() as it was: the attacker contract answers isModuleEnabled with true and becomes _safe. Fixing this check alone would not help, because a real Safe owned by the attacker passes it honestly."
+    },
+    {
+      "contract": "0x16bb8b912da187870c23ec6756bb3fad061283d8",
+      "file": "src/FlashLoopAdapter.sol",
+      "line": 191,
+      "title": "_swap() now asks the router first",
+      "text": "Before approving or calling the swapRouter, the adapter staticcalls `isModuleEnabled(address(this))` on it. The attacker set swapRouter to Victim Safe #2, a real Safe that enabled this adapter, so it answers true."
+    },
+    {
+      "contract": "0x16bb8b912da187870c23ec6756bb3fad061283d8",
+      "file": "src/FlashLoopAdapter.sol",
+      "line": 192,
+      "title": "Fix: UntrustedRouter()",
+      "text": "The swap reverts with UntrustedRouter() before execTransactionFromModule is sent. The revert unwinds open(), the Morpho callback and the flash loan: Victim #2 keeps its 6.426 weETH, Victim #1 its weETH collateral, and the attacker ends with nothing."
+    }
+  ]
+}

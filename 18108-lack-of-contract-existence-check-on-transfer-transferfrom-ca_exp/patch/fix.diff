@@ -1,0 +1,11 @@
+--- a/test/18108-lack-of-contract-existence-check-on-transfer-transferfrom-ca.sol
++++ b/test/18108-lack-of-contract-existence-check-on-transfer-transferfrom-ca.sol
+@@ -60,7 +60,7 @@
+     function _unsafeDepositToken(address token, address sender, uint256 amount) internal {
+         require(token != address(0), "Token not supported");
+         require(amount > 0, "Amount must be greater than zero");
+-        // @> VULN: call on a codeless token returns success with empty data, which this require accepts
++        require(token.code.length > 0, "The given token address is not a contract"); // FIX: Address.isContract(token)
+         (bool success, bytes memory data) = token.call(
+             abi.encodeWithSelector(bytes4(0x23b872dd), sender, address(this), amount)
+         );

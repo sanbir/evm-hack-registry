@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Size the quorum to 4% of current YAM supply and close the farms' masterFallback arbitrary call",
+  "summary": "YamGovernorAlpha's `quorumVotes()` and `proposalThreshold()` are now 4% and 1% of `yam.initSupply()`, as their comments say, instead of 2020 constants that had drifted to 3.30% and 0.82%; the attacker's 3.33% no longer reaches quorum, so proposal #45 is Defeated and the Timelock is never handed over. `masterFallback()` on both UMA farms now always reverts, so a captured `gov` can move farm assets only to the reserves via `_getTokenFromHere`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/DefimonAlerts/status/2099355802909691999",
+    "note": "No Yam post-mortem, fix commit or redeploy was found (searched news coverage of proposal #45 and Defimon's 2026-09-02 / 2026-09-14 alerts); the code is ours. Root cause: the quorum and proposal threshold are constants commented as 4% and 1% of YAM, but at the fork block yam.initSupply() (slot 12 of 0x0AaC...8521, read at block 25,884,984 from two public archive RPCs: 0x4c8612a95e47eb62de8f872746 = 6.0628e30) makes 200000e24 only 3.30% and the attacker's 2.0166e29 votes 3.33%. The fix computes both from initSupply (the same internal vote units getPriorVotes returns), which also restores the comments' intent if supply changes; quorum moves to 2.4251e29. Fixing only the farms would not stop the loss: YAMReserves2 (0x9799...ea17, the destination of _getTokenFromHere) also has gov == Timelock at the fork block and gov-only oneTimeTransfers/migrateReserves, so a captured Timelock would route the WETH through it. The masterFallback change is the write-up's third remediation item and the part the Playground replay can show, because the replay starts from an already-completed takeover (gov slot staged to the attacker): its body becomes a revert, signature and modifier unchanged (selector kept). The governor's runtime is etched in the Playground too, but the replay never calls it; its fix is proven by the Foundry test, which runs the full propose-vote-queue flow."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x2da253835967d6e721c6c077157f9c9742934aea",
+      "chainId": 1,
+      "contractName": "YamGovernorAlpha",
+      "files": ["YamGovernorAlpha.sol"]
+    },
+    {
+      "kind": "etch",
+      "address": "0xffb607418dbeab7a888e079a34be28a30d8e1de2",
+      "chainId": 1,
+      "contractName": "UMAFarmingMar",
+      "files": ["UMAFarmingMar.sol"]
+    },
+    {
+      "kind": "etch",
+      "address": "0xc0ae1e1e172ecd4c56fd8043fd5afe5a473e9835",
+      "chainId": 1,
+      "contractName": "UMAFarmingFeb",
+      "files": ["UMAFarmingFeb.sol"]
+    }
+  ],
+  "test": "test/YamFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "masterFallback: disabled, use _getTokenFromHere",
+    "label": "Every masterFallback call reverts: the attacker gets 0 WETH and 0 UMA; the settled 23.499 + 24.586 WETH stay in the farms"
+  },
+  "fix": {
+    "contract": "0xffb607418dbeab7a888e079a34be28a30d8e1de2",
+    "file": "UMAFarmingMar.sol",
+    "line": 1035,
+    "occurrence": 1,
+    "title": "Fix: masterFallback no longer makes arbitrary calls",
+    "text": "The farm's escape hatch used to run target.call(data) for whoever held gov, so gov could make the farm call WETH.transfer(attacker, ...). It now always reverts: tokens can leave the farm only through _getTokenFromHere, which sends them to the fixed reserves address. In the full governance flow the patched quorum stops the attacker earlier, before they ever become gov (see the Foundry test); this replay starts after the takeover, so this is where the patch bites here."
+  },
+  "story": [
+    {
+      "contract": "0xffb607418dbeab7a888e079a34be28a30d8e1de2",
+      "file": "UMAFarmingMar.sol",
+      "line": 1028,
+      "title": "Same start: settle the expired uGAS-MAR position",
+      "text": "The replay begins with the takeover already done (gov is the attacker). _settleExpired runs unchanged and moves 23.50 WETH of collateral from the expired EMP into the farm, not to the attacker."
+    },
+    {
+      "contract": "0xffb607418dbeab7a888e079a34be28a30d8e1de2",
+      "file": "UMAFarmingMar.sol",
+      "line": 1035,
+      "occurrence": 1,
+      "title": "Fix: the WETH transfer through masterFallback reverts",
+      "text": "masterFallback(WETH, transfer(attacker, 23.50 WETH)) passes onlyGovOrSubGov and then hits the revert that replaced target.call. The WETH stays in the farm."
+    },
+    {
+      "contract": "0xffb607418dbeab7a888e079a34be28a30d8e1de2",
+      "file": "UMAFarmingMar.sol",
+      "line": 1035,
+      "occurrence": 3,
+      "title": "The UMA transfer reverts too",
+      "text": "The second masterFallback call, UMA.transfer(attacker, 763.10 UMA), reverts the same way. MAR keeps its UMA."
+    },
+    {
+      "contract": "0xc0ae1e1e172ecd4c56fd8043fd5afe5a473e9835",
+      "file": "UMAFarmingFeb.sol",
+      "line": 1027,
+      "title": "FEB is settled into the farm",
+      "text": "_settleExpired on the sibling farm still releases 24.59 WETH from the uGAS-FEB EMP into UMAFarmingFeb."
+    },
+    {
+      "contract": "0xc0ae1e1e172ecd4c56fd8043fd5afe5a473e9835",
+      "file": "UMAFarmingFeb.sol",
+      "line": 1034,
+      "title": "FEB's masterFallback reverts: nothing reaches the attacker",
+      "text": "masterFallback(WETH, transfer(attacker, 24.59 WETH)) reverts. The attacker ends with 0 WETH and 0 UMA from the farms; 48.085 WETH and 763.10 UMA remain in the two contracts."
+    }
+  ]
+}

@@ -467,6 +467,107 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Price only through configured Uniswap pools and revert when no oracle can price a token.**
+Two of the vault's oracle contracts change. `UniswapV3Oracle` drops its implicit fee-3000 default:
+a pair whose fee level was never configured is not priced (it returns `(0, 0)`, the oracle's
+documented "not supported" answer). `ReferenceAssetOracle` reverts when neither its preferred
+oracle nor any fallback returns a price, which its own NatSpec already promises ("If no registered
+underlying oracle provides a valid price, the tx will be reverted"), instead of returning a value
+of 0. No storage, immutables or external interfaces change.
+
+```diff
+ 	function getPrice(address base, address quote, uint256 amount) public view returns (uint256, uint256) {
+-		uint24 baseFee = (uniV3fee[base][quote] > 0) ? uniV3fee[base][quote] : 3000;
++		uint24 baseFee = uniV3fee[base][quote];
+ 		(uint256 directValue, uint256 directTimestamp) = getPrice(base, baseFee, quote, amount);
+ 		if (directTimestamp == 0 && base != WETH && quote != WETH) {
+-			baseFee = (uniV3fee[base][WETH] > 0) ? uniV3fee[base][WETH] : 3000;
++			baseFee = uniV3fee[base][WETH];
+ 			(uint256 wethValue, uint256 baseTimestamp) = getPrice(base, baseFee, WETH, amount);
+ 			if (baseTimestamp == 0) return (0, 0);
+-			uint24 wethFee = (uniV3fee[WETH][quote] > 0) ? uniV3fee[WETH][quote] : 3000;
++			uint24 wethFee = uniV3fee[WETH][quote];
+ ...
+-		address pool = IUniswapV3Factory(uniswapV3Factory).getPool(base, quote, fee);
++		address pool = (fee == 0) ? address(0) : IUniswapV3Factory(uniswapV3Factory).getPool(base, quote, fee); // unconfigured pair: no price
+```
+
+```diff
+ 	function tokenReferenceValue(address tokenAddress, uint256 amount) external view override returns (uint256 referenceValue, uint256 oldestObservation) {
+ 		...
+ 		for (uint8 i = 0; i < fallbackOracles.length; ++i) {
+ 			...
+ 		}
+-		return (0, 0);
++		revert("ReferenceAssetOracle: no valid reference value"); // fail closed, as documented above
+ 	}
+ ...
+ 	function getPrice(address base, address quote) public view override returns (uint256 price, uint256 oldestObservation) {
+ 		...
+-		return (0, 0);
++		revert("ReferenceAssetOracle: no valid price"); // fail closed, as documented above
+ 	}
+```
+
+**Why it stops the exploit.** On Base the vault did price its reserves before the attack:
+`ReferenceAssetOracle` has three fallback oracles, and at block 45,183,890 it valued one MetaMorpho
+Vault C share at 1.106806 USDC. The fee-42 setting only stopped the preferred `UniswapV3Oracle`
+from answering, so pricing fell through to a fallback. At block 45,183,895 the attacker EOA, through
+the attack contract, created the five reserve-token/WETH 0.3% pools in one transaction: empty
+(`liquidity() == 0`), initialised at extreme ticks (for example 500,000 and -373,761). From then on the oracle's
+WETH leg defaulted to fee 3000, found these pools (`minLiquidityThreshold` is 0, so the liquidity
+check passes), and returned a price of 0 with a valid timestamp. `ReferenceAssetOracle` accepted
+that before trying any fallback, `totalAssets()` dropped to the idle ~99.95 USDC, and the deposit
+minted 420,300,912 shares. With the patch the WETH leg has no configured fee, so the attacker's
+pools are never read and the preferred oracle answers "cannot price". On-chain the fallback would
+then value the shares at ~1.107 USDC; in the replay the fallback oracles' state was never recorded,
+so `ReferenceAssetOracle` finds no price and reverts. Either way the deposit cannot mint shares
+against a NAV with the reserves valued at 0. In the patched test the attack reverts with
+`ReferenceAssetOracle: no valid reference value`: no shares are minted, the vault keeps its 100
+USDC and 103,166.30 MetaMorpho Vault A shares, and the share supply stays at 420,082.29.
+
+**Provenance.** No Singularity Finance post-mortem or fix commit was found. BlockSec's analysis
+([weekly roundup, 26 Apr 2026](https://blocksec.com/blog/weekly-web3-security-roundup-2026-04-26))
+names the fee-42 configuration and the zero price, and recommends reverting when `getPool()`
+returns `address(0)`. That alone would not help here: `ReferenceAssetOracle` wraps the call in
+`try/catch` and would still end with a value of 0. The patch is ours, based on on-chain reads at
+the fork block (Base RPC): the fallback oracle list, the pre-attack valuation, and the
+pool-creation transaction `0xbd7be93fd468c8ddcd13b1fcd316bd832441831840a31578778ee0e94a235b4d`
+sent by the attacker EOA. These facts correct two statements earlier in this write-up: the
+`token/WETH` pools were not dead protocol pools but were created by the attacker 72 blocks before
+the attack, and the liquidity guard did not fire (the threshold is 0). The oracle returned a
+price of 0 with a non-zero timestamp, not `(0, 0)`. A meaningful `minLiquidityThreshold` (remediation
+item 3) would also have rejected the empty pools, but that is a configuration value, not a code fix.
+
+**Verified with Foundry.** The patched sources
+([patch/src/contracts/dynavaults/oracles/UniswapV3Oracle.sol](patch/src/contracts/dynavaults/oracles/UniswapV3Oracle.sol),
+[patch/src/contracts/dynavaults/oracles/ReferenceAssetOracle.sol](patch/src/contracts/dynavaults/oracles/ReferenceAssetOracle.sol))
+are compiled with the on-chain contracts' exact compiler settings, immutables carried over, and
+etched over both oracles at the fork block ([patch/runtime/](patch/runtime/)).
+[test/SingularityDynaVault_patch.sol](test/SingularityDynaVault_patch.sol) runs the PoC's own
+`SingularityDynaVaultAttack` (deployed with CREATE2) against both versions:
+
+```bash
+_shared/run_poc.sh 2026-04-SingularityDynaVault_exp --match-path test/SingularityDynaVault_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVault` (control, original code) | PASS: 420,300,912.285 shares minted for 100,000 USDC, 413,132.022315 USDC profit |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ReferenceAssetOracle: no valid reference value`; no shares minted, no profit, vault USDC, MetaMorpho reserves and share supply unchanged |
+| `test_patched_configuredPoolStillPrices` (configured pools still work) | PASS: WETH/USDC (fee 100) still quotes 1 WETH = 2,319.519183 USDC, same value and timestamp as before the patch, also through `ReferenceAssetOracle`; USDC still valued 1:1 |
+| `test_patched_unconfiguredPoolIgnored` (attacker pool ignored) | PASS: Vault C/USDC goes from "price 0, valid timestamp" to `(0, 0)`; `ReferenceAssetOracle` reverts instead of returning 0 |
+
+The PoC's original `testExploit` fails in this folder with `CreateCollision` (the fork state
+already has code at the test contract's CREATE address), with or without the patch test; the
+control above deploys the same attack contract with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed oracles. "Go to the fix" stops on the `ReferenceAssetOracle` line
+that now reverts; the walkthrough shows the attacker's token/WETH pool being skipped first.
+
 ## How to reproduce
 
 The PoC runs **offline** against a local anvil fork pinned to Base block 45,183,966 (state served from the bundled

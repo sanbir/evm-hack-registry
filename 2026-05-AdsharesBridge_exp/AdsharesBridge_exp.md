@@ -384,6 +384,93 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Mint a wrap only when a second, different minter submits the same deposit.** The first minter's
+`wrapTo()` call now only records it as the proposer of `(account, amount, from, txid)` and mints
+nothing. The wrap mints when a different minter submits the identical deposit, and each native
+`txid` can mint only once. `addMinter()` is overridden as owner-only, because `MinterRole` lets any
+minter add minters, which would let one key create its own second confirmer. The new state is two
+mappings declared after every existing variable. The constructor, the other functions and the ABI
+stay as they were (`addMinter` keeps its signature).
+
+```diff
+     function wrapTo(address account, uint256 amount, uint64 from, uint64 txid) public onlyMinter whenNotPaused returns (bool) {
+         _checksumCheck(from);
++        require(!_wrappedTxids[txid], "WrappedADS: native tx already wrapped");
++        bytes32 wrapId = keccak256(abi.encode(account, amount, from, txid));
++        address proposer = _wrapProposers[wrapId];
++        if (proposer == address(0)) {
++            _wrapProposers[wrapId] = _msgSender(); // first minter: recorded, nothing minted yet
++            return true;
++        }
++        require(proposer != _msgSender(), "WrappedADS: wrap needs a second minter");
++        _wrappedTxids[txid] = true;
+         emit Wrap(account, from, txid, amount);
+         _mint(account, amount);
+         _minterApprove(_msgSender(), _minterAllowances[_msgSender()].sub(amount, "WrappedADS: minted amount exceeds minterAllowance"));
+@@
++    function addMinter(address account) public onlyOwner {
++        _addMinter(account);
++    }
++
+     function removeMinter(address account) public onlyOwner {
+@@
+     event MinterApproval(address indexed minter, uint256 amount);
++
++    // Two distinct minters must submit the same wrap before it mints; each native txid mints once.
++    mapping (bytes32 => address) private _wrapProposers;
++    mapping (uint64 => bool) private _wrappedTxids;
+ }
+```
+
+**Why it stops the exploit.** The attack is three `wrapTo()` calls from the one minter key, each
+with a new fabricated `txid`. On the patched contract each call is a deposit no other minter has
+submitted. It is recorded with the compromised minter as proposer and returns before `_mint`.
+Submitting a call again from the same key reverts with `wrap needs a second minter`, and
+`addMinter(sock)` from that key reverts with `OwnerRole: caller does not have the Owner role`. The
+beneficiary gains 0 wADS instead of 1,199,999.81. `totalSupply` stays at 28,186,477.41 ADS, and the
+minter's allowance stays at 2,013,710.62 ADS.
+
+**Provenance.** Adshares published no post-mortem, statement or code fix. The press reports
+([cryptonews.net](https://cryptonews.net/news/security/32879917/)) cite Chris Dior (CD Security):
+the bridge-minter EOA signed three `wrapTo()` calls whose txids do not exist on the native chain.
+DeFiLlama files it as a "Bridge Verification Bypass", and the attacker later returned 256 ETH
+(PeckShield). No public source confirms whether the minter key was stolen, as this write-up assumes,
+or the relayer was fed fake deposits. The fix covers both cases: one minter can no longer mint
+alone. This patch is ours. It puts remediation items 2 and 3 above into code: a 2-of-N minter quorum
+keyed on the deposit, and a one-mint-per-native-txid flag. On-chain role events show the contract
+already had a second minter (`0xbef02c34…`, added at block 24,670,228, never removed) besides the
+compromised `0xF54aF6…1414`. The owner `0xb6fe3854…` also counts as a minter. So the existing roles
+can already run the quorum. The patch raises the bar from one key to two.
+Two minter keys, or the owner key plus one minter key, can still mint. Native-chain proofs
+(remediation item 1) would close that gap.
+
+**Verified with Foundry.** The patched source ([patch/src/WrappedADS.sol](patch/src/WrappedADS.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.5.17, optimizer 100,000
+runs) and etched over the live `WrappedADS` at the fork block
+([patch/runtime/](patch/runtime/0xcfcecfe2bd2fed07a9145222e8a7ad9cf1ccd22a.hex)).
+[test/AdsharesBridge_patch.sol](test/AdsharesBridge_patch.sol) runs the same three calls against
+both versions. The functionality tests restore the second minter's and the owner's real role bits,
+which the sparse fork state does not hold (values read with `eth_getStorageAt`):
+
+```bash
+_shared/run_poc.sh 2026-05-AdsharesBridge_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_fakeWrapsMintUnbackedWads` (control, original code) | PASS: beneficiary +1,199,999.81 wADS, `totalSupply` +1,199,999.81, minter allowance −1,199,999.81 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: beneficiary 0 wADS, `totalSupply` 28,186,477.41 and allowance 2,013,710.62 unchanged. A repeat from the same key reverts (`wrap needs a second minter`), and its `addMinter` reverts (owner-only) |
+| `test_patched_twoMintersStillWrap` (bridge still works) | PASS: the second minter's submission mints nothing. The relayer minter (`0xF54aF6…`, acting honestly here) then submits the same deposit, which mints exactly 1,000 ADS and is charged to its allowance. Reusing the txid reverts (`native tx already wrapped`), and `unwrap` still burns |
+| `test_patched_ownerAddsMinter` (role admin) | PASS: the owner can still add a minter |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same three `wrapTo()` calls against the fixed contract. "Go to the fix" jumps to the line where the
+first call is stored as a proposal and returns without minting.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

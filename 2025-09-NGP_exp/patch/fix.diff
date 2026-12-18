@@ -1,0 +1,25 @@
+--- a/contracts/Token.sol
++++ b/contracts/Token.sol
+@@ -290,15 +290,13 @@
+             uint256 totalFee = marketFee + burnAmount;
+             uint256 treasuryAmount = (value * treasuryRate) / RATIO_PRECISION;
+             uint256 rewardAmount = (value * rewardRate) / RATIO_PRECISION;
+-            uint256 burnPoolAmount = treasuryAmount + rewardAmount;
+-            uint poolAmount = this.balanceOf(mainPair);
+-            if (poolAmount > burnPoolAmount) {
+-                // treasury pool
+-                super._update(mainPair, treasuryAddress, treasuryAmount);
+-                // reward pool
+-                super._update(mainPair, rewardPoolAddress, rewardAmount);
+-                IUniswapV2Pair(mainPair).sync();
+-            }
++            // FIX: the seller pays these fees too, out of the amount it sells.
++            // The pair's balance is never debited, so no sync() is needed.
++            // treasury pool
++            super._update(from, treasuryAddress, treasuryAmount);
++            // reward pool
++            super._update(from, rewardPoolAddress, rewardAmount);
++            totalFee += treasuryAmount + rewardAmount;
+             value = value - totalFee;
+             emit FlowIntoPool(
+                 from,

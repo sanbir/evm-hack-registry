@@ -1,0 +1,14 @@
+--- a/test/18635-h-9-user-supplied-slippage-for-decrease-orders-is-ignored-sh.sol
++++ b/test/18635-h-9-user-supplied-slippage-for-decrease-orders-is-ignored-sh.sol
+@@ -139,9 +139,11 @@
+         ignoredMin = order.minOutputAmount;
+         if (order.swapType == 1) {
+             paid = swapProfitToCollateralToken(order.amountIn);
++            require(paid >= order.minOutputAmount, "InsufficientOutputAmount"); // FIX: enforce the order's floor before paying
+             require(col.transfer(order.receiver, paid), "pay col");
+         } else if (order.swapType == 2) {
+             paid = swapWithdrawnCollateralToPnlToken(order.amountIn);
++            require(paid >= order.minOutputAmount, "InsufficientOutputAmount"); // FIX: same check on the collateral-to-pnl output
+             require(pnl.transfer(order.receiver, paid), "pay pnl");
+         } else {
+             revert("swap type");

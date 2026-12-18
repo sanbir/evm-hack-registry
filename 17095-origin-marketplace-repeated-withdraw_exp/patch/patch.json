@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Zero the listing deposit before paying it out",
+  "summary": "`withdrawListing` copies `listingDeposit` to a local, sets it to 0 and only then moves the local amount, as Origin's V01_Marketplace does. The first withdrawal refunds the 20 deposit; every repeat moves 0, so the marketplace's 100 reserve cannot be drained.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/OriginProtocol/origin/commit/bd60260336feed7cc55bffffff3b953eec0a50f5",
+    "note": "Trail of Bits recommended a withdrawn flag checked before each withdrawal. Origin instead zeroed the deposit in withdrawListing: `listing.deposit = 0; // Prevent multiple deposit withdrawals` first appeared in V01_Marketplace (commit 35ac9dc, PR #2982, after the transfer), and commit bd60260 (PR #3415, 'Update Marketplace contract to use CEI pattern') moved it before the transfer through a local `deposit`. The deployed V00_Marketplace was not changed. The patch applies the final V01 form to the PoC's single-listing Marketplace; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/17095-origin-marketplace-repeated-withdraw.sol",
+      "patched": "patch/src/test/17095-origin-marketplace-repeated-withdraw.sol"
+    }
+  ],
+  "test": "test/17095-origin-marketplace-repeated-withdraw_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "listing was not withdrawn repeatedly",
+    "label": "Reverts with listing was not withdrawn repeatedly: the six withdrawals pay 20, not 120, and the marketplace keeps its 100 reserve"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 38,
+    "occurrence": 4,
+    "title": "Fix: the second withdrawal pays nothing",
+    "text": "The first withdrawListing call refunded the 20 deposit and set listingDeposit to 0 before moving it. This repeat passes the depositManager check as before, but the deposit it reads is now 0, so it moves 0 out of the marketplace. The Marketplace is created by the exploit and has no source view here; the changed lines are in View the fix."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 36,
+      "title": "Same run: create a listing with a 20 deposit",
+      "text": "run() starts as before. The listing adds 20 to the marketplace's 100 reserve and names the exploit as deposit manager."
+    },
+    {
+      "contract": "exploit",
+      "line": 38,
+      "title": "First withdrawal refunds the deposit",
+      "text": "withdrawListing copies the 20 deposit to a local, zeroes listingDeposit, then pays the 20 to the exploit. The reserve is back to 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 38,
+      "occurrence": 4,
+      "title": "Fix: the repeat withdrawal pays 0",
+      "text": "The second call passes the depositManager check, but listingDeposit is 0 now, so nothing leaves the marketplace. The remaining four calls are the same."
+    },
+    {
+      "contract": "exploit",
+      "line": 40,
+      "title": "Only 20 was recovered",
+      "text": "balances(exploit) is 20, the deposit the attacker put in, not the 120 of the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 41,
+      "title": "The drain never happens",
+      "text": "require(recovered == 120) fails with listing was not withdrawn repeatedly and the run is rolled back: the marketplace keeps its 100 reserve."
+    }
+  ]
+}

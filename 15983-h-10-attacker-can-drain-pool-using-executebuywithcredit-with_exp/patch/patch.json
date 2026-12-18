@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject LooksRare orders whose taker price differs from the maker price",
+  "summary": "`getAskOrderInfo` now requires `makerAsk.price == takerBid.price`. The consideration the pool charges the buyer is built from the maker price, and the exchange pays out the taker price, so the two must be equal; a maker 10 / taker 1000 payload is rejected before the pool moves any funds.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2022-11-paraspace-findings/issues/498",
+    "note": "Trust's Recommended Mitigation (Code4rena 2022-11-paraspace H-10) is to require makerAsk.price == takerBid.price in LooksRareAdapter.getAskOrderInfo; the patch implements that as a one-line require (the report's sample `require(makerAsk.price, takerBid.price)` does not compile as written). ParaSpace's shipped fix (para-space/paraspace-core PR #284, commit dcbdeecea7, 'fix: use fixed matching strategy/policy') reaches the same price equality differently: the adapter requires makerAsk.strategy == STRATEGY_ALLOWED (StrategyStandardSaleForFixedPrice, whose canExecuteTakerBid checks makerAsk.price == takerBid.price) and takerBid.taker == the pool. The PoC's reduced orders have no strategy field and no exchange contract, so the strategy whitelist cannot be modelled without changing the order structs and the exploit; the direct check enforces the property that whitelist relies on. Line numbers are unchanged (the require replaces a blank line); layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/15983-h-10-attacker-can-drain-pool-using-executebuywithcredit-with.sol",
+      "patched": "patch/src/test/15983-h-10-attacker-can-drain-pool-using-executebuywithcredit-with.sol"
+    }
+  ],
+  "test": "test/15983-h-10-attacker-can-drain-pool-using-executebuywithcredit-with_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INVALID_MARKETPLACE_ORDER",
+    "label": "Reverts with INVALID_MARKETPLACE_ORDER: the pool keeps its 990 DAI, the attacker keeps only its 10 DAI"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 100,
+    "title": "Fix: maker and taker prices must match",
+    "text": "getAskOrderInfo now requires makerAsk.price == takerBid.price before it builds the consideration. The payload asks the pool to charge the maker price (10 DAI) while the exchange step would pay the taker price (1000 DAI); 10 != 1000, so the adapter reverts with INVALID_MARKETPLACE_ORDER. The revert unwinds buyWithCredit before the 10 DAI downpayment is pulled or any pool DAI is paid out."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "Same attack: approve the 10 DAI downpayment",
+      "text": "run() starts as before. The attacker wallet holds 10 DAI and the NFT; the pool holds 990 DAI."
+    },
+    {
+      "contract": "exploit",
+      "line": 201,
+      "title": "Craft payload: maker 10, taker 1000",
+      "text": "The attacker is both maker and taker and encodes the same mismatched orders as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 204,
+      "title": "buyWithCredit with creditAmount 0",
+      "text": "The pool asks the LooksRare adapter to turn the payload into the price it will charge."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 99,
+      "title": "Adapter decodes both orders (unchanged)",
+      "text": "getAskOrderInfo decodes takerBid (price 1000) and makerAsk (price 10) and records the maker."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 100,
+      "title": "Fix: the price mismatch reverts",
+      "text": "require(makerAsk.price == takerBid.price) fails (10 vs 1000) with INVALID_MARKETPLACE_ORDER. The whole run is rolled back: the pool keeps 990 DAI, the attacker keeps its 10 DAI and the NFT, and no profit is made."
+    }
+  ]
+}

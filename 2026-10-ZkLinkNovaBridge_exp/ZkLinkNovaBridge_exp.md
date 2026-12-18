@@ -224,6 +224,80 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Clear the transient finalize hash at the start and end of every claim.** `claimMessage()` now
+zeroes `finalizeMessageHash` before it calls the source message service, and zeroes both
+`finalizeMessageHash` and `claiming` right after it reads the hash. Only a `receiveMessage`
+callback made during this claim can satisfy the check. These three `tstore`s are the whole patch:
+no storage layout change, no interface change, `receiveMessage` untouched.
+
+```diff
+     ) external payable nonReentrant onlyRelayer {
+         // Set `claiming` to 1 and check it in `receiveMessage`
+         assembly {
++            tstore(finalizeMessageHash.slot, 0) // FIX: no hash may carry over from an earlier claim
+             tstore(claiming.slot, 1)
+         }
+         // Call the claim interface of source chain message service
+@@
+         bytes32 _finalizeMessageHash;
+         assembly {
+             _finalizeMessageHash := tload(finalizeMessageHash.slot)
++            tstore(finalizeMessageHash.slot, 0) // FIX: consume the hash, it authenticates this claim only
++            tstore(claiming.slot, 0)
+         }
+         require(
+             _finalizeMessageHash == keccak256(abi.encode(_sourceChainL1Gateway, _receiveValue, _receiveCallData)),
+```
+
+**Why it stops the exploit.** The attack's second relayer call needs the hash that the first,
+genuine claim's `receiveMessage` left in transient storage. With the fix the first claim wipes
+that hash as soon as it has read it, and the second claim zeroes the slot again on entry. Its
+`Address.functionCall` still reaches `EthereumGateway.sendMessage` → `ZkLink.syncBatchRoot`, but
+no `receiveMessage` runs, so the hash is still zero. The `require` then reverts with
+`Incorrect finalize data`, and the revert also undoes the `syncBatchRoot` write. The whole
+attack transaction fails: `totalBatchesExecuted` stays at 116408, no root is installed for
+batch 116409, and `ZkLink` keeps its 22.431294525563808989 ETH. The bridge keeps its
+245.737898851061074796 pufETH and 18,113.448053 USDC (the two tokens the test checks).
+
+**Provenance.** zkLink has published no post-mortem or fix commit. Reports say only that the
+Arbitrator contracts were patched. On 18 Nov 2026 (block 26,442,149) a Safe transaction upgraded
+the Arbitrator proxy to
+[`0x3ea913793fc60d515faa923fc011b513ac2c15fc`](https://etherscan.io/address/0x3ea913793fc60d515faa923fc011b513ac2c15fc).
+Its source is not verified. Its runtime bytecode zeroes the `finalizeMessageHash` slot before it
+sets `claiming = 1`. After the call it reads both slots, zeroes them, and requires the hash match.
+It also adds a `claiming = 2` handshake: `receiveMessage` sets `claiming = 2`, and `claimMessage`
+requires it. This patch applies the clearing to the verified source of the exploited
+implementation. It leaves out the handshake: with the hash zeroed on entry, only a callback made
+during this claim can set it. We did not reconstruct the replacement contract's source. The proxy
+also reports `relayers(SyncL2TxHashRelayer) == false` today. That operational change is not part
+of this code patch.
+
+**Verified with Foundry.** The patched source is
+[patch/src/contracts/Arbitrator.sol](patch/src/contracts/Arbitrator.sol). It is compiled with the
+implementation's exact on-chain settings (solc 0.8.25, via-IR, cancun), immutables carried over.
+The test etches it over the Arbitrator implementation `0x7a0bb480…1e34` at the PoC's fork block
+([patch/runtime/](patch/runtime/0x7a0bb4805ecb7fd3c8dabbe4afa0e91cb1761e34.hex)).
+[test/ZkLinkNovaBridge_patch.sol](test/ZkLinkNovaBridge_patch.sol) runs the PoC's own `Attacker`
+against both versions:
+
+```bash
+_shared/run_poc.sh 2026-10-ZkLinkNovaBridge_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsEscrow` (control, original code) | PASS: `totalBatchesExecuted` 116408 → 116409; recipient receives 22.431294525563808989 ETH, 245.737898851061074796 pufETH, 18,113.448053 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `Incorrect finalize data`; `totalBatchesExecuted` stays 116408; recipient, `ZkLink` (22.431294525563808989 ETH) and the bridge balances unchanged |
+| `test_patched_genuineClaimStillRelays` (relay still works) | PASS: a genuine Linea claim through the relayer authenticates and forwards `syncL2TxHash`; `ZkLink` and the Arbitrator each emit their event |
+
+The PoC's own `testExploit` and `testWithoutRootInstallReverts` still pass in the same run.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Arbitrator. "Go to the fix" stops where the genuine claim reads and
+then clears the hash. The walkthrough ends on the second claim's `require`, which reverts.
+
 ## How to reproduce
 
 Offline, from the registry root. Anvil loads `anvil_state.json`. The test forks `http://127.0.0.1:8545` at block **26,294,187**. Cancun is required for the transient-storage opcodes in the Arbitrator. The historical command line is `forge test --evm-version cancun -vvvvv`. The registry runner:

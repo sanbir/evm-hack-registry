@@ -161,6 +161,37 @@ sequenceDiagram
 4. **The 94% sell tax is not a backstop.** It burned **3,463,710,097.093921195830327946 TIP** on the way out and the attacker still removed **35,828.253909658913182860 SOL**. A sell tax does not restore a reserve that `mine()` already deleted.
 5. **Initialize `lastMineTime`, and do not let the first call release 2% of supply against a 100 billion TIP pool.** That is defense in depth. The reserve invariant has to hold on day 2 as well.
 
+## Fix
+
+**Cap the daily release at 2% of the pair's live TIP balance.** `mine()` keeps its 2%-of-unmined-supply release, and also caps it at 2% of `poolBalance()`, the TIP the TIP/SOL pair holds when `mine()` runs. `TIPMine` already declares `poolBalance()` in its `ITIPTokenMine` interface. Three lines are added to `mine()`. Nothing else changes: no storage layout, constructor or interface change, and `mine()` stays public.
+
+```diff
+         uint256 releaseAmount = remaining * DAILY_RELEASE_RATE / 10000;
++        // FIX: the release comes out of the pair, so size it against the pair's live TIP balance (2% at most)
++        uint256 poolCap = ITIPTokenMine(address(tipToken)).poolBalance() * DAILY_RELEASE_RATE / 10000;
++        if (releaseAmount > poolCap) releaseAmount = poolCap;
+         if (releaseAmount == 0) { lastMineTime = block.timestamp; return; }
+         if (releaseAmount > remaining) releaseAmount = remaining;
+```
+
+**Why it stops the exploit.** The attack works because the release is a fixed amount: 2,000,000,000 TIP, 2% of the unmined 100,000,000,000. The attacker first shrinks the pair's TIP balance to 2,000,053,839.58 with a buy. Then `burnFromPool` / `distributeFromPool` take the whole release out of the pair and `sync()` it, which leaves 53,839 TIP against 35,837 SOL. With the fix the same `mine()` call releases 2% of what the pair holds, 40,001,076.79 TIP. It burns 32,000,861.43 TIP and distributes the rest, so the pair keeps about 1,960,052,763 TIP and TIP's price moves by about 2%. The same sell then returns only part of the SOL the buys put in. The attacker ends with 4,502.40 of its 36,000 SOL, a loss of 31,497.60 SOL, and the pair keeps 32,212.60 SOL. On an undisturbed pool the cap changes nothing: at the fork block the pair holds 100,000,000,000 TIP and both versions release 2,000,000,000 TIP.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of `TIPMine` was found. We searched for the contract address, TIPMine / TIP and the @TenArmorAlert alert; the X post cannot be read without logging in. The patch is derived from the root cause above: the release comes out of the pair and is synced, so it has to be sized against the pair's balance, not against the unmined supply. We did not make `mine()` owner-only. The pool burn is the token's design, and a keeper's call would still take a fixed amount out of whatever balance the pool has at that moment. Remediation items 1–3 (stop taking the release from the pair) are a larger redesign of TIP's tokenomics; this patch keeps the design and bounds what one call can do to the reserve.
+
+**Verified with Foundry.** The patched source ([patch/src/TIP/1015/TIPMine.sol](patch/src/TIP/1015/TIPMine.sol)) is compiled with the on-chain contract's exact compiler settings and etched over the live `TIPMine` at the fork block ([patch/runtime/](patch/runtime/0x412c7bd213d4fea88b582a8a0e5b80e2f2d10993.hex)). [test/TIPMine_patch.sol](test/TIPMine_patch.sol) runs the Playground exploit ([test/TIPMinePlay.sol](test/TIPMinePlay.sol)) against both versions, offline against [anvil_state.json](anvil_state.json):
+
+```bash
+_shared/run_poc.sh 2026-10-TIPMine_exp --match-path test/TIPMine_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: profit 706.253909658913182860 SOL; pair SOL 715.000715000715000715 → 8.746805341801817855 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `mine()` releases 40,001,076.79 TIP (burns 32,000,861.43); attacker ends with 4,502.40 SOL of 36,000; pair SOL 715.00 → 32,212.60 |
+| `test_patched_honestMineReleasesTwoPercent` (daily mine still works) | PASS: on the untouched pool `mine()` releases 2,000,000,000 TIP and burns 1,600,000,000, the same as the original; a second call reverts `too early` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `mine()`. "Go to the fix" stops on the line that cuts the release from 2,000,000,000 TIP to 40,001,076.79 TIP.
+
 ## How to reproduce
 **There is no `anvil_state.json` in this folder.** The offline harness refuses to start:
 

@@ -92,6 +92,71 @@ The trader asked for at least 900 of each output token and received 248.74371859
 
 Pass the order's `minOutputAmount` into both decrease swaps, and `require` the final output is at least that floor after the position is decreased and before the transfer. That is what the control does. The shipped GMX fix in pull 108 checks output value against `minOutputAmount` in `DecreaseOrderUtils` and reverts `InsufficientOutputAmount` when the fill is short. Treating the floor as a USD sum of both output tokens matches a decrease that can pay two tokens. This synthetic compares each swap's raw output to the same 900 floor, which is enough to show the ignored check.
 
+## Fix
+
+**Check the decrease output against the order's minOutputAmount before paying the trader.**
+`executeDecrease` now requires the swap output to be at least `order.minOutputAmount` before the
+transfer, on both the profit-to-collateral and the collateral-to-pnl path. The two internal swaps
+still pass `0`, as in GMX after its fix; storage layout and interface are unchanged. This is the
+check GMX shipped in `DecreaseOrderUtils`
+([commit b6ce3c3](https://github.com/gmx-io/gmx-synthetics/commit/b6ce3c39537d210cc41fb4ca0d8ac571f7e165e0),
+"add slippage validation for decrease orders").
+
+```diff
+         ignoredMin = order.minOutputAmount;
+         if (order.swapType == 1) {
+             paid = swapProfitToCollateralToken(order.amountIn);
++            require(paid >= order.minOutputAmount, "InsufficientOutputAmount"); // FIX: enforce the order's floor before paying
+             require(col.transfer(order.receiver, paid), "pay col");
+         } else if (order.swapType == 2) {
+             paid = swapWithdrawnCollateralToPnlToken(order.amountIn);
++            require(paid >= order.minOutputAmount, "InsufficientOutputAmount"); // FIX: same check on the collateral-to-pnl output
+             require(pnl.transfer(order.receiver, paid), "pay pnl");
+         } else {
+             revert("swap type");
+```
+
+**Why it stops the exploit.** The searcher still dumps 99,000 WETH and the profit swap still
+returns 248.743718592964824120 USDC. The handler no longer pays that out: 248.74 is below the
+trader's 900 floor, so `executeDecrease` reverts `InsufficientOutputAmount`. The revert unwinds
+the whole run, the front-run included. The trader is not paid a short fill, the handler keeps its
+1,000 WETH and 1,000 USDC, and the searcher ends with its starting 99,000 WETH and 99,000 USDC.
+A sandwiched collateral-to-pnl decrease reverts the same way. Unsandwiched decreases still fill
+at 990.
+
+**Provenance.** The Sherlock sponsor replied "Fix in gmx-synthetics pull 108". That pull number
+now opens an unrelated 2025 config PR, so the fix was found in the history of
+`contracts/order/DecreaseOrderUtils.sol`: commit b6ce3c3 adds `_validateOutputAmount`, which
+reverts `InsufficientOutputAmount` when the decrease output is below `order.minOutputAmount`,
+before `transferOut`. GMX did not forward the floor into the internal swaps; follow-up commit
+[6ec3252](https://github.com/gmx-io/gmx-synthetics/commit/6ec3252dd072cc974d89394b0b54740edfc759c7)
+sets the swap-path swap back to `0` and relies on the post-swap check. So the Remediation section
+above is right that GMX checks in `DecreaseOrderUtils`, but the shipped fix does not also pass the
+floor into the swaps. GMX values the output in USD with the oracle, because a decrease can pay two
+tokens and the floor is a USD value for decrease orders. This synthetic has no oracle and one
+output token per order, so the patch compares the raw output to the floor.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18635-h-9-user-supplied-slippage-for-decrease-orders-is-ignored-sh.sol](patch/src/test/18635-h-9-user-supplied-slippage-for-decrease-orders-is-ignored-sh.sol);
+[test/18635-h-9-user-supplied-slippage-for-decrease-orders-is-ignored-sh_patch.sol](test/18635-h-9-user-supplied-slippage-for-decrease-orders-is-ignored-sh_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 18635-h-9-user-supplied-slippage-for-decrease-orders-is-ignored-sh_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_decrease_fill_is_worse_than_user_minimum_both_amounts` (control, original code) | PASS: both fills 248.74 against the 900 floor; searcher keeps 750.63 WETH and 750.63 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `InsufficientOutputAmount`; trader holds 0 of either token, handler keeps 1,000 WETH and 1,000 USDC, searcher balances and pool reserves unchanged |
+| `test_patched_collateralSwapBelowFloorReverts` (second site) | PASS: sandwiched collateral quote 248.74 WETH, the decrease reverts `InsufficientOutputAmount` |
+| `test_patched_unsandwichedDecreasesPayTrader` (functionality) | PASS: both decreases pay the fair 990; a floor equal to the quote fills, one wei above reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed handler. "Go to the fix" stops on the floor check that rejects the
+248.74 USDC fill.
+
 ## How to reproduce
 
 ```bash

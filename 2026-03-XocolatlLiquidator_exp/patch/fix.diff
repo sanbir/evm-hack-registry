@@ -1,0 +1,11 @@
+--- a/contracts/AccountLiquidator.sol
++++ b/contracts/AccountLiquidator.sol
+@@ -84,7 +84,7 @@
+ 
+         uint256 reserveTokenID_ = hOfReserve.reserveTokenID();
+         uint256 backedTokenID_ = hOfReserve.backedTokenID();
+-
++        if (assetsAccountant.houseOfReserves(reserveTokenID_) != houseOfReserve) revert AccountLiquidator_invalidInput();
+         (uint256 reserveBal, ) = _checkBalances(userToLiquidate, reserveTokenID_, backedTokenID_);
+ 
+         uint256 latestPrice = getLatestPrice(houseOfReserve);

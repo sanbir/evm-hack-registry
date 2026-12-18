@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Set the contract's allowance with ERC-20 approve and accept USDT's empty return data",
+  "summary": "`releaseToContract` no longer calls `increaseAllowance`, which USDT does not implement. It calls `approve(contractAddr, amount)` with a low-level call that treats empty return data as success, so the USDT release goes through and the contract wallet pulls the 1,000 USDT to the beneficiary.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/eXterkTi/meson-contracts-solidity/commit/f315c602c3e91ab474dc476f19a61e3b4f1fa46c",
+    "note": "Meson's commit \"Fix TOB issue 11\" (f315c60, 14 Sep 2022; the upstream MesonFi/meson-contracts-solidity repository is no longer public, the linked copy keeps its history) removed increaseAllowance from IERC20Minimal and replaced the call with IERC20Minimal(token).approve(contractAddr, adjustedAmount). That high-level approve ABI-decodes a bool, and USDT's approve returns none, so taken literally it still reverts on USDT. The patch keeps Meson's semantics (approve exactly the amount, then call transferWithBeneficiary) but makes the call the way Meson's own _safeTransfer does: a low-level call with require(success && (data.length == 0 || abi.decode(data, (bool)))). Trail of Bits recommended approving allowance + amount; Meson shipped a plain approve of the amount, which the patch follows. The model's third-party ContractWallet also ABI-decoded a bool from USDT's transferFrom, so it could never receive USDT from anyone; its pull is changed to the same USDT-aware low-level call so the model wallet behaves like a real USDT-capable integrator. Layout and interfaces are otherwise unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18109-usdt-transfers-to-third-party-contracts-will-fail-trailofbit.sol",
+      "patched": "patch/src/test/18109-usdt-transfers-to-third-party-contracts-will-fail-trailofbit.sol"
+    }
+  ],
+  "test": "test/18109-usdt-transfers-to-third-party-contracts-will-fail-trailofbit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "usdt release returned",
+    "label": "Reverts with usdt release returned: the USDT release now succeeds, the beneficiary is paid 1,000 USDT and none stays stuck in the pool"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 124,
+    "title": "Fix: approve instead of increaseAllowance",
+    "text": "releaseToContract calls the ERC-20 approve(contractAddr, 1000000000) on USDT with a low-level call. USDT implements approve, sets the allowance and returns no data. The next line accepts empty return data as success, so the release continues to transferWithBeneficiary instead of reverting."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "Same run: park 1,000 USDT in the pool",
+      "text": "run() starts as before. The pool holds N = 1000000000 USDT that should go to the contract wallet's beneficiary."
+    },
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "Release USDT to the contract wallet",
+      "text": "The same releaseToContract call as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 124,
+      "title": "Fix: approve instead of increaseAllowance",
+      "text": "The pool calls USDT's approve, which exists, instead of increaseAllowance, which does not. USDT sets the wallet's allowance to N and returns no data."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 125,
+      "title": "Empty return data is accepted",
+      "text": "The call succeeded and returned nothing, so the check passes. A token that returned false would revert here with approve failed."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 115,
+      "title": "The wallet pulls the USDT to the beneficiary",
+      "text": "transferWithBeneficiary pulls N USDT from the pool to the beneficiary with the allowance just set."
+    },
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "Nothing is stuck",
+      "text": "stuck is 0: the pool's USDT left with the release. usdtPaid on the next line is 1000000000."
+    },
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "The run's stuck-funds checks fail",
+      "text": "run() ends with its checks. parked == N still holds, but the next one requires that the USDT release failed. It succeeded, so require(usdtReleased == false) reverts with usdt release returned and the run is rolled back."
+    }
+  ]
+}

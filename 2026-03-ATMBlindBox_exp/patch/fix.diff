@@ -1,0 +1,25 @@
+--- a/contracts/BlindBoxV2.sol
++++ b/contracts/BlindBoxV2.sol
+@@ -115,17 +115,17 @@
+         bytes32 hash = cachedBlockHash[targetBlock];
+         if (hash == bytes32(0)) {
+             hash = blockhash(targetBlock);
+-            if (hash == bytes32(0)) {
+-                // BLOCKHASH expired — use fallback
+-                hash = keccak256(abi.encodePacked(block.prevrandao, betId, block.timestamp));
+-            }
++            // FIX: if BLOCKHASH expired, hash stays 0. No fallback seed from
++            // caller-readable inputs (prevrandao, betId, timestamp): the bet settles
++            // below as a loss, so leaving a bet open past the 256-block window
++            // can never re-roll its outcome.
+             cachedBlockHash[targetBlock] = hash;
+         }
+ 
+         // Determine result
+         uint256 resultDigit = uint256(hash) % 16; // 0-15
+         uint256 resultParity = _isOdd(resultDigit) ? 1 : 0;
+-        bool won = (resultParity == bet.oddDigit);
++        bool won = hash != bytes32(0) && (resultParity == bet.oddDigit); // FIX: expired seed = loss
+ 
+         bet.settled = true;
+ 

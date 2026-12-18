@@ -1,0 +1,19 @@
+--- a/contracts/DayContract.sol
++++ b/contracts/DayContract.sol
+@@ -191,7 +191,7 @@
+         uint256 claimedReward = order.claimedReward;
+         order.isActive = false;
+ 
+-        vault.redeemLP(msg.sender, orderId);
++        uint256 redeemed = vault.redeemLP(msg.sender, orderId);
+ 
+         uint256 returnAmount;
+         if (orderCapped) {
+@@ -202,6 +202,7 @@
+             uint256 maxReturn = maxTotalPayout > claimedReward ? maxTotalPayout - claimedReward : 0;
+             returnAmount = principal > maxReturn ? maxReturn : principal;
+         }
++        if (returnAmount > redeemed) returnAmount = redeemed;
+ 
+         if (returnAmount > 0) {
+             vault.settlePrincipal(msg.sender, returnAmount, 0);

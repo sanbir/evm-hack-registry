@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make payAll revert unless the vault is under auction",
+  "summary": "`Witch.payAll()` now requires `activeAuction[id]` before it touches the vault, as Yield Protocol added `require (auctions[vaultId].start > 0, \"Vault not under auction\")` to `buy` and `payAll`. A healthy vault that was never auctioned can no longer be liquidated by an arbitrary caller, so its excess collateral stays with the owner.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/yieldprotocol/vault-v2/commit/698ff848ac817fc677e027e8edee346232a3718a",
+    "note": "Trail of Bits (Yield V2 review) recommended that buy and payAll fail for a vault with no active auction. Yield shipped that in vault-v2 commit 698ff848 (27 Sep 2021, 'draft: minimal fix for require on buy and payAll'): the first line of both functions became require (auctions[vaultId].start > 0, \"Vault not under auction\"). The same commit also changed auction() from cauldron.grab to cauldron.give, which is unrelated to this finding and not adopted. The Playground's synthetic Witch models the auction record as the activeAuction flag and has only payAll, so the patch turns its placeholder comment into require(activeAuction[id], \"Vault not under auction\") with Yield's revert message, before the vault is written or collateral leaves. The registry's vendored historical Witch in src/ is not modified."
+  },
+  "targets": [
+    { "kind": "synthetic", "siteFile": "16980-yield-v2-witch-buy-payall-no-auction.sol" }
+  ],
+  "test": "site:16980-yield-v2-witch-buy-payall-no-auction_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Vault not under auction",
+    "label": "Reverts with Vault not under auction: Alice's vault keeps its 1,000 collateral and the attacker gets 0 instead of 600"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/16980-yield-v2-witch-buy-payall-no-auction.sol",
+    "line": 45,
+    "title": "Fix: payAll requires an active auction",
+    "text": "payAll() now checks activeAuction[id] before it writes the vault or transfers collateral. Alice's vault was never put up for auction, so the call reverts with \"Vault not under auction\" and the 600 excess collateral stays in the Witch for her."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "Same setup: Alice's healthy vault",
+      "text": "run() is unchanged. Alice's vault is opened with 1,000 collateral against 400 debt, well overcollateralized."
+    },
+    {
+      "contract": "exploit",
+      "line": 65,
+      "title": "No auction is running",
+      "text": "The exploit confirms activeAuction is false for the vault: nobody has started a liquidation."
+    },
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "Same attack: Bob calls payAll",
+      "text": "As before, Bob calls payAll on the vault that is not under auction, hoping to take the 600 excess collateral."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/16980-yield-v2-witch-buy-payall-no-auction.sol",
+      "line": 43,
+      "title": "The vault exists",
+      "text": "The existing owner check passes: the vault belongs to Alice. The excess (1,000 - 400 = 600) is computed but nothing has moved yet."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/16980-yield-v2-witch-buy-payall-no-auction.sol",
+      "line": 45,
+      "title": "Fix: no auction, no liquidation",
+      "text": "activeAuction[id] is false, so payAll reverts with \"Vault not under auction\". The whole run is rolled back: the vault keeps 1,000 collateral and the attacker receives 0."
+    }
+  ]
+}

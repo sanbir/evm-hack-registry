@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Convert the ETH yield into LP with the current share price",
+  "summary": "`claimRewards` now sets `lpTokenEarned = yieldEarned / currentSharePrice` instead of `yieldEarned / NORMALIZATION_FACTOR`. Dividing by the 18-decimal share price both removes the scale and converts ETH into LP, so at price 2e18 the claim unstakes the 5 LP the yield is worth, not 10 LP.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Brahma-fi/protected_moonshots/commit/95e3493dc76459881b3254f6054568b55390c065",
+    "note": "ConsenSys Diligence (Brahma Fi, May 2022) recommends lpTokenEarned = yieldEarned / currentSharePrice. Brahma shipped exactly that line in its ConvexPositionHandler._claimRewards (protected_moonshots commit 95e3493, 'ft: _claimRewards fix', June 2022), replacing yieldEarned / 1e18. The audited ETH-Maxi handler (NORMALIZATION_FACTOR, stETH pool) is not public, so the fix is taken from Brahma's public Convex handler, which had the same line. In this reduction currentSharePrice is a state variable holding the same value as the original's local; the patch changes that one expression (and replaces the VULN comment above it). Layout and interface are unchanged; the now-unused NORMALIZATION_FACTOR constant is kept."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/13255-convexpositionhandler-claimrewards-incorrectly-calculates-am.sol",
+      "patched": "patch/src/test/13255-convexpositionhandler-claimrewards-incorrectly-calculates-am.sol"
+    }
+  ],
+  "test": "test/13255-convexpositionhandler-claimrewards-incorrectly-calculates-am_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid",
+    "label": "Reverts with paid: the claim unstakes the fair 5 LP, not 10, so the run's check fails and the handler keeps its principal"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 51,
+    "title": "Fix: the yield is divided by the share price",
+    "text": "lpTokenEarned = yieldEarned / currentSharePrice. yieldEarned is 1e18 * 10e18 = 10e36 (ETH-scaled); divided by the 2e18 share price that is 5 LP, the LP the price gain is worth. Only those 5 LP go to the yield sink."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Same run: claim on 10 LP",
+      "text": "run() starts as before. The share price moved from 1e18 to 2e18 and the handler holds 10 LP."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 48,
+      "title": "LP balance and ETH yield (unchanged)",
+      "text": "totalLpBalance is 10e18. yieldEarned = (2e18 - 1e18) * 10e18 = 10e36: the price gain on 10 LP, an ETH amount with 18 extra decimals."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 51,
+      "title": "Fix: divide by the share price, unstake 5 LP",
+      "text": "lpTokenEarned = 10e36 / 2e18 = 5 LP, and 5 LP are transferred to the yield sink. The vulnerable code divided by 1e18 and sent all 10 LP."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "Reference handler pays the same 5 LP",
+      "text": "The PoC's FixedHandler runs the same claim and also unstakes 5 LP. Both handlers now agree."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "The 10 LP payout never happens",
+      "text": "The run requires paid == 10 LP. paid is 5000000000000000000, so require reverts with paid and the whole run is rolled back: the sink holds 0 LP and the handler keeps its 10 LP."
+    }
+  ]
+}

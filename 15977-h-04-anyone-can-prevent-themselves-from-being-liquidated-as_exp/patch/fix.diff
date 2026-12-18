@@ -1,0 +1,31 @@
+--- a/test/15977-h-04-anyone-can-prevent-themselves-from-being-liquidated-as.sol
++++ b/test/15977-h-04-anyone-can-prevent-themselves-from-being-liquidated-as.sol
+@@ -23,7 +23,7 @@
+ 
+     bytes32 public constant UPDATER_ROLE = keccak256("UPDATER_ROLE");
+     bytes32 public constant DEFAULT_ADMIN_ROLE = 0x00;
+-
++    address public constant ADMIN = address(0xAD); // FIX: the admin is named explicitly (ParaSpace: initialize(_admin)), not whoever deploys
+     mapping(bytes32 => mapping(address => bool)) private _roles;
+     address[] public feeders;
+     mapping(address => FeederPosition) private feederPositionMap;
+@@ -34,7 +34,7 @@
+     constructor(address _asset, address initialFeeder, uint128 _expirationPeriod) {
+         asset = _asset;
+         expirationPeriod = _expirationPeriod;
+-        _roles[DEFAULT_ADMIN_ROLE][msg.sender] = true;
++        _roles[DEFAULT_ADMIN_ROLE][ADMIN] = true;
+         _addFeeder(initialFeeder);
+         assetPriceMap[_asset] = PriceInformation({twap: 100 ether, updatedAt: block.number});
+     }
+@@ -66,8 +66,8 @@
+ 
+     /// @notice Allows owner to remove feeder.
+     /// @param _feeder feeder to remove
+-    function removeFeeder(address _feeder) external onlyWhenFeederExisted(_feeder) {
+-        _removeFeeder(_feeder); // @> VULN: missing onlyRole(DEFAULT_ADMIN_ROLE) - anyone can strip feeders
++    function removeFeeder(address _feeder) external onlyRole(DEFAULT_ADMIN_ROLE) {
++        _removeFeeder(_feeder); // existence is still checked by _removeFeeder (onlyWhenFeederExisted)
+         // FIX: onlyRole(DEFAULT_ADMIN_ROLE) on removeFeeder
+     }
+ 

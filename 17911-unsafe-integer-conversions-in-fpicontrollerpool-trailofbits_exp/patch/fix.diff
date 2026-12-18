@@ -1,0 +1,11 @@
+--- a/test/17911-unsafe-integer-conversions-in-fpicontrollerpool-trailofbits.sol
++++ b/test/17911-unsafe-integer-conversions-in-fpicontrollerpool-trailofbits.sol
+@@ -75,7 +75,7 @@
+ 
+     function giveFRAXToAMO(address destination_amo, uint256 frax_amount) external {
+         require(amos[destination_amo], "Invalid AMO");
+-        // @> VULN: int256(frax_amount) wraps above 2^255-1, so a full-width transfer is accounted as a small negative
++        require(frax_amount <= (2**255 - 1), "int256 overflow"); // FIX: reject amounts the int256 cast would wrap
+         int256 frax_amount_i256 = int256(frax_amount);
+         require((frax_borrowed_sum + frax_amount_i256) <= frax_borrow_cap, "Borrow cap");
+         frax_borrowed_balances[destination_amo] += frax_amount_i256;

@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vulnerable code is OracleLib.getAccountingPrices in the external library OracleLib at 0xb5ecba5212b0298de25537b817de9da870ab77de, which CoreVault 0x302f5084ba0e4a2d4de5e6bc5dd5247028f5d674 and its logic facet 0x11d9df62e9c2919cbe583387473c36d0b894fe21 delegatecall. The library address is not verified on BscScan and the Playground bundle has no contractSources entry for the library, the vault or the facet, so there is no source view to overlay. OracleLib.sol is part of the facet's verified standard-JSON input (patch/verified/CoreVaultLogicFacet.standard-input.json: solc 0.8.24, via-IR, optimizer 200 runs, cancun); patch/build-runtime.py checks that it recompiles to the deployed library runtime byte for byte (only the library's self-address immutable is filled in), compiles the patched copy and writes patch/runtime/<lib>.hex, which the Foundry test etches over the library.",
+  "title": "Price CoreVault accounting in WBNB from the Pancake TWAP, not caller-written spot samples",
+  "summary": "`getAccountingPrices` pushed the live WBNB/USDT spot into `wbnbAvgWindow` (one sample per 3 minutes, written by whoever calls first) and returned the window average, so a flash-loan dump became a third of the redemption rate. It now refreshes the cumulative-price TWAP the library already keeps (`updateWbnbTwap`, at least 30 minutes) and returns `wbnbTwapPerUsd`, which a same-block dump cannot move; with no TWAP yet it returns 0 and callers revert with `CoreVault_PriceUnavailable`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://pro.edgex.exchange/en-US/news/article/corevault-flash-loan-oracle-attack-certik",
+    "note": "No post-mortem, fix commit or patched redeploy was found: the incident reports (CertiK / TenArmorAlert alerts relayed by edgeX, Crypto Briefing and Coinotag) only describe a flash-loan oracle attack that inflated a CoreVault redemption about 33x, and say the operators published no statement, pause or patch. The fix is ours. It removes the cause the PoC trace shows: the WBNB accounting price is built from spot samples that any caller writes at a moment of its choosing. Ignoring a same-transaction sample (the write-up's remediation 2) is not enough, because a sample written in an earlier transaction stays in the window after the dump is unwound; a minimum fill (remediation 1) does not help either, since the window was already full (filled = 3) at the fork block. The cumulative-price TWAP of the WBNB/USDT pair is the manipulation-resistant source the library already maintains (GlobalConfig: 'TWAP_PERIOD=30min window prevents flash-loan price manipulation') but the accounting path never used. Only the WBNB leg of getAccountingPrices changes; the A/B block windows (used for deposit and yield pricing, not by this redemption) have the same design weakness and are left out, as are getAccountingPricesView (display only) and the swap-price median. No storage, interface or other function changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb5ecba5212b0298de25537b817de9da870ab77de",
+      "chainId": 56,
+      "contractName": "OracleLib",
+      "files": ["src/core/OracleLib.sol"],
+      "verifiedSource": "https://bscscan.com/address/0x11d9df62e9c2919cbe583387473c36d0b894fe21#code",
+      "original": "patch/verified/CoreVaultLogicFacet.standard-input.json",
+      "runtimeBuilder": "patch/build-runtime.py",
+      "runtime": "patch/runtime/0xb5ecba5212b0298de25537b817de9da870ab77de.hex"
+    }
+  ],
+  "test": "test/CoreVault_patch.sol"
+}

@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse to register a safe that has a module enabled",
+  "summary": "Before `register()` stores a safe under `owners[0]`, it now requires `getModules() == address(0)`. A stranger's module can no longer act through a safe that names the victim as its owner, so the backdoored proxy is never recorded and the victim never approves it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://www.openzeppelin.com/news/augur-core-v2-audit-components",
+    "note": "OpenZeppelin (C01) suggested restricting registration to safes without modules, checked with the getModules() getter. Augur fixed it in commit 7787dba1 (https://github.com/AugurProject/augur/commit/7787dba1b0b0ba8b93e23e08be5540561c47dc6f) with a larger redesign: register() was replaced by a ProxyFactory proxyCreated callback that rebuilds the expected setup data and CREATE2 address, so only safes deployed with known parameters and no modules can be registered. This reduction has no factory or initializer, so the patch enforces the same property with the recommended getModules() check. In this model a module-free safe can only call register() through its owner's execTransaction, so the check also gives the owner authorization the report's second suggestion asks for. The check replaces the VULN comment line, so no other line moves."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/11479-c01-anyone-can-register-backdoored-wallets-for-any-owner-in.sol",
+      "patched": "patch/src/test/11479-c01-anyone-can-register-backdoored-wallets-for-any-owner-in.sol"
+    }
+  ],
+  "test": "test/11479-c01-anyone-can-register-backdoored-wallets-for-any-owner-in_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "module call failed",
+    "maxProfitWei": "0",
+    "label": "Reverts: register() refuses the module-enabled safe (\"Safe has a module\"), the module's call fails, and the victim keeps all 2,000 CASH"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 158,
+    "title": "Fix: a safe with a module is refused before it is stored",
+    "text": "The registry asks the safe for getModules(). The backdoored proxy returns the stranger's module, so the require fails with \"Safe has a module\" before accountSafes[victim].push runs. execTransactionFromModule reports the failed call as \"module call failed\" and the whole run() is rolled back: nothing is listed under the victim, so there is no wallet for the victim to approve."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 309,
+      "title": "Same attack: stranger deploys a proxy safe",
+      "text": "run() starts exactly as before. The proxy points at the registry's Gnosis Safe master copy, so its code hash matches."
+    },
+    {
+      "contract": "exploit",
+      "line": 310,
+      "title": "Victim is the sole owner, module is the stranger",
+      "text": "setup lists the victim as the only owner, sets threshold to 1, and enables the stranger's module."
+    },
+    {
+      "contract": "exploit",
+      "line": 314,
+      "title": "A module is enabled",
+      "text": "getModules() returns the stranger's module. On the original registry nothing read it; the patched registry does."
+    },
+    {
+      "contract": "exploit",
+      "line": 316,
+      "title": "The module makes the safe call register()",
+      "text": "msg.sender is the proxy. The code hash, master copy, threshold and owner-count checks still pass, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 158,
+      "title": "Fix: getModules() is not zero, registration reverts",
+      "text": "require(getModules() == address(0)) fails with \"Safe has a module\". The safe is never stored under the victim, the module's call reverts with \"module call failed\", and run() unwinds: the victim never approves a backdoored wallet and keeps all 2,000 CASH."
+    }
+  ]
+}

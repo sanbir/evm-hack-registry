@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject liquidations where the liquidator is the borrower",
+  "summary": "`liquidateBorrow()` now requires `targetAccount != msg.sender`. The borrower's and the liquidator's collateral `Balance storage` pointers can then never be the same slot, so the seize is always a move between two accounts and can no longer overwrite the borrower's debit with the liquidator's credit.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blocksec.com/blog/weekly-web3-security-incident-roundup-mar-9-mar-15-2026",
+    "note": "BlockSec's analysis names the cause: when liquidator and borrower are the same address, supplyBalance_TargetCollateralAsset and supplyBalance_LiquidatorCollateralAsset point to the same storage slot and the later (credit) write overwrites the earlier (debit) write. No Alkemi fix commit, fixed redeploy or official post-mortem was found. The code fix is ours: the borrower != liquidator guard that Compound v2 has in liquidateBorrowFresh (LIQUIDATE_LIQUIDATOR_IS_BORROWER), written as a bare require so the sent ETH is refunded by the revert. It has no reason string because the contract is already at the size limit: with a reason string the patched runtime is 24,606 bytes, over the 24,576-byte EIP-170 cap, so it could not be redeployed; the bare require gives 24,535 bytes. BlockSec also notes that calculateDiscountedRepayToEvenAmount() caps the repay with closeFactorMantissa instead of the shortfall, so healthy accounts are liquidatable; that is a separate bug and is left unchanged. No storage, interface or line-number changes: the guard fills an empty line."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x85a948fd70b2b415bda93324581fb5fff1293df7",
+      "chainId": 1,
+      "contractName": "AlkemiEarnPublic",
+      "files": [
+        "AlkemiEarnPublic.sol"
+      ]
+    }
+  ],
+  "test": "test/AlkemiEarn_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts (no reason string): the self-liquidation is refused, the flash loan unwinds and AlkemiEarn keeps its ETH"
+  },
+  "fix": {
+    "contract": "0x85a948fd70b2b415bda93324581fb5fff1293df7",
+    "file": "AlkemiEarnPublic.sol",
+    "line": 3482,
+    "title": "Fix: a borrower cannot liquidate itself",
+    "text": "liquidateBorrow() now requires targetAccount != msg.sender before it takes the two collateral pointers. Here the attacker contract passes its own address as targetAccount, so the call reverts. Because borrower and liquidator are always different accounts after the fix, supplyBalances[target][asset] and supplyBalances[liquidator][asset] are different slots and the seized collateral is moved, never duplicated."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/AlkemiEarn_exp.sol",
+      "line": 58,
+      "title": "Same attack: flash-borrow 51 WETH",
+      "text": "attack() flash-borrows 51 WETH from the Balancer Vault exactly as in the vulnerable run; everything else happens inside receiveFlashLoan."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/AlkemiEarn_exp.sol",
+      "line": 68,
+      "title": "Supply 50 ETH (unchanged)",
+      "text": "The WETH is unwrapped and 50 ETH is supplied to the aWETH market. The fix does not touch supply()."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/AlkemiEarn_exp.sol",
+      "line": 69,
+      "title": "Borrow 39.5 ETH (unchanged)",
+      "text": "The attacker borrows 39.5 ETH against its collateral; with the 0.1% fee the debt is 39.5395 ETH. borrow() is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/AlkemiEarn_exp.sol",
+      "line": 73,
+      "title": "Self-liquidate with the same asset",
+      "text": "liquidateBorrow{value: 39.5395 ETH}(self, aWETH, aWETH, 39.5395 ETH): the attacker contract names itself as the account to liquidate, the call that inflated its supply balance to 93.49 ETH before."
+    },
+    {
+      "contract": "0x85a948fd70b2b415bda93324581fb5fff1293df7",
+      "file": "AlkemiEarnPublic.sol",
+      "line": 3482,
+      "title": "Fix: the self-liquidation reverts",
+      "text": "require(targetAccount != msg.sender) fails. The revert returns the 39.5395 ETH, rolls back the borrow and the supply and fails the flash loan, so no aWETH supply is duplicated and the market keeps its ETH."
+    }
+  ]
+}

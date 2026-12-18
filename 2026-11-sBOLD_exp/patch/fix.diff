@@ -1,0 +1,30 @@
+--- a/contracts/libraries/logic/SwapLogic.sol
++++ b/contracts/libraries/logic/SwapLogic.sol
+@@ -135,12 +135,19 @@
+         IERC20 dst = IERC20(_dst);
+         // Get balance before the swap
+         uint256 balance0 = dst.balanceOf(address(this));
++        // Get `src` balance before the swap
++        uint256 srcBalance0 = IERC20(_src).balanceOf(address(this));
+         // Approve `_inAmount` for `adapter`
+         IERC20(_src).approve(_adapter, _inAmount);
+         // Execute swap
+         (bool success, bytes memory data) = _adapter.call(_swapData);
+         // Revert on failed swap
+         if (!success) revert ISBold.ExecutionFailed(data);
++        // Clear any allowance the adapter did not use
++        IERC20(_src).approve(_adapter, 0);
++        // Revert unless the adapter took exactly `_inAmount` of `src`
++        uint256 srcBalance1 = IERC20(_src).balanceOf(address(this));
++        if (srcBalance1 + _inAmount != srcBalance0) revert CollateralNotSpent(srcBalance0, srcBalance1);
+         // Get balance after the swap
+         uint256 balance1 = dst.balanceOf(address(this));
+         // Get the amount received
+@@ -150,4 +157,7 @@
+         // Return decoded data
+         return amountOut;
+     }
++
++    /// @notice Thrown when a swap did not spend exactly the approved amount of collateral.
++    error CollateralNotSpent(uint256 balanceBefore, uint256 balanceAfter);
+ }

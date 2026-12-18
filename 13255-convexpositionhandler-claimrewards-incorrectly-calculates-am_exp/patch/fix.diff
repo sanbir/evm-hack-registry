@@ -1,0 +1,13 @@
+--- a/test/13255-convexpositionhandler-claimrewards-incorrectly-calculates-am.sol
++++ b/test/13255-convexpositionhandler-claimrewards-incorrectly-calculates-am.sol
+@@ -47,8 +47,8 @@
+         if (price > prevSharePrice) {
+             uint256 totalLpBalance = lp.balanceOf(address(this));
+             uint256 yieldEarned = (price - prevSharePrice) * totalLpBalance;
+-            // @> VULN: yieldEarned is ETH-scaled; dividing by 1e18 still unstakes ETH units, not LP
+-            lpTokenEarned = yieldEarned / NORMALIZATION_FACTOR; lp.transfer(yieldSink, lpTokenEarned);
++            // FIX: convert the ETH-scaled yield into LP with the current share price (also removes the 1e18 scale)
++            lpTokenEarned = yieldEarned / currentSharePrice; lp.transfer(yieldSink, lpTokenEarned);
+             paid = lpTokenEarned;
+         }
+     }

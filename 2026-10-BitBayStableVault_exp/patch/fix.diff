@@ -1,0 +1,29 @@
+--- a/StableVault.sol
++++ b/StableVault.sol
+@@ -691,14 +691,6 @@
+     }
+ 
+     function _withdraw(uint256 shareAmount, address recipient, bool addDust) internal {
+-        if (liquidity == 0) {
+-            uint256 daiBal = DAI.balanceOf(address(this));
+-            uint256 usdcBal = USDC.balanceOf(address(this));
+-            if (daiBal > 0) DAI.transfer(recipient, daiBal);
+-            if (usdcBal > 0) USDC.transfer(recipient, usdcBal);
+-            emit Withdrawn(recipient, shareAmount, daiBal, usdcBal);
+-            return;
+-        }
+         if((DAI.balanceOf(address(this)) > 0 || USDC.balanceOf(address(this)) > 0) && addDust) {
+             _deposit();
+         } else {
+@@ -846,9 +838,8 @@
+         } else {
+             newLiquidity = LiquidityAmounts.getLiquidityForAmount1(s.sqrtPriceLower, s.sqrtPriceX96, amount1);
+         }
+-        if (newLiquidity > 0) {
+-            _modifyLiquidity(s.newTickLower, s.newTickUpper, int128(newLiquidity));
+-        }
++        require(newLiquidity > 0);
++        _modifyLiquidity(s.newTickLower, s.newTickUpper, int128(newLiquidity));
+         tickLower = s.newTickLower;
+         tickUpper = s.newTickUpper;
+         liquidity = newLiquidity;

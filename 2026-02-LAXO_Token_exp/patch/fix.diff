@@ -1,0 +1,19 @@
+--- a/contracts/LAXOToken.sol
++++ b/contracts/LAXOToken.sol
+@@ -104,13 +104,9 @@
+                     super._transfer(sender, address(this), sellFee);
+                 }
+                 uint256 burnAmount = amount - sellFee;
+-                uint256 currentBurned = balanceOf[DEAD];
+-                if (currentBurned < MAX_SELL_BURN) {
+-                    uint256 maxCanBurn = MAX_SELL_BURN - currentBurned;
+-                    uint256 actualBurn = burnAmount > maxCanBurn ? maxCanBurn : burnAmount;
+-                    super._transfer(uniswapV2Pair, DEAD, actualBurn);
+-                    IUniswapV2Pair(uniswapV2Pair).sync();
+-                }
++                // FIX: no burn out of the pair's own LAXO and no sync() here. Burning pool
++                // reserves before the sale is priced let the seller sell into a curve it had
++                // just shrunk (k collapses, USDT side untouched).
+                 uint256 contractTokenBalance = balanceOf[address(this)];
+                 if (contractTokenBalance > swapAtAmount) {
+                     uint256 numTokensSellToFund = (amount * numTokensSellRate) / 100;

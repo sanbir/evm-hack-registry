@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert when a replayed message would lower the recorded L1 burnt amount",
+  "summary": "buyBackFromL1() now reads the depositor's recorded `l1BurntAmountOf` and reverts with `DecreasingBurntAmount` if the incoming `totalAmountBurntOnL1` is smaller. A stale message replayed after a newer one can no longer clamp the credit down, so the depositor keeps the full amount they burnt.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/dhedge/buyback-contract/pull/17",
+    "note": "Zach Obront recommended a monotonic-increase check before the store; dHEDGE shipped it in PR #17 (merge commit e0b2318) as a `DecreasingBurntAmount(depositor, prevBurntAmount, givenBurntAmount)` custom error checked right before `l1BurntAmountOf[l1Depositor] = totalAmountBurntOnL1`. The patch adopts only that part of the PR; the PR also moved the `assert` (finding M-01) and removed `whenNotPaused` from claimAll (G-01), which are separate findings and are left as in the PoC."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18772-h-01-user-can-receive-too-few-tokens-when-l2comptroller-is-u.sol",
+      "patched": "patch/src/test/18772-h-01-user-can-receive-too-few-tokens-when-l2comptroller-is-u.sol"
+    }
+  ],
+  "test": "test/18772-h-01-user-can-receive-too-few-tokens-when-l2comptroller-is-u_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DecreasingBurntAmount(depositor, 2e18, 1e18)",
+    "label": "Reverts with DecreasingBurntAmount: the stale 1e18 replay cannot overwrite the recorded 2e18, so the depositor is never under-credited"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "file": "test/18772-h-01-user-can-receive-too-few-tokens-when-l2comptroller-is-u.sol",
+    "line": 154,
+    "title": "Fix: the stale replay reverts instead of lowering the credit",
+    "text": "buyBackFromL1 compares the incoming totalAmountBurntOnL1 (1e18, the earlier deposit) with the amount already recorded for the depositor (2e18, from the later deposit replayed first). 1e18 < 2e18, so it reverts with DecreasingBurntAmount(depositor, 2e18, 1e18) and l1BurntAmountOf is never clamped down."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 236,
+      "title": "Same attack: relay the LATER (larger) message first",
+      "text": "run() starts as before. The MTy pool is empty, and the attacker replays the later deposit's message first: buyBackFromL1(victim, victim, 2e18)."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/18772-h-01-user-can-receive-too-few-tokens-when-l2comptroller-is-u.sol",
+      "line": 158,
+      "title": "2e18 is recorded (nothing was recorded before)",
+      "text": "The new check passes: the recorded amount was 0. l1BurntAmountOf[victim] becomes 2e18; the buy back fails on the empty pool and claimedAmountOf stays 0, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 238,
+      "title": "Replay the EARLIER (smaller) message",
+      "text": "The attacker now replays the earlier deposit's message: buyBackFromL1(victim, victim, 1e18). On the vulnerable code this overwrote the credit down to 1e18."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/18772-h-01-user-can-receive-too-few-tokens-when-l2comptroller-is-u.sol",
+      "line": 154,
+      "title": "Fix: DecreasingBurntAmount",
+      "text": "totalAmountBurntOnL1 (1e18) is below the recorded 2e18, so buyBackFromL1 reverts with DecreasingBurntAmount(victim, 2e18, 1e18). The revert unwinds the whole run: the credit is never lowered and the victim is never paid short. In production the stale message just stays failed and the depositor later claims the full 2e18."
+    }
+  ]
+}

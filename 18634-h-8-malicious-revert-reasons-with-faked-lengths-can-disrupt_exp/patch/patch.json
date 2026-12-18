@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Catch the callback's revert without decoding its data",
+  "summary": "`OrderHandler._callback` now uses a bare `catch` and emits the error event with an empty reason, as GMX did in gmx-synthetics `b0bac262`. The faked length word is never read, so nothing is allocated from the keeper's gas and the 400000-gas liquidation reaches `_seize`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/gmx-io/gmx-synthetics/commit/b0bac262191f4f96edc9606192d2e4abfa043dc3",
+    "note": "The Sherlock recommendation (issue 139) was to cap the stated string length; GMX's fix commit b0bac262 ('remove processing of callback error details') instead replaced every callback `catch (bytes memory reasonBytes) { ErrorUtils.getRevertMessage(...) }` in CallbackUtils with a bare `catch` and dropped the reason fields from the error events. The patch applies that change to the PoC's one callback site. Deviation: the event keeps its (key, reason, hasReason) signature and is emitted with an empty reason and false, so the file's control contract OrderHandlerFixed, which emits the same event, compiles unchanged. ErrorUtils itself is left as it was, as in the GMX commit."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18634-h-8-malicious-revert-reasons-with-faked-lengths-can-disrupt.sol",
+      "patched": "patch/src/test/18634-h-8-malicious-revert-reasons-with-faked-lengths-can-disrupt.sol"
+    }
+  ],
+  "test": "test/18634-h-8-malicious-revert-reasons-with-faked-lengths-can-disrupt_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "liquidation did not run out of gas",
+    "label": "Reverts with \"liquidation did not run out of gas\": the 400000-gas liquidation completes and seizes the 1000 USDC, so nothing stays locked"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 149,
+    "title": "Fix: the revert is caught without decoding it",
+    "text": "The bare catch never copies or decodes the callback's 100-byte revert, so the length word 100000000000 is never read and no string is allocated. The handler emits AfterOrderExecutionError with an empty reason and goes on to _seize with most of the 400000 gas left."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 240,
+      "title": "Same attack: the callback is probed inside the 10240 gas stipend",
+      "text": "run() starts exactly as before. The callback returns a 100-byte revert inside its stipend."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 98,
+      "title": "The callback still forges the length word",
+      "text": "Selector 0x08c379a0, offset 32, length 100000000000, and a short Unauthorized string: 100 bytes of returndata. The callback is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 205,
+      "title": "The keeper calls executeLiquidation with 400000 gas",
+      "text": "The position escrows 1000 USDC as before, and the keeper forwards the same 400000 gas."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 149,
+      "title": "Fix: the revert is caught without decoding it",
+      "text": "The callback reverts again with the faked length, but the bare catch does not look at the data. The error event carries an empty reason and nothing is allocated."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 157,
+      "title": "The liquidation seizes the 1000 USDC",
+      "text": "_seize runs: the order is filled, locked drops to 0 and the handler transfers the 1000 USDC to the insurance fund."
+    },
+    {
+      "contract": "exploit",
+      "line": 215,
+      "title": "The exploit's out-of-gas check fails",
+      "text": "executeLiquidation returned true, so require(!batchOk) reverts with \"liquidation did not run out of gas\" and the run is rolled back. The grief no longer works: the same call liquidates the position."
+    }
+  ]
+}

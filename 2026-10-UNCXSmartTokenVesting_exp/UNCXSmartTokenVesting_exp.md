@@ -181,6 +181,70 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Never remove already-released shares from the total again when a vesting is cancelled.**
+`cancel()` floors the shares a position keeps at `schedule.released`, so `sharesToRemove` only
+covers shares that are still counted in `_totalTokenShares`. One added check and a comment; `release()`,
+the top-up path, the storage layout and the external interface are unchanged.
+
+```diff
+                 vestedShare = _depositedShares[vestingId];
+             }
+         }
++        // FIX: shares release() already paid out left _totalTokenShares there; never remove them again
++        if (vestedShare < schedule.released) vestedShare = schedule.released;
+ 
+         // Update total shares safely
+         uint256 sharesToRemove = _depositedShares[vestingId] - vestedShare;
+```
+
+**Why it stops the exploit.** Each helper is released in full, so `schedule.released` equals its
+original shares, which `release()` has already taken out of `_totalTokenShares`. After the
+top-up, `cancel()`'s proportional `vestedShare` (`vestedAmount * _depositedShares / totalAmount`)
+comes out below that number, because the top-up shares were minted at the donation-lowered
+ratio. On the original code the difference was subtracted from the total a second time. With the
+floor, `cancel()` removes exactly the top-up's own shares, the ones its refund pays back, and
+the total still matches the shares the pool backs. In the EDGEN leg, `release(payout)` then pays
+**107,176** EDGEN (its 57,287 EDGEN deposit plus its pro-rata cut of the donation) instead of
+**107,390,534**. The exploit holds 81,405,545 EDGEN but owes 133,087,303 to the Uniswap V3 pool,
+the repay reverts with `ERC20InsufficientBalance`, the whole transaction unwinds, and the
+`VestingManager` keeps all 57,344,851 EDGEN of other vesters. For an honest position the floor
+does not bind: a partly released, then cancelled vesting splits exactly as before.
+
+**Provenance.** UNCX did not ship a code fix. The Ethereum `VestingManager` is not upgradeable;
+UNCX stopped new vestings on it and raised its fees, and the technical report it announced was
+not found. The public analysis of the cause (Immunefi's Gonçalo Magalhães,
+[crypto.news](https://crypto.news/uncx-exploit-exposes-share-accounting-flaw-behind-loss/)) is
+the same as this write-up's: `release()` does not reduce the position's share counter and
+`cancel()` subtracts the unvested part from that counter again. The patch is ours: the first
+option of the Remediation section above (make `cancel()` account for `schedule.released`),
+written as a floor on the kept shares. It does not address the other hardening items listed
+there (donations, minimum durations).
+
+**Verified with Foundry.** The patched verified source
+([patch/src/contracts/VestingManager.sol](patch/src/contracts/VestingManager.sol)) is compiled
+with the on-chain contract's exact settings (solc 0.8.27, via-IR, 5 runs; the original bytecode
+reproduces), immutables carried over, and etched over the live `VestingManager` at the fork block
+([patch/runtime/](patch/runtime/0xa98f06312b7614523d0f5e725e15fd20fb1b99f5.hex)).
+[test/UNCXSmartTokenVesting_patch.sol](test/UNCXSmartTokenVesting_patch.sol) runs the PoC's
+`UNCXVestingExploit` against both versions:
+
+```bash
+_shared/run_poc.sh 2026-10-UNCXSmartTokenVesting_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsOtherVesters` (control, original code) | PASS: exploit keeps 55,601,598.71 EDGEN, 9,055,847.64 ZC and 113,657.77 $PAAL; the manager loses 57,344,850.92 EDGEN |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20InsufficientBalance(exploit, 81,405,544.67, 133,087,303.43)`; exploit keeps nothing, the manager's five token balances are unchanged |
+| `test_patched_releaseThenCancelSplitsCorrectly` (vesting still works) | PASS: 1,000,000 EDGEN half vested; beneficiary releases 500,000, creator's cancel refunds 500,000, nothing more is releasable |
+| `test_patched_releaseTopUpCancelKeepsOtherVestersWhole` (release, top-up, cancel) | PASS: creator gets back exactly its 3,000,000 EDGEN; another vester then releases exactly her 500,000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `cancel()`. "Go to the fix" stops on the new floor inside the first
+helper's `cancel()`; the walkthrough follows the attack to the flash repay that now fails.
+
 ## How to reproduce
 
 This folder now ships an **`anvil_state.json`** snapshot, so it reproduces **offline**: `_shared/run_poc.sh` loads that snapshot and serves it on localhost, and the test runs against it with no RPC. The checked-in [output.txt](output.txt) is the equivalent **online** pass: `createSelectFork` of an archive RPC at block **26,191,744**, `vm.warp(1791992999)`, `[PASS] testExploit()` gas **8,017,284**, suite **ok** in **4.43s** ([output.txt:4](output.txt), [output.txt:14](output.txt), [output.txt:1188](output.txt)).

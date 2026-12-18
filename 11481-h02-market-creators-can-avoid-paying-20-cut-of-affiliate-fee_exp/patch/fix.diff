@@ -1,0 +1,15 @@
+--- a/test/11481-h02-market-creators-can-avoid-paying-20-cut-of-affiliate-fee.sol
++++ b/test/11481-h02-market-creators-can-avoid-paying-20-cut-of-affiliate-fee.sol
+@@ -82,11 +82,7 @@
+     {
+         require(msg.sender == feeSender, "fee sender");
+         address _affiliateAddress = affiliates.getAndValidateReferrer(_sourceAccount, address(0));
+-        bytes32 _affiliateFingerprint = affiliates.getAccountFingerprint(_affiliateAddress);
+-        if (_fingerprint == _affiliateFingerprint) {
+-            // @> VULN: creator setFingerprint to the trader fingerprint, so the 20% source cut is not paid
+-            emit SourceCutSkipped(_sourceAccount, _affiliateAddress); _affiliateAddress = address(0);
+-        }
++        // FIX: no fingerprint check. The affiliate can rewrite its fingerprint; self-referral is refused by address
+         uint256 _originalFees = _marketCreatorFees;
+         if (_affiliateAddress != address(0) && affiliateFeeDivisor != 0) {
+             uint256 _totalAffiliateFees = _marketCreatorFees / affiliateFeeDivisor;

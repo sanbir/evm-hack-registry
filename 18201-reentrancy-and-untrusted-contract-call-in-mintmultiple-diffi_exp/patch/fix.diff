@@ -1,0 +1,47 @@
+--- a/test/18201-reentrancy-and-untrusted-contract-call-in-mintmultiple-diffi.sol
++++ b/test/18201-reentrancy-and-untrusted-contract-call-in-mintmultiple-diffi.sol
+@@ -9,7 +9,7 @@
+     uint256 public rebaseCount;
+     uint256 public temporaryImbalance;
+ 
+-    function mintMultiple(address[] calldata assets, uint256[] calldata amounts) external {
++    function mintMultiple(address[] calldata assets, uint256[] calldata amounts) external nonReentrant {
+         require(assets.length == amounts.length, "length");
+         for (uint256 i; i < assets.length; ++i) {
+             // The unsupported asset is ignored while pricing, but is still called below.
+@@ -21,11 +21,33 @@
+         temporaryImbalance = 0;
+     }
+ 
+-    function mint(uint256 amount) external {
+-        // @> Missing reentrancy guard lets an untrusted transferFrom callback re-enter.
++    function mint(uint256 amount) external nonReentrant {
++        // FIX: nonReentrant - a transferFrom callback can no longer re-enter the vault.
+         rebaseCount += 1;
+         temporaryImbalance += amount;
+     }
++
++    // FIX: Origin's reentrancy guard (TOB-OUSD-10). The status lives in a fixed slot,
++    // keccak256("OUSD.reentry.status"), so the storage layout does not change.
++    bytes32 private constant reentryStatusPosition = 0x53bf423e48ed90e97d02ab0ebab13b2a235a6bfbe9c321847d5c175333ac4535;
++    uint256 constant _NOT_ENTERED = 1;
++    uint256 constant _ENTERED = 2;
++
++    modifier nonReentrant() {
++        bytes32 position = reentryStatusPosition;
++        uint256 _reentry_status;
++        assembly {
++            _reentry_status := sload(position)
++        }
++        require(_reentry_status != _ENTERED, "Reentrant call");
++        assembly {
++            sstore(position, _ENTERED)
++        }
++        _;
++        assembly {
++            sstore(position, _NOT_ENTERED)
++        }
++    }
+ }
+ 
+ contract CallbackAsset {

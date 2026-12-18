@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap the price impact an ADL'd position pays and stop charging the excess",
+  "summary": "`executeAdl` applies the audit's `MAX_POSITION_IMPACT_FACTOR_FOR_ADL`: the ADL'd long pays price impact only up to the 1000 USDC cap already in the 1800 execution price, and the 6000 USDC `priceImpactDiff` is no longer subtracted from its pnl. The forced close pays 10000 USDC (collateral plus capped pnl) instead of 4000, and the pool keeps nothing.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2023-02-gmx-judging/issues/143",
+    "note": "IllIllI and Breeje (Sherlock 2023-02-gmx H-5) recommend a MAX_POSITION_IMPACT_FACTOR_FOR_ADL, like MAX_POSITION_IMPACT_FACTOR_FOR_LIQUIDATIONS. The issue is labelled Sponsor Confirmed and Won't Fix; the sponsor's only reply is that MAX_POSITION_IMPACT_FACTOR caps the impact. Current gmx-synthetics still builds ADL orders with acceptablePrice 0 / type(uint256).max and minOutputAmount 0, with a comment that ADL orders should always execute and large impact be refunded separately. The patch follows the recommendation inside the PoC's ADL decrease: the ADL cap is set equal to the market's impact cap (1000 USDC, already applied to the execution price), so no impact beyond it is charged. createAdlOrder is left as is, so the ADL still always executes, which is the property GMX's comment protects."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18631-h-5-adl-operations-do-not-have-any-slippage-protection-sherl.sol",
+      "patched": "patch/src/test/18631-h-5-adl-operations-do-not-have-any-slippage-protection-sherl.sol"
+    }
+  ],
+  "test": "test/18631-h-5-adl-operations-do-not-have-any-slippage-protection-sherl_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "received",
+    "label": "Reverts with received: the ADL pays the full 10000 USDC, not the 4000 the run expects, so nothing is left in the pool"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 198,
+    "title": "Fix: no impact beyond the ADL cap is charged",
+    "text": "executeAdl now sets priceImpactDiff to 0. The ADL'd long still pays the capped 1000 USDC of impact through the 1800 execution price, but the 6000 USDC excess is no longer taken out of its 8000 USDC pnl. Output is 8000 + 2000 collateral = 10000 USDC, the stated minimum."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 256,
+      "title": "Same run: the keeper opens the trader's long",
+      "text": "Size 10000 USDC, collateral 2000 USDC, entry 1000, oracle 2000, exactly as before. The stated minimum is 10000 USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 258,
+      "title": "The ADL order is unchanged",
+      "text": "createAdlOrder still writes acceptablePrice 0 and minOutputAmount 0. The patch does not add a floor that could block the ADL; it limits what the ADL can charge."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 195,
+      "title": "The capped price is accepted",
+      "text": "The execution price after the 1000 USDC impact cap is 1800, and 1800 >= 0. The trader still pays the capped impact: the close is priced at 1800, not the 2000 oracle."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 198,
+      "title": "Fix: the excess impact is not charged",
+      "text": "priceImpactDiff is 0 for the ADL. The 6000 USDC of raw impact beyond the cap is no longer subtracted from the 8000 USDC pnl."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 200,
+      "title": "Output is 10000 USDC",
+      "text": "Adjusted pnl is the full 8000 USDC at the capped price; with the 2000 USDC collateral the output is 10000 USDC, the stated minimum."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 209,
+      "title": "The trader is paid 10000 USDC",
+      "text": "The market mints the 8000 USDC pnl and transfers 10000 USDC. Nothing is left over in the pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 266,
+      "title": "The short payout never happens",
+      "text": "The run requires the trader to have received 4000 USDC. It received 10000, so require(received == 4000) reverts with received and the whole run is rolled back."
+    }
+  ]
+}

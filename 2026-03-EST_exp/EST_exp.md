@@ -357,6 +357,104 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop burning sold EST out of the pair's balance.** `ESTToken._transfer()` no longer records a
+`_pendingSellBurn` when EST is sent to the pair, and no longer burns that amount out of the
+EST/WBNB pair (followed by `sync()`) on the next transfer. Nothing else changes: `_pendingSellBurn`
+stays declared (now unused), so the storage layout is the same, and the interface is unchanged.
+This is remediation item 3 above, for the burn the attack uses.
+
+```diff
+         require(!_blackList[from], "The address is blacklisted");
+         require(!_blackList[to], "The address is blacklisted");
+ 
+-        // 执行上一笔卖出的延迟销毁（只在非买入时触发，避免sync破坏K值）
+-        if (_pendingSellBurn > 0 && !ammPairs[from] && uniswapV2Pair != address(0) && _tTotal > minSupply) {
+-            uint256 burnAmount = _pendingSellBurn;
+-            _pendingSellBurn = 0;
+-            uint256 pairBalance = _tOwned[uniswapV2Pair];
+-            uint256 maxBurn = pairBalance / 10; // 最多销毁pair余额的50%，保证交易深度
+-            if (burnAmount > maxBurn) {
+-                burnAmount = maxBurn;
+-            }
+-            // 确保销毁后总量不低于下限
+-            if (_tTotal.sub(burnAmount) < minSupply) {
+-                burnAmount = _tTotal.sub(minSupply);
+-            }
+-            if (burnAmount > 0) {
+-                _tOwned[uniswapV2Pair] = _tOwned[uniswapV2Pair].sub(burnAmount);
+-                _tTotal = _tTotal.sub(burnAmount);
+-                emit Transfer(uniswapV2Pair, address(0), burnAmount);
+-                IUniswapV2Pair(uniswapV2Pair).sync();
+-            }
+-        }
++        // Fix: no deferred "sell burn" out of the pair. Burning EST straight from the pair's balance
++        // and then calling sync() deleted reserve without paying anything out (x*y=k broken).
+ 
+         bool isAddLdx;
+         if (to == uniswapV2Pair) {
+@@
+             takeFee = false;
+         }
+ 
+-        bool isSell = ammPairs[to] && !isAddLdx;
+-
+         if (!_isExcludedFromFee[from] && !_isExcludedFromFee[to]) {
+@@
+             emit Transfer(from, to, transferAmount);
+             emit Transfer(from, feeWallet, feeAmount);
+-
+-            // 非白名单卖出：记录待销毁数量（扣税后进入pair的部分）
+-            if (isSell) {
+-                _pendingSellBurn += transferAmount;
+-            }
+         } else {
+```
+
+**Why it stops the exploit.** The attacker's WBNB comes back only because the skim loop shrinks the
+pool's EST side: each round's donation counts as a sell, and the next transfer burned about 10% of
+the pair's EST and synced, while the pool's 20,150.96 WBNB stayed put. With the fix nothing is
+burned, so the EST reserve stays at 9,199,687 after the big buy, and every round costs the attacker
+another 968,388 EST. The claim still pays the attacker 17,115,786 EST, but after 17 rounds only
+about 653,000 EST are left. The 18th transfer reverts with `SafeMath: subtraction overflow`, the
+20,000-WBNB flash loan unwinds, and the pool keeps its 154.57 WBNB.
+
+**Provenance.** [BlockSec's incident analysis](https://blocksec.com/blog/weekly-web3-security-incident-roundup-mar-23-mar-29-2026)
+names two causes: `BNBDeposit` computes the claim from its own EST balance and the EST spot price,
+and EST's burn mechanism burns tokens out of the pool so an attacker can shrink its reserves. No
+fix commit, patched redeploy or project post-mortem was found, so this code fix is ours. It removes
+the second cause, the one that takes the LPs' WBNB. `BNBDeposit`'s balance-proportional,
+spot-priced claim (remediation items 1-2) is not changed. On its own it does not drain the pool,
+but it is still worth fixing. The hourly 0.08% `autoBurnLiquidityPairTokens()` also burns from the
+pair. It is rate-limited, the attack does not depend on it, and it is left as is.
+
+**Verified with Foundry.** The patched source ([patch/src/ESTToken.sol](patch/src/ESTToken.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `ESTToken`
+at the fork block ([patch/runtime/](patch/runtime/0xd4524be41cd452576ab9ff7b68a0b89af8498a91.hex)).
+[test/EST_patch.sol](test/EST_patch.sol) runs the PoC's own `Attacker` contract against both
+versions. `--evm-version prague` is needed for the EIP-7702 delegation cheatcode. The test deploys
+`Attacker` with CREATE2 because the plain CREATE address already has code in `anvil_state.json`.
+That collision is also why `test/EST_exp.sol` fails offline.
+
+```bash
+_shared/run_poc.sh 2026-03-EST_exp --evm-version prague --match-path test/EST_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPoolWBNB` (control, original code) | PASS: attacker profit 150.157862314223097198 WBNB; pool WBNB 154.57 → 0.80 |
+| `test_vulnerable_transferAfterSellBurnsFromPair` (control, original code) | PASS: after a 500,000-EST sell, a plain transfer burns 475,000 EST out of the pair |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `SafeMath: subtraction overflow`; attacker 0 WBNB; pool WBNB (154.57), EST, reserves and EST supply unchanged |
+| `test_patched_sellThenTransferLeavesPairIntact` (functionality) | PASS: a 500,000-EST sell pays 0.0634 WBNB; the next transfer delivers 95% to the recipient and takes 0 EST from the pair |
+| `test_patched_depositStillAddsLiquidity` (functionality) | PASS: a `maxDeposit()`-sized `BNBDeposit.deposit()` still buys EST, adds liquidity and credits 268.43 LP |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the second skim round, where the
+original token burned EST out of the pair and the patched token makes a plain transfer.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project:

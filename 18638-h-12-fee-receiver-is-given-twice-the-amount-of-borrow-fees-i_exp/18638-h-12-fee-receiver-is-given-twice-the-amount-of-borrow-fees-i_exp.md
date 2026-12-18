@@ -92,6 +92,76 @@ The fee receiver of this close is paid 600 USD. The borrowing-fee slice owed to 
 
 Set `totalNetCostAmount` to `affiliateRewardAmount + feeReceiverAmount + feeAmountForPool + fundingFeeAmount`, which is the change recommended on issue 135 and applied in gmx-synthetics commit `221d207`. With these inputs the net cost is 1,000 and the receiver is paid 300.
 
+## Fix
+
+**Sum the position's net cost as its gross fees, so the borrowing fee is counted once.**
+`totalNetCostAmount` is rewritten as `positionFeeAmount + fundingFeeAmount + borrowingFeeAmount -
+traderDiscountAmount`. To express that line, the reduced `ReferralFees` and `PositionFees` memory
+structs gain the two fields it reads (`traderDiscountAmount` and `positionFeeAmount`, both fields of the
+real GMX structs; zero in this model). No storage variable, function or
+payout logic changes. This is the line GMX shipped in gmx-synthetics commit
+[221d207](https://github.com/gmx-io/gmx-synthetics/commit/221d20776766123c8692882cc163809bf3ae311b).
+
+```diff
+ struct ReferralFees {
+     uint256 affiliateRewardAmount;
++    uint256 traderDiscountAmount;
+ }
+@@
+     uint256 positionFeeAmountForPool;
++    uint256 positionFeeAmount;
+     uint256 borrowingFeeAmount;
+@@
+-        // @> VULN: feeReceiverAmount already contains borrowingFeeAmountForFeeReceiver, and borrowingFeeAmount is added in full
+-        fees.totalNetCostAmount = fees.referral.affiliateRewardAmount + fees.feeReceiverAmount + fees.positionFeeAmountForPool + fees.funding.fundingFeeAmount + fees.borrowingFeeAmount;
+-        // FIX: fees.totalNetCostAmount = fees.referral.affiliateRewardAmount + fees.feeReceiverAmount + fees.feeAmountForPool + fees.funding.fundingFeeAmount;
++        // FIX: the net cost is the gross fees, so the borrowing fee (pool slice + receiver slice) is counted once
++        fees.totalNetCostAmount = fees.positionFeeAmount + fees.funding.fundingFeeAmount + fees.borrowingFeeAmount - fees.referral.traderDiscountAmount;
++        // same total as the audit's affiliateRewardAmount + feeReceiverAmount + feeAmountForPool + fundingFeeAmount
+         totalNetCostAmount = fees.totalNetCostAmount;
+```
+
+**Why it stops the exploit.** The harm is the second copy of the receiver's slice: the vulnerable sum
+adds `feeReceiverAmount` (which already holds the 300 slice) and the full 1,000 borrowing fee, a 1,300
+charge, and the extra 300 is paid to the receiver for a 600 payout. With the fix the charge is
+`0 + 0 + 1,000 - 0 = 1,000`, equal to the fair cost, so the extra is 0 and the receiver is paid 300.
+The run's check that the receiver got 600 (`require(pricing.paidToReceiver() == 600e18, "paid")`) reverts with
+`paid` and the whole close is rolled back: the receiver and the pool hold 0. Running the same
+settlement on the patched contract charges 1,000, pays the receiver 300 and the pool 700, and leaves
+the trader 300 of the 1,300 deposit.
+
+**Provenance.** Sherlock issue 135 recommended
+`affiliateRewardAmount + feeReceiverAmount + feeAmountForPool + fundingFeeAmount` (the form this
+PoC's `PricingFixed` control uses). The fix commit the sponsor linked on the issue,
+[221d207](https://github.com/gmx-io/gmx-synthetics/commit/221d20776766123c8692882cc163809bf3ae311b),
+does not apply that line: it writes the gross sum
+`positionFeeAmount + funding.fundingFeeAmount + borrowing.borrowingFeeAmount - referral.traderDiscountAmount`.
+The two give the same total, since the position fee net of the trader discount is the affiliate
+reward plus the receiver's and the pool's position-fee shares. The Remediation section above says
+the recommended change was applied in that commit; the shipped line is the gross sum. The patch uses
+the shipped line, reading `borrowingFeeAmount` from the PoC's flat struct instead of the commit's new
+`PositionBorrowingFees` sub-struct. The commit's other changes (that sub-struct and the extra event
+fields) are not needed for this bug and are left out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18638-h-12-fee-receiver-is-given-twice-the-amount-of-borrow-fees-i.sol](patch/src/test/18638-h-12-fee-receiver-is-given-twice-the-amount-of-borrow-fees-i.sol);
+[test/18638-h-12-fee-receiver-is-given-twice-the-amount-of-borrow-fees-i_patch.sol](test/18638-h-12-fee-receiver-is-given-twice-the-amount-of-borrow-fees-i_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_receiver_paid_twice` (control, original code) | PASS: receiver paid 600 (fair 300), charged 1,300 (fair 1,000), pool 700, deposit consumed |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `paid`; receiver and pool hold 0; the same settlement then charges 1,000, pays the receiver 300 and the pool 700, trader keeps 300 |
+| `test_patched_borrowingFeeSplitAcrossFactors` (functionality) | PASS: at receiver factors 0%, 30%, 50% and 100% the charge is the 1,000 borrowing fee once and receiver + pool = 1,000 (0/1,000, 300/700, 500/500, 1,000/0) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same close against the fixed pricing. "Go to the fix" stops on the net-cost sum that now counts the
+borrowing fee once.
+
 ## How to reproduce
 
 ```bash

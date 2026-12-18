@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Zero a delisted rollover entry in place instead of swap-and-popping the queue",
+  "summary": "`delistInRollover()` now sets the owner's `QueueItem` to `assets = 0, epochId = 0` and keeps it in `rolloverQueue`; `mintRollovers()` skips entries with zero assets, and an `isEnlistedInRolloverQueue()` helper treats a zeroed entry as delisted. No entry ever moves, so nobody can be shifted below the `rolloverAccounting` cursor.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Y2K-Finance/Earthquake/pull/127",
+    "note": "Y2K's fix for Sherlock 2023-03-Y2K #72 (PR #127, commits e8fdd85 and 1d1ac0a) replaces the swap-and-pop with a zeroed entry, adds isEnlistedInRolloverQueue() and uses it in delistInRollover() and the notRollingOver modifier, and adds `&& queue[index].assets > 0` to the mintRollovers loop; that is the patch. PR #127 as merged also contains the fix for #2 (PR #128, merged into it): enlistInRollover writes ownerToRollOverQueueIndex only when it pushes a new entry. It is adopted too, because after this fix a re-enlist following a delist goes through the update branch, which would otherwise point the owner's index at the last queue entry. Left out as unrelated to this bug: the admin cleanUpRolloverQueue() housekeeping, the getRolloverBalance -> getRolloverPosition rename, the move of _calculateFeePercent and comment edits. The Sherlock recommendation (start/end indexes plus a processed-flag mapping) was not used by the protocol."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18534-h-2-earlier-users-in-rollover-queue-can-grief-later-users-sh.sol",
+      "patched": "patch/src/test/18534-h-2-earlier-users-in-rollover-queue-can-grief-later-users-sh.sol"
+    }
+  ],
+  "test": "test/18534-h-2-earlier-users-in-rollover-queue-can-grief-later-users-sh_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "queue not shrunk",
+    "label": "Reverts with queue not shrunk: the delist leaves Bob's entry where it was, so the grief never happens"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 2528,
+    "title": "Fix: the delist zeroes Alice's entry instead of moving Bob",
+    "text": "delistInRollover() sets Alice's QueueItem to assets = 0 and epochId = 0 and leaves it at index 0. Nothing is popped and Bob stays at index 1, above the rolloverAccounting cursor (1), so the next mintRollovers still reaches him. mintRollovers skips the zeroed entry because its assets are 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 3176,
+      "title": "Same attack: the relayer processes only Alice",
+      "text": "run() fills the queue as before ([Alice, Bob], 10e18 each), resolves epoch 1 as a winner and calls mintRollovers(2, 1)."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 2663,
+      "title": "Alice is rolled into epoch 2 (unchanged)",
+      "text": "Alice's 10e18 epoch-1 shares are burned and 9e18 epoch-2 shares are minted (10e18 minus the 1e18 relayer fee)."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 2679,
+      "title": "The cursor moves to 1",
+      "text": "rolloverAccounting[2] = 1: the next mintRollovers starts at index 1, which is still Bob."
+    },
+    {
+      "contract": "exploit",
+      "line": 3185,
+      "title": "Alice delists after being processed",
+      "text": "This is the grief step. On the original code it moved Bob into index 0, below the cursor."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 2528,
+      "title": "Fix: Alice's entry is zeroed in place",
+      "text": "assets and epochId are set to 0. The queue keeps length 2 and Bob keeps index 1, so a relayer's next mintRollovers(2, 100) would roll him over."
+    },
+    {
+      "contract": "exploit",
+      "line": 3186,
+      "title": "The grief needs a shrunk queue, and it is not shrunk",
+      "text": "The run requires getRolloverQueueLenght() == 1. It is 2, so require reverts with queue not shrunk and the whole run is rolled back: Bob is never stranded."
+    }
+  ]
+}

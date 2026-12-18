@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Re-enable the router whitelist on the arbitrary swap call",
+  "summary": "`buy()` and `sell()` again require `whitelistedDexes[inchRouter]` before making `inchRouter.call(...)`, as Lavarage's redeployed `BorrowerOperationsV6` does. The router can no longer aim its privileged call at the `TokenHolder` vault, so `privilegedLoan(WBNB, 20 ether)` is never executed on its behalf.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://sourcify.dev/server/v2/contract/56/0x54eECd330D5dD08D43ABc22df416fe243977dc01?fields=sources",
+    "note": "After the 7 Oct 2025 drain Lavarage upgraded the BorrowerOperations proxy (0x616B…3828) to a new BorrowerOperationsV6 implementation, 0x54eECd330D5dD08D43ABc22df416fe243977dc01 (verified on Sourcify 19 Oct 2025). Its buy() and sell() un-comment `require(whitelistedDexes[inchRouter], \"Router not whitelisted\")` and add further checks: a new `approvedTokenHolder` storage slot that `tokenHolder` must equal and `inchRouter` must differ from, `borrower == msg.sender`, an active-collateral check and a `tx.origin == msg.sender` modifier. The patch adopts only the router-whitelist line, verbatim, in both functions: it needs no new storage and is what stops the router from calling the vault. The `approvedTokenHolder` checks need an admin-set slot that is zero at the fork block, so etched onto that state they would revert every call, honest or not. `whitelistedDexes[TokenHolder vault]` is false at block 63,856,734 (`isWhitelistedDex` read from a BSC archive node), the same value the fork state holds."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8c7f34436c0037742aecf047e06fd4b27ad01117",
+      "chainId": 56,
+      "contractName": "BorrowerOperationsV6",
+      "files": ["src/BorrowerOperationsV6.sol"]
+    }
+  ],
+  "test": "test/TokenHolder_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Router not whitelisted",
+    "label": "Reverts with \"Router not whitelisted\": the vault keeps its 20.03 WBNB, the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0x8c7f34436c0037742aecf047e06fd4b27ad01117",
+    "file": "src/BorrowerOperationsV6.sol",
+    "line": 147,
+    "title": "Fix: the swap target must be a whitelisted DEX",
+    "text": "sell() checks `whitelistedDexes[inchRouter]` before it does anything else. The attacker passes the protocol's own TokenHolder vault as `inchRouter`, and the vault is not a whitelisted DEX, so the call reverts with \"Router not whitelisted\". The router never makes the `privilegedLoan(WBNB, 20 ether)` call that used its BORROWER_ROUTER_ROLE to empty the vault."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/TokenHolder.sol",
+      "line": 24,
+      "title": "Same attack: forge the 'swap' calldata",
+      "text": "sellingCode is again `privilegedLoan(WBNB, 20 ether)`: not a DEX swap, but a call the router is meant to make against the TokenHolder vault while holding its BORROWER_ROUTER_ROLE."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/TokenHolder.sol",
+      "line": 25,
+      "title": "Call sell() with the vault as the router",
+      "text": "The exploit passes itself as `tokenHolder`, `integratorFeeAddress` and `whitelistedDex`, and the real TokenHolder vault as `inchRouter`, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x8c7f34436c0037742aecf047e06fd4b27ad01117",
+      "file": "src/BorrowerOperationsV6.sol",
+      "line": 147,
+      "title": "Fix: the vault is not a whitelisted DEX",
+      "text": "The re-enabled check reads `whitelistedDexes[inchRouter]`, which is false for the vault. sell() reverts with \"Router not whitelisted\" before reading the fake loan, so no WBNB leaves the vault and the exploit ends with 0 WBNB."
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+--- a/test/10705-c01-trapped-proposer-reward-openzeppelin-uma-audit-l2-bridge.sol
++++ b/test/10705-c01-trapped-proposer-reward-openzeppelin-uma-audit-l2-bridge.sol
+@@ -104,10 +104,7 @@
+ 
+     function createLongShortPair() external returns (LongShortPair lsp) {
+         lsp = new LongShortPair(collateral, oracle, proposerReward);
+-        if (proposerReward > 0) {
+-            // @> VULN: prepaid proposer reward is pulled into the pair and never forwarded to the oracle
+-            collateral.safeTransferFrom(msg.sender, address(lsp), proposerReward);
+-        }
++        // FIX: no prepaid transfer; expire() takes the proposer reward once and approves it to the oracle.
+     }
+ }
+ 

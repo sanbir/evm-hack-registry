@@ -1,0 +1,24 @@
+--- a/test/18431-protocols-invariants-can-be-broken-cyfrin-beanstalk-wells-ma.sol
++++ b/test/18431-protocols-invariants-can-be-broken-cyfrin-beanstalk-wells-ma.sol
+@@ -79,9 +79,9 @@
+ 
+ /// @dev VERBATIM from BeanstalkFarms/Wells commit e5441fc, src/libraries/LibMath.sol.
+ library LibMath {
+-    function roundedDiv(uint a, uint b) internal pure returns (uint) {
+-        uint halfB = (b % 2 == 0) ? (b / 2) : (b / 2 + 1);
+-        return (a % b >= halfB) ? (a / b + 1) : (a / b);
++    function roundUpDiv(uint a, uint b) internal pure returns (uint) { // FIX: division rounded up (Basin 876da9a)
++        if (a == 0) return 0;
++        return (a - 1) / b + 1;
+     }
+ 
+     function sqrt(uint a) internal pure returns (uint z) {
+@@ -142,7 +142,7 @@
+         returns (uint reserve)
+     {
+         reserve = lpTokenSupply ** 2 / EXP_PRECISION;
+-        reserve = LibMath.roundedDiv(reserve, reserves[j == 1 ? 0 : 1]);
++        reserve = LibMath.roundUpDiv(reserve, reserves[j == 1 ? 0 : 1]); // FIX: round the reserve UP, not to nearest
+     }
+ }
+ 

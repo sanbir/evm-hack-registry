@@ -1,0 +1,11 @@
+--- a/src/BlastFOMOVault.sol
++++ b/src/BlastFOMOVault.sol
+@@ -319,7 +319,7 @@
+     /// @param referrer Optional referral address. Zero address and self-referral are ignored.
+     function claimBonus(address referrer) external nonReentrant {
+         _syncHypeScore();
+-
++        require(msg.sender == tx.origin, unicode"EOA only / 仅限外部账户领取"); // FIX: no contract (CREATE clone) claimers
+         require(hypeScoreStored >= threshold, unicode"Blast mode inactive / Blast Mode 未开启");
+         require(blastRound > 0, unicode"No blast round / 尚未进入爆发轮次");
+         require(lastClaimedRound[msg.sender] < blastRound, unicode"Already claimed / 当前轮次已领取");

@@ -1,0 +1,19 @@
+--- a/contracts/JUDAO.sol
++++ b/contracts/JUDAO.sol
+@@ -371,11 +371,11 @@
+                  revert("amount K");
+             }
+             if(isBurnPair){
+-                uint256 fundAmount = amount/2;
+-                super._update(basePair,address(0xDead),amount-fundAmount);
+-                super._update(basePair,address(this),fundAmount);
+-                ISwapPair(basePair).sync();
+-                accERC20PerPower+=fundAmount*1e36/totalPower;
++                // FIX: a sell no longer burns or taxes JUDAO held by the pair (uint256 fundAmount = amount/2; removed)
++                // FIX: removed super._update(basePair,address(0xDead),amount-fundAmount): never burn JUDAO out of the pair
++                // FIX: removed super._update(basePair,address(this),fundAmount): never take JUDAO out of the pair
++                // FIX: removed ISwapPair(basePair).sync(): the token must not rewrite the pair's reserves
++                // FIX: removed accERC20PerPower+=fundAmount*1e36/totalPower (no fundAmount is collected any more)
+             }
+             
+             uint256 feeAmount=amount*sellFee/100;

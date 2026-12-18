@@ -104,6 +104,64 @@ Do not let an account change its fingerprint after the first write. If there is 
  }
 ```
 
+## Fix
+
+**Drop the fingerprint check from the affiliate fee split.** `recordMarketCreatorFees` no longer
+compares the trade's fingerprint with the affiliate's stored fingerprint, so the payout depends only
+on the referrer recorded for the trader. `Affiliates`, the storage layout and the
+`recordMarketCreatorFees` signature (the `_fingerprint` argument is now unused) are unchanged.
+
+```diff
+         require(msg.sender == feeSender, "fee sender");
+         address _affiliateAddress = affiliates.getAndValidateReferrer(_sourceAccount, address(0));
+-        bytes32 _affiliateFingerprint = affiliates.getAccountFingerprint(_affiliateAddress);
+-        if (_fingerprint == _affiliateFingerprint) {
+-            // @> VULN: creator setFingerprint to the trader fingerprint, so the 20% source cut is not paid
+-            emit SourceCutSkipped(_sourceAccount, _affiliateAddress); _affiliateAddress = address(0);
+-        }
++        // FIX: no fingerprint check. The affiliate can rewrite its fingerprint; self-referral is refused by address
+         uint256 _originalFees = _marketCreatorFees;
+```
+
+**Why it stops the exploit.** The attack works by making the creator's stored fingerprint equal the
+one the trade passes, so the creator is mistaken for the trader and the affiliate is cleared. With
+the comparison gone, that overwrite still succeeds but changes nothing: the second trade pays the
+trader another 200 CASH and accrues 800 CASH for the creator as referrer, and the creator keeps
+0 CASH. The PoC's own `require(skippedCut == 0, "attack paid the cut")` then reverts. Self-referral
+is still refused by address: `setReferrer` rejects `msg.sender == _referrer` and
+`getAndValidateReferrer` returns zero for it.
+
+**Provenance.** OpenZeppelin's main recommendation for H02 is to remove the fingerprint mechanism
+entirely, because it is easy to bypass and causes this issue
+([report](https://blog.openzeppelin.com/augur-core-v2-audit-components/)). Augur accepted the risk
+and shipped no fix: the same comparison is still in `recordMarketCreatorFees` on the `dev` branch of
+`AugurProject/augur`. The patch removes the comparison in `Market`, the only place the fingerprint
+has an effect. The report's alternative, shown in the Remediation section above (revert
+`setFingerprint` once a fingerprint is set), blocks this PoC's second write but not a creator who has
+never set a fingerprint and writes the trader's value as its first write; the patch test covers that
+case.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/11481-h02-market-creators-can-avoid-paying-20-cut-of-affiliate-fee.sol](patch/src/test/11481-h02-market-creators-can-avoid-paying-20-cut-of-affiliate-fee.sol);
+[test/11481-h02-market-creators-can-avoid-paying-20-cut-of-affiliate-fee_patch.sol](test/11481-h02-market-creators-can-avoid-paying-20-cut-of-affiliate-fee_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 11481-h02-market-creators-can-avoid-paying-20-cut-of-affiliate-fee_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_creator_fingerprint_front_run_skips_source_cut` (control, original code) | PASS: second source cut 0, creator keeps 200 CASH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `attack paid the cut`; replayed step by step, the second trade pays the trader 200 CASH, 800 CASH accrues to the referrer, creator balance 0 |
+| `test_patched_firstWriteFrontRunStillPays` (first-write front-run) | PASS: creator's first fingerprint equals the trader's, the trader is still paid 200 CASH |
+| `test_patched_affiliateFlowsStillWork` (functionality) | PASS: referred trade splits 200/800, no referrer pays no cut, self-referral reverts with `self` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Market. "Go to the fix" stops on the transfer of the trader's 200 CASH
+cut in the attack market.
+
 ## How to reproduce
 
 ```bash

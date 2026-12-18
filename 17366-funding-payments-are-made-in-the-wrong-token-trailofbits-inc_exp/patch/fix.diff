@@ -1,0 +1,27 @@
+--- a/test/17366-funding-payments-are-made-in-the-wrong-token-trailofbits-inc.sol
++++ b/test/17366-funding-payments-are-made-in-the-wrong-token-trailofbits-inc.sol
+@@ -71,7 +71,7 @@
+     function settlePnL(address account, int256 fundingPayments) external virtual {
+         require(msg.sender == clearingHouse, "ch");
+         if (fundingPayments > 0) {
+-            vBase.mint(account, uint256(fundingPayments));
++            ua.mint(account, uint256(fundingPayments)); // FIX: settlePnL credits the UA ledger
+         }
+     }
+ 
+@@ -109,13 +109,13 @@
+         int256 fundingPayments;
+         uint256 numMarkets = 1;
+         for (uint256 i = 0; i < numMarkets;) {
+-            fundingPayments += perpetual.settleTrader(account);
++            fundingPayments += perpetual.settleTrader(account) * perpetual.indexPrice() / 1e18; // FIX: vBase x index = UA
+             unchecked {
+                 ++i;
+             }
+         }
+         if (fundingPayments != 0) {
+-            // @> VULN: fundingPayments is vBase notional and is not multiplied by indexPrice
++            // FIX: fundingPayments is now UA: each market's vBase funding was multiplied by its indexPrice
+             vault.settlePnL(account, fundingPayments);
+         }
+     }

@@ -439,6 +439,73 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Let the withdrawal queue settle only out of the vested STRC balance.** `burnQueuedShares()` gets
+the guard that `convertFromStrc()` already has: the queue may burn at most
+`strcBalance - getUnvestedAmount()`. One line is added. Storage layout, constructor and external
+interface stay as they were. The patch covers SAT-001, the bug the Playground replays. SAT-002
+(the tolerance compounding) is a separate root cause in `_validateConversion()` and is not touched
+here.
+
+```diff
+     function burnQueuedShares(uint256 shares, uint256 strcAmount) external {
+         require(msg.sender == address(WITHDRAWAL_QUEUE), OperationNotAllowed());
++        require(strcAmount <= strcBalance - getUnvestedAmount(), InsufficientBalance());
+         strcBalance -= strcAmount;
+         _burn(address(WITHDRAWAL_QUEUE), shares);
+     }
+```
+
+**Why it stops the exploit.** The freeze starts when a settlement burns into the reward that is
+still vesting, leaving `strcBalance < getUnvestedAmount()`. After that, every
+`strcBalance - getUnvestedAmount()` in `_strcTotalAssets()` and `convertFromStrc()` underflows.
+With the guard, a settlement can only take vested STRC, so `strcBalance >= getUnvestedAmount()`
+always holds and those subtractions cannot underflow. At the fork block the vested balance is
+937,807,798,606 - 82,087,963 = 937,725,710,643 STRC units. The PoC's settlement of 937,725,710,644
+is one unit more, so it now reverts with `InsufficientBalance()`. `strcBalance` stays at
+937,807,798,606 and `totalAssets()` keeps returning 96,412,235,600,067 (about $96.41M). Honest
+settlements up to the full vested balance still go through, and the reward can be settled once it
+has vested.
+
+**Provenance.** Saturn did ship a fix, but as a redesign. On 2026-09-30 (block 26,091,045, `Upgraded` event in
+tx `0xead3a4bd…6f50f`) the sUSDat proxy was upgraded from this implementation to a rewritten v2 `StakedUSDat`
+([`0x2b7074cf…`](https://etherscan.io/address/0x2b7074cf6681382b70e239063931ebe83c0f4e0a#code)).
+v2 retires `strcBalance` and `vestingAmount` and removes `burnQueuedShares()`. The unvested reward
+now sits in its own bucket (`surplusVestingAmount` / `_surplusSwept`), and queued redemptions
+(`redeemQueuedShares()`) are paid only from `usdatBalance`, which never holds unvested surplus. So
+in v2 a settlement can no longer spend the unvested reward. That rewrite (new storage, modules, a
+USDat-denominated surplus) cannot be applied to this implementation. The one-line guard keeps the
+same invariant in v1 and is our code. It is also the invariant the Remediation section above asks
+for (`getUnvestedAmount() <= strcBalance` on every state-mutating path, `burnQueuedShares` in
+particular). The write-up's "unpatched" status was accurate at disclosure and at the fork block;
+the v2 upgrade came later.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/StakedUSDat.sol](patch/src/src/StakedUSDat.sol)) is compiled with the on-chain
+implementation's exact compiler settings, immutables carried over, and etched over the
+`StakedUSDat` implementation behind the sUSDat proxy at the fork block
+([patch/runtime/](patch/runtime/0x2005e0ca201a37694125ff267ae57872bea0a0ce.hex)).
+[test/SaturnProtocol_patch.sol](test/SaturnProtocol_patch.sol) runs the PoC's settlement against
+both versions. The original test files no longer compile (two contract headers are missing), so
+the command skips them:
+
+```bash
+_shared/run_poc.sh 2026-04-SaturnProtocol_exp --skip SaturnProtocol_exp.sol --skip 2026-04-SaturnProtocol.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_settlementFreezesTotalAssets` (control, original code) | PASS: burning 937,725,710,644 leaves `strcBalance` 82,087,962 below the 82,087,963 still vesting; `totalAssets()` and `convertFromStrc()` revert with panic 0x11 |
+| `test_patched_exploitBlocked` (same settlement, patched code) | PASS: reverts with `InsufficientBalance()`; `strcBalance` stays 937,807,798,606, `totalAssets()` unchanged at 96,412,235,600,067 |
+| `test_patched_settlementOfVestedStrcStillWorks` (settlement still works) | PASS: the queue burns shares against 1,000 STRC, then against the remaining vested 936,725,710,643, leaving exactly the 82,087,963 unvested; `totalAssets()` keeps working, and after `vestingPeriod` the rest is settled too |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same settlement against the fixed code. "Go to the fix" stops on the new guard in
+`burnQueuedShares()` as it reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

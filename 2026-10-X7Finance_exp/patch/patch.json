@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Advance the ETH-balance watermark whenever claimRewards() accrues",
+  "summary": "claimRewards() now sets `lastETHBalance = address(this).balance` in the same block that adds `address(this).balance - lastETHBalance` to `totalRewards`, so each inflow of ETH is credited exactly once. Empty `claimRewards([])` calls can no longer re-add the same donated ETH, and `totalRewards / totalSupply()` stays backed by the ETH the contract really holds.",
+  "provenance": {
+    "type": "derived",
+    "note": "No X7 Finance post-mortem, fix commit or patched redeploy of X7Pioneer was found. Searched: the SlowMist alert (https://x.com/SlowMist_Team/status/2108142452888776907, which names claimRewards() reward inflation), news coverage (coinfomania, 2026-10-08: no fix or team response), DeFiHackLabs and rekt-style write-ups. The fix is ours: it moves the watermark update next to the accrual it guards, the write-up's own Remediation intent. The existing payout line `lastETHBalance = address(this).balance - claimable` is kept: with the new line it computes the same value. One added line; no storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x70000299ee8910ccacd97b1bb560e34f49c9e4f7",
+      "chainId": 1,
+      "contractName": "X7Pioneer",
+      "files": [
+        "X7Pioneer.sol"
+      ]
+    }
+  ],
+  "test": "test/X7Finance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the final claim pays only ~0.042 ETH, the flash loan cannot be repaid and the whole transaction unwinds; X7Pioneer keeps its 6.82 ETH"
+  },
+  "fix": {
+    "contract": "0x70000299ee8910ccacd97b1bb560e34f49c9e4f7",
+    "file": "X7Pioneer.sol",
+    "line": 1410,
+    "title": "Fix: the watermark moves as soon as the donation is credited",
+    "text": "The first claimRewards([]) after the donation adds the 26.96 ETH delta to totalRewards once and immediately sets lastETHBalance to the current balance. From then on `lastETHBalance < address(this).balance` is false, so the next 798 empty calls and the final claim accrue nothing more."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Same attack: flash-loan 26.96 WETH from Aave V3",
+      "text": "attack() takes the same Aave V3 simple flash loan of 26.963170607692677032 WETH; everything else runs inside the executeOperation callback."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Unwrap and donate the ETH to X7Pioneer",
+      "text": "The callback unwraps the WETH and sends all 26.96 ETH to X7Pioneer, so its balance rises above lastETHBalance exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x70000299ee8910ccacd97b1bb560e34f49c9e4f7",
+      "file": "X7Pioneer.sol",
+      "line": 1409,
+      "title": "The donation is credited once",
+      "text": "The first claimRewards([]) adds the 26.96 ETH delta to totalRewards. On the patched contract this is a correct, one-time credit: the donation becomes rewards shared by all 639 tokens."
+    },
+    {
+      "contract": "0x70000299ee8910ccacd97b1bb560e34f49c9e4f7",
+      "file": "X7Pioneer.sol",
+      "line": 1410,
+      "title": "Fix: the watermark is advanced in the same step",
+      "text": "lastETHBalance is set to address(this).balance right after the credit, even though this empty call pays nothing."
+    },
+    {
+      "contract": "0x70000299ee8910ccacd97b1bb560e34f49c9e4f7",
+      "file": "X7Pioneer.sol",
+      "line": 1408,
+      "occurrence": 3,
+      "title": "The next empty claims find no new ETH",
+      "text": "On the second call (and the 797 after it) `lastETHBalance < address(this).balance` is false, so nothing is added to totalRewards. The loop of empty claims no longer inflates anything."
+    },
+    {
+      "contract": "0x70000299ee8910ccacd97b1bb560e34f49c9e4f7",
+      "file": "X7Pioneer.sol",
+      "line": 1430,
+      "title": "The final claim pays token #300 its fair share",
+      "text": "claimRewards([300]) pays totalRewards / totalSupply() minus what #300 already claimed: about 0.042 ETH instead of the 33.76 ETH pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "The flash loan cannot be repaid",
+      "text": "The exploit now holds ~0.042 ETH but must wrap 26.98 ETH to repay Aave. WETH.deposit{value: owed}() fails for lack of ETH and the whole transaction reverts, donation included."
+    }
+  ]
+}

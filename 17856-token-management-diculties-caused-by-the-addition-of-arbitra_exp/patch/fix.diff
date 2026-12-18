@@ -1,0 +1,16 @@
+--- a/test/17856-token-management-diculties-caused-by-the-addition-of-arbitra.sol
++++ b/test/17856-token-management-diculties-caused-by-the-addition-of-arbitra.sol
+@@ -77,10 +77,10 @@
+         if (!registered[token]) {
+             registerToken(token); // permissionless, including via a first deposit
+         }
+-        bool checkBalance = needCheckBalance[token]; // STORY2
+-        uint256 balanceBefore = checkBalance ? FeeToken(token).balanceOf(address(this)) : 0;
++        // FIX: measure every deposit; needCheckBalance cannot be set in time for a token anyone can register
++        uint256 balanceBefore = FeeToken(token).balanceOf(address(this));
+         FeeToken(token).transferFrom(from, address(this), uint256(amount)); // STORY3
+-        uint256 balanceAfter = checkBalance ? FeeToken(token).balanceOf(address(this)) : amount; // @> VULN: credits `amount` when the fee token delivered less
++        uint256 balanceAfter = FeeToken(token).balanceOf(address(this)); // FIX: credit only what actually arrived
+         // FIX: always set balanceAfter = FeeToken(token).balanceOf(address(this))
+         uint256 diff = balanceAfter - balanceBefore;
+         amountReceived = uint96(diff);

@@ -1,0 +1,32 @@
+--- a/test/12293-h-11-vaults-withdrawfromprotocol-incorrectly-scales-amount-t.sol
++++ b/test/12293-h-11-vaults-withdrawfromprotocol-incorrectly-scales-amount-t.sol
+@@ -42,6 +42,7 @@
+         address provider;
+         address underlying; // address of underlying token of the protocol eg USDC
+         uint256 uScale; // uScale of protocol LP Token
++        uint256 underlyingScale; // FIX: uScale of the protocol's underlying token eg 10**USDC decimals
+     }
+ 
+     function getProtocolInfo(uint256 vaultNumber, uint256 protocolNum)
+@@ -143,7 +144,7 @@
+     ProtocolInfoS internal info;
+ 
+     constructor(address lp, address provider, address underlying_, uint256 lpScale) {
+-        info = ProtocolInfoS({LPToken: lp, provider: provider, underlying: underlying_, uScale: lpScale});
++        info = ProtocolInfoS({LPToken: lp, provider: provider, underlying: underlying_, uScale: lpScale, underlyingScale: 10 ** IERC20Metadata(underlying_).decimals()}); // FIX: also store 10**underlying decimals
+     }
+ 
+     function getProtocolInfo(uint256, uint256) external view returns (ProtocolInfoS memory) {
+@@ -226,9 +227,9 @@
+         if (_amount <= 0) return;
+         IController.ProtocolInfoS memory protocol = controller.getProtocolInfo(vaultNumber, _protocolNum);
+ 
+-        // @> VULN: protocol.uScale is 10**cUSDC decimals; calcShares expects USDC decimals, so 1e12 becomes 1e14.
+-        _amount = (_amount * protocol.uScale) / uScale;
+-        // FIX: _amount = (_amount * underlyingScale) / uScale, with underlyingScale = 10**USDC decimals.
++        // FIX: convert vault currency into the provider's underlying decimals, which is what calcShares expects.
++        _amount = (_amount * protocol.underlyingScale) / uScale;
++        // (was protocol.uScale, the LP token's 10**8 for cUSDC, which turned 1e12 USDC into 1e14.)
+         uint256 shares = IProvider(protocol.provider).calcShares(_amount, protocol.LPToken);
+         uint256 balance = IProvider(protocol.provider).balance(address(this), protocol.LPToken);
+ 

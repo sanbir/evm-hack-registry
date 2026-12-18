@@ -75,6 +75,72 @@ The controller takes 800 TOK from the profile. 400 TOK of that is above the allo
 
 In `_nonReentrantAfter`, write back the status from before this call instead of writing `false`. A permitted reentry must leave the outer guard set. The profile's pull path should also move `spent` before the callback, but that does not fix every caller that trusted the guard.
 
+## Fix
+
+**Clear the reentrancy guard only when the outermost execute ends.** `_nonReentrantBefore` now
+returns whether the guard was already on, and `_execute` calls `_nonReentrantAfter()` only when
+it was not. The storage layout and the external interface are unchanged. This is the fix LUKSO
+shipped for TRST-H-1 ([lsp-smart-contracts PR #576, commit 585ba71](https://github.com/lukso-network/lsp-smart-contracts/commit/585ba7103121d17a11e4ebc061ebf401f8cdbac7)).
+
+```diff
+     function _execute(bytes calldata payload) internal virtual returns (bytes memory) {
+-        _nonReentrantBefore(msg.sender);
++        bool isReentrantCall = _nonReentrantBefore(msg.sender);
+         _verifyPermissions(msg.sender, payload);
+         bytes memory result = _executePayload(payload);
+-        _nonReentrantAfter();
++        if (!isReentrantCall) _nonReentrantAfter(); // FIX: a reentrant call leaves the guard set
+         return result;
+     }
+ 
+-    function _nonReentrantBefore(address from) internal virtual {
+-        if (_reentrancyStatus) {
++    function _nonReentrantBefore(address from) internal virtual returns (bool isReentrantCall) {
++        isReentrantCall = _reentrancyStatus; // FIX: report whether the guard was already on
++        if (isReentrantCall) {
+             // CHECK the caller has REENTRANCY permission
+             _requirePermissions(from, Profile(_target).getPermissionsFor(from), _PERMISSION_REENTRANCY);
+         } else {
+```
+
+The only other change is the comment in `_nonReentrantAfter`: its `_reentrancyStatus = false`
+line stays, because only the outermost `execute` reaches it now.
+
+**Why it stops the exploit.** The attack needs the guard to be off while the outer pull is still
+running. With the fix, the integration's `setReceipt` call is a reentrant call, so it returns
+without clearing the guard. When the integration calls `reenter()`, the controller's second
+`execute` meets a guard that is still on, needs `REENTRANCY`, and reverts with
+`NotAuthorised(..., "REENTRANCY")`. The integration catches that revert, the outer pull finishes,
+and the profile pays 400 TOK once: the controller holds 400 TOK, the profile 600 TOK, and `spent`
+is 400, the cap. `run()` then reverts on its own `double pull failed` check, so the whole
+transaction is rolled back and the profile keeps all 1,000 TOK.
+
+**Provenance.** Trust Security recommended writing back the pre-call value in
+`_nonReentrantAfter`; the PoC's control test models that recommendation. LUKSO applied a
+different fix, which Trust's mitigation review accepted: `_nonReentrantBefore` returns
+`isReentrantCall` and `_execute` / `_executeRelayCall` skip `_nonReentrantAfter()` when it is
+true. The PoC's KeyManager has only `execute` and no `setData` special case, so the patch applies
+the same two changes to its `_nonReentrantBefore` and `_execute`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18974-trst-h-1-reentrancy-protection-can-likely-be-bypassed-trust.sol](patch/src/test/18974-trst-h-1-reentrancy-protection-can-likely-be-bypassed-trust.sol);
+[test/18974-trst-h-1-reentrancy-protection-can-likely-be-bypassed-trust_patch.sol](test/18974-trst-h-1-reentrancy-protection-can-likely-be-bypassed-trust_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_permitted_reentry_clears_guard_and_doubles_the_pull` (control, original code) | PASS: 800 TOK pulled against a 400 TOK cap, 200 TOK left in the profile, `spent` 800 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `double pull failed` and the profile keeps 1,000 TOK; `poke()` alone pays 400 TOK once, the reentry is blocked, `spent` is 400 and a further pull reverts with `over cap` |
+| `test_patched_permittedReentryAndRepeatPullsStillWork` (functionality) | PASS: the integration's permitted `setReceipt` reentry still runs inside a pull; an honest controller pulls 150 then 250 TOK in separate calls without `REENTRANCY`; a further pull reverts with `over cap` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed KeyManager. "Go to the fix" stops where the integration's reentrant
+call returns without clearing the guard.
+
 ## How to reproduce
 
 ```bash

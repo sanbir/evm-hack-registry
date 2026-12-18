@@ -1,0 +1,50 @@
+--- a/contracts/giddyVaultV3/vaults/GiddyVaultV3.sol
++++ b/contracts/giddyVaultV3/vaults/GiddyVaultV3.sol
+@@ -68,7 +68,7 @@
+   uint256 private constant SHARES_MULTIPLIER = 1e10;
+   address private constant NATIVE_TOKEN = 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE;
+   bytes32 public DOMAIN_SEPARATOR;
+-  bytes32 public constant VAULTAUTH_TYPEHASH = keccak256("VaultAuth(bytes32 nonce,uint256 deadline,uint256 amount,bytes[] data)");
++  bytes32 public constant VAULTAUTH_TYPEHASH = keccak256("VaultAuth(bytes32 nonce,uint256 deadline,uint256 amount,SwapInfo[] vaultSwaps,SwapInfo[] compoundSwaps)SwapInfo(address fromToken,address toToken,uint256 amount,address aggregator,bytes data)");
+   
+   mapping(bytes32 => bool) public nonceUsed;
+   
+@@ -424,13 +424,13 @@
+       if (nonceUsed[auth.nonce]) {
+           revert NonceAlreadyUsed(auth.nonce);
+       }
+-      
+-      bytes memory dataArray;
++      bytes memory vaultSwapHashes;
++      bytes memory compoundSwapHashes;
+       for (uint256 i = 0; i < auth.vaultSwaps.length; ++i) {
+-          dataArray = abi.encodePacked(dataArray, keccak256(auth.vaultSwaps[i].data));
++          vaultSwapHashes = abi.encodePacked(vaultSwapHashes, _hashSwap(auth.vaultSwaps[i]));
+       }
+       for (uint256 i = 0; i < auth.compoundSwaps.length; ++i) {
+-          dataArray = abi.encodePacked(dataArray, keccak256(auth.compoundSwaps[i].data));
++          compoundSwapHashes = abi.encodePacked(compoundSwapHashes, _hashSwap(auth.compoundSwaps[i]));
+       }
+       
+       bytes memory data = abi.encodePacked(
+@@ -439,7 +439,7 @@
+               auth.nonce,
+               auth.deadline,
+               auth.amount,
+-              keccak256(dataArray)
++              keccak256(vaultSwapHashes), keccak256(compoundSwapHashes)
+           )
+       );
+       // Create EIP-712 hash
+@@ -459,4 +459,11 @@
+   function version() external pure returns (string memory) {
+       return "3.0";
+   }
++
++  bytes32 private constant SWAPINFO_TYPEHASH = keccak256("SwapInfo(address fromToken,address toToken,uint256 amount,address aggregator,bytes data)");
++
++  // Every field that decides what a swap does is signed, not only its calldata.
++  function _hashSwap(SwapInfo calldata swap) internal pure returns (bytes32) {
++      return keccak256(abi.encode(SWAPINFO_TYPEHASH, swap.fromToken, swap.toToken, swap.amount, swap.aggregator, keccak256(swap.data)));
++  }
+ }

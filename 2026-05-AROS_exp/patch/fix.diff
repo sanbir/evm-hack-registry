@@ -1,0 +1,26 @@
+--- a/contracts/AROS.sol
++++ b/contracts/AROS.sol
+@@ -988,14 +988,18 @@
+         if (!tradingRestricted) return;
+         if (from == address(0) || to == address(0)) return;
+ 
+-        // VIP whitelist: any party whitelisted -> full bypass.
+-        if (_inClaim || isWhitelisted[from] || isWhitelisted[to]) return;
+-
+-        // (R1) Block buy / remove-liquidity at the source.
++        // (R1) Block buy / remove-liquidity at the source. Only the claim flow
++        // may move AROS out of lpPair; a whitelisted `to` no longer bypasses R1.
+         if (from == lpPair) {
+-            revert("AROS: buy/remove disabled");
++            if (!_inClaim) {
++                revert("AROS: buy/remove disabled");
++            }
++            return;
+         }
+ 
++        // VIP whitelist: bypasses R2 only.
++        if (_inClaim || isWhitelisted[from] || isWhitelisted[to]) return;
++
+         // (R2) Block parallel pools by refusing AROS into unknown contracts.
+         if (to != lpPair && to.code.length > 0) {
+             revert("AROS: contract recipient blocked");

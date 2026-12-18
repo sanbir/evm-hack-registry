@@ -92,6 +92,60 @@ Do not move `lastModified` on a top-up, or keep a separate `createdAt` that `isT
 + // keep the original lastModified so a top-up cannot restart the seller timeout
 ```
 
+## Fix
+
+**Stop buyer top-ups from resetting the trade's lastModified.** `addTokensToTransaction` still
+adds the top-up to `value` and emits `FundAdded`, but no longer writes
+`lastModified = block.timestamp`. Nothing else changes: the storage layout, the interface and
+`isTimeLockExpired` are as before. This is the fix OpenBazaar shipped
+([commit 452a206](https://github.com/OpenBazaar/smart-contracts/commit/452a2067404818e428fae4f30bca78618cbc5d0a),
+merged in [PR #9 "Audit fixes"](https://github.com/OpenBazaar/smart-contracts/pull/9)).
+
+```diff
+         require(value > 0, "Value must be greater than zero.");
+         require(token.transferFrom(t.buyer, address(this), value), "token");
+         t.value += value;
+-        // @> VULN: topping up resets lastModified, so the seller timeout never elapses
+-        emit FundAdded(scriptHash, msg.sender, value); t.lastModified = block.timestamp;
++        // FIX: a top-up no longer touches lastModified (OpenBazaar PR #9, commit 452a206)
++        emit FundAdded(scriptHash, msg.sender, value);
+     }
+```
+
+**Why it stops the exploit.** The attack is the 1 wei top-up that moved `lastModified` to the
+current timestamp. With the fix the top-up only raises `value` to 1,000 CASH plus 1 wei;
+`lastModified` stays 0, so at timestamp 7200 the trade has aged 7200 seconds, more than the
+3600-second timeout, and the seller's `execute` succeeds. The run's check that the funds stayed
+locked (`require(!attackReleased)`) reverts with `attack released` and the run is rolled back.
+Replaying the same steps one by one on the patched escrow, the seller receives
+2000000000000000000001 (both trades plus the top-up) and the escrow holds 0.
+
+**Provenance.** OpenZeppelin's recommendation was to track and limit the number of times a
+transaction can be modified. OpenBazaar instead removed the `lastModified` write from both
+`addFundsToTransaction` and `addTokensToTransaction`; the current `Escrow.sol` still has no such
+write. This reduction models only `addTokensToTransaction`, so the patch removes that one write.
+The Remediation section above calls the modification cap "the report's other suggestion"; it is
+the report's only suggestion, and not moving `lastModified` is what OpenBazaar shipped.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/11899-buyers-can-lock-funds-indefinitely-openzeppelin-openbazaars.sol](patch/src/test/11899-buyers-can-lock-funds-indefinitely-openzeppelin-openbazaars.sol);
+[test/11899-buyers-can-lock-funds-indefinitely-openzeppelin-openbazaars_patch.sol](test/11899-buyers-can-lock-funds-indefinitely-openzeppelin-openbazaars_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_buyer_top_up_keeps_N_locked_and_control_releases` (control, original code) | PASS: control released 1000000000000000000000, attack released 0, locked 1000000000000000000001 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `attack released`; step-by-step replay leaves `lastModified` 0 after the top-up, seller receives 2000000000000000000001, escrow holds 0 |
+| `test_patched_topUpAddsValueAndTimeoutStillHolds` (functionality) | PASS: release reverts at exactly 1 hour, only the buyer can top up, the top-up adds to `value`, release at 1 hour + 1 s pays the full 1,005 CASH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed escrow. "Go to the fix" stops on the top-up line that no longer
+writes `lastModified`.
+
 ## How to reproduce
 
 ```bash

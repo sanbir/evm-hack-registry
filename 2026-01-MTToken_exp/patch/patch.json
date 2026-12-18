@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse any transfer whose fee payouts exceed the fee",
+  "summary": "`transactionFee()` now adds up the contractor payouts and requires them to be at most `transactFeeValue`, re-enabling the author's own commented-out `surplus` check. With the on-chain split `[1000, 1200, 2200]` (44 times the fee), a transfer can no longer take about 315% of `amount` from the sender, so the pair is never over-debited and `skim()` + `sync()` have nothing to lock in.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/nn0b0dyyy/status/2010638145155661942",
+    "note": "No fix commit, patched redeploy or written post-mortem with a fix was found for MetaverseToken (0x2f3f25…): a web search returned only an unrelated March 2026 'Movie Token (MT)' incident, and the X post the PoC cites as post-mortem could not be fetched (HTTP 402). The root cause (fee shares with no sum(shares) <= 100 bound, so the sender is debited far more than amount) is taken from the PoC and write-up and matches the trace (pair debited 10x, 12x and 22x the 5% fee). The patch re-enables three lines the author had commented out in transactionFee() (`surplus` accumulation and `require(transactFeeValue>=surplus)`), which enforces sum(payouts) <= fee at transfer time; the existing bad config already sits in storage, so a setter-only check in setContractorsFee would not stop this attack. The commented-out remainder transfer to the last contractor is left disabled (not needed for the fix). No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x2f3f25046ea518d1e524b8fb6147c656d6722ced",
+      "chainId": 56,
+      "contractName": "MetaverseToken",
+      "files": ["MetaverseToken.sol"]
+    }
+  ],
+  "test": "test/MTToken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pancake: TRANSFER_FAILED",
+    "label": "Reverts with Pancake: TRANSFER_FAILED: the pair's first MT payout is refused, the pool keeps its 37,009 USDT"
+  },
+  "fix": {
+    "contract": "0x2f3f25046ea518d1e524b8fb6147c656d6722ced",
+    "file": "MetaverseToken.sol",
+    "line": 920,
+    "title": "Fix: fee payouts may not exceed the fee",
+    "text": "transactionFee() now sums the contractor payouts into `surplus` and requires `transactFeeValue >= surplus`. The on-chain split for transfers from a contract is [1000, 1200, 2200], so the three payouts add up to 44 times the 5% fee (220% of the amount). The check runs after the payout loop and fails with \"transactFeeValue < surplus\", so the whole MT transfer reverts and the 315% debit of the pair it had just made is rolled back. The pair's _safeTransfer turns that into Pancake: TRANSFER_FAILED and the whole flash-loan transaction unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "Same attack: flash-borrow USDT",
+      "text": "start() borrows the lender's whole USDT balance from Moolah, exactly as in the vulnerable run. The rest of the attack runs inside onMoolahFlashLoan."
+    },
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "Pay 189,727 USDT into the pair",
+      "text": "The attacker sends 189,727 USDT to the MT/USDT pair to buy MT directly with pair.swap. USDT is not patched; this transfer succeeds."
+    },
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "Ask the pair for 6,881.05 MT",
+      "text": "pair.swap() pays out MT. The pair is the sender, a contract, so MT uses the setType 0 split [1000, 1200, 2200]. In the vulnerable run this payout took 315% of the amount from the pair and thinned its MT reserve."
+    },
+    {
+      "contract": "0x2f3f25046ea518d1e524b8fb6147c656d6722ced",
+      "file": "MetaverseToken.sol",
+      "line": 920,
+      "title": "Fix: the over-charge is refused",
+      "text": "The three payouts add up to 44 times the 344.05 MT fee, far above it, so require(transactFeeValue >= surplus) fails and the payouts are rolled back. The MT transfer reverts, pair.swap reverts with Pancake: TRANSFER_FAILED, and the flash loan unwinds: no skim, no sync, and the pool keeps its USDT."
+    }
+  ]
+}

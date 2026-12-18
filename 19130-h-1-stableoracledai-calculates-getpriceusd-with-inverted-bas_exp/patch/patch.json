@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Flip the Chainlink DAI/ETH price into DAI per WETH before averaging it",
+  "summary": "`getPriceUSD` now converts the Chainlink print (ETH per DAI) with `1e36 / price` into DAI per WETH, the unit of the pool quote, and averages the two. Both legs read 2000e18, so DAI is priced at 1e18 and 1 DAI mints 1,000,000 units instead of 799.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/USSDofficial/ussd-contracts/commit/58d1fe09d64dffa301fe1359f9d1ea2be58dad20",
+    "note": "Sherlock's recommendation (issue 102) is to invert the Chainlink price before averaging. USSD shipped exactly that after the audit: commit 58d1fe0 in USSDofficial/ussd-contracts adds `uint256 WETHDAIFeedPrice = 1e36 / uint256(price); // flip the fraction` and averages `(WETHDAIDexPrice + WETHDAIFeedPrice) / 2`, which also drops the `* 1e10` scale (finding 19133). The patch adopts those two lines of that commit, keeping the PoC's variable names (DAIWethPrice, wethPriceUSD); the commit's renames, constructor change and the later staleness check are left out. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19130-h-1-stableoracledai-calculates-getpriceusd-with-inverted-bas.sol",
+      "patched": "patch/src/test/19130-h-1-stableoracledai-calculates-getpriceusd-with-inverted-bas.sol"
+    }
+  ],
+  "test": "test/19130-h-1-stableoracledai-calculates-getpriceusd-with-inverted-bas_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "inverted price",
+    "label": "Reverts with inverted price: DAI is priced at 1e18, the mint would be the fair 1,000,000 units, and the run that expects the 799-unit mint is rolled back (the minter keeps 0 DAI)"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 114,
+    "title": "Fix: the Chainlink print is flipped into DAI per WETH",
+    "text": "1e36 / 0.0005e18 = 2000e18. The Chainlink leg is now DAI per WETH, the same unit as the pool quote, instead of 0.0005e18 * 1e10 = 5e24. The average is 2000e18 and getPriceUSD returns 2000e18 * 1e18 / 2000e18 = 1e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "Same run: read the DAI/USD price",
+      "text": "run() starts exactly as before and asks StableOracleDAI for the DAI price."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 105,
+      "title": "Quote 1 WETH in DAI (unchanged)",
+      "text": "The pool leg is DAI per WETH: 2000e18."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 113,
+      "title": "Read Chainlink DAI/ETH (unchanged)",
+      "text": "latestRoundData returns 0.0005e18, ETH per DAI, the reciprocal of the pool leg."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 114,
+      "title": "Fix: flip it into DAI per WETH, and DAI is $1",
+      "text": "1e36 / 0.0005e18 = 2000e18, so both legs are DAI per WETH. The average is (2000e18 + 2000e18) / 2 = 2000e18 and getPriceUSD returns 2000e18 * 1e18 / 2000e18 = 1e18, not 799680127948820."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 155,
+      "title": "1 DAI mints 1,000,000 units",
+      "text": "((1e18 * 1e18) / 1e18) * 1e6 / 1e18 = 1,000,000, which is 1.000000 USSD: the fair mint for $1 of DAI."
+    },
+    {
+      "contract": "exploit",
+      "line": 189,
+      "title": "The collapsed price never appears",
+      "text": "The run requires the buggy 799680127948820 price. It got 1e18, so require(price == BUGGY_PRICE) reverts with inverted price and the whole run is rolled back: the minter holds 0 DAI and no 799-unit mint exists."
+    }
+  ]
+}

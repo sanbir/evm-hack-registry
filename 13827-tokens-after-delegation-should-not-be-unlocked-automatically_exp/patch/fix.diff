@@ -1,0 +1,17 @@
+--- a/test/13827-tokens-after-delegation-should-not-be-unlocked-automatically.sol
++++ b/test/13827-tokens-after-delegation-should-not-be-unlocked-automatically.sol
+@@ -42,8 +42,12 @@
+ 
+     function onDelegationEnd(address holder, uint256 amount) external {
+         totalDelegated[holder] -= amount;
+-        // @> VULN: delegation end unlocks the tokens even though delegated is below purchased
+-        unlocked[holder] += amount;
++        // FIX: the ended amount goes back to purchased; unlock only once totalDelegated >= purchased
++        purchased[holder] += amount;
++        if (totalDelegated[holder] >= purchased[holder]) {
++            unlocked[holder] += purchased[holder];
++            purchased[holder] = 0;
++        }
+     }
+ 
+     function claim(address holder) external returns (uint256 amount) {

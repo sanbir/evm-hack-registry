@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only call SYNC venues the owner has allowlisted",
+  "summary": "`executeSyncAttempt` now reverts with `VenueNotAllowed` unless `venue` is on an owner-managed allowlist (`syncVenueAllowed`, set with `setSyncVenueAllowed`). The settlement contract holds its users' token approvals, so it can no longer be pointed at USDC with `transferFrom(victim, …)` calldata.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://phemex.com/news/article/pennysia-ethereum-settlement-contract-exploited-via-arbitrary-external-call-vulnerability-103420",
+    "note": "SlowMist's alert (relayed by PANews/Phemex, 2026-11-13) names the cause: an arbitrary external call that turns users' leftover approvals to the Settlement contract into transfers. Pennysia's response was operational (swapEnabled set to false, users told to revoke); no fixed contract or fix commit was published. The code fix is ours: a venue allowlist, the write-up's remediation item 1, following the contract's own owner-switch pattern (setSwapEnabled, setSodaxOpenEnabled). The mapping is appended in SettlementSync, the last contract in the inheritance order that has storage, so the existing layout (slots 0-4) is unchanged; the error and event are declared in the same file so no other file changes. Selector filtering (item 2) and distrusting balanceOf of a caller-chosen spendAs (item 3) were left out: once only vetted routers can be called, the settlement never sends a transferFrom that spends a third party's approval."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x3aad97e5a91b8e43b7dc830aceb004307678795e",
+      "chainId": 1,
+      "contractName": "PennysiaSettlement",
+      "files": ["src/modules/SettlementSync.sol"]
+    }
+  ],
+  "test": "test/Pennysia_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AllSoftAttemptsFailed()",
+    "label": "Reverts with AllSoftAttemptsFailed: USDC is not an allowlisted venue, so the victim keeps its 5,000 USDC"
+  },
+  "fix": {
+    "contract": "0x3aad97e5a91b8e43b7dc830aceb004307678795e",
+    "file": "src/modules/SettlementSync.sol",
+    "line": 35,
+    "title": "Fix: the venue must be on the owner's allowlist",
+    "text": "Before anything is approved or called, executeSyncAttempt checks syncVenueAllowed[venue]. USDC was never allowlisted (only vetted swap routers would be), so the attempt reverts with VenueNotAllowed. The transferFrom(victim, settlement, 5,000 USDC) calldata is never sent, and the victim's approval is never spent."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/Pennysia_exp.sol",
+      "line": 97,
+      "title": "Same attack: deploy the lying token",
+      "text": "The exploit deploys the same one-wei hostile token whose balanceOf(settlement) drops to zero once USDC arrives. The patch does not touch this step."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/Pennysia_exp.sol",
+      "line": 99,
+      "title": "The victim's approval is still there",
+      "text": "The wallet 0xF2Ff…6998 still has its old USDC approval to PennysiaSettlement. The fix does not depend on users revoking it."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/Pennysia_exp.sol",
+      "line": 119,
+      "title": "Call executeSwap with USDC as the venue",
+      "text": "The route is unchanged: venue USDC, callData transferFrom(victim, settlement, 5,000 USDC), sellToken the hostile token, buyToken USDC."
+    },
+    {
+      "contract": "0x3aad97e5a91b8e43b7dc830aceb004307678795e",
+      "file": "src/modules/SettlementSync.sol",
+      "line": 35,
+      "title": "Fix: USDC is not an allowed venue",
+      "text": "syncVenueAllowed[USDC] is false, so the SYNC attempt reverts with VenueNotAllowed before venue.call runs. executeSwap has no other route to try and reverts with AllSoftAttemptsFailed, undoing the whole transaction. The victim keeps its 5,000 USDC."
+    }
+  ]
+}

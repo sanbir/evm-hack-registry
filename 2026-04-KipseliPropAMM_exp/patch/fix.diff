@@ -1,0 +1,19 @@
+--- a/src/PropAMMWrapper.sol
++++ b/src/PropAMMWrapper.sol
+@@ -19,7 +19,7 @@
+ 
+     address immutable propAMM;
+     Signer immutable signer;
+- 
++    address constant QUOTE_TOKEN = 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913; // USDC: the only output the PropAMM prices
+     constructor(address _propAMM) {
+         propAMM = _propAMM;
+         signer = new Signer(0x8888888888888888888888888888888888888888888888888888888888888888);
+@@ -32,6 +32,7 @@
+     }
+ 
+     function swap(address tokenIn, uint amountIn, address tokenOut, uint minOutAmount, address recipient) external returns(uint amountOut) {
++        require(tokenOut == QUOTE_TOKEN, "unsupported tokenOut"); // FIX: amountOut is a USDC amount, so only pay out USDC
+         IERC20(tokenIn).safeTransferFrom(msg.sender, address(this), amountIn);
+         IERC20(tokenIn).forceApprove(propAMM, amountIn);
+ 

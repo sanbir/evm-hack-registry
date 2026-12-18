@@ -82,6 +82,63 @@ Bob receives 500 FRAX of Alice's interest. The stale mint is 1000 shares against
 
 Call `updateExchangeRate` at the start of every function that increases debt or that mints or burns shares, including `leveragedPosition` and `repayAssetWithCollateral`.
 
+## Fix
+
+**Refresh the exchange rate at the start of leveragedPosition.** `leveragedPosition` now calls
+`updateExchangeRate()` before it books debt, so the debt, the solvency check and every later
+mint and withdraw in the block read the fresh rate. That is the only change: the storage layout,
+the interface and the other functions are as before. This is the shape of Fraxlend's own code:
+the public `FraxlendPairCore`
+([pre-deployment version](https://github.com/FraxFinance/fraxlend/blob/6a69b173733c5c4df3fb3e3d4467c176bcec490b/src/contracts/FraxlendPairCore.sol#L1011-L1027))
+starts both `leveragedPosition` and `repayAssetWithCollateral` with `_addInterest(); _updateExchangeRate();`.
+
+```diff
+     function leveragedPosition(uint256 borrowAssets) external isSolvent(msg.sender) {
+-        // @> VULN: debt is increased and solvency reads exchangeRate, but updateExchangeRate is never called
++        updateExchangeRate(); // FIX: refresh the rate before booking debt and checking solvency
+         debt[msg.sender] += borrowAssets;
+     }
+```
+
+**Why it stops the exploit.** The attack needs Alice's borrow to leave the stored rate at 1e18
+after interest has doubled `totalAssets`. With the fix her `leveragedPosition(100 ether)` writes
+2000e18 / 1000e18 = 2e18 first. Bob's 1000 FRAX then mints 500e18 shares, the same count
+`fairMint` predicts, and withdrawing them returns 1000e18 FRAX. The Exploit's check that it got
+the stale 1000 shares (`require(staleShares == 1000 ether)`) reverts with `stale mint` and the
+whole run is rolled back: Bob keeps exactly his 1000 FRAX and Alice's deposit stays in the pair.
+Driven step by step without that check, the patched pair ends with Bob at 1000 FRAX (no profit)
+and 2000 FRAX backing Alice's 1000 shares.
+
+**Provenance.** Trail of Bits (TOB-FRAXLEND-5) recommended adding a call to
+`updateExchangeRate` in every function that increases a user's debt. The audited `frax-lend`
+commit is not public and the report has no fix log. Every public version of `FraxlendPairCore`,
+from the first "Publish code" commit of 15 June 2022
+([d1365ad](https://github.com/FraxFinance/fraxlend/blob/d1365ad190bbdc48042820943620371cb8fb91eb/src/contracts/FraxlendPairCore.sol#L897-L913))
+on, already refreshes the rate at the top of both functions. The patch adds that call to this
+reduction's `leveragedPosition`. The reduction accrues interest through its own `accrueInterest()`
+and has no `repayAssetWithCollateral`, so the `_addInterest()` half and the second function have
+nothing to change here.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/17912-leveragedposition-and-repayassetwithcollateral-do-not-update.sol](patch/src/test/17912-leveragedposition-and-repayassetwithcollateral-do-not-update.sol);
+[test/17912-leveragedposition-and-repayassetwithcollateral-do-not-update_patch.sol](test/17912-leveragedposition-and-repayassetwithcollateral-do-not-update_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_second_user_mints_and_withdraws_too_much` (control, original code) | PASS: 1000e18 stale shares minted, 1500e18 FRAX withdrawn, 1500e18 left for Alice |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `stale mint`; Bob keeps 1000 FRAX, the pair keeps 1000e18 assets and 1000e18 shares |
+| `test_patched_leveragedPositionRefreshesRate` (functionality) | PASS: the borrow writes rate 2e18; Bob mints 500e18 shares and withdraws 1000e18; the pair keeps 2000e18 for Alice |
+| `test_patched_solvencyUsesFreshRate` (functionality) | PASS: after interest, a 1500 FRAX position against 1000 shares is allowed at the fresh rate; 2100 FRAX reverts as insolvent |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pair. "Go to the fix" stops on the `updateExchangeRate()` call that
+now runs at the start of Alice's `leveragedPosition`.
+
 ## Sources
 
 - AuditVault finding: [17912-leveragedposition-and-repayassetwithcollateral-do-not-update](https://github.com/Auditware/AuditVault/blob/main/findings/17912-leveragedposition-and-repayassetwithcollateral-do-not-update.md)

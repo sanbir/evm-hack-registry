@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the price ratio by 1e36 before dividing, and divide by 1e18 after the 2**96 shift",
+  "summary": "The same-decimal branch now computes `sqrt(token0Price * 1e36 / token1Price) * 2**96 / 1e18` instead of `sqrt(token0Price * 1e18 / token1Price) * 2**96 / 1e9`. The ratio keeps 18 more digits before the truncating division, so a token1 priced more than 1e18 times token0 no longer gives `sqrtPriceX96 = 0` and the position is not valued as token0-only.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/parallel-finance/paraspace-core/commit/1a2d7d189e4baaa94af302b176f9dd2a750d0cbf",
+    "note": "Trust's Code4rena finding (H-09, code-423n4/2022-11-paraspace-findings#486) recommends multiplying by 2**96 before the division. ParaSpace instead raised the pre-division scale from 1e18 to 1e36 and the post-shift divisor from 1e9 to 1e18 in all three decimal branches of _getOracleData (paraspace-core #289, commit 1a2d7d1); the next commit (#298, c949d04) folded the branches into one expression with the same 1e36 scale and `<< FixedPoint96.RESOLUTION`. The PoC models only the same-decimal branch, so the patch applies the shipped change to that branch: two expression lines and their comment. The shipped fix moves the zero threshold from a 1e18 price ratio to 1e36; it does not remove it entirely."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/15982-h-09-uniswapv3-tokens-of-certain-pairs-will-be-wrongly-value.sol",
+      "patched": "patch/src/test/15982-h-09-uniswapv3-tokens-of-certain-pairs-will-be-wrongly-value.sol"
+    }
+  ],
+  "test": "test/15982-h-09-uniswapv3-tokens-of-certain-pairs-will-be-wrongly-value_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "should undervalue",
+    "label": "Reverts with should undervalue: the position is valued at about 1e42, not 1e24, so no false liquidation"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 75,
+    "title": "Fix: the ratio is scaled by 1e36 before the division",
+    "text": "token0Price * 1e36 / token1Price = 1e54 / (1e36 + 1) = 999999999999999999 instead of 0. Its square root, shifted by 2**96 and divided by 1e18, gives a sqrtPriceX96 of about 7.9e19, the real price of a token1 worth 1e18 times token0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "Same run: the extreme price pair",
+      "text": "run() prices the position exactly as before: token0 at $1 (1e18), token1 at 1e36 + 1, both 18 decimals, 1,000,000e18 of liquidity."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 75,
+      "title": "Fix: the ratio keeps its digits",
+      "text": "token0Price * 1e36 / token1Price is 999999999999999999, not 0. sqrtPriceX96 becomes about 7.9e19 instead of collapsing to zero."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 89,
+      "title": "The token1 leg is counted",
+      "text": "With a nonzero price the liquidity is no longer read as pure token0. The position is valued at about 1e42 (1e24 units at the token1 price), not the 1e24 of the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 166,
+      "title": "Mid-range reference value",
+      "text": "getTokenPriceCorrect values the same position half/half at about 5e41."
+    },
+    {
+      "contract": "exploit",
+      "line": 170,
+      "title": "No undervaluation to exploit",
+      "text": "The run needs the oracle value below the reference. It is not, so require(buggyValue < correctValue) reverts with should undervalue: no debt is set and the healthy position is never liquidated."
+    }
+  ]
+}

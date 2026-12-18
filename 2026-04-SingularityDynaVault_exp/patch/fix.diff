@@ -1,0 +1,56 @@
+--- a/contracts/dynavaults/oracles/UniswapV3Oracle.sol
++++ b/contracts/dynavaults/oracles/UniswapV3Oracle.sol
+@@ -13,7 +13,7 @@
+  * @notice This calculates the geometric mean of prices across multiple observation points with a configurable observation period in Uniswap V3 style AMM.
+  * This avoids economic exploits using flash loan attacks. The geometric mean smooths out extreme values and minimizes the impact of outliers,
+  * making it more resistant to manipulation.
+- * @notice you can configure the fee level of the specific Uniswap V3 pool to use as oracle source. (defaults to 0.30% when unspecified)
++ * @notice you can configure the fee level of the specific Uniswap V3 pool to use as oracle source. (a pair without a configured fee level is not priced)
+  */
+ contract UniswapV3Oracle is IReferenceAssetOracle, AccessControl {
+ 	using Checks for address;
+@@ -55,13 +55,13 @@
+ 	}
+ 
+ 	function getPrice(address base, address quote, uint256 amount) public view returns (uint256, uint256) {
+-		uint24 baseFee = (uniV3fee[base][quote] > 0) ? uniV3fee[base][quote] : 3000;
++		uint24 baseFee = uniV3fee[base][quote];
+ 		(uint256 directValue, uint256 directTimestamp) = getPrice(base, baseFee, quote, amount);
+ 		if (directTimestamp == 0 && base != WETH && quote != WETH) {
+-			baseFee = (uniV3fee[base][WETH] > 0) ? uniV3fee[base][WETH] : 3000;
++			baseFee = uniV3fee[base][WETH];
+ 			(uint256 wethValue, uint256 baseTimestamp) = getPrice(base, baseFee, WETH, amount);
+ 			if (baseTimestamp == 0) return (0, 0);
+-			uint24 wethFee = (uniV3fee[WETH][quote] > 0) ? uniV3fee[WETH][quote] : 3000;
++			uint24 wethFee = uniV3fee[WETH][quote];
+ 			(uint256 indirectValue, uint256 indirectTimestamp) = getPrice(WETH, wethFee, quote, wethValue);
+ 			uint256 oldestTimestamp = (indirectTimestamp < baseTimestamp) ? indirectTimestamp : baseTimestamp;
+ 			return (indirectValue, oldestTimestamp);
+@@ -74,7 +74,7 @@
+ 		uint32[] memory secondsAgos = new uint32[](2);
+ 		secondsAgos[0] = secondsAgo;
+ 		secondsAgos[1] = 0;
+-		address pool = IUniswapV3Factory(uniswapV3Factory).getPool(base, quote, fee);
++		address pool = (fee == 0) ? address(0) : IUniswapV3Factory(uniswapV3Factory).getPool(base, quote, fee); // unconfigured pair: no price
+ 		if (pool != address(0)) {
+ 			if (IUniswapV3Pool(pool).liquidity() < minLiquidityThreshold) return (0, 0);
+ 			// use uniswap v3 when pool exists
+--- a/contracts/dynavaults/oracles/ReferenceAssetOracle.sol
++++ b/contracts/dynavaults/oracles/ReferenceAssetOracle.sol
+@@ -63,7 +63,7 @@
+ 				if (oracleTimestamp != 0) return (oracleValue, oracleTimestamp);
+ 			} catch {}
+ 		}
+-		return (0, 0);
++		revert("ReferenceAssetOracle: no valid reference value"); // fail closed, as documented above
+ 	}
+ 
+ 	function setFallbackOracles(address[] memory newFallbackOracles) external onlyRole(ORACLE_ADMIN) {
+@@ -100,6 +100,6 @@
+ 				if (oracleTimestamp != 0) return (oracleValue, oracleTimestamp);
+ 			} catch {}
+ 		}
+-		return (0, 0);
++		revert("ReferenceAssetOracle: no valid price"); // fail closed, as documented above
+ 	}
+ }

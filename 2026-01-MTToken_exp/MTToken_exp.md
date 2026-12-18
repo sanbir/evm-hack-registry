@@ -414,6 +414,80 @@ flowchart LR
 5. **Add unit/invariant tests** asserting `sum(fee shares) ≤ 100` and that for every transfer
    `senderBalanceBefore − senderBalanceAfter == amount`.
 
+## Fix
+
+**Refuse any transfer whose fee payouts exceed the fee.** `transactionFee()` now adds up the
+contractor payouts in `surplus` and requires `transactFeeValue >= surplus`. These are three lines
+the author had already written and commented out (remediation item 1 above); the patch turns
+them back on and changes nothing else: no storage layout change, no interface change. The
+commented-out remainder transfer to the last contractor stays disabled, because the fix does not
+need it.
+
+```diff
+         if (transactFeeValue >= 100) {
+             realAmount = realAmount.sub(transactFeeValue);
+-            // uint256 surplus=0;
++            uint256 surplus=0;
+             for(uint256 i=0;i<ContractorsFee[setType].length;i++){
+                 if(ContractorsFee[setType][i]>0){
+                     uint256 value = transactFeeValue.mul(ContractorsFee[setType][i]).div(100);
+                     super._transfer(from, ContractorsAddress[setType][i], value);
+-                    // surplus=surplus.add(value);
++                    surplus=surplus.add(value);
+                 }
+             }
+-            // require(transactFeeValue>=surplus, "transactFeeValue < surplus");
++            require(transactFeeValue>=surplus, "transactFeeValue < surplus");
+```
+
+**Why it stops the exploit.** Every step of the attack needs MT transfers that take more from the
+sender than `amount`. With the check, the payouts of one transfer can total at most the 5% fee,
+so the sender is debited at most `amount`. The on-chain split for transfers from a contract is
+still `[1000, 1200, 2200]`, so the first such transfer, the pair paying out 6,881.05 MT in
+`pair.swap()`, fails with `transactFeeValue < surplus` (payouts of 44 times the 344.05 MT fee).
+The pair's `_safeTransfer` turns that into `Pancake: TRANSFER_FAILED` and the whole flash-loan
+transaction reverts. No skim, no sync: the pool keeps its 37,009.24 USDT and its MT reserve.
+
+The trade-off: while that split stays in storage, the patched token also refuses honest buys from
+the pair instead of silently over-charging the pair, until a minter sets a split that sums to at
+most 100. With such a split the token trades normally (see the functionality test below). A
+`sum(fee) <= 100` check in `setContractorsFee` (remediation item 1) would prevent the bad split
+from being stored, but on its own would not stop this attack, because the split was already set.
+
+**Provenance.** Derived. No fix commit, patched redeploy or written post-mortem with a fix was
+found for this token; a web search only turns up an unrelated March 2026 "Movie Token (MT)"
+incident, and the [X post](https://x.com/nn0b0dyyy/status/2010638145155661942) cited as the
+post-mortem could not be fetched. The root cause is the one this write-up describes and the trace
+shows (the pair is debited 10, 12 and 22 times the 5% fee per transfer); the patch is the
+author's own commented-out conservation check.
+
+**Verified with Foundry.** The patched source ([patch/src/MetaverseToken.sol](patch/src/MetaverseToken.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.5.8, 999999 runs; the
+unpatched source reproduces the on-chain bytecode) and etched over the live MT token at the fork
+block ([patch/runtime/](patch/runtime/0x2f3f25046ea518d1e524b8fb6147c656d6722ced.hex)).
+[test/MTToken_patch.sol](test/MTToken_patch.sol) runs the PoC's `AttackContract` against both
+versions. It deploys it with CREATE2 because the fork state already has code at the CREATE address
+the original test uses, which is also why the original `testMTExploit()` currently fails with
+`CreateCollision` under this harness (with or without the patch test).
+
+```bash
+_shared/run_poc.sh 2026-01-MTToken_exp --match-path test/MTToken_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poolDrained` (control, original code) | PASS: attacker profit 36,995.24 USDT, pair USDT 37,009.24 → 13.9955 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `start()` reverts with `Pancake: TRANSFER_FAILED`; pair keeps 37,009.24 USDT and its MT, reserves unchanged, attacker gets 0 |
+| `test_patched_buyWithValidSplitDebitsPairExactly` (token still trades) | PASS: after a minter sets the split to `[20, 30, 50]`, a 1,000 USDT buy debits the pair 680.12 MT = 646.12 MT to the buyer + 34.01 MT (5%) to the fee wallets; reserve equals balance |
+| `test_patched_honestBuyRefusedWhileSplitInvalid` (the trade-off) | PASS: with the on-chain split, an honest buy reverts and the pair is not over-debited |
+
+The functionality test grants a test address the minter role with `vm.store`, because the sparse
+fork state holds no minter entry.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the `require` that refuses the
+pair's over-charged MT payout.
+
 ---
 
 ## How to reproduce

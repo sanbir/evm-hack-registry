@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Update the interest rates before transferring the repayment into the xToken",
+  "summary": "`burnDebtTokens` now calls `calculateInterestRates` first and moves the repaid debt asset into the xToken last, the order ParaSpace shipped. The strategy's `balanceOf(xToken) + liquidityAdded` then counts the 50 repaid once, so the liquidation stores the true 0.0225 ray liquidity rate instead of 0.018 ray.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/parallel-finance/paraspace-core/commit/fe9f94094a7979f7167a58121eb6c7c483bcbe1a",
+    "note": "Code4rena H-03 (issue #173, csanuragjain) recommends transferring the debt asset after the interest-rate update. ParaSpace shipped exactly that in paraspace-core PR #266 (commit fe9f940, 'Fix: c4 liquidation interest rate issue'): the safeTransferFrom block moves from before handleRepayment to after updateInterestRates in LiquidationLogic._burnDebtTokens. The patch applies the same reorder to the PoC's reduced burnDebtTokens (calculateInterestRates and the rate write stand in for updateInterestRates). Layout, interface and line count are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/15976-h-03-interest-rates-are-incorrect-on-liquidation-code4rena-p.sol",
+      "patched": "patch/src/test/15976-h-03-interest-rates-are-incorrect-on-liquidation-code4rena-p.sol"
+    }
+  ],
+  "test": "test/15976-h-03-interest-rates-are-incorrect-on-liquidation-code4rena-p_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy understates liquidity rate",
+    "label": "Reverts with buggy understates liquidity rate: the liquidation path now stores the true 0.0225 ray rate, the same as the control path"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 106,
+    "title": "Fix: the rates are computed before the repayment arrives",
+    "text": "burnDebtTokens calls calculateInterestRates while the xToken still holds 100. The strategy adds liquidityAdded (50) to that balance, so available liquidity is 150, not 200: usage is 50 / 200 = 0.25 and the liquidity rate is 0.0225 ray. Only then does the 50 move into the xToken."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "Same run: repay 50 through the liquidation path",
+      "text": "run() starts as before: the xToken holds 100, the reserve's variable debt is 100, and 50 is repaid through burnDebtTokens."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 106,
+      "title": "Fix: rates first, on the pre-repayment balance",
+      "text": "calculateInterestRates runs while the xToken balance is still 100. 100 + liquidityAdded 50 = 150 of available liquidity against 50 of debt: liquidity rate 0.0225 ray."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 119,
+      "title": "The repayment is transferred last",
+      "text": "transferFrom moves the 50 into the xToken after the rate is stored, as in ParaSpace's fixed _burnDebtTokens. The xToken ends at 150 and the 50 is counted exactly once."
+    },
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "Control path on a fresh vault",
+      "text": "The rates-then-transfer control computes 0.0225 ray too. The two paths now agree."
+    },
+    {
+      "contract": "exploit",
+      "line": 194,
+      "title": "No understated rate: the run reverts",
+      "text": "run() requires the liquidation rate to be lower than the control rate. Both are 0.0225 ray, so it reverts with buggy understates liquidity rate and the whole run is rolled back."
+    }
+  ]
+}

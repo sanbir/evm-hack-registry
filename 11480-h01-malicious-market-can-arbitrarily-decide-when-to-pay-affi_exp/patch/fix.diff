@@ -1,0 +1,26 @@
+--- a/test/11480-h01-malicious-market-can-arbitrarily-decide-when-to-pay-affi.sol
++++ b/test/11480-h01-malicious-market-can-arbitrarily-decide-when-to-pay-affi.sol
+@@ -77,6 +77,15 @@
+         }
+         return _referrer;
+     }
++
++    // FIX: only validators deployed from the known template may be set on a market (Augur commit 8e62ffe8)
++    mapping(address => bool) public affiliateValidators;
++
++    function createAffiliateValidator() external returns (HonestValidator) {
++        HonestValidator _affiliateValidator = new HonestValidator();
++        affiliateValidators[address(_affiliateValidator)] = true;
++        return _affiliateValidator;
++    }
+ }
+ 
+ contract Market {
+@@ -101,6 +110,7 @@
+ 
+     function setAffiliateValidator(address _affiliateValidator) external {
+         require(msg.sender == feeSender, "fee sender");
++        require(_affiliateValidator == address(0) || affiliates.affiliateValidators(_affiliateValidator), "unknown affiliate validator"); // FIX
+         affiliateValidator = _affiliateValidator;
+     }
+ 

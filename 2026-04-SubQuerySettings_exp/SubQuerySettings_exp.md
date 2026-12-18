@@ -464,6 +464,87 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Restrict the Settings registry setters to the owner.** `setContractAddress()` and
+`setBatchAddress()` get the `onlyOwner` modifier that `Settings` already inherits from
+`OwnableUpgradeable`. Nothing else changes: same storage layout, same external interface, same
+length check and write loop. This is the fix SubQuery shipped
+([commit 2bb43d5](https://github.com/subquery/network-contracts/commit/2bb43d5a1dfe1a10db647499baeae2bcdffecd88),
+"Fix owneronly for settings"), described in its
+[incident report](https://subquery.network/blog/subquery-network-security-incident-report).
+
+```diff
+-    function setContractAddress(SQContracts sq, address _address) public {
++    function setContractAddress(SQContracts sq, address _address) public onlyOwner {
+         contractAddresses[sq] = _address;
+     }
+ 
+     function getContractAddress(SQContracts sq) public view returns (address) {
+         return contractAddresses[sq];
+     }
+ 
+-    function setBatchAddress(SQContracts[] calldata _sq, address[] calldata _address) external {
++    function setBatchAddress(
++        SQContracts[] calldata _sq,
++        address[] calldata _address
++    ) external onlyOwner {
+         require(_sq.length == _address.length, 'ST001');
+         for (uint256 i = 0; i < _sq.length; i++) {
+             contractAddresses[_sq[i]] = _address[i];
+```
+
+**Why it stops the exploit.** The attack needs one write: the helper makes itself
+`StakingManager` and `RewardsDistributor` with `setBatchAddress([2, 8], [helper, helper])`, so that
+`Staking` lets it call `unbondCommission()` and `withdrawARequest()`. With the fix, that call reaches
+`_checkOwner()`, which compares the Settings owner (`0xDD93…D0Df` at the fork block) with the
+helper and reverts with `Ownable: caller is not the owner` before any entry is written. The revert
+unwinds the whole attack: both roles keep their real addresses, the Staking proxy keeps all
+218,288,766.80 SQT, and the attacker gets 0 SQT instead of 218,070,478.04. Guarding
+`setContractAddress()` too matters: SubQuery's report describes the vulnerability as the missing
+`onlyOwner` on that single-entry setter, which was just as open as the batch setter.
+
+**Provenance.** SubQuery's incident report gives the missing `onlyOwner` as the root cause and says
+the patched Settings implementation adds it to `setContractAddress()` and `setBatchAddress()`. The
+patch takes exactly those two modifiers from commit 2bb43d5, including its line wrapping of
+`setBatchAddress()`. The same commit also adds a wallet blacklist (a new mapping and setters in
+`Settings`, and checks across other contracts) used to freeze the attacker after the fact. It does
+not touch this bug and is left out. The verified Settings implementation
+[`0x9ddb88…`](sources/Settings_9ddb88/contracts_Settings.sol) that this write-up quotes as the
+"guarded" source contains the same two guards and that blacklist. That makes it the post-incident
+implementation from this commit, not an earlier guarded version, which fits the report's statement
+that the setters were unguarded since deployment. The fork state lacks the Settings owner slot
+(`0x33`), because the vulnerable run never reads it. The test and the Playground set it to its real
+value at block 44,590,468 (`0xdd93add934dcc40b54f3d701c5666cff1c9fd0df`, read with `cast storage`
+from two public Base RPCs).
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Settings.sol](patch/src/contracts/Settings.sol))
+is compiled with the on-chain implementation's exact compiler settings (the original reproduces the
+deployed bytecode) and etched over the Settings implementation the proxy delegatecalls
+([patch/runtime/](patch/runtime/0xf282737992da4217bf5f8b6ae621181e84d7d3b9.hex)).
+[test/SubQuerySettings_patch.sol](test/SubQuerySettings_patch.sol) runs the PoC's exploit contract
+against both versions:
+
+```bash
+_shared/run_poc.sh 2026-04-SubQuerySettings_exp --match-path test/SubQuerySettings_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsStaking` (control, original code) | PASS: Staking proxy 218,288,766.80 → 0 SQT; attacker profit 218,070,478.04 SQT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `Ownable: caller is not the owner`; both roles unchanged, Staking keeps 218,288,766.80 SQT, attacker 0 SQT |
+| `test_patched_ownerCanStillUpdateRegistry` (functionality) | PASS: the owner rewires `StakingManager`/`RewardsDistributor` with `setBatchAddress()` and `Treasury` with `setContractAddress()`; a non-owner `setContractAddress()` reverts; the `ST001` length check still applies |
+
+The test deploys the exploit with CREATE2 because `anvil_state.json` already holds code at the test
+contract's first CREATE address. For the same reason the original `testExploit` fails with
+`CreateCollision` in the current state file, with or without this patch.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Settings`. "Go to the fix" jumps to the guarded `setBatchAddress()`;
+the walkthrough ends at the owner check that reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project and runs **fully offline** via the shared harness —

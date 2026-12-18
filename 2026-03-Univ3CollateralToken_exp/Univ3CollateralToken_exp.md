@@ -185,6 +185,80 @@ flowchart TD
 4. **Cap vaults-per-minter or aggregate borrowing power across vaults.** If the protocol intends a minter to hold many vaults, compute borrowing power at the *minter* level once (summing each physically distinct NFT exactly once) and share a single liability ceiling — rather than letting each vault independently re-claim the same collateral.
 5. **Add an integration invariant test** asserting that after depositing one NFT, the sum of `vaultBorrowingPower` across all of a minter's vaults equals (not exceeds) a single vault's power times the number of *distinct* deposited NFTs.
 
+## Fix
+
+**Key deposited Uniswap V3 positions by vault, not by the vault's minter.** `deposit()` adds the
+position to `_underlyingOwners[address(vault)]`, and `balanceOf(vault)` and `transfer()` (the
+vault's withdraw and liquidation path) read that same per-vault list instead of
+`_underlyingOwners[vault.minter()]`. Three lines change; the storage layout (the same
+`mapping(address => uint256[])`, a different key) and the external interface stay as they were.
+
+```diff
+     IVault vault = IVault(_vaultController.vaultAddress(vaultId));
+-    add_to_list(vault.minter(), tokenId);
++    add_to_list(address(vault), tokenId); // FIX: credit the position to this vault only, not to its minter
+@@
+   function transfer(address recipient, uint256 positionIndex) public override returns (bool) {
+     IVault vault = IVault(_msgSender());
+     require(vault.id() > 0, "Only Vaults");
+-    address minter = vault.minter();
++    address minter = address(vault); // FIX: the list is keyed by the vault, the same key deposit() uses
+@@
+     IVault V = IVault(vault);
+     require(V.id() > 0, "Univ3CollateralToken: OnlyVaults");
+ 
+-    address account = V.minter();
++    address account = vault; // FIX: value only the positions deposited into this vault
+     uint256 totalValue = 0;
+     for (uint256 i; i < _underlyingOwners[account].length; i++) {
+```
+
+**Why it stops the exploit.** The attack deposits one NFT into vault 40 and then borrows on vaults
+41–44, which only works because every vault of the same minter reads the minter's list. With the
+fix the NFT is listed under vault 40 alone, matching its custody in vault 40's `VaultNft`.
+`balanceOf(vault 41)` reads vault 41's own, empty list, so vaults 41–44 have zero borrowing power:
+`borrowUSDCto` on them borrows nothing, no USDI is minted and no USDC.e is redeemed. The attacker
+gets only vault 40's own loan, 1,949.98 USDC against the 6,499.94 USDi position that stays locked
+in the vault (30% of its value), instead of 5,849.94 USDC + 3,899.96 USDC.e.
+
+**Provenance.** No post-mortem or fix from Interest Protocol / GFX Labs was found: the DeFiHackLabs
+entry and the [Defimon alert](https://x.com/DefimonAlerts/status/2036449500512891317) describe the
+bug only, and [gfx-labs/ip-contracts](https://github.com/gfx-labs/ip-contracts/commits/master/contracts/lending/wrapper/Univ3CollateralToken.sol)
+has no change to this contract after January 2024. The patch is remediation item 1 above, done
+without the new `mapping(uint96 => uint256[])` it suggests: keying the existing mapping by the
+vault address (the address `VaultController` passes to `balanceOf`, and the `msg.sender` of
+`transfer`) scopes the accounting per vault with no layout change. Positions already listed under
+a minter key would have to be moved to their vaults when such an upgrade is deployed. Item 2
+(uniqueness) adds nothing here: the NFT itself moves into one `VaultNft`, so it cannot be deposited
+twice.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/lending/wrapper/Univ3CollateralToken.sol](patch/src/contracts/lending/wrapper/Univ3CollateralToken.sol))
+is compiled with the on-chain implementation's exact compiler settings and etched over the
+implementation at the fork block ([patch/runtime/](patch/runtime/0x833a17fa29bc2772e4302823b7d39edd7c4bb79a.hex)).
+[test/Univ3CollateralToken_patch.sol](test/Univ3CollateralToken_patch.sol) runs the PoC's
+`InterestAttack` against both versions. The withdraw test restores two pieces of on-chain state the
+attack never touches and the offline snapshot therefore lacks (vault 40's `VaultNft` code and
+storage, and the `NftVaultController` registration of this wrapper), with the values read from
+Optimism at block 149,373,832. The original PoC (`testExploit`) also passes offline against the
+current snapshot; the "known revert" noted under *How to reproduce* no longer occurs.
+
+```bash
+_shared/run_poc.sh 2026-03-Univ3CollateralToken_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_oneNftBacksEveryVault` (control, original code) | PASS: one vault's capacity 1,949.98 USDC; attacker takes 5,849.94 USDC + 3,899.96 USDC.e; vault 41 has 1,949.98 USDi borrowing power without holding the NFT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker gets 1,949.98 USDC (vault 40's own loan), 0 USDC.e; vaults 41–44 hold no value, have no borrowing power and no debt |
+| `test_patched_depositBacksOnlyItsOwnVault` (deposit and borrow still work) | PASS: deposit vault valued at 6,499.94 USDi, borrows its full 1,949.98 USDC; the owner's second vault reverts `vault insolvent` |
+| `test_patched_withdrawReturnsPosition` (withdraw still works) | PASS: `Vault.withdrawErc20` returns the NFT to the owner and empties the vault's list |
+| `testExploit` (the original PoC, unpatched) | PASS: 5,849.94 USDC + 3,899.96 USDC.e |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Univ3CollateralToken`. "Go to the fix" stops on `deposit()`
+crediting the NFT to vault 40 only; the walkthrough follows the attack to vault 41's empty
+balance and the borrow that gets nothing.
+
 ## How to reproduce
 
 The PoC is designed to run fully **offline** via the shared anvil harness from the committed `anvil_state.json` (no public RPC needed):

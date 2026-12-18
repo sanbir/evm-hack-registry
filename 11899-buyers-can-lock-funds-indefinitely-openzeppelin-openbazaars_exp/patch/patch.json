@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Stop buyer top-ups from resetting the trade's lastModified",
+  "summary": "`addTokensToTransaction` adds the top-up to `value` but no longer writes `lastModified = block.timestamp`. The seller timeout keeps counting from the original fund time, so a 1 wei top-up cannot restart it and the seller can release the trade once `timeoutHours` has passed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/OpenBazaar/smart-contracts/commit/452a2067404818e428fae4f30bca78618cbc5d0a",
+    "note": "OpenZeppelin recommended tracking and limiting the number of times a transaction can be modified. OpenBazaar instead removed the `lastModified = block.timestamp` write from both `addFundsToTransaction` and `addTokensToTransaction` (commit 452a206, 'lastModified parameter of transaction will not be updated when funds/tokens are added', merged in PR #9 'Audit fixes', https://github.com/OpenBazaar/smart-contracts/pull/9); the current Escrow.sol still has no such write. This PoC models only addTokensToTransaction, so the patch removes that one write. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/11899-buyers-can-lock-funds-indefinitely-openzeppelin-openbazaars.sol",
+      "patched": "patch/src/test/11899-buyers-can-lock-funds-indefinitely-openzeppelin-openbazaars.sol"
+    }
+  ],
+  "test": "test/11899-buyers-can-lock-funds-indefinitely-openzeppelin-openbazaars_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "attack released",
+    "label": "Reverts with attack released: the 1 wei top-up no longer resets the clock, so the seller's timeout release of the attack trade succeeds and nothing stays locked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 82,
+    "title": "Fix: the top-up no longer touches lastModified",
+    "text": "addTokensToTransaction adds the 1 wei to value and emits FundAdded, and that is all. lastModified stays 0, the original fund time, so at timestamp 7200 the trade has still aged 2 hours and the 1 hour seller timeout remains expired."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Same run: the control trade is funded",
+      "text": "run() starts as before. The control trade holds 1,000 CASH with lastModified 0; the seller releases it because the 1 hour timeout has passed."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Buyer funds a second trade with 1,000 CASH",
+      "text": "Same shape and the same timeout as the control trade."
+    },
+    {
+      "contract": "exploit",
+      "line": 149,
+      "title": "Buyer adds 1 wei",
+      "text": "The buyer's refresh, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 82,
+      "title": "Fix: lastModified is left alone",
+      "text": "The top-up raises value to 1,000 CASH plus 1 wei and emits FundAdded. lastModified is not rewritten, so it is still 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 99,
+      "occurrence": 2,
+      "title": "The timeout is still expired",
+      "text": "timeSince is 7200 - 0 = 7200, greater than 3600. isTimeLockExpired returns true for the attack trade, as it did for the control trade."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "The seller's release goes through",
+      "text": "execute pays the seller 1,000 CASH plus 1 wei. attackReleased is true: the top-up did not lock anything."
+    },
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "The exploit's lock check fails",
+      "text": "require(!attackReleased) reverts with attack released and the whole run is rolled back. Replayed step by step on the patched escrow, the seller receives 2,000 CASH plus 1 wei and the escrow keeps 0."
+    }
+  ]
+}

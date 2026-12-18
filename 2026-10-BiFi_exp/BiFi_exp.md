@@ -146,6 +146,41 @@ sequenceDiagram
 4. **Do not leave `lastUpdatedBlock` stale for weeks without a keeper accrual.** A permissionless `accrue()` that anyone can call is fine only if it uses the snapshotted rate. The bug is not that accrual is lazy. It is that the lazy update trusts the caller's own position size.
 5. **The public surface can stay public.** `deposit` and `borrow` are supposed to be open. Restricting them would not fix an interest index that reprices 36 days of interest inside one transaction.
 
+## Fix
+
+**Accrue the idle gap once per block: clear the stored gap after the first interest update.** `setEXR()` in the verified `UsdtHandlerDataStorage` ([`0xFdC7D058…1C42`](https://etherscan.io/address/0xfdc7d058bede981ea865fb64d06382a2206a1c42)) is the call that commits every interest update. It now also moves the action EXR up to the new global index and sets `inactiveActionDelta` to 0. It writes three existing state variables, so the storage layout and the interface do not change, and the handler and the interest model are untouched.
+
+```diff
+ 	{
+ 		globalDepositEXR = _globalDepositEXR;
+ 		globalBorrowEXR = _globalBorrowEXR;
++		/* the idle gap is now accrued into the global EXR: later actions in this block start from it, with no gap */
++		actionDepositEXR = _globalDepositEXR;
++		actionBorrowEXR = _globalBorrowEXR;
++		inactiveActionDelta = 0;
+ 		intraUsers[userAddr].userDepositEXR = _globalDepositEXR;
+ 		intraUsers[userAddr].userBorrowEXR = _globalBorrowEXR;
+ 		return true;
+```
+
+**Why it stops the exploit.** The block's first action still stores the 264,060-block gap, and its interest update still accrues it. Deposits and repays apply interest before they change the totals, and withdraws and borrows do so through `applyInterestHandlers` before the action, so that one accrual uses the utilization from before the caller's action. Once it is committed, every later call in the block computes `(rate * 0 + 1e18) * actionEXR`, which is the index already accrued. Raising utilization with the twenty borrows no longer reprices the gap. In the patched run the same exploit, with the same calls in the same block, runs to the end. The USDT market loses **0.000006 USDT**, not **165,575.149730 USDT**. That is unified-to-6-decimal rounding: each cycle's five tranches credit 40,500,000 unified USDT for 40,499,999.999997 USDT pulled. The swap returns **0.000000002061971723 WETH**.
+
+**Provenance.** BiFi has published no post-mortem and no fixed contract. The SigIntZero analysis ([sigintzero.com](https://sigintzero.com/blog/bifi-165k-idle-market-interest-accrual)) recommends running accrual once per block at the pre-action rate, as Compound's `accrueInterest` does; this patch is our implementation of that recommendation. It matches remediation item 3 above (same-block updates use a gap of 0), and the one accrual of the gap uses the totals from before the caller's action, as item 2 asks. The handler logic `0x47Be3d…` that calls `setEXR()` has no verified source in the EVM Playground's data for this page, so the fix is in the data storage contract, which holds both the gap and the frozen rate.
+
+**Verified with Foundry.** The patched source ([patch/src/UsdtHandlerDataStorage.sol](patch/src/UsdtHandlerDataStorage.sol)) is compiled with the on-chain settings (solc 0.6.12) and etched over the live data storage at the fork block ([patch/runtime/](patch/runtime/0xfdc7d058bede981ea865fb64d06382a2206a1c42.hex)). [test/BiFi_patch.sol](test/BiFi_patch.sol) runs the same `BiFiExploiter` against both versions, offline from `anvil_state.json`:
+
+```bash
+_shared/run_poc.sh 2026-10-BiFi_exp --match-path test/BiFi_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsUsdtMarket` (control, original code) | PASS: 68.057464083126734539 WETH profit; the USDT market loses 165,575.149730 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: market 170,038.086459 → 170,038.086453 USDT (rounding dust); 0.000000002061971723 WETH out |
+| `test_patched_idleGapAccruesOnceAtPreActionRate` (interest still accrues) | PASS: an honest deposit accrues the idle gap exactly once at the pre-action SIR/BIR (deposit EXR 1.390474851646149914 → 1.390544983067362403); a same-block deposit and borrow leave the index unchanged; next block the depositor withdraws 1,000,000.004544 USDT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed data storage. "Go to the fix" jumps to `setEXR()` clearing the gap right after the first deposit's interest update.
+
 ## How to reproduce
 **This folder now ships an `anvil_state.json` (703 KB)**, so the offline harness runs the PoC with no network and passes:
 

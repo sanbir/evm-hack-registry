@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "PerpPair is verified on Lineascan, but with a custom Yul optimizer step sequence (settings.optimizer.details.yulDetails.optimizerSteps). The site's compile-verified.mjs replays only optimizer enabled/runs, so neither the Playground bundle (no contractSources entry for 0xb68396…) nor build-poc-patch.mjs can reproduce the deployed bytecode (it recompiles to 30,886 bytes instead of 24,427). patch/build-runtime.py compiles with the full standard-json settings of the verification, checks that the original sources reproduce the deployed runtime (identical apart from the CBOR metadata hash), and builds the patched runtime the forge test etches.",
+  "title": "Clamp a negative LP balance leg to zero instead of wrapping it on the uint256 cast",
+  "summary": "`getLpLiquidityBalance()` now keeps each LP leg as a signed `int256` and returns 0 when it is negative, instead of casting it straight to `uint256`. A rounding drift left the attacker's stable-only LP with a slightly negative asset leg (-1 in Verichains' trace); the bare cast wrapped it to `type(uint256).max` and the cap to `globalLiquidityAsset` handed the LP the pool's whole asset side, which `realizePnL()` paid out of the shared vault.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/denaria-finance/denaria-perp-arbitrum/commit/df7409e7fb6c4aa797eb3e3dc9c5100be33ddd30",
+    "note": "Denaria's post-mortem (https://x.com/DenariaFinance/status/2042589690415427933) names two interacting causes: a rounding asymmetry in the liquidity-matrix updates that drove one LP balance component slightly negative, and the unchecked int256 -> uint256 cast in getLpLiquidityBalance() that wrapped it. It says neither alone was exploitable and that no price manipulation was involved. Denaria's relaunch repository fixed the cast in commit df7409e7 ('clamp negative LP-balance recovery legs to zero'), which patches src/perpModules/internalPerpLogic.sol with exactly this hunk; it is applied here verbatim to the deployed Linea source. The rounding asymmetry (floor on the liquidityM additions vs divCeil on the subtractions in perpTrade.sol, see Verichains' analysis https://blog.verichains.io/p/denaria-finance-exploit-when-divceil) is left as is: with the clamp a -1 leg is worth 0, its true value, so the drift no longer creates value. Clamping instead of SafeCast.toUint256 (BlockSec's suggestion) keeps a drifted LP able to realize PnL and withdraw instead of reverting on every balance read."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb68396dd4230253d27589e2004ac37389836ae17",
+      "chainId": 59144,
+      "contractName": "PerpPair",
+      "files": ["src/perpModules/internalPerpLogic.sol"],
+      "runtime": "patch/runtime/0xb68396dd4230253d27589e2004ac37389836ae17.hex",
+      "buildScript": "patch/build-runtime.py"
+    }
+  ],
+  "test": "test/PerpPair_patch.sol"
+}

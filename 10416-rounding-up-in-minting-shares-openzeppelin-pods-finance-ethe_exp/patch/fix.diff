@@ -1,0 +1,13 @@
+--- a/test/10416-rounding-up-in-minting-shares-openzeppelin-pods-finance-ethe.sol
++++ b/test/10416-rounding-up-in-minting-shares-openzeppelin-pods-finance-ethe.sol
+@@ -72,8 +72,8 @@
+     function _processDeposit(DepositEntry memory depositEntry, uint256 currentAssets) internal {
+         uint256 supply = totalSupply();
+         uint256 assets = depositEntry.amount;
+-        // @> VULN: mulDivUp mints a whole share for 1 wei when the share price is above 1
+-        uint256 shares = currentAssets == 0 || supply == 0 ? assets : assets.mulDivUp(supply, currentAssets);
++        // FIX: round shares down, as Pods did in PR #46: a deposit worth less than one share mints 0
++        uint256 shares = currentAssets == 0 || supply == 0 ? assets : (assets * supply) / currentAssets;
+         lastShares = shares;
+         _mint(depositEntry.owner, shares);
+     }

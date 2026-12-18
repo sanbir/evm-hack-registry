@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check the visible token balance before deducting credits",
+  "summary": "`transfer` now requires `value <= balanceOf(msg.sender)` before any credit arithmetic, the check Origin added to OUSD in PR #412. A transfer larger than the balance holders see reverts with `Transfer greater than balance`, so the floored `creditsDeducted` can no longer let three tokens leave an account that shows two.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/OriginProtocol/origin-dollar/pull/412",
+    "note": "Trail of Bits recommended checking the balance before the credit arithmetic. Origin's PR #412 (commit b948a88, merged 2020-12-08, \"Add balance check on transfer\") added require(_value <= balanceOf(msg.sender), \"Transfer greater than balance\") to OUSD.transfer and the same check on _from to transferFrom. The PR does not cite the Trail of Bits finding ID; it is matched by content and timing. The PoC's OUSD has only transfer, so the patch adds the transfer check, in place of the comment line so line numbers stay the same. As in Origin's fix, creditsDeducted still rounds down; the check bounds every transfer by the visible balance."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18213-ousd-allows-users-to-transfer-more-tokens-than-expected-trai.sol",
+      "patched": "patch/src/test/18213-ousd-allows-users-to-transfer-more-tokens-than-expected-trai.sol"
+    }
+  ],
+  "test": "test/18213-ousd-allows-users-to-transfer-more-tokens-than-expected-trai_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Transfer greater than balance",
+    "label": "Reverts with Transfer greater than balance: 3 tokens cannot leave an account showing 2, and its credit is not deducted"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 33,
+    "title": "Fix: the over-balance transfer reverts",
+    "text": "The exploit sends transfer(0xBEEF, 3) as before. The patched OUSD.transfer first checks value <= balanceOf(msg.sender): 3 > 2, so it reverts with Transfer greater than balance before creditsDeducted is computed. run() reverts with it and the holder keeps its 1 credit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 30,
+      "title": "Same attack: a fresh OUSD is deployed",
+      "text": "run() starts exactly as before and deploys the (patched) OUSD model."
+    },
+    {
+      "contract": "exploit",
+      "line": 31,
+      "title": "Set a fractional credits-per-token",
+      "text": "setState gives the exploit 1 credit at 0.5 credits per token, the rebasing state where rounding matters."
+    },
+    {
+      "contract": "exploit",
+      "line": 32,
+      "title": "The visible balance is 2",
+      "text": "balanceOf returns 1 * 1e18 / 5e17 = 2 tokens, the balance holders and integrations see."
+    },
+    {
+      "contract": "exploit",
+      "line": 33,
+      "title": "Fix: transferring 3 reverts",
+      "text": "transfer(0xBEEF, 3) now hits require(value <= balanceOf(msg.sender)): 3 > 2, so it reverts with Transfer greater than balance. The floored deduction of 1 credit never runs and the whole run is rolled back."
+    }
+  ]
+}

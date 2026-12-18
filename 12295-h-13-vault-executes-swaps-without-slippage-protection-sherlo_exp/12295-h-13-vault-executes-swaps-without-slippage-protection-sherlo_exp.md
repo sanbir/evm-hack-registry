@@ -70,6 +70,72 @@ Reward and claim swaps pay the searcher the difference. Here that difference is 
 
 Pass `amountOutMinimum` in from the caller. Do not call the quoter in the same transaction as the swap.
 
+## Fix
+
+**Take the swap's minimum output from the caller instead of quoting the live pool.**
+`swapTokensMulti` gets an `amountOutMinimum` parameter, quoted by the caller before the transaction,
+and the in-transaction `quoteExactInput` call is removed. The rest of the swap, the storage layout and
+the router are unchanged. This is the fix Derby shipped for this finding: a user-defined `amountOutMin`
+in the swap parameters ([Sherlock issue 64](https://github.com/sherlock-audit/2023-01-derby-judging/issues/64),
+Derby PR #223).
+
+```diff
+-    function swapTokensMulti(uint256 amount) external returns (uint256) {
+-        uint256 amountOutMinimum = IQuoter(address(router)).quoteExactInput(
+-            abi.encodePacked(address(tokenIn), uint24(3000), address(tokenOut)),
+-            amount
+-        ); // @> VULN: min-out is the in-transaction spot quote, so a sandwich already in this tx sets the floor
++    function swapTokensMulti(uint256 amount, uint256 amountOutMinimum) external returns (uint256) {
++        // FIX: amountOutMinimum is the caller's floor, quoted off-chain before this transaction
++        // and passed in calldata (Derby's fix added SwapInOut.amountOutMin). The vault no longer
++        // quotes the pool it is about to trade: a same-transaction quote already includes any
++        // earlier trade in this transaction, so it could never reject a sandwiched fill.
+ 
+         uint256 balanceBefore = tokenOut.balanceOf(address(this));
+```
+
+The patched copy of the PoC's `Exploit` still sends the same `swapTokensMulti(uint256)` calldata. It
+goes through a one-function interface, because the patched vault no longer declares that function:
+
+```diff
+-        vaultGot = vault.swapTokensMulti(500 ether);
++        vaultGot = ISwapVaultV1(address(vault)).swapTokensMulti(500 ether);
+```
+
+**Why it stops the exploit.** The attack depends on the vault taking its minimum from the pool the
+searcher has just moved. With the fix the floor comes from the caller, quoted on the untouched pool
+(333.3 TOKEN_OUT). After the searcher's 333 TOKEN_IN sell the vault's 500 TOKEN_IN would fill only
+204.6, so the router rejects the swap with `Too little received`. The self-quoting one-argument
+entry point is gone, so the unchanged `Exploit` reverts at the vault call and `run()` reverts with
+it. The front-run sell is undone as well: the vault keeps its 500 TOKEN_IN, the pool stays at
+1000/1000 and the searcher ends with its own 333 TOKEN_IN and no profit.
+
+**Provenance.** Sherlock recommended passing the slippage parameters in calldata. Derby did that in
+PR #223 and added further checks in PR #233 after the fix review; both are linked in the issue
+thread. The Derby repository is no longer public, so the patch follows the fix as the thread
+describes it. This model has no `_rewardSwap` shortcut, so the quoter call is removed entirely. The
+model router already enforces `amountOutMinimum`, so the extra balance check from PR #233 is not
+repeated.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/12295-h-13-vault-executes-swaps-without-slippage-protection-sherlo.sol](patch/src/test/12295-h-13-vault-executes-swaps-without-slippage-protection-sherlo.sol);
+[test/12295-h-13-vault-executes-swaps-without-slippage-protection-sherlo_patch.sol](test/12295-h-13-vault-executes-swaps-without-slippage-protection-sherlo_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_sandwich_underpays_the_vault` (control, original code) | PASS: vault filled 204.6 TOKEN_OUT against a fair 333.3; searcher profit 242.7 TOKEN_IN |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts at the vault call; vault keeps 500 TOKEN_IN and 0 TOKEN_OUT, pool 1000/1000, searcher 333 TOKEN_IN, profit 0 |
+| `test_patched_sandwichedSwapRevertsOnCallerFloor` | PASS: caller's floor is the pre-trade quote minus 1% (330); after a 333 TOKEN_IN front-run the fill would be 204.6 and the swap reverts with `Too little received` |
+| `test_patched_swapWithCallerFloorFillsFair` | PASS: on the untouched pool the vault swaps 500 TOKEN_IN for 333.3 TOKEN_OUT with the caller's floor |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the vault swap call, which now reverts.
+
 ## How to reproduce
 
 ```bash

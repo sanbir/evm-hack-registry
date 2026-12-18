@@ -1,0 +1,23 @@
+--- a/test/16038-h-01-bond-max-buyer-might-end-up-buying-the-max-buy-of-the-n.sol
++++ b/test/16038-h-01-bond-max-buyer-might-end-up-buying-the-max-buy-of-the-n.sol
+@@ -90,7 +90,7 @@
+ 
+     /**
+      *  @notice purchase a bond with LP
+-     *  @param value uint
++     *  @param value uint (max_buy: the epoch the caller expects to buy from)
+      *  @param _depositor address
+      *  @param max_buy bool
+      */
+@@ -98,8 +98,9 @@
+         // amount of mute tokens
+         uint256 payout = payoutFor(value);
+         if (max_buy == true) {
+-            value = maxPurchaseAmount(); // @> VULN: no epoch pin — silently uses whatever the current epoch's remaining max is
+-            payout = maxDeposit(); // FIX: require(userEpoch == epoch) or pass expectedEpoch
++            require(value == epoch, "Epoch changed"); // FIX: a max buy is pinned to the epoch the caller saw
++            value = maxPurchaseAmount();
++            payout = maxDeposit();
+         } else {
+             require(payout >= ((10 ** 18) / 100), "Bond too small");
+             require(payout <= maxPayout, "Bond too large");

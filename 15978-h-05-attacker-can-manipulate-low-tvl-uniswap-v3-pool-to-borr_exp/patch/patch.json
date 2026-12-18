@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Value Uniswap V3 positions only from governance-whitelisted pools",
+  "summary": "getTokenPrice() now requires the position's pool to be on a whitelist that only a fixed governance address can edit, as the Code4rena finding recommends (pools with enough TVL). The attacker's own thin pool is not on it, so pricing the inflated position reverts and nothing can be borrowed against it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2022-11-paraspace-findings/issues/407",
+    "note": "Recommended Mitigation of Code4rena 2022-11-paraspace H-05: only allow pools with enough TVL to be collateral, via a whitelist. The issue has no sponsor response and links no fix PR, and no ParaSpace fix commit for UniswapV3OracleWrapper was found, so the recommendation is implemented. The whitelist is edited by a fixed governance address rather than the deployer, because in this PoC the attacker's Exploit deploys the oracle wrapper (a constructor-set owner would be the attacker). An on-chain spot-TVL threshold was not used: the flash deposit itself raises the pool's TVL to $3mm, so a spot check would pass."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/15978-h-05-attacker-can-manipulate-low-tvl-uniswap-v3-pool-to-borr.sol",
+      "patched": "patch/src/test/15978-h-05-attacker-can-manipulate-low-tvl-uniswap-v3-pool-to-borr.sol"
+    }
+  ],
+  "test": "test/15978-h-05-attacker-can-manipulate-low-tvl-uniswap-v3-pool-to-borr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "pool not whitelisted",
+    "label": "Reverts with \"pool not whitelisted\": no DAI borrowed, the lending pool keeps its 3,000,000 DAI"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 104,
+    "title": "Fix: the attacker's pool is not whitelisted",
+    "text": "getTokenPrice() first checks that the position's pool is on the governance whitelist. The attacker created this pool a moment ago and holds all of its liquidity; governance never approved it, so the valuation reverts with \"pool not whitelisted\" instead of returning $3,000,200. The revert unwinds run(), including the 3mm USDC flash deposit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "Same attack: flash-inflate the thin pool",
+      "text": "run() starts exactly as before: 3,000,000 USDC go into the attacker-owned pool, whose only position now holds $3,000,200 of tokens."
+    },
+    {
+      "contract": "exploit",
+      "line": 191,
+      "title": "The attacker asks the oracle for the position's value",
+      "text": "In the vulnerable run this returned ~$3mm, priced with external $1 prices times the inflated amounts."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 104,
+      "title": "Fix: only whitelisted pools are valued",
+      "text": "The pool is not on the governance whitelist, so getTokenPrice() reverts with \"pool not whitelisted\". The borrow never happens: the lending pool keeps all 3,000,000 DAI and books no debt."
+    }
+  ]
+}

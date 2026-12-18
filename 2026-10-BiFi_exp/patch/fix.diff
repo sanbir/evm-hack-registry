@@ -1,0 +1,13 @@
+--- a/UsdtHandlerDataStorage.sol
++++ b/UsdtHandlerDataStorage.sol
+@@ -391,6 +391,10 @@
+ 	{
+ 		globalDepositEXR = _globalDepositEXR;
+ 		globalBorrowEXR = _globalBorrowEXR;
++		/* the idle gap is now accrued into the global EXR: later actions in this block start from it, with no gap */
++		actionDepositEXR = _globalDepositEXR;
++		actionBorrowEXR = _globalBorrowEXR;
++		inactiveActionDelta = 0;
+ 		intraUsers[userAddr].userDepositEXR = _globalDepositEXR;
+ 		intraUsers[userAddr].userBorrowEXR = _globalBorrowEXR;
+ 		return true;

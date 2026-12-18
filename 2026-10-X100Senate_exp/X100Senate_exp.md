@@ -167,6 +167,68 @@ sequenceDiagram
 3. **`onlySenate` via `address(this).call` is not an authorization.** Treasury swaps need an explicit allowlist of pools and a non-zero `amountOutMinimum` checked against an oracle or a TWAP on a pool the Senate configured. A proposal must not be able to pass an arbitrary `dex`, `fee`, and `amountOutMinimum` of 0. Creating the pool in the same transaction should be irrelevant because that pool was never approved.
 4. **Keep the `totalFrozen` check, but do not treat it as the safeguard.** It only stops the contract from selling X that is owed to stakers. The 400,000 X sold here was inside that line, and it was still the treasury. Cap sells in USDT terms per day, not only in X raw amount.
 
+## Fix
+
+**Make a passed proposal wait one day before it can be executed.** `Senate.execute()` now requires
+`block.timestamp >= proposal.createdAt + EXECUTION_DELAY`, with `EXECUTION_DELAY = 1 days` (equal to
+`MIN_VOTING_PERIOD`, so every proposal still has an execution window before its deadline). The patch
+adds only that constant and an `ExecutionTooEarly` error: no storage, no immutables, no constructor
+or interface change apart from the new `EXECUTION_DELAY()` getter.
+
+```diff
+     uint256 public constant MIN_VOTING_PERIOD = 1 days;
+     uint256 public constant MAX_VOTING_PERIOD = 30 days;
++    uint256 public constant EXECUTION_DELAY = 1 days;
+ 
+     error SameValue(uint256 value);
++    error ExecutionTooEarly(uint256 id, uint256 executableAt);
+ 
+     function execute(uint256 id) external {
+         Proposal storage proposal = _requireOpen(id);
++        uint256 executableAt = proposal.createdAt + EXECUTION_DELAY;
++        require(block.timestamp >= executableAt, ExecutionTooEarly(id, executableAt));
+ 
+         uint256 size = senateSize;
+         (uint256 support, address[] memory seats) = _tally(id);
+```
+
+**Why it stops the exploit.** The attack only pays because the seats bought with flash-loaned USDT
+can propose, vote and execute before the loan is repaid. With the delay, senator A still proposes
+the `v3Swap` of 400,000 treasury X (proposal **7**) and senator B still votes, but `execute(7)` in
+the same transaction reverts with `ExecutionTooEarly(7, createdAt + 1 day)`. The revert unwinds the
+votes, the seats, the thin pool and the Aave flash loan: the attacker gets **0 USDT** and the
+Senate keeps its **12,433,764.091538 X**. Waiting is not free either: `_tally` reads the live seats
+at execution time, so for a day anyone can outrank the bought stake, and the attacker has to hold
+real capital frozen for that day instead of a flash loan.
+
+**Provenance.** X100 has published no post-mortem, fix commit or patched redeploy that we could
+find. The incident coverage ([Bitcoin.com News](https://news.bitcoin.com/security/x-100-global-loses-millions-as-three-seat-senate-is-hijacked/))
+names the cause as governance with no voting snapshot, no minimum holding period and no execution
+delay. The code is ours: it adds the missing execution delay (Remediation item 2), the smallest
+change that ends the same-transaction capture without touching storage. A seat snapshot or stake-age
+rule (item 1) and a pool allowlist with a real `amountOutMinimum` (item 3) would be further layers;
+they need new state or new configuration and are not part of this patch.
+
+**Verified with Foundry.** The patched source ([patch/src/project/contracts/Senate.sol](patch/src/project/contracts/Senate.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.28), immutables carried
+over, and etched over the live Senate at the fork block
+([patch/runtime/](patch/runtime/0x79f35a33fe2813414851c4ae8daeacd14d822a46.hex)).
+[test/X100Senate_patch.sol](test/X100Senate_patch.sol) runs the same exploiter against both versions:
+
+```bash
+_shared/run_poc.sh 2026-10-X100Senate_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_treasuryDrained` (control, original code) | PASS: attacker nets 4,749,726.037865 USDT; Senate X 12,433,764.091538 → 12,071,964.091540 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ExecutionTooEarly(7, …)`; attacker gains 0 USDT; Senate X and USDT unchanged |
+| `test_patched_proposalExecutesAfterDelay` (governance still works) | PASS: two stakers take seats and pass `setVotingPeriod`; `execute` reverts at once, then succeeds one day later (259,200 → 345,600 s) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the new check in `execute()`, where
+the same-transaction `execute(7)` reverts.
+
 ## How to reproduce
 
 Offline, from the committed state. `_shared/run_poc.sh` loads `anvil_state.json`, starts anvil, and rewrites the test's `http://127.0.0.1:8545` URL.

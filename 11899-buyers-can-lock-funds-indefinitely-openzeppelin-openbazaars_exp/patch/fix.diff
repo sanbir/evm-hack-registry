@@ -1,0 +1,13 @@
+--- a/test/11899-buyers-can-lock-funds-indefinitely-openzeppelin-openbazaars.sol
++++ b/test/11899-buyers-can-lock-funds-indefinitely-openzeppelin-openbazaars.sol
+@@ -78,8 +78,8 @@
+         require(value > 0, "Value must be greater than zero.");
+         require(token.transferFrom(t.buyer, address(this), value), "token");
+         t.value += value;
+-        // @> VULN: topping up resets lastModified, so the seller timeout never elapses
+-        emit FundAdded(scriptHash, msg.sender, value); t.lastModified = block.timestamp;
++        // FIX: a top-up no longer touches lastModified (OpenBazaar PR #9, commit 452a206)
++        emit FundAdded(scriptHash, msg.sender, value);
+     }
+ 
+     function execute(bytes32 scriptHash) external {

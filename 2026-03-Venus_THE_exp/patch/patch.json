@@ -1,0 +1,99 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Track vToken cash internally instead of reading the raw token balance",
+  "summary": "`getCashPrior()` now returns a stored `internalCash` that only `doTransferIn` / `doTransferOut` change, instead of `balanceOf(address(this))`. THE sent straight to vTHE no longer raises its exchange rate, so the donation adds no collateral value and the borrows against it fail the liquidity check.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/VenusProtocol/venus-protocol/pull/664",
+    "note": "Venus's own fix, PR #664 '[VPD-808] Add internal cash to prevent donation attack' (merged 2026-03-20, commit 7c95843; shipped on BNB Chain by VIP 600, per the forum thread https://community.venus.io/t/multi-chain-patch-fix-for-the-market-donation-attack/5718). Venus's post-mortem (https://community.venus.io/t/the-market-incident-post-mortem/5712) names the cause: donations raised the vTHE balance, and so the exchange rate, without passing the supply-cap check in mintAllowed(). The patch applies the PR's VBep20.sol and VTokenInterfaces.sol changes verbatim to the verified VBep20Delegate source: `internalCash` (taken from the storage gap, slot 26), doTransferIn/doTransferOut keep it in step, getCashPrior() returns it, and the admin migration function sweepTokenAndSync() with its CashSynced/TokenSwept events. Only the PR's deletion of one blank line between imports is left out, so line numbers stay stable. storageOverrides: after the upgrade `internalCash` is 0 until the admin runs sweepTokenAndSync(0), which sets it to the market's underlying balance; the PR documents this as mandatory. An etched runtime cannot run that call, so the overlay writes its result: slot 0x1a of vTHE, vUSDC, vCAKE and vWBNB (all four delegate to this implementation) = underlying.balanceOf(vToken) at fork block 86,731,940, read from the PoC's anvil_state (THE 11,174,449.55; USDC 21,392,145.52; CAKE 15,557,226.18; WBNB 78,652.54). The forge test runs the real admin call instead and checks it writes the same values."
+  },
+  "storageOverrides": {
+    "0x86e06eafa6a1ea631eab51de500e3d474933739f": {
+      "0x1a": "0x93e481fca39040125b13e"
+    },
+    "0xeca88125a5adbe82614ffc12d0db554e2e2867c8": {
+      "0x1a": "0x11b1f6883f4bc11d7e956c"
+    },
+    "0x86ac3974e2bd0d60825230fa6f355ff11409df5c": {
+      "0x1a": "0xcde5eebd9875f7ec3efcd"
+    },
+    "0x6bca74586218db34cdb402295796b79663d816e9": {
+      "0x1a": "0x10a7c34705d6593b1b06"
+    }
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1be1ce8352328278ac4e0488436c0f1607282550",
+      "chainId": 56,
+      "contractName": "VBep20Delegate",
+      "files": [
+        "contracts/Tokens/VTokens/VBep20.sol",
+        "contracts/Tokens/VTokens/VTokenInterfaces.sol"
+      ]
+    }
+  ],
+  "test": "test/Venus_THE_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "math error",
+    "label": "Reverts with \"math error\": the donation no longer moves vTHE's exchange rate, so the first borrowBehalf (1,581,455 USDC) fails the liquidity check with a ~$1.07M shortfall; nothing is borrowed onto the account"
+  },
+  "fix": {
+    "contract": "0x1be1ce8352328278ac4e0488436c0f1607282550",
+    "file": "contracts/Tokens/VTokens/VBep20.sol",
+    "line": 251,
+    "occurrence": 2,
+    "title": "Fix: vTHE's cash is the tracked internalCash, not balanceOf",
+    "text": "The Comptroller values the account's vTHE through getAccountSnapshot() -> exchangeRateStoredInternal() -> getCashPrior(). getCashPrior() now returns `internalCash`, which only mint/repay (doTransferIn) and redeem/borrow (doTransferOut) change. The 36,096,716 THE sent straight to vTHE a moment ago are in its balanceOf but not in internalCash, so the exchange rate stays at 0.10087 THE per vTHE and the 12,128,992 vTHE are worth 12,234,435 THE, not ~46.6M."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/Venus_THE_exp.sol",
+      "line": 175,
+      "title": "Same attack: donate six EOAs' THE into vTHE",
+      "text": "_donateVictimApprovedTHE() moves 36,096,716 THE from six pre-approved wallets straight into vTHE with transferFrom, exactly as in the vulnerable run. vTHE's THE balance rises from 11.17M to 47.27M, but no vToken function runs, so `internalCash` stays at 11.17M."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/Venus_THE_exp.sol",
+      "line": 177,
+      "title": "borrowBehalf 1,581,455 USDC onto the account",
+      "text": "vUSDC.borrowBehalf(0x1A35..., 1,581,455 USDC) asks the Comptroller whether the account's collateral covers the borrow."
+    },
+    {
+      "contract": "0x732138e18fa6f8f8e456ad829db429a450a79758",
+      "file": "contracts/Lens/ComptrollerLens.sol",
+      "line": 233,
+      "occurrence": 1,
+      "title": "The Comptroller reads vTHE's snapshot",
+      "text": "The liquidity check calls getAccountSnapshot() on each market the account entered, starting with vTHE, for its vToken balance and exchange rate."
+    },
+    {
+      "contract": "0x1be1ce8352328278ac4e0488436c0f1607282550",
+      "file": "contracts/Tokens/VTokens/VBep20.sol",
+      "line": 251,
+      "occurrence": 2,
+      "title": "Fix: cash = internalCash",
+      "text": "The exchange rate is computed from `internalCash`, so the donated THE does not count. vTHE's rate stays at 0.10087 THE per vTHE instead of jumping about 3.8x."
+    },
+    {
+      "contract": "0x732138e18fa6f8f8e456ad829db429a450a79758",
+      "file": "contracts/Lens/ComptrollerLens.sol",
+      "line": 260,
+      "occurrence": 1,
+      "title": "Collateral at the fair rate",
+      "text": "sumCollateral adds the 12,128,992 vTHE at the honest rate: 12.23M THE of collateral, not the ~46.6M the donation produced on the original code. Against the account's existing debt plus the new 1,581,455 USDC that is a shortfall of about $1.07M."
+    },
+    {
+      "contract": "0x1be1ce8352328278ac4e0488436c0f1607282550",
+      "file": "contracts/Tokens/VTokens/VToken.sol",
+      "line": 1273,
+      "occurrence": 1,
+      "title": "Borrow refused: the attack reverts",
+      "text": "borrowAllowed() returns INSUFFICIENT_LIQUIDITY and borrowFresh() reverts with \"math error\". The whole transaction unwinds, including the donations: no USDC, CAKE or WBNB is borrowed and no debt is added to the account."
+    }
+  ]
+}

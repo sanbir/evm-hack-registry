@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price the sell fill with the royalty the pair charges for that fill size",
+  "summary": "`quoteLinear` now subtracts the royalty the pair actually charges for this number of NFTs (gross minus `pair.actualOutput(numItems)`) instead of a constant 10 percent of the gross. For 2 NFTs the minimum output becomes the 0.2 ETH the pair can pay, so `swapNFTsForToken` no longer reverts and the NFTs do not stay in the pair.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2023-06-01-Sudoswap.md",
+    "note": "Cyfrin recommends computing priceToFillAt from the actual royalty amount instead of assuming it is linear. Sudoswap acknowledged the finding without a fix: VeryFastRouter on lssvm2 main still has currentOutput -= currentOutput * royaltyAmount / BASE in _findMaxFillableAmtForSell. The same router already prices a fill exactly in getNFTQuoteForSellOrderWithPartialFill (pair.calculateRoyaltiesView(nftId, output) per fill size); the patch applies that idea to the reduction's quote, where the pair's royalty for a fill is gross - actualOutput(numItems). Only quoteLinear changes (pure -> view, two lines); layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18413-linearity-assumption-on-the-royalty-can-lead-to-denial-of-se.sol",
+      "patched": "patch/src/test/18413-linearity-assumption-on-the-royalty-can-lead-to-denial-of-se.sol"
+    }
+  ],
+  "test": "test/18413-linearity-assumption-on-the-royalty-can-lead-to-denial-of-se_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "sell succeeded",
+    "label": "Reverts with sell succeeded: the 2-NFT sale now pays 0.2 ETH, so the run's check that the NFTs stay stuck fails and nothing is left in the pair"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 80,
+    "occurrence": 14,
+    "title": "Fix: the minimum output uses the pair's real royalty for 2 NFTs",
+    "text": "Inside sell, quoteLinear asks the pair what it pays for 2 NFTs. The royalty for this fill is 1 ETH gross minus 0.2 ETH output, 0.8 ETH, so priceToFillAt is 0.2 ETH instead of the linear 0.9 ETH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "Same run: the seller escrows 2 NFTs in the pair",
+      "text": "run() starts as before. The 2 NFTs move into LSSVMPair before the sell."
+    },
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "Sell the 2 NFTs through the router",
+      "text": "trySell calls sell, which asks quoteLinear(2) for the minimum output."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 80,
+      "occurrence": 14,
+      "title": "Fix: the royalty is the pair's own for this fill size",
+      "text": "Gross is 1 ETH. The pair pays 0.2 ETH for 2 NFTs, so the royalty for this fill is 0.8 ETH and the quote is 0.2 ETH, not 0.9 ETH."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 62,
+      "title": "The slippage check passes",
+      "text": "The curve output is 0.2 ETH and minOutput is 0.2 ETH, so the require holds."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 64,
+      "title": "The pair pays the seller",
+      "text": "The 2 NFTs go to the router and 0.2 WETH goes to the seller. The pair keeps the 0.8 ETH royalty."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "No NFT is stuck in the pair",
+      "text": "balanceOf(pair) is 0: the 2 NFTs left the pair with the sale. In the vulnerable run it was 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "The seller was paid, so the run's check reverts",
+      "text": "The seller holds 0.2 WETH. The run requires the sale to have failed (require(!sold)), so it reverts with sell succeeded and the whole run is rolled back: with the fix there is no stuck sale to show."
+    }
+  ]
+}

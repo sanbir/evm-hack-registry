@@ -1,0 +1,37 @@
+--- a/test/18724-h-02-golden-egg-will-continue-to-change-throughout-sam-zacho.sol
++++ b/test/18724-h-02-golden-egg-will-continue-to-change-throughout-sam-zacho.sol
+@@ -47,6 +47,9 @@
+     uint256 public mintRandomness;
+     uint256 internal minted;
+     mapping(uint256 => address) public ownerOf;
++    // FIX: the total minted at the very first samMint, and whether it has been taken.
++    uint32 private _totalMintedSnapshot;
++    bool private _totalMintedSnapshotInitialized;
+ 
+     function seedSale(uint256 randomness, uint256 alreadyMinted, address holder) external {
+         mintRandomness = randomness;
+@@ -62,16 +65,22 @@
+         }
+     }
+ 
+-    // Quoted from the edition. Past the cutoff this is total minted, so it moves.
++    // Quoted from the edition. Past the cutoff this is total minted, frozen at the first samMint.
+     function editionMaxMintable() public view virtual returns (uint32) {
+         if (block.timestamp < editionCutoffTime) {
+             return editionMaxMintableUpper;
+         } else {
+-            return uint32(FixedPointMathLib.clamp(_totalMinted(), editionMaxMintableLower, editionMaxMintableUpper));
++            uint256 t = _totalMintedSnapshotInitialized ? _totalMintedSnapshot : _totalMinted(); // FIX
++            return uint32(FixedPointMathLib.clamp(t, editionMaxMintableLower, editionMaxMintableUpper));
+         }
+     }
+ 
+     function samMint(address to) public virtual returns (uint256 id) {
++        // FIX: snapshot the total minted the first time the SAM mints.
++        if (!_totalMintedSnapshotInitialized) {
++            _totalMintedSnapshot = uint32(_totalMinted());
++            _totalMintedSnapshotInitialized = true;
++        }
+         minted += 1;
+         id = minted;
+         ownerOf[id] = to;

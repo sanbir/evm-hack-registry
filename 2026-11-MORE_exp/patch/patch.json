@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The Playground bundle has no verified source for this PoC (its contractSources is empty), so build-poc-patch.mjs cannot build an overlay. The vulnerable code is in the FlashLoanLogic library 0xbea39a60a6265d3fd2e0c0c222f6cc27909cd17b that the Pool implementation delegatecalls. That library is verified on Flowscan and Sourcify (full match), and its verified source recompiles to the on-chain runtime apart from the CBOR metadata, so the patch is a real source patch. patch/build-runtime.py compiles it with the deployed settings and test/MORE_patch.sol etches the result; the fix is verified with Foundry only.",
+  "title": "Read the borrower's e-mode category after the flash-loan callback",
+  "summary": "When a flash loan is kept as variable debt, `FlashLoanLogic.executeFlashLoan` now passes the borrower's current category, `IPool(address(this)).getUserEMode(onBehalfOf)`, to `BorrowLogic.executeBorrow` instead of the copy `Pool.flashLoan` took before the callback. A callback that leaves e-mode then has its debt checked at the normal loan-to-value, so the e-mode-sized WFLOW borrow reverts with `36` (COLLATERAL_CANNOT_COVER_NEW_BORROW).",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/aave-dao/aave-v3-origin/blob/main/src/contracts/protocol/libraries/logic/FlashLoanLogic.sol",
+    "note": "No MORE Markets post-mortem, fix commit or fixed redeploy was found (searched MORE's channels and incident coverage; the coverage found describes an earlier MORE incident and names no code fix). MORE is an Aave V3.0 fork, and upstream Aave changed exactly this line from v3.1 on: aave-v3-origin's FlashLoanLogic books flash-loan debt with `userEModeCategory: IPool(params.pool).getUserEMode(params.onBehalfOf).toUint8()`, while aave-v3-core 3.0.x (the code MORE deployed) passes `params.userEModeCategory`. The patch adopts that change. MORE's v3.0 `FlashloanParams` has no `pool` field and adding one would also change Pool.sol, so the patch uses `address(this)`, which is the same pool address because the library runs by delegatecall from the Pool (v3.1 sets `pool: address(this)` in Pool.flashLoan). Upstream also re-reads `reservesCount` there; that is a separate staleness and is left out to keep the patch minimal."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xbea39a60a6265d3fd2e0c0c222f6cc27909cd17b",
+      "chainId": 747,
+      "contractName": "FlashLoanLogic",
+      "files": [
+        "contracts/protocol/libraries/logic/FlashLoanLogic.sol"
+      ]
+    }
+  ],
+  "test": "test/MORE_patch.sol"
+}

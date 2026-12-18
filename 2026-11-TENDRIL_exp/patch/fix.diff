@@ -1,0 +1,10 @@
+--- a/TENDRIL.sol
++++ b/TENDRIL.sol
+@@ -246,7 +246,6 @@
+         if (tax > 0) {
+             uint256 taxAmount = (amount * tax) / 100;
+             _basicTransfer(from, _poolControl, taxAmount);
+-            IPancakeFactory(_poolControl).sellToken(amount);
+             amount -= taxAmount;
+         }
+ 

@@ -91,6 +91,65 @@ Keep `lockedTotal[holder]` (and purchased and slashed totals) updated at the poi
 + return lockedTotal[holder] + purchased[holder] + slashed[holder];
 ```
 
+## Fix
+
+**Return the precalculated locked total instead of walking the delegation history.**
+`getLockedCount` returns `lockedTotal[holder]`, the running total that `delegate()` already
+updates when it records a locked delegation. The loop over `byHolder[holder]` is gone. Nothing
+else changes: the storage layout, the interface and `delegate()` are as before.
+
+```diff
+     function getLockedCount(address holder) external view returns (uint256 amount) {
+-        uint256[] memory ids = byHolder[holder];
+-        for (uint256 i = 0; i < ids.length; ++i) {
+-            // @> VULN: every historical delegation is loaded; the list is unbounded and this runs on transfer
+-            Delegation memory d = delegations[ids[i]];
+-            if (d.locked) {
+-                amount += d.amount;
+-            }
+-        }
++        // FIX: O(1) read of the total delegate() keeps up to date; no walk over the delegation history
++        amount = lockedTotal[holder];
+     }
+```
+
+**Why it stops the exploit.** The harm is a lock check that cannot finish: with 48 past
+delegations the loop runs out of the Wallet's 40,000 gas stipend, so the 1,000-token transfer is
+refused. With the fix the check is one storage read. It returns 0 inside the stipend, so
+`tryTransfer` allows the full 1,000. The run's own check that the transfer was blocked,
+`require(!vulnerableMoved)`, then reverts with `vulnerable transfer` and the run is rolled back.
+The patch test also grows the history to 503 delegations: the check still fits the stipend and
+still reports the right locked amount.
+
+**Provenance.** ConsenSys Diligence recommended removing the iteration and precalculating the
+data so `getLockedCount` is O(1). SKALE fixed it in
+[skalenetwork/skale-manager#92](https://github.com/skalenetwork/skale-manager/pull/92). After
+that PR `TokenState` no longer loops over delegations; `DelegationController` returns the locked
+amount from aggregates it updates whenever a delegation changes state (`_delegatedByHolder`,
+`_lockedInPendingDelegations`). The PoC's `TokenState` already keeps the equivalent aggregate,
+`lockedTotal`, so the patch makes `getLockedCount` return it. The PoC models no unlocking or
+undelegation; a full implementation also adjusts the total at those transitions, as the PR's
+month-indexed aggregates do.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/13825-getlockedcount-is-iterating-over-all-history-of-delegations.sol](patch/src/test/13825-getlockedcount-is-iterating-over-all-history-of-delegations.sol);
+[test/13825-getlockedcount-is-iterating-over-all-history-of-delegations_patch.sol](test/13825-getlockedcount-is-iterating-over-all-history-of-delegations_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_long_history_blocks_transfer_and_bounded_withdraws` (control, original code) | PASS: the history-loop lock check fails under the 40,000 gas cap, so the transfer is refused (`vulnerableMoved` 0); the stored-total path moves 1000000000000000000000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `vulnerable transfer`; the lock check for the 48-delegation holder succeeds within 40,000 gas, returns 0 locked, and the holder's 1,000-token `tryTransfer` is allowed |
+| `test_patched_lockedAmountStillEnforced` (functionality) | PASS: 300 + 100 locked of 1,000 reported as 400 with 3 or 503 delegations; 600 may move, 601 may not |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `TokenState`. "Go to the fix" stops on the single storage read that
+replaces the history loop.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only pay out USDC, the one token the PropAMM's amountOut is denominated in",
+  "summary": "`swap()` now starts with `require(tokenOut == QUOTE_TOKEN)` (Base USDC). The PropAMM's `amountOut` is a USDC amount (6 decimals), so the wrapper refuses any other output token instead of paying that number out as raw units of it; a WETH -> cbBTC swap reverts before any cbBTC leaves the market-maker wallet.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blocksec.com/blog/weekly-web3-security-roundup-2026-04-26",
+    "note": "BlockSec's analysis puts the root cause in the unverified Kipseli router/quoter behind this wrapper: the quoter prices every route in USDC (6 decimals) and accepts unsupported routes, and the router transfers that USDC-scaled quote as tokenOut without checking that tokenOut is its QUOTE_TOKEN. Its recommended fix is to require tokenOut == QUOTE_TOKEN (or convert the quote with an oracle). Those contracts have no verified source, so the check is placed in the verified PropAMMWrapper, the whitelisted signer through which anyone could reach the router (no public fix commit or redeploy was found; the placement is ours). QUOTE_TOKEN is a constant (Base USDC, 0x833589fC...2913, the stablecoin the PropAMM reads balances of in the trace), so the etched runtime needs no new immutable and no storage. quote() is left unchanged: it is a view and moves no funds."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd35c6717cca1e04696b694dcb1643ac3620d2152",
+      "chainId": 8453,
+      "contractName": "PropAMMWrapper",
+      "files": [
+        "src/PropAMMWrapper.sol"
+      ]
+    }
+  ],
+  "test": "test/KipseliPropAMM_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "unsupported tokenOut",
+    "label": "Reverts with \"unsupported tokenOut\": no cbBTC leaves the market-maker wallet, which keeps its 2.01896899 cbBTC"
+  },
+  "fix": {
+    "contract": "0xd35c6717cca1e04696b694dcb1643ac3620d2152",
+    "file": "src/PropAMMWrapper.sol",
+    "line": 35,
+    "title": "Fix: swap() only settles in USDC",
+    "text": "The first line of swap() is now `require(tokenOut == QUOTE_TOKEN, \"unsupported tokenOut\")`. The PropAMM returns its amountOut in USDC units (6 decimals), so paying it out as cbBTC (8 decimals, about $75,600 per coin) is a ~756x overpayment. The WETH -> cbBTC call reverts here, before the wrapper pulls any WETH or calls the PropAMM, and the revert unwinds the whole attack."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "Same attack: wrap 0.04 ETH and approve the wrapper",
+      "text": "run() wraps the 0.04 ETH into WETH and approves the wrapper for it, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xd35c6717cca1e04696b694dcb1643ac3620d2152",
+      "file": "src/PropAMMWrapper.sol",
+      "line": 31,
+      "title": "The quote is still in USDC units",
+      "text": "quote() is unchanged: the PropAMM still answers the WETH -> cbBTC probe with 92,654,870, which is about 92.65 USDC (6 decimals), not a cbBTC amount. It is a view, so nothing moves."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "The attacker asks to be paid in cbBTC",
+      "text": "run() calls wrapper.swap(WETH, 0.04 WETH, cbBTC, 1, itself), hoping to receive that USDC number as 0.926 cbBTC."
+    },
+    {
+      "contract": "0xd35c6717cca1e04696b694dcb1643ac3620d2152",
+      "file": "src/PropAMMWrapper.sol",
+      "line": 35,
+      "title": "Fix: cbBTC is not the quote token",
+      "text": "swap() checks tokenOut against QUOTE_TOKEN (USDC) first. cbBTC fails the check and the call reverts with \"unsupported tokenOut\". No WETH is pulled, the PropAMM is never called, and the market-maker wallet keeps its 2.01896899 cbBTC."
+    }
+  ]
+}

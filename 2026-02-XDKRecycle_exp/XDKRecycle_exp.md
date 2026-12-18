@@ -447,6 +447,73 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop the sell-side recycle from moving XDK out of the live pair.** `_recycleFromBlackHoleOnSell()`
+loses the two `super._transfer(uniswapV2Pair, …)` calls, the `rewardPoolBalance` credit for the XDK
+the second transfer used to pull into the contract, the `success = true` flag and
+`lpContract.sync()`. This is remediation item 1 above. Everything else stays: the window and cap
+bookkeeping still runs, the event is still emitted (now with `success = false`), and the storage
+layout and external interface do not change.
+
+```diff
+         // 实际场景中需先将黑洞LP转移到合约，再移除流动性获取XDK，最后销毁
+         // 此处简化为直接从LP合约转移XDK至死地址（需LP合约授权）
+-        super._transfer(uniswapV2Pair, DEAD_WALLET, actualRecycleXdk);
+-        super._transfer(uniswapV2Pair, address(this), otherLpTotalShrink);
+-        rewardPoolBalance += otherLpTotalShrink;
+-        success = true;
+-        lpContract.sync();
++        // FIX: never take XDK out of the live pair. The black-hole LP sits at DEAD_WALLET and
++        // cannot be redeemed, so moving XDK out of uniswapV2Pair and calling sync() removes one
++        // reserve with no GPC leaving the pool (k falls, XDK holders profit). Nothing is moved.
+         emit SellRecycledFromBlackHole(
+             sellAmount,
+             actualRecycleXdk,
+```
+
+**Why it stops the exploit.** The attack's profit comes from sells that make XDK delete part of
+the pair's XDK reserve and `sync()` while the pair's GPC stays, so every recycle lowers `k` in
+favour of the XDK the attacker holds. With the fix a sell into the pair changes the pair's
+reserves only through the swap itself: `skim()` just returns the XDK the attacker sent, less the
+3% trade fee, and each round trip costs the attacker XDK. After selling its XDK back the attack
+holds 95,129,986.06 GPC against a 100,039,377.22 GPC flash-swap repayment, so the repayment
+transfer reverts with `ERC20InsufficientBalance` and the whole transaction unwinds. The XDK/GPC
+pair keeps its 14,838,228.20 GPC and the attacker receives no WBNB.
+
+**Provenance.** No XDK post-mortem, fix commit or patched redeploy was found; the only public
+analysis is the [DefimonAlerts alert](https://x.com/DefimonAlerts/status/2024163654631882916),
+which names this cause (the sell path moves XDK directly out of the pair and syncs it). The code
+change is ours. The source's own comment says the correct path is to redeem the black-hole LP
+with `removeLiquidity`, but that LP sits at `DEAD_WALLET` and cannot be redeemed, so there is no
+way to take XDK out of the pair without the matching GPC; the patch removes the reserve debit
+instead of re-implementing it.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/XDK.sol](patch/src/contracts/XDK.sol))
+is compiled with the on-chain contract's exact compiler settings (the builder reproduces the
+deployed bytecode), immutables carried over, and etched over the live `XDK` at the fork block
+([patch/runtime/](patch/runtime/0x02739be625f7a1cb196f42dceee630c394dd9faa.hex)).
+[test/XDKRecycle_patch.sol](test/XDKRecycle_patch.sol) runs the PoC's own `XDKRecycleAttack`
+against both versions. It deploys the attack with CREATE2: `anvil_state.json` already has code at
+the attacker's next CREATE address, so the original `testExploit()` now stops with
+`CreateCollision` before the attack runs.
+
+```bash
+_shared/run_poc.sh 2026-02-XDKRecycle_exp --match-path test/XDKRecycle_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker nets 6.840316534082275362 WBNB; the pair's GPC reserve falls from 14,838,228.20 to 9,329,280.92 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `ERC20InsufficientBalance` (holds 95,129,986.06 GPC, owes 100,039,377.22); reserves, pair balances and the attacker's WBNB unchanged |
+| `test_patched_honestBuyAndSellStillWork` (trading still works) | PASS: a user buys 496,807.08 XDK through the router and sells a quarter of it back twice; the second sell runs the recycle hook (`thisRecycleBalance` grows), pays 167,216.91 GPC, and the pair's `k` rises instead of falling |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `XDK`. "Go to the fix" stops on the first drain-loop sell, where the
+recycle now leaves the pair alone.
+
+---
+
 ## How to reproduce
 
 The PoC runs offline against a local anvil fork served from `anvil_state.json` (the project's

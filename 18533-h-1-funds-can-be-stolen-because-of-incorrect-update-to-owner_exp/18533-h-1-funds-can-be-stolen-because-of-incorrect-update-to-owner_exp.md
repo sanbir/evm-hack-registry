@@ -92,6 +92,58 @@ flowchart TD
 
 Assign `ownerToRollOverQueueIndex[receiver] = rolloverQueue.length` only in the branch that pushes a new `QueueItem`. An update of an existing item must not change the index.
 
+## Fix
+
+**Set the rollover index only when a new queue item is pushed.** `enlistInRollover()` writes
+`ownerToRollOverQueueIndex` inside the `else` that pushes a new `QueueItem`; the update branch
+leaves it alone. Nothing else changes: same storage layout, same interface, no other line moves.
+This is the fix Y2K merged in [Earthquake PR 128](https://github.com/Y2K-Finance/Earthquake/pull/128).
+
+```diff
+             rolloverQueue[index].epochId = epoch;
+         } else {
+             rolloverQueue.push(QueueItem({assets: amount, receiver: msg.sender, epochId: epoch}));
++            // FIX: only a new queue item sets the index; an update keeps the caller's own slot.
++            ownerToRollOverQueueIndex[msg.sender] = rolloverQueue.length;
+         }
+-        // @> VULN: existing rollovers are pointed at the last queue index.
+-        ownerToRollOverQueueIndex[msg.sender] = rolloverQueue.length;
+     }
+```
+
+**Why it stops the exploit.** The attack needs the second enlist to move the attacker's index
+from 1 to the queue length, 2, so that the lock check reads the filler's epoch-2 item. With the
+fix the second enlist updates queue slot 0 and the index stays 1. `withdraw(1, 100e18)` then
+reads the attacker's own item (epoch 1, 100e18 booked), finds `100e18 - 100e18 < 100e18`, and
+reverts `AlreadyRollingOver`. The revert unwinds `run()`: the attacker gets 0 and the vault keeps
+all 201e18.
+
+**Provenance.** The Sherlock recommendation (issue 2) and the change Y2K merged in PR 128 (merge
+commit `4da8bba`) are the same: the assignment moves from after the if/else into the `else`
+branch, and Sherlock's fix review ("Fix looks good") signed off on it. PR 128 also renames the queue's `assets` to
+`shares` and changes other code; only the index move is adopted here. The patched file's
+`VaultFixed` (the PoC's control contract) is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18533-h-1-funds-can-be-stolen-because-of-incorrect-update-to-owner.sol](patch/src/test/18533-h-1-funds-can-be-stolen-because-of-incorrect-update-to-owner.sol);
+[test/18533-h-1-funds-can-be-stolen-because-of-incorrect-update-to-owner_patch.sol](test/18533-h-1-funds-can-be-stolen-because-of-incorrect-update-to-owner_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_buggy_index_withdraws_locked_100e18` (control, original code) | PASS: index moves 1 → 2, attacker withdraws 100e18, vault left with 101e18 and short 100e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `AlreadyRollingOver`; attacker 0, vault keeps 201e18, queue slot 0 still books 100e18 on epoch 1 |
+| `test_patched_reEnlistUpdatesOwnSlotAndKeepsLock` (re-enlist) | PASS: index stays 1, queue length stays 2, filler is still the epoch-2 tail |
+| `test_patched_enlistUpdateAndWithdrawUnlocked` (honest flow) | PASS: new enlist gets index 1, lowering it to 40e18 updates slot 0 in place, 60e18 withdraws and one more wei reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the `AlreadyRollingOver` revert in
+`withdraw`, reached because the index still names the attacker's own slot.
+
 ## How to reproduce
 
 ```bash

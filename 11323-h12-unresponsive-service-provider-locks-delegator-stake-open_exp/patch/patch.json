@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let anyone process a provider's claim, and settle a pending claim on undelegate",
+  "summary": "`claimRewardsFor(sp)` no longer reverts for callers other than the provider: anyone can process a provider's claim, as Audius did in PR #556. `undelegateStake` settles a pending claim through it instead of reverting, so an unresponsive provider can no longer lock its delegators' stake.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AudiusProject/audius-protocol/pull/556",
+    "note": "OpenZeppelin H12 recommended letting anyone call claimRewards with a service-provider argument. Audius did exactly that in PR #556 (merge commit fa058d7): claimRewards() became claimRewards(address _serviceProvider), with every msg.sender use replaced by _serviceProvider and no caller check. The patch makes the PoC's claimRewardsFor(sp) the same permissionless claim; in this model processing a claim only records the block in Staking's claim history, as ClaimsManager.processClaim does through Staking.updateClaimHistory. Audius kept the pending-claim require in undelegateStake, so a delegator sends claimRewards(sp) first and then undelegateStake. The PoC's run only calls undelegateStake, so the patch also replaces that require with a call that settles the pending claim first (our addition, same intent: rewards are still distributed before the stake leaves). Two lines in undelegateStake and the claimRewardsFor body are replaced in place; the storage layout is unchanged and claimRewardsFor keeps its selector (external becomes public so undelegateStake can call it)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/11323-h12-unresponsive-service-provider-locks-delegator-stake-open.sol",
+      "patched": "patch/src/test/11323-h12-unresponsive-service-provider-locks-delegator-stake-open.sol"
+    }
+  ],
+  "test": "test/11323-h12-unresponsive-service-provider-locks-delegator-stake-open_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "undelegate should revert",
+    "label": "Reverts with undelegate should revert: the exit settles the provider's claim and pays the 1000 AUDIO back, so nothing stays locked in the manager"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 114,
+    "title": "Fix: the provider's claim is processed for it",
+    "text": "claimRewardsFor no longer reverts with only service provider. Called from the delegator's undelegateStake, it records block 100 as the provider's last claim, which is past fundBlock 1, so claimPending turns false without the provider doing anything."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "Same run: the delegator receives 1000 AUDIO to stake",
+      "text": "run() starts as before at block 100, past the lockup expiry of block 50. The 1000 is minted and then delegated into the manager."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "Undelegate is attempted",
+      "text": "The provider has never claimed: lastClaimedFor is 0, behind fundBlock 1."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 106,
+      "title": "A pending claim is settled, not a revert",
+      "text": "Where the require used to revert, undelegateStake checks claimPending and, because it is true, processes the provider's claim through claimRewardsFor."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 60,
+      "title": "claimPending is true",
+      "text": "lastClaimedFor 0 is behind fundBlock 1 and the provider has an endpoint, exactly as on the original code."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 114,
+      "title": "Fix: the provider's claim is processed for it",
+      "text": "claimRewardsFor is open to any caller and records block 100 as the provider's last claim. The claim is no longer pending."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 108,
+      "title": "The 1000 AUDIO goes back to the delegator",
+      "text": "The transfer that never ran on the original code now runs: the manager pays the 1000 back."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "occurrence": 10,
+      "title": "Nothing is locked: the run reverts",
+      "text": "The undelegateStake call came back with ok = true, so the run's next check, require(!ok), fails with undelegate should revert and the whole run is rolled back."
+    }
+  ]
+}

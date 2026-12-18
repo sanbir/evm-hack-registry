@@ -79,6 +79,58 @@ The AMO receives the true FRAX amount and also 10,001,000 FPI. The truncated acc
 
 Require `frax_amount <= uint256(type(int256).max)` before the cast, which is the check now present on `frax-solidity` master. Apply the same bound in `receiveFRAXFromAMO` and in `price_info` before `int256(...)`.
 
+## Fix
+
+**Reject FRAX amounts above 2^255 - 1 before the int256 cast.** `giveFRAXToAMO` now requires
+`frax_amount <= (2**255 - 1)` before `int256(frax_amount)`. This is the check Frax shipped after
+the review ([frax-solidity commit d59e7b6](https://github.com/FraxFinance/frax-solidity/commit/d59e7b61ca9adf8d169aa0f7024d985410a013db)).
+The new line replaces the comment above the cast, so no line numbers move. The storage layout and
+the interface do not change.
+
+```diff
+     function giveFRAXToAMO(address destination_amo, uint256 frax_amount) external {
+         require(amos[destination_amo], "Invalid AMO");
+-        // @> VULN: int256(frax_amount) wraps above 2^255-1, so a full-width transfer is accounted as a small negative
++        require(frax_amount <= (2**255 - 1), "int256 overflow"); // FIX: reject amounts the int256 cast would wrap
+         int256 frax_amount_i256 = int256(frax_amount);
+         require((frax_borrowed_sum + frax_amount_i256) <= frax_borrow_cap, "Borrow cap");
+         frax_borrowed_balances[destination_amo] += frax_amount_i256;
+```
+
+**Why it stops the exploit.** The attack needs `int256(frax_amount)` to turn `2^256 - 1000e18`
+into `-1000e18`, so the borrow cap passes and `mintFPI` sees 10,001,000e18 of spare capacity.
+The amount is above `2^255 - 1`, so the call now reverts with `int256 overflow` before the cast.
+The revert unwinds the whole `run()`. No debt is booked, the AMO receives no FRAX, `mintFPI` never
+runs, and the FPI total supply stays 0 instead of 10,001,000e18. Every amount that fits in an
+`int256` behaves as before, and the borrow cap still stops it.
+
+**Provenance.** Trail of Bits (TOB-FRAXFPI-4) recommended checking the result of each explicit
+integer conversion. Frax commit d59e7b6 (11 May 2022) added the same
+`require(frax_amount <= (2**255 - 1), "int256 overflow")` to `giveFRAXToAMO` and
+`receiveFRAXFromAMO`, and range checks on the new cap in `setFraxBorrowCap`. This PoC's pool has
+only `giveFRAXToAMO`, so the patch adopts that one line. The Remediation section above also lists
+`price_info`. That commit did not change `price_info`, and the current master still has the
+unchecked casts there.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/17911-unsafe-integer-conversions-in-fpicontrollerpool-trailofbits.sol](patch/src/test/17911-unsafe-integer-conversions-in-fpicontrollerpool-trailofbits.sol);
+[test/17911-unsafe-integer-conversions-in-fpicontrollerpool-trailofbits_patch.sol](test/17911-unsafe-integer-conversions-in-fpicontrollerpool-trailofbits_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_truncated_cast_mints_spare_fpi` (control, original code) | PASS: cast is -1000e18, 10,001,000e18 FPI minted, AMO holds the full-width FRAX |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `int256 overflow`; FPI total supply 0, borrowed sum 0, AMO holds no FRAX |
+| `test_patched_honestLoanAndMintStillWork` (functionality) | PASS: a 1,000 FRAX loan books +1000e18 of debt and `mintFPI` mints 9,999,000e18 FPI |
+| `test_patched_boundaryAtInt256Max` (functionality) | PASS: `2^255 - 1` passes the new check and is stopped by `Borrow cap`; `2^255` reverts with `int256 overflow` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the new bound check in `giveFRAXToAMO`, which reverts.
+
 ## Sources
 
 - AuditVault finding: [17911-unsafe-integer-conversions-in-fpicontrollerpool-trailofbits](https://github.com/Auditware/AuditVault/blob/main/findings/17911-unsafe-integer-conversions-in-fpicontrollerpool-trailofbits.md)

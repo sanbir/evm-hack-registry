@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Catch the callback's revert without copying or logging its data",
+  "summary": "`afterOrderCancellation` now uses a bare `catch` and emits the error event with an empty reason, so the callback's revert data is never copied into the keeper's frame, decoded by `getRevertMessage` or logged. The catch costs the same for a 32,068-byte revert as for an empty one, so the once-counted keeper budget is enough and the honest order behind the malicious one is filled.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/gmx-io/gmx-synthetics/commit/b0bac262191f4f96edc9606192d2e4abfa043dc3",
+    "note": "The Sherlock report (issue 141) recommended counting callbackGasLimit three times in the gas estimate. GMX instead shipped b0bac262 (\"remove processing of callback error details\"): every callback catch in CallbackUtils became a bare `catch` and the error events lost their `reason`/`reasonBytes` parameters. The patch applies that change to this PoC's afterOrderCancellation. One deviation: the event declaration is kept and emitted with empty `reason`/`reasonBytes`, because OrderHandlerFixed (the PoC's control, left unchanged in the same file) emits the same event with four arguments. The gas effect is the same: nothing from the revert is copied."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18632-h-6-keepers-can-be-forced-to-waste-gas-with-long-revert-mess.sol",
+      "patched": "patch/src/test/18632-h-6-keepers-can-be-forced-to-waste-gas-with-long-revert-mess.sol"
+    }
+  ],
+  "test": "test/18632-h-6-keepers-can-be-forced-to-waste-gas-with-long-revert-mess_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "keeper batch did not revert",
+    "label": "Reverts with keeper batch did not revert: the 720,000 gas batch completes, the honest order is filled, and its 1000 USDC is paid out instead of staying locked"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 194,
+    "title": "Fix: the catch logs the failure without the revert data",
+    "text": "The callback still burns its 500,000 gas stipend and reverts with 32,068 bytes, but the bare catch never copies that returndata: no getRevertMessage decode, no 32KB log. The keeper frame pays a fixed, small cost here and has gas left to execute the next order."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 258,
+      "title": "Same run: the honest order escrows 1000 USDC",
+      "text": "run() probes the callback and creates the two orders as before: the malicious one first with the long-revert callback, the honest one second with 1000 USDC minted into the handler."
+    },
+    {
+      "contract": "exploit",
+      "line": 260,
+      "title": "The keeper calls executeBatch with the same 720,000 gas",
+      "text": "keeperBudget is unchanged: 220,000 base + 500,000 callback gas, counted once."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 113,
+      "occurrence": 5,
+      "title": "The callback still reverts with the 32,068-byte blob",
+      "text": "Inside the batch the callback spends its stipend and reverts with the long Error(string), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 194,
+      "title": "Fix: the catch does not touch the revert data",
+      "text": "The bare catch emits AfterOrderCancellationError with an empty reason. The 32KB returndata is not copied, decoded or logged, so the keeper frame keeps the gas the vulnerable catch spent on it."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 178,
+      "title": "The honest order is filled and paid",
+      "text": "The batch reaches the second order. locked[honest] drops to 0 and the handler transfers the 1000 USDC to the honest trader."
+    },
+    {
+      "contract": "exploit",
+      "line": 268,
+      "title": "The exploit's checks fail",
+      "text": "executeBatch returned true (batchOk). The exploit's closing require block starts here; require(!batchOk) on the next line reverts with keeper batch did not revert. The honest order was executed and nothing stayed locked."
+    }
+  ]
+}

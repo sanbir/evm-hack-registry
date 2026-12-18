@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restrict NFTFloorOracle.removeFeeder to the oracle admin",
+  "summary": "`removeFeeder` now carries `onlyRole(DEFAULT_ADMIN_ROLE)` in place of `onlyWhenFeederExisted`, the fix ParaSpace shipped in paraspace-core commit 780ff79. An outside caller can no longer strip the floor-price keepers, so the feeder keeps its `UPDATER_ROLE` and liquidations keep a refreshable price.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/parallel-finance/paraspace-core/commit/780ff7944f04fa55a6bb4e01ef2ffbb10f805983",
+    "note": "The Code4rena recommendation was to add onlyRole(DEFAULT_ADMIN_ROLE) to removeFeeder; ParaSpace confirmed it (duplicate #55) and shipped it in commit 780ff79 ('fix: nftOracle remove feeder invalid access (#263)'), which replaces onlyWhenFeederExisted with onlyRole(DEFAULT_ADMIN_ROLE). _removeFeeder keeps its own onlyWhenFeederExisted, so the existence check still runs. The patch adopts only that change; the same commit's new batch removeFeeders, the getPrice zero-price check and the _removeFeeder index bookkeeping are other issues and are left out. Model adjustment: the PoC's reduced oracle granted DEFAULT_ADMIN_ROLE to its constructor's msg.sender, and the Exploit deploys the oracle itself, so the attacker was the admin and the modifier alone would not stop it. The real oracle grants the role to an explicit _admin argument of initialize (the ParaSpace admin), never implicitly to the deployer; the Exploit's constructor call passes no admin and may not be changed, so the patched oracle grants the role to a named ADMIN constant (0xAD). The Exploit's own code is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/15977-h-04-anyone-can-prevent-themselves-from-being-liquidated-as.sol",
+      "patched": "patch/src/test/15977-h-04-anyone-can-prevent-themselves-from-being-liquidated-as.sol"
+    }
+  ],
+  "test": "test/15977-h-04-anyone-can-prevent-themselves-from-being-liquidated-as_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "missing role",
+    "maxProfitWei": "0",
+    "label": "Reverts with \"missing role\": the oracle keeps its 1 feeder and its UPDATER_ROLE, liquidations still work"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 69,
+    "title": "Fix: removeFeeder now requires the admin role",
+    "text": "removeFeeder carries onlyRole(DEFAULT_ADMIN_ROLE) instead of onlyWhenFeederExisted. The caller is the Exploit contract, which does not hold the role, so the modifier reverts with \"missing role\" before _removeFeeder runs: the feeder stays registered and keeps UPDATER_ROLE, and run() reverts with the oracle unchanged."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "Same attack: baseline liquidation works",
+      "text": "run() starts exactly as before. With one registered feeder and a fresh floor price, liquidateERC721 succeeds."
+    },
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "One keeper is registered",
+      "text": "feederCount() is 1: the oracle's only floor-price keeper is 0xFEED."
+    },
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "The exploit calls removeFeeder(0xFEED)",
+      "text": "The same call as in the vulnerable run. The Exploit is not the oracle admin."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 69,
+      "title": "Fix: removeFeeder is admin-only now",
+      "text": "The call enters removeFeeder, which now runs onlyRole(DEFAULT_ADMIN_ROLE) first. Existence is checked later, inside _removeFeeder."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 48,
+      "title": "The admin check reverts",
+      "text": "The Exploit does not hold DEFAULT_ADMIN_ROLE, so the require fails with \"missing role\". The feeder list still holds 0xFEED, its UPDATER_ROLE is kept and the floor price can still be refreshed, so liquidations are not blocked."
+    }
+  ]
+}

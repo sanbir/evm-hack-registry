@@ -1,0 +1,17 @@
+--- a/test/18030-liquity-zero-icr-trove-removal.sol
++++ b/test/18030-liquity-zero-icr-trove-removal.sol
+@@ -11,10 +11,10 @@
+     function reInsert(address _id, uint256 _newICR, uint256, address, address) external {
+         require(contains[_id], "missing");
+         contains[_id] = false;
+-        if (_newICR > 0) {
+-            contains[_id] = true;
+-        }
+-        // @> VULN: an ICR of zero removes the node but does not reinsert it.
++        require(_newICR > 0, "SortedTroves: ICR must be positive"); // FIX: a zero ICR reverts
++        contains[_id] = true;
++        // FIX (Liquity commit df289a9): the node is always reinserted, so a removed trove can no
++        // longer stay out of the list while TroveManager still believes it exists.
+     }
+ 
+     function addColl(address id) external {

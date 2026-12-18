@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop burning sold EST out of the pair's balance",
+  "summary": "ESTToken no longer records a `_pendingSellBurn` on sells and no longer burns that amount out of the EST/WBNB pair (followed by `sync()`) on the next transfer. Without that hidden reserve burn, the skim loop cannot shrink the pool's EST side, the attacker runs out of EST and the whole flash-loan transaction reverts.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blocksec.com/blog/weekly-web3-security-incident-roundup-mar-23-mar-29-2026",
+    "note": "BlockSec's analysis names two causes: BNBDeposit's claim, computed from its own EST balance and the EST spot price, and EST's burn mechanism, which burns tokens out of the EST/WBNB pool so an attacker can shrink the pool's reserves. No fix commit, patched redeploy or project post-mortem was found, so the code fix is ours. It removes the second cause, the one that takes the LPs' WBNB: the deferred sell burn in ESTToken._transfer() and the line that records it. _pendingSellBurn stays declared (unused) so the storage layout is unchanged; no interface change. BNBDeposit's balance-proportional, spot-priced claim is left as is: it still pays the attacker 17,115,786 EST, but without the pool burn that EST cannot drain the pool. The hourly 0.08% autoBurnLiquidityPairTokens() also burns from the pair but is rate-limited and not what the attack uses; it is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd4524be41cd452576ab9ff7b68a0b89af8498a91",
+      "chainId": 56,
+      "contractName": "ESTToken",
+      "files": ["ESTToken.sol"]
+    }
+  ],
+  "test": "test/EST_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SafeMath: subtraction overflow",
+    "label": "Reverts with \"SafeMath: subtraction overflow\": the attacker runs out of EST in round 18 of the skim loop; the pool keeps its 154.57 WBNB and the 20,000 WBNB flash loan unwinds"
+  },
+  "fix": {
+    "contract": "0xd4524be41cd452576ab9ff7b68a0b89af8498a91",
+    "file": "ESTToken.sol",
+    "line": 422,
+    "occurrence": 159,
+    "title": "Fix: the next transfer no longer burns EST out of the pair",
+    "text": "This is the attacker's second donation to the pair in the skim loop. In the original token, this transfer first burned the previous round's 'sell' (up to 10% of the pair's EST balance) straight out of the pair and called sync(), deleting EST reserve while no WBNB left. The patched _transfer() has no deferred burn, so execution goes straight to the normal transfer logic and the pair's reserves stay at 20,150.96 WBNB / 9,199,687 EST."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/EST_exp.sol",
+      "line": 112,
+      "title": "Same attack: flash-borrow 20,000 WBNB",
+      "text": "start() takes the same 20,000-WBNB Moolah flash loan. Everything else runs inside onMoolahFlashLoan, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/EST_exp.sol",
+      "line": 128,
+      "title": "29 deposits into BNBDeposit (unchanged)",
+      "text": "The attacker deposits 0.3 BNB 29 times, gaining an LP share and a USD cost basis in BNBDeposit. The patch does not touch BNBDeposit."
+    },
+    {
+      "contract": "0xe71547170c5ad5120992b85cf1288fab23d29a61",
+      "file": "BNBDeposit.sol",
+      "line": 338,
+      "title": "The claim still pays 17,115,786 EST",
+      "text": "After 400 WBNB of EST is pushed into BNBDeposit, the 1-EST transfer triggers _claimToken, which still pays the attacker 17,115,786 EST from its inflated balance. This fix does not change that; it removes what made this EST worth the pool's WBNB."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/EST_exp.sol",
+      "line": 138,
+      "title": "All the flash WBNB goes into the pool",
+      "text": "The big buy swaps 19,591 WBNB for EST sent to BNBDeposit, leaving the pool at 20,150.96 WBNB / 9,199,687 EST, as before. The attacker now has to shrink the EST side to get that WBNB back."
+    },
+    {
+      "contract": "0xd4524be41cd452576ab9ff7b68a0b89af8498a91",
+      "file": "ESTToken.sol",
+      "line": 422,
+      "occurrence": 159,
+      "title": "Fix: no burn out of the pair",
+      "text": "Each round donates 968,388 EST to the pair and skims it to BNBDeposit. In the original token every round also burned about 10% of the pair's EST and synced; now nothing is burned, so the EST reserve stays at 9,199,687 round after round."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/EST_exp.sol",
+      "line": 144,
+      "occurrence": 88,
+      "title": "Round 18: the attacker is out of EST",
+      "text": "After 17 rounds the attacker has about 653,000 EST left, less than the 968,388 EST this transfer sends, so ESTToken reverts with \"SafeMath: subtraction overflow\". The whole transaction, flash loan included, unwinds; the pool keeps its 154.57 WBNB."
+    }
+  ]
+}

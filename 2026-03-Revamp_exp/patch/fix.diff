@@ -1,0 +1,11 @@
+--- a/Revamp.sol
++++ b/Revamp.sol
+@@ -956,7 +956,7 @@
+             fromReward = pending;
+             fromPrincipal = amount - pending;
+         }
+-        require(fromPrincipal <= user.totalContributed, "Exceeds bal");
++        require(fromPrincipal == 0, "Principal funds rewards"); // FIX: a contribution pays earlier contributors, so it cannot also be withdrawn
+ 
+         uint256 feePart = 0;
+         if (fromReward > 0) {

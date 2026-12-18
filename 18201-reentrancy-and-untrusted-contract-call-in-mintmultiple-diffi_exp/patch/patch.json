@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Guard mintMultiple and mint with a reentrancy lock",
+  "summary": "`mintMultiple()` and `mint()` now carry Origin's `nonReentrant` modifier, the fix Origin shipped for this finding. `mintMultiple` holds the lock while it calls each asset's `transferFrom`, so the malicious asset's callback into `mint()` reverts with `Reentrant call` and the whole `mintMultiple` is rolled back.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/OriginProtocol/origin-dollar/commit/c9e3adc7a4f3bd1d8c2cf58135ee7c81479761fa",
+    "note": "Origin fixed TOB-OUSD-10 in commit c9e3adc (PR #380, 'Reentrancy fix (TOB-OUSD-10)'): a nonReentrant modifier in Governable that keeps its status in the fixed slot keccak256(\"OUSD.reentry.status\"), applied to mint, mintMultiple, redeem, redeemAll, allocate and rebase. The same commit also made mintMultiple revert on unsupported assets and zero amounts and minted OUSD before the transfers. The model's VaultCore has only mintMultiple and mint and no asset registry, so the patch adopts the guard on those two functions, with Origin's modifier copied in (same slot, same constants, same revert string). No state variable is added, so the storage layout is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18201-reentrancy-and-untrusted-contract-call-in-mintmultiple-diffi.sol",
+      "patched": "patch/src/test/18201-reentrancy-and-untrusted-contract-call-in-mintmultiple-diffi.sol"
+    }
+  ],
+  "test": "test/18201-reentrancy-and-untrusted-contract-call-in-mintmultiple-diffi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Reentrant call",
+    "label": "Reverts with Reentrant call: the callback cannot re-enter mint(), rebaseCount stays 0"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 76,
+    "title": "Fix: mintMultiple reverts when the asset calls back into the vault",
+    "text": "mintMultiple() takes the reentrancy lock before it calls each asset. The malicious asset's transferFrom calls vault.mint(1), whose nonReentrant check finds the lock held and reverts with Reentrant call. The revert unwinds the callback, the transfer and mintMultiple itself, so no re-entrant mint is ever recorded."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Same attack: deploy the patched vault",
+      "text": "run() starts exactly as before and deploys VaultCore, now with nonReentrant on mintMultiple() and mint(). The lock lives in a fixed storage slot, so nothing else about the vault changes."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Deploy the malicious asset (unchanged)",
+      "text": "CallbackAsset's transferFrom still calls vault.mint(1) instead of moving tokens."
+    },
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "Fix: the callback hits the lock",
+      "text": "mintMultiple() holds the lock while it calls transferFrom. The callback's mint(1) checks the lock, finds it entered and reverts with Reentrant call. The revert propagates through the asset and mintMultiple, so run() reverts: rebaseCount stays 0 and no temporary imbalance can be observed or used."
+    }
+  ]
+}

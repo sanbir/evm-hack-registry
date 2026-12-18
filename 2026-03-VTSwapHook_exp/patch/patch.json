@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject exact-output swaps the hook cannot price",
+  "summary": "`_getUnspecifiedAmount()` now reverts unless `amountSpecified < 0` (exact input). Both the helper's quote and the hook's reserve update treat `specifiedAmount` as the amount paid in, so an exact-output request for 1,719,220 ATH was priced as if the caller were selling 1,719,220 vATH and charged only 718,293 vATH. That swap now reverts and the whole round trip is rolled back.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy was found (the only public source is the DefimonAlerts alert; searches for VTSwapHook / VTSwapHookHelper / the LNT Aethir vault found no code or analysis). The VTSwapHookHelper that does the pricing (0xa341e92b22b1a2c94b24163eae09aed34e8ea134) is not verified on Arbiscan, so the patch is in the verified hook. The PoC's trace shows the cause: for the second, exact-output leg (zeroForOne, amountSpecified = +1,719,220 ATH) the helper logs `VT => T` with specifiedAmount 1,719,220 and amountAfterFee 1,714,078, i.e. it applies the fee to the requested output and quotes it as vATH sold, returning 718,293 as the vATH input. BaseCustomCurve then charges 718,293 vATH for 1,719,220 ATH. The hook's own reserve update has the same exact-input assumption (it adds specifiedAmount to the incoming side). The patch restricts the hook to exact-input swaps, the only mode its pricing and bookkeeping implement; exact-input swaps in both directions are unchanged. The write-up's stated root cause (pre-fee amount credited to the incoming reserve) is ordinary fee retention: the hook really does take the full input as PoolManager claims."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xbf4b4a83708474528a93c123f817e7f2a0637a88",
+      "chainId": 42161,
+      "contractName": "VTSwapHook",
+      "files": [
+        "src/market/VTSwapHook.sol"
+      ]
+    }
+  ],
+  "test": "test/VTSwapHook_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Exact output not supported",
+    "label": "Reverts with \"Exact output not supported\" (wrapped by the PoolManager): nothing taken, the hook keeps its vATH and ATH"
+  },
+  "fix": {
+    "contract": "0xbf4b4a83708474528a93c123f817e7f2a0637a88",
+    "file": "src/market/VTSwapHook.sol",
+    "line": 185,
+    "occurrence": 2,
+    "title": "Fix: the exact-output leg is refused",
+    "text": "The second swap asks for exactly 1,719,220 ATH out (amountSpecified > 0). The hook's helper would quote that amount as vATH sold and charge only 718,293 vATH for it. The patched hook reverts when amountSpecified >= 0, so this swap fails; the PoolManager wraps the revert and the whole unlock, including the first swap, is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Same attack: open a Uniswap V4 unlock",
+      "text": "execute() approves both tokens and calls manager.unlock(\"\"), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Exact-in ATH->vATH swap (still allowed)",
+      "text": "The first leg sells 747,173 ATH (35% of reserve1) as an exact-input swap. Exact input is the mode the hook prices correctly, so the patched hook accepts it."
+    },
+    {
+      "contract": "0xbf4b4a83708474528a93c123f817e7f2a0637a88",
+      "file": "src/market/VTSwapHook.sol",
+      "line": 185,
+      "occurrence": 1,
+      "title": "The new check passes for exact input",
+      "text": "amountSpecified is negative (exact input), so the new check passes and the helper quotes 1,719,220 vATH out for the 747,173 ATH in."
+    },
+    {
+      "contract": "0xbf4b4a83708474528a93c123f817e7f2a0637a88",
+      "file": "src/market/VTSwapHook.sol",
+      "line": 200,
+      "title": "Reserves move as before",
+      "text": "The full ATH input (fee included) is added to the T reserve and the vATH output is taken from the VT reserve. This is normal fee retention: the hook really received the whole input as PoolManager claims."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "Exact-output vATH->ATH swap",
+      "text": "The attacker now asks for exactly 1,719,220 ATH out (positive amountSpecified). On the original hook this was priced as 1,719,220 vATH sold and cost only 718,293 vATH."
+    },
+    {
+      "contract": "0xbf4b4a83708474528a93c123f817e7f2a0637a88",
+      "file": "src/market/VTSwapHook.sol",
+      "line": 185,
+      "occurrence": 2,
+      "title": "Fix: exact output is refused",
+      "text": "amountSpecified >= 0, so the hook reverts with \"Exact output not supported\". The revert unwinds the swap, the unlock callback and the first swap: no deltas, nothing taken, the hook keeps all its vATH and ATH."
+    }
+  ]
+}

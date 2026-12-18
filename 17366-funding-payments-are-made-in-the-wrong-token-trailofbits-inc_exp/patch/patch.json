@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Convert each market's vBase funding to UA with its index price before settlePnL",
+  "summary": "`_settleUserFundingPayments` now multiplies each market's `settleTrader` figure (funding rate times the vBase position) by that market's `indexPrice()` before summing, and `settlePnL` credits UA. Alice's 0.05 vBase of funding is paid as 1,000 UA, so nothing is paid in the wrong token or at the wrong scale.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/2022-09-incrementprotocol-securityreview.pdf",
+    "note": "Trail of Bits TOB-INC-6 recommends converting vBase amounts to UA with vBase.indexPrice() before vault.settlePnL. The report has no fix log for this finding. Increment's released code (Increment-Finance/increment-protocol main, Perpetual._updateFundingRate L1050) instead quotes the funding premium as marketTwap - oracleTwap, a UA-per-vBase price difference, where the audited commit 9e63bd0 (L1051) divided it by oracleTwap; that makes rate x vBase a UA amount at accrual time, the same conversion done earlier. This reduction has no accrual function (the cumulative rate is a constructor input), so the patch follows the recommendation at the settlement call, converting per market inside the loop because each market has its own index. In the reduction Vault.settlePnL stands for the unit by minting vBase; the patch makes it credit UA, the ledger the reviewed Vault.settlePnL updates. Layout and interfaces are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/17366-funding-payments-are-made-in-the-wrong-token-trailofbits-inc.sol",
+      "patched": "patch/src/test/17366-funding-payments-are-made-in-the-wrong-token-trailofbits-inc.sol"
+    }
+  ],
+  "test": "test/17366-funding-payments-are-made-in-the-wrong-token-trailofbits-inc_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "token A",
+    "label": "Reverts with token A: Alice is paid 1,000 UA and 0 vBase, so the run's check for the unconverted 0.05 vBase fails"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 112,
+    "occurrence": 13,
+    "title": "Fix: the vBase funding figure is multiplied by the index",
+    "text": "settleTrader still returns 0.05 vBase (the rate gap times the 1 vBase short). Back in the loop, the clearing house multiplies it by the perpetual's indexPrice, 20,000 UA per vBase, and divides by 1e18 before adding it to fundingPayments: 0.05 x 20,000 = 1,000 UA."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "Same run: Alice settles a 1 vBase short",
+      "text": "Her cumulative funding is 0 and the market's is 0.05. The index is 20,000 UA per vBase, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 48,
+      "title": "The perpetual still returns 0.05 vBase (unchanged)",
+      "text": "upcomingFundingRate 0.05 times vBaseAmountToSettle 1, divided by 1e18, is 0.05 vBase. The perpetual is not changed."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 25,
+      "title": "The clearing house reads the market's index",
+      "text": "indexPrice() returns 20,000e18: 20,000 UA per vBase. The vulnerable code never read it."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 112,
+      "occurrence": 13,
+      "title": "Fix: converted at the index into UA",
+      "text": "The 0.05 vBase times 20,000, divided by 1e18, is added to fundingPayments: 1,000 UA."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 119,
+      "title": "settlePnL gets 1,000 UA",
+      "text": "The amount handed to the vault is now a UA amount, 1,000,000,000,000,000,000,000 base units, not the raw 0.05 figure."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 74,
+      "title": "The vault credits 1,000 UA",
+      "text": "settlePnL mints UA, the quote the funding is denominated in. No vBase is minted."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "The check for 0.05 vBase fails",
+      "text": "The run requires Alice to hold the unconverted 0.05 vBase. She holds 0, so require reverts with token A and the run is rolled back. Settled directly, the same funding pays her 1,000 UA."
+    }
+  ]
+}

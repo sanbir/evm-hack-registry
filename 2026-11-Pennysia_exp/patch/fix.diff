@@ -1,0 +1,29 @@
+--- a/src/modules/SettlementSync.sol
++++ b/src/modules/SettlementSync.sol
+@@ -32,6 +32,7 @@
+ 
+         // Validate route
+         if (venue == address(0) || venue == address(this)) revert SelfVenueForbidden();
++        if (!syncVenueAllowed[venue]) revert VenueNotAllowed(venue);
+         if (spendAs != address(0) && allowanceTarget == address(0)) revert InvalidAddress();
+         if (allowanceTarget == address(this)) revert SelfVenueForbidden();
+ 
+@@ -73,5 +74,18 @@
+         // Settle: user gets netBuy, rest swept to feeRecipient
+         TokenLib.settleBalances(sellToken, spendAs, buyToken, ctx.caller, ctx.feeTo, netBuy, spendAfter, buyAfter);
+     }
++
++    error VenueNotAllowed(address venue);
++
++    event SyncVenueAllowedUpdated(address indexed venue, bool allowed);
++
++    /// @dev Owner-managed SYNC venue allowlist (default empty). Settlement holds user approvals,
++    ///      so it must only ever call vetted swap venues, never a token or other arbitrary target.
++    mapping(address => bool) public syncVenueAllowed;
++
++    function setSyncVenueAllowed(address venue, bool allowed) external onlyOwner {
++        syncVenueAllowed[venue] = allowed;
++        emit SyncVenueAllowedUpdated(venue, allowed);
++    }
+ }
+ 

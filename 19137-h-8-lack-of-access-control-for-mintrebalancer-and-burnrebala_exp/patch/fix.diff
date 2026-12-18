@@ -1,0 +1,44 @@
+--- a/test/19137-h-8-lack-of-access-control-for-mintrebalancer-and-burnrebala.sol
++++ b/test/19137-h-8-lack-of-access-control-for-mintrebalancer-and-burnrebala.sol
+@@ -40,19 +40,37 @@
+         collateral = _collateral;
+     }
+ 
+-    function mintRebalancer(uint256 amount) public {
+-        // @> VULN: no onlyBalancer — any caller mints unbacked USSD onto this contract.
++    function mintRebalancer(uint256 amount) public onlyBalancer {
++        // FIX: onlyBalancer — only the configured rebalancer can mint USSD onto this contract.
+         token.mint(address(this), amount);
+     }
+ 
+-    function burnRebalancer(uint256 amount) public {
+-        // @> VULN: no onlyBalancer — any caller burns the protocol's USSD inventory.
++    function burnRebalancer(uint256 amount) public onlyBalancer {
++        // FIX: onlyBalancer — only the configured rebalancer can burn the protocol's USSD inventory.
+         token.burn(address(this), amount);
+     }
+ 
+     function collateralFactor() public view returns (uint256) {
+         return (collateral * 1e6) / token.totalSupply();
+     }
++
++    // FIX: the rebalancer role, as in USSD: set by the controller, checked by onlyBalancer.
++    address public rebalancer;
++    address public control = msg.sender;
++
++    modifier onlyControl() {
++        require(msg.sender == control, "ctrl");
++        _;
++    }
++
++    modifier onlyBalancer() {
++        require(msg.sender == rebalancer, "bal");
++        _;
++    }
++
++    function setRebalancer(address _rebalancer) public onlyControl {
++        rebalancer = _rebalancer;
++    }
+ }
+ 
+ contract Exploit {

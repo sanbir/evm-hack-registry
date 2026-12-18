@@ -1,0 +1,22 @@
+--- a/src/cauldrons/CauldronV4.sol
++++ b/src/cauldrons/CauldronV4.sol
+@@ -525,7 +525,7 @@
+                 _cookActionLiquidate(datas[i]);
+             } else {
+                 (bytes memory returnData, uint8 returnValues, CookStatus memory returnStatus) = _additionalCookAction(action, status, values[i], datas[i], value1, value2);
+-                status = returnStatus;
++                status.needsSolvencyCheck = status.needsSolvencyCheck || returnStatus.needsSolvencyCheck;
+                 
+                 if (returnValues == 1) {
+                     (value1) = abi.decode(returnData, (uint256));
+--- a/src/cauldrons/CauldronV4.sol
++++ b/src/cauldrons/CauldronV4.sol
+@@ -525,7 +525,7 @@
+                 _cookActionLiquidate(datas[i]);
+             } else {
+                 (bytes memory returnData, uint8 returnValues, CookStatus memory returnStatus) = _additionalCookAction(action, status, values[i], datas[i], value1, value2);
+-                status = returnStatus;
++                status.needsSolvencyCheck = status.needsSolvencyCheck || returnStatus.needsSolvencyCheck;
+                 
+                 if (returnValues == 1) {
+                     (value1) = abi.decode(returnData, (uint256));

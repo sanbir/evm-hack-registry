@@ -1,0 +1,32 @@
+--- a/src/PRXVTStaking.sol
++++ b/src/PRXVTStaking.sol
+@@ -497,5 +497,29 @@
+      */
+     function totalSupply() public view override(ERC20, IERC20) returns (uint256) {
+         return _totalStaked;
++    }
++
++    /**
++     * @notice Settle rewards for sender and receiver before stPRXVT moves between accounts
++     * @dev Mint and burn are already settled by stake()/withdraw() through updateReward(msg.sender)
++     */
++    function _update(address from, address to, uint256 value) internal override {
++        if (from != address(0) && to != address(0)) {
++            _settleReward(from);
++            if (to != from) {
++                _settleReward(to);
++            }
++        }
++        super._update(from, to, value);
+     }
++
++    /**
++     * @notice Same bookkeeping as the updateReward modifier, for one account
++     */
++    function _settleReward(address account) internal {
++        rewardPerTokenStored = rewardPerToken();
++        lastUpdateTime = lastTimeRewardApplicable();
++        rewards[account] = earned(account);
++        userRewardPerTokenPaid[account] = rewardPerTokenStored;
++    }
+ }

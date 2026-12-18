@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let DolaSavings.stake() credit only the caller, so nobody can donate stake to sDOLA",
+  "summary": "`stake(amount, recipient)` now requires `recipient == msg.sender`. sDOLA's `totalAssets()` is its DolaSavings balance, so staking on its behalf raised `convertToAssets()` (and the LlamaLend oracle price) with no shares minted; the attacker's 190,777 DOLA stake for sDOLA, which made 27 positions liquidatable, now reverts and the whole attack unwinds.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.llamarisk.com/research/llamalend-sdola-long2-post-mortem",
+    "note": "The LlamaRisk post-mortem (with Swiss Stake, CurveDocs and Wavey) names four factors: permissionless LLAMMA swaps, 87.9% of sDOLA supply sitting in the AMM, a manipulable convertToAssets() because DolaSavings.stake(amount, recipient) is permissionless (staking on behalf of sDOLA raises its assets without minting shares), and an oracle (CryptoFromPoolVaultWAgg 0x88822eE517Bfe9A1b97bf200b0b6D3F356488fF2) that reads the vault rate with no smoothing. The incident response was operational: the market's oracle cannot be changed, so sDOLA-long2 was deprecated, removed from the UI and given a higher borrow rate, and borrowers are being reimbursed. Curve's code response is a new EMA-dampened ERC4626 oracle for new markets (curvefi/curve-stablecoin PR #220, https://github.com/curvefi/curve-stablecoin/pull/220, OracleAndEMAERC4626.vy, Vyper 0.4.3: report min(spot, EMA) of convertToAssets). That fix cannot be applied here: the deployed oracle is Vyper 0.3.10 with no storage for an EMA, it has no source view in the Playground bundle, and build-poc-patch compiles Solidity only. This code fix is ours and removes the post-mortem's donation factor (also remediation item 4 of the write-up): stake() credits only msg.sender, the oracle's own docstring precondition (only for vaults that cannot be affected by a donation attack) then holds for sDOLA. sDOLA's deposit() and buyDBR() stake for themselves and keep working; buyDBR revenue stays streamed over a week. Checked on chain: across every DolaSavings Stake event from deployment to block ~25.85M (Etherscan logs), the only stakes with caller != recipient are this attack (block 24,566,937) and a follow-on copycat (block 24,567,962), both crediting sDOLA. The zero-address check is subsumed (msg.sender is never zero). No storage, constructor or interface change."
+  },
+  "targets": [
+    { "kind": "etch", "address": "0xe5f24791e273cb96a1f8e5b67bc2397f0ad9b8b4", "chainId": 1, "contractName": "DolaSavings", "files": ["src/DolaSavings.sol"] }
+  ],
+  "test": "test/Curve_LlamaLend_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Only self",
+    "maxProfitWei": "0",
+    "label": "Reverts with \"Only self\": the share price stays at 1.189 DOLA per sDOLA, no borrower is liquidated (the sDOLA market keeps its 30 loans), profit 0"
+  },
+  "fix": {
+    "contract": "0xe5f24791e273cb96a1f8e5b67bc2397f0ad9b8b4",
+    "file": "src/DolaSavings.sol",
+    "line": 136,
+    "title": "Fix: stake() credits only the caller",
+    "text": "The attacker calls stake(190,777 DOLA, sDOLA) to raise sDOLA's backing without minting shares. stake() now requires recipient == msg.sender, so the call reverts with \"Only self\". sDOLA's convertToAssets(1e18) stays at 1.189 instead of jumping to 1.353, the oracle price does not move, and the revert unwinds both flash loans and everything the attack did before."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/Curve_LlamaLend_exp.sol",
+      "line": 79,
+      "title": "Same attack: nested Morpho flash loans",
+      "text": "start() flash-borrows 10,000,000 USDC, and the callback flash-borrows all of Morpho's WETH, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/Curve_LlamaLend_exp.sol",
+      "line": 100,
+      "title": "25,000,000 crvUSD minted against the WETH",
+      "text": "A loan in the WETH LlamaLend market turns the flash-loaned WETH into a crvUSD war chest. Nothing here touches DolaSavings."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/Curve_LlamaLend_exp.sol",
+      "line": 104,
+      "title": "The big swap still goes through",
+      "text": "exchange(0, 1, 16,000,000 crvUSD) sells 13.25M crvUSD into the sDOLA market's AMM, converting the borrowers' sDOLA bands into crvUSD (soft liquidation). Without the donation that follows, this and the redeem leave every position healthy: users_to_liquidate() returns 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/Curve_LlamaLend_exp.sol",
+      "line": 107,
+      "title": "Redeem the sDOLA bought from the AMM",
+      "text": "Redeeming it shrinks sDOLA's supply, so a small change in its DolaSavings balance would now move the share price a lot. The redeem itself leaves the price at 1.189."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/Curve_LlamaLend_exp.sol",
+      "line": 108,
+      "title": "The donation: stake DOLA on behalf of sDOLA",
+      "text": "The attacker tries to stake 190,777 DOLA with sDOLA as the recipient, which on the original code lifted convertToAssets(1e18) from 1.189 to 1.353 and made 27 positions liquidatable."
+    },
+    {
+      "contract": "0xe5f24791e273cb96a1f8e5b67bc2397f0ad9b8b4",
+      "file": "src/DolaSavings.sol",
+      "line": 136,
+      "title": "Fix: only the caller can be credited",
+      "text": "recipient is sDOLA, msg.sender is the attack contract, so stake() reverts with \"Only self\". The whole transaction unwinds: no liquidations, no profit."
+    }
+  ]
+}

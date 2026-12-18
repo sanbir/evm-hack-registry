@@ -1,0 +1,23 @@
+--- a/test/17619-publish-subscribe-protocol-users-are-vulnerable-to-a-denial.sol
++++ b/test/17619-publish-subscribe-protocol-users-are-vulnerable-to-a-denial.sol
+@@ -107,9 +107,9 @@
+         require(sponsor_ != address(0), "Sponsor address zero");
+         require(requester != address(0), "Requester address zero");
+         require(fulfillFunctionId_ != bytes4(0), "Fulfill function ID zero");
+-        // @> VULN: encodePacked of two dynamic byte strings collides when a byte moves from parameters into conditions
++        // FIX: abi.encode length-prefixes parameters and conditions, so a shifted byte is a different id
+         subscriptionId = keccak256(
+-            abi.encodePacked(
++            abi.encode(
+                 chainId_,
+                 airnode_,
+                 templateId_,
+@@ -137,7 +137,7 @@
+     function publish(bytes calldata parameters, bytes calldata conditions) external returns (bytes32 subscriptionId) {
+         require(pending[msg.sender] >= FEE, "fee");
+         subscriptionId = keccak256(
+-            abi.encodePacked(
++            abi.encode( // FIX: publish derives the id the same way storeSubscription does
+                 chainId,
+                 airnode,
+                 templateId,

@@ -77,6 +77,59 @@ The seller cannot complete the sale. 2 NFTs remain in the pair and 0 WETH is pai
 
 Compute `priceToFillAt` from the royalty registry's return value for that exact fill size, instead of scaling a single fraction across the binary search.
 
+## Fix
+
+**Price the sell fill with the royalty the pair charges for that fill size.** `quoteLinear`
+subtracts the pair's own royalty for this number of NFTs (gross minus `pair.actualOutput(numItems)`)
+instead of a constant 10 percent of the gross, so it changes from `pure` to `view`. Nothing else
+changes: the pair, the storage layout and the function signatures are as before.
+
+```diff
+-    function quoteLinear(uint256 numItems) public pure returns (uint256 currentOutput) {
++    function quoteLinear(uint256 numItems) public view returns (uint256 currentOutput) {
+         currentOutput = numItems * 0.5 ether;
+-        // @> VULN: currentOutput is reduced by a constant royalty fraction, so a non-linear royalty makes the quote unpayable
+-        currentOutput -= currentOutput * ROYALTY_AMOUNT / BASE;
++        uint256 royaltyTotal = currentOutput - pair.actualOutput(numItems); // FIX: the royalty the pair charges for this exact fill size
++        currentOutput -= royaltyTotal; // FIX: no constant fraction, so the quote is the output the pair will pay
+     }
+```
+
+**Why it stops the exploit.** The sale failed because the router demanded 0.9 ETH (1 ETH less 10
+percent) while the pair, charging 0.8 ETH of royalty on 2 NFTs, could pay only 0.2 ETH. With the
+fix the minimum output for 2 NFTs is 0.2 ETH, the pair's slippage check passes, the seller receives
+0.2 WETH and the 2 NFTs leave the pair (the pair keeps the 0.8 ETH royalty). The PoC's `run()`
+asserts that the sale fails, so on the patched code it reverts with `sell succeeded` and is rolled
+back. A 1-NFT sale, where the royalty is linear, is still quoted at 0.45 ETH and pays that.
+
+**Provenance.** Cyfrin's recommendation: compute `priceToFillAt` from the actual royalty amount
+instead of assuming it is linear. Sudoswap acknowledged the finding ("the majority of NFTs will be
+ERC-2981 compliant") and did not change it: `_findMaxFillableAmtForSell` on
+[lssvm2 main](https://github.com/sudoswap/lssvm2/blob/main/src/VeryFastRouter.sol) still subtracts
+`currentOutput * royaltyAmount / BASE`. The same router already prices a fill exactly in
+`getNFTQuoteForSellOrderWithPartialFill`, which calls `pair.calculateRoyaltiesView(nftId, output)`
+for each fill size. The patch applies that idea to this reduction's quote, where the pair's royalty
+for a fill is the gross minus `actualOutput(numItems)`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18413-linearity-assumption-on-the-royalty-can-lead-to-denial-of-se.sol](patch/src/test/18413-linearity-assumption-on-the-royalty-can-lead-to-denial-of-se.sol);
+[test/18413-linearity-assumption-on-the-royalty-can-lead-to-denial-of-se_patch.sol](test/18413-linearity-assumption-on-the-royalty-can-lead-to-denial-of-se_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_linear_quote_reverts_and_nfts_stay` (control, original code) | PASS: linear minimum 0.9 ETH, curve pays 0.2 ETH, 2 NFTs stuck in the pair, seller paid 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `sell succeeded`; the quote for 2 NFTs is 0.2 ETH, the same sale pays the seller 0.2 WETH and leaves 0 NFTs in the pair |
+| `test_patched_linearRoyaltySaleStillPaysQuote` (functionality) | PASS: 1 NFT is quoted at 0.45 ETH and the sale pays 0.45 WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed router. "Go to the fix" stops on the quote inside `sell` that now reads
+the pair's royalty for 2 NFTs.
+
 ## Sources
 
 - AuditVault finding: [18413-linearity-assumption-on-the-royalty-can-lead-to-denial-of-se](https://github.com/Auditware/AuditVault/blob/main/findings/18413-linearity-assumption-on-the-royalty-can-lead-to-denial-of-se.md)

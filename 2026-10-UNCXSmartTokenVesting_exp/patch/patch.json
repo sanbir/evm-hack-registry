@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Never remove already-released shares from the total again when a vesting is cancelled",
+  "summary": "`cancel()` now keeps at least `schedule.released` shares on the position, so `sharesToRemove` can only cover shares that are still counted in `_totalTokenShares`. Shares that `release()` already paid out (and already subtracted) are no longer subtracted a second time, so the global denominator cannot fall below what the pool still owes and the payout position is paid only its own share.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://crypto.news/uncx-exploit-exposes-share-accounting-flaw-behind-loss/",
+    "note": "UNCX did not publish a code fix: it stopped new vestings on the affected VestingManager (not upgradeable) and raised its fees; its promised technical report was not found. The cause named in the public analysis (Immunefi's Gonçalo Magalhães via crypto.news): release() does not reduce the position's share counter and cancel() then subtracts the unvested portion from it again. The code fix is ours: the write-up's first remediation option (make cancel() account for schedule.released), applied as one floor on the kept shares in cancel(). release(), the top-up path, the storage layout and the interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa98f06312b7614523d0f5e725e15fd20fb1b99f5",
+      "chainId": 1,
+      "contractName": "VestingManager",
+      "files": ["contracts/VestingManager.sol"]
+    }
+  ],
+  "test": "test/UNCXSmartTokenVesting_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20InsufficientBalance",
+    "label": "Reverts with ERC20InsufficientBalance on the EDGEN flash repay: the payout position gets 107,176 EDGEN instead of 107.39M, the exploit holds 81.41M of the 133.09M EDGEN it owes, and the VestingManager keeps all 57.34M EDGEN of other vesters"
+  },
+  "fix": {
+    "contract": "0xa98f06312b7614523d0f5e725e15fd20fb1b99f5",
+    "file": "contracts/VestingManager.sol",
+    "line": 618,
+    "occurrence": 1,
+    "title": "Fix: cancel() keeps the shares release() already paid",
+    "text": "The helper was released in full, so `schedule.released` equals its original shares, which already left `_totalTokenShares` in `release()`. After the top-up, the proportional `vestedShare` comes out below that number. The floor raises it to `schedule.released`, so `sharesToRemove` is exactly the top-up's own shares, the ones the cancel refund pays back. Before the fix, part of the already-released shares was subtracted from the total a second time."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/UNCXSmartTokenVesting_exp.sol",
+      "line": 164,
+      "title": "Same attack: flash-borrow 131.77M EDGEN",
+      "text": "attack() opens the same Uniswap V3 flash of 131,769,607 EDGEN against the same fork state. Creating, releasing and topping up vestings work exactly as before on the patched manager."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/UNCXSmartTokenVesting_exp.sol",
+      "line": 224,
+      "title": "Release the helper: the first debit (unchanged)",
+      "text": "release(h1) pays the fully vested helper its 131,188,389 EDGEN deposit back and subtracts its shares from `_totalTokenShares`; `schedule.released` now records them. The fix leaves release() as it was."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/UNCXSmartTokenVesting_exp.sol",
+      "line": 229,
+      "title": "Donate 49.73M EDGEN into the pool",
+      "text": "The plain transfer raises the manager's balance without minting shares, as before. On its own this is a gift to every EDGEN vester, shared pro rata."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/UNCXSmartTokenVesting_exp.sol",
+      "line": 233,
+      "title": "Top up and cancel the helper",
+      "text": "topUpVesting adds 81.43M EDGEN of future tranches (new shares at the donation-lowered ratio), then cancel(h1) refunds the 81.30M EDGEN unvested part to the creator."
+    },
+    {
+      "contract": "0xa98f06312b7614523d0f5e725e15fd20fb1b99f5",
+      "file": "contracts/VestingManager.sol",
+      "line": 618,
+      "occurrence": 1,
+      "title": "Fix: no second debit",
+      "text": "`vestedShare` is floored at `schedule.released`, so cancel() removes only the top-up's shares from `_totalTokenShares`. The total still matches the shares the pool backs. The second helper's cancel goes the same way."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/UNCXSmartTokenVesting_exp.sol",
+      "line": 238,
+      "title": "The payout position is paid its own share",
+      "text": "release(payout) divides by an intact denominator and pays 107,176 EDGEN: its 57,287 EDGEN deposit plus its pro-rata cut of the donation. On the original code the same call paid 107,390,534 EDGEN."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/UNCXSmartTokenVesting_exp.sol",
+      "line": 180,
+      "title": "The flash loan cannot be repaid",
+      "text": "The exploit holds 81,405,545 EDGEN but owes 133,087,303 (principal + 1% fee): the donation went to the other vesters. The transfer reverts with ERC20InsufficientBalance, the whole transaction unwinds, and the manager keeps all 57.34M EDGEN."
+    }
+  ]
+}

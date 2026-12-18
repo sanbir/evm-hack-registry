@@ -1,0 +1,33 @@
+--- a/test/13828-some-unlocked-tokens-can-become-locked-after-delegation-is-r.sol
++++ b/test/13828-some-unlocked-tokens-can-become-locked-after-delegation-is-r.sol
+@@ -42,6 +42,7 @@
+     mapping(address => uint) public balanceOf;
+ 
+     uint public nextId;
++    mapping(uint => uint) private _purchasedTaken; // FIX: the purchased slice each delegation took from _purchased
+ 
+     function seed(address holder, uint balance, uint purchased) external {
+         balanceOf[holder] = balance;
+@@ -105,8 +106,10 @@
+         if (_purchased[delegation.holder] > 0) {
+             _isPurchased[delegationId] = true;
+             if (_purchased[delegation.holder] > delegation.amount) {
++                _purchasedTaken[delegationId] = delegation.amount; // FIX: the whole delegation came from purchased
+                 _purchased[delegation.holder] -= delegation.amount;
+             } else {
++                _purchasedTaken[delegationId] = _purchased[delegation.holder]; // FIX: only the purchased balance did
+                 _purchased[delegation.holder] = 0;
+             }
+         } else {
+@@ -127,9 +130,8 @@
+         state = State.COMPLETED;
+         _state[delegationId] = state;
+         _timelimit[delegationId] = 0;
+-        // @> VULN: the rejected delegation adds its full amount back into _purchased, re-locking tokens that were unlocked.
+-        _purchased[delegation.holder] += delegation.amount;
+-        // FIX: add back only the purchased slice initProposed actually subtracted.
++        // FIX: add back only the purchased slice initProposed subtracted; the unlocked rest stays unlocked.
++        _purchased[delegation.holder] += _purchasedTaken[delegationId];
+     }
+ 
+     function _cancel(uint delegationId, DelegationController.Delegation memory delegation) internal returns (State state) {

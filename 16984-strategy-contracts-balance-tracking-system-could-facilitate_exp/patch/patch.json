@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject the base token as the Strategy's reward token",
+  "summary": "`setRewardsToken` now requires the reward token to differ from `base`. Reward funding can no longer land in the base balance that `burnForBase` pro-rates, so the exploit's alias configuration reverts and no burner is paid reward reserves as principal.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/YieldV2.pdf",
+    "note": "Trail of Bits (TOB-YP2-010) recommended checks that the reward token is not the base token, liquidity token, fyToken or strategy token. Yield did not ship such a check: the report's Detailed Fix Log marks the finding Partially fixed, and the response (strategy-v2 commit 1a9db0a, https://github.com/yieldprotocol/strategy-v2/commit/1a9db0a286283b0f1c65362cf30365a7965a9cca) only adds a docstring to setRewardsToken warning against tracked tokens. The patch implements the recommended check for the one tracked token this model has (base; the model has no pool, fyToken or ERC20 strategy token). It replaces the PoC's `// @>` marker comment, so no line numbers move; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/16984-strategy-contracts-balance-tracking-system-could-facilitate.sol",
+      "patched": "patch/src/test/16984-strategy-contracts-balance-tracking-system-could-facilitate.sol"
+    }
+  ],
+  "test": "test/16984-strategy-contracts-balance-tracking-system-could-facilitate_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "rewards token is base",
+    "label": "Reverts with rewards token is base: the alias is never configured, no reward funding is mixed into base and nothing is paid out"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 44,
+    "title": "Fix: setting the base token as the reward token reverts",
+    "text": "The exploit calls `setRewardsToken(token)` with the same token it gave the Strategy as `base`. The patched setter first requires `address(token) != address(base)`, so the call reverts with `rewards token is base` and `run()` reverts with it. The strategy is never seeded with 100 principal plus 50 reward tokens in one balance, and `burnForBase` never pays 150 for 100 strategy tokens."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 41,
+      "title": "Same attack: run() is called",
+      "text": "The run starts exactly as in the vulnerable replay."
+    },
+    {
+      "contract": "exploit",
+      "line": 42,
+      "title": "One token is deployed",
+      "text": "The exploit deploys a single `RewardToken`, which it will use both as the base token and as the reward token."
+    },
+    {
+      "contract": "exploit",
+      "line": 43,
+      "title": "The Strategy uses it as base",
+      "text": "A new `Strategy` is deployed with that token as its immutable `base`."
+    },
+    {
+      "contract": "exploit",
+      "line": 44,
+      "title": "Fix: the alias is rejected",
+      "text": "`setRewardsToken` is called with the base token's address. The patched check `address(token) != address(base)` fails and the call reverts with `rewards token is base`. Seeding, the 150-token payout and the `Proof` event never happen."
+    }
+  ]
+}

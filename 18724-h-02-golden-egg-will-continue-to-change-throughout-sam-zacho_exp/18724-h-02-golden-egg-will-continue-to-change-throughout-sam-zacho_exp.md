@@ -95,6 +95,80 @@ The buyer paid 100 USDC for the golden egg and holds a token that is no longer t
 
 On the first `samMint`, store `_totalMinted()` and use that stored value inside `editionMaxMintable()` from then on. That is the snapshot Sound added in PR 17 for `OpenGoldenEggMetadata`. The control above does it: the post-mint read is still 4, and the buyer's token is still the egg.
 
+## Fix
+
+**Snapshot the total minted on the first samMint and use it for editionMaxMintable.** The edition
+gains two state variables, appended after `ownerOf`: `_totalMintedSnapshot` and
+`_totalMintedSnapshotInitialized`. The first `samMint` stores `_totalMinted()` in them, and past
+the cutoff `editionMaxMintable()` clamps the snapshot instead of the live total. Nothing else
+changes: `OpenGoldenEggMetadata`, the interface and the existing storage slots are as before.
+This is the fix Sound shipped
+([`SoundEditionV1_2`](https://github.com/soundxyz/sound-protocol/blob/cd04022e178d071c3e86d201106335bc960161c4/contracts/core/SoundEditionV1_2.sol#L318-L332)).
+
+```diff
+     mapping(uint256 => address) public ownerOf;
++    // FIX: the total minted at the very first samMint, and whether it has been taken.
++    uint32 private _totalMintedSnapshot;
++    bool private _totalMintedSnapshotInitialized;
+ 
+-    // Quoted from the edition. Past the cutoff this is total minted, so it moves.
++    // Quoted from the edition. Past the cutoff this is total minted, frozen at the first samMint.
+     function editionMaxMintable() public view virtual returns (uint32) {
+         if (block.timestamp < editionCutoffTime) {
+             return editionMaxMintableUpper;
+         } else {
+-            return uint32(FixedPointMathLib.clamp(_totalMinted(), editionMaxMintableLower, editionMaxMintableUpper));
++            uint256 t = _totalMintedSnapshotInitialized ? _totalMintedSnapshot : _totalMinted(); // FIX
++            return uint32(FixedPointMathLib.clamp(t, editionMaxMintableLower, editionMaxMintableUpper));
+         }
+     }
+ 
+     function samMint(address to) public virtual returns (uint256 id) {
++        // FIX: snapshot the total minted the first time the SAM mints.
++        if (!_totalMintedSnapshotInitialized) {
++            _totalMintedSnapshot = uint32(_totalMinted());
++            _totalMintedSnapshotInitialized = true;
++        }
+         minted += 1;
+         id = minted;
+         ownerOf[id] = to;
+```
+
+**Why it stops the exploit.** The harm needs the SAM mint to change the modulus from 4 to 5, so
+the egg moves from `(7 % 4) + 1 = 4` to `(7 % 5) + 1 = 3` after the buyer paid 100 USDC for
+token 4. With the fix, that SAM mint first stores 4 as the snapshot. Total minted becomes 5,
+but `editionMaxMintable()` still returns 4 and the egg stays token 4, which the buyer holds. The
+run's check that the egg moved to 3 reverts with `egg did not move to 3`, the purchase is rolled
+back and the seller ends with 0 USDC. Repeating the same steps without the run's bug checks, the
+egg is 4 before and after the SAM mint and `ownerOf(4)` is the buyer.
+
+**Provenance.** Zach Obront recommended snapshotting the total minted on the first `samMint` and
+using it for `editionMaxMintable()`. Sound confirmed the fix in PR #17 of its private
+repository; the same code is in the public `SoundEditionV1_2`, linked above. The patch takes the
+snapshot verbatim. `SoundEditionV1_2` also replaced the clamp to `editionMaxMintableUpper` with
+`max(editionMaxMintableLower, t)`, a separate change that lets the SAM mint past the upper cap;
+this finding does not need it, so the PoC's clamp stays. The `EditionFixed` control contract in
+the file is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18724-h-02-golden-egg-will-continue-to-change-throughout-sam-zacho.sol](patch/src/test/18724-h-02-golden-egg-will-continue-to-change-throughout-sam-zacho.sol);
+[test/18724-h-02-golden-egg-will-continue-to-change-throughout-sam-zacho_patch.sol](test/18724-h-02-golden-egg-will-continue-to-change-throughout-sam-zacho_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_buyer_pays_for_egg_4_then_id_moves_to_3` (control, original code) | PASS: egg 4 before the SAM mint, 3 after; seller paid 100 USDC |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `egg did not move to 3`, seller holds 0 USDC; replayed by hand, the egg is 4 before and after the SAM mint and the buyer holds it |
+| `test_patched_samMintsKeepEggFixed` (functionality) | PASS: a 6-token sale gives egg 2; three SAM mints give ids 7, 8, 9 to the minter while the max stays 6 and the egg stays 2; an empty sale clamps to 1; unrevealed randomness gives no egg |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed edition. "Go to the fix" stops on `editionMaxMintable()` reading the
+snapshot of 4 after the SAM mint.
+
 ## How to reproduce
 
 ```bash

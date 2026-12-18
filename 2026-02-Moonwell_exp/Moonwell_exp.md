@@ -359,6 +359,91 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Convert ETH-quoted feeds to USD with the ETH/USD price.** `ChainlinkOracle.getPrice()` now reads the
+feed's `description()`; a feed quoted in ETH (here `CBETH / ETH`) is multiplied by the ETH/USD price of the
+`WETH` feed, so cbETH is priced as cbETH/ETH × ETH/USD. USD-quoted feeds and Moonwell's composite oracles
+(which have no `description()`) are priced exactly as before. No storage, constructor or interface change.
+
+```diff
+         if (prices[address(token)] != 0) {
+             price = prices[address(token)];
+         } else {
+-            price = getChainlinkPrice(getFeed(token.symbol()));
++            AggregatorV3Interface feed = getFeed(token.symbol());
++            price = getChainlinkPrice(feed);
++            // an ETH-quoted feed ("CBETH / ETH") is an exchange rate, not a USD
++            // price: convert it with the ETH/USD feed (cbETH/ETH x ETH/USD)
++            if (isQuotedInEth(feed)) {
++                price = price.mul(getChainlinkPrice(getFeed("WETH"))).div(1e18);
++            }
+         }
+@@
++    /// @notice True if the feed's description names ETH as the quote asset
++    /// ("CBETH / ETH"); such a feed must be multiplied by ETH/USD
++    /// @param feed The Chainlink feed to check
++    function isQuotedInEth(
++        AggregatorV3Interface feed
++    ) internal view returns (bool) {
++        try feed.description() returns (string memory desc) {
++            bytes memory d = bytes(desc);
++            bytes memory quote = " / ETH";
++            if (d.length < quote.length) return false;
++            for (uint256 i = 0; i < quote.length; i++) {
++                if (d[d.length - quote.length + i] != quote[i]) return false;
++            }
++            return true;
++        } catch {
++            return false; // e.g. composite oracles have no description()
++        }
++    }
+```
+
+**Why it stops the exploit.** The cbETH feed answers `1122662744874806300`, which is ETH per cbETH (1.1227),
+not dollars. The patched oracle multiplies it by ETH/USD ($1,965.58) and prices cbETH at **$2,206.68**
+instead of $1.12. At that price the victim's account has **$285,067 of liquidity and no shortfall** (the
+original code reported a $161,937 shortfall), so the Comptroller rejects `liquidateBorrow()` (error 3,
+`COMPTROLLER_REJECTION`) and nothing is seized. The attack contract then redeems 0 mcbETH, the Aerodrome
+pool rejects the 0-cbETH swap with `AS`, and the whole transaction reverts: no profit, and the victim keeps
+all 1,245,405,786,250 mcbETH.
+
+**Provenance.** Moonwell's [post-mortem](https://forum.moonwell.fi/t/mip-x43-cbeth-oracle-incident-summary/2068)
+gives the cause: MIP-X43 put the cbETH market on an OEV wrapper over the Chainlink cbETH/ETH exchange-rate
+feed, and the oracle used that raw rate as a USD price without multiplying by ETH/USD. The feed itself was
+not faulty; the "bad Chainlink round" described above is the correct cbETH/ETH rate read in the wrong unit.
+Moonwell's response was a configuration change,
+[MIP-B57](https://github.com/moonwell-fi/moonwell-contracts-v2/blob/main/proposals/mips/mip-b57/b57.md):
+`setFeed("cbETH", cbETH_COMPOSITE_ORACLE)`, restoring the Chainlink cbETH/ETH × ETH/USD composite. That
+oracle has no code or state in this PoC's fork dump, so this patch is the code form of the same fix: the
+same composition, applied in `ChainlinkOracle` to any feed that says it is quoted in ETH. The code change is
+ours, not Moonwell's. The Chainlink aggregator's description (`CBETH / ETH`, storage slot `0x30`) was read
+from Base at block 42,194,663 and is set in the Playground overlay and the test, because the vulnerable
+code never reads it and the sparse fork dump does not contain it.
+
+**Verified with Foundry.** Patched source: [patch/src/src/core/Oracles/ChainlinkOracle.sol](patch/src/src/core/Oracles/ChainlinkOracle.sol);
+test: [test/Moonwell_patch.sol](test/Moonwell_patch.sol) (it etches `patch/runtime/0xec942be8a8114bfd0396a5052c36027f2ca6a9d0.hex`,
+the same bytes the Playground runs).
+
+```bash
+_shared/run_poc.sh 2026-02-Moonwell_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_liquidationSeizesCollateral` (control, original code) | PASS: cbETH priced at $1.1227; attacker nets 272.296 ETH; victim mcbETH 1,245,405,786,250 → 124,540,653 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `AS`; attacker gets 0 ETH; victim's mcbETH and WETH debt unchanged; a direct 0.1299 WETH `liquidateBorrow()` returns error 3 and seizes nothing |
+| `test_patched_cbEthPricedInUsd` (functionality) | PASS: cbETH = cbETH/ETH × ETH/USD = $2,206.68; WETH, USDC and the wstETH/rETH composite prices unchanged; victim shortfall $161,937 → 0, liquidity $285,067 |
+
+The folder's original `test/Moonwell_exp.sol` fails in `setUp()` with `CreateCollision` on the offline
+state (the dump already holds the attack contract at its CREATE address), with or without the patch test;
+the patch test deploys the same attack with CREATE2 and the Playground's softened amount checks (the
+offline state yields a swap amount 1 wei off the live-RPC trace).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the line in `getPrice()` where the cbETH/ETH
+rate is multiplied by ETH/USD.
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has other PoCs

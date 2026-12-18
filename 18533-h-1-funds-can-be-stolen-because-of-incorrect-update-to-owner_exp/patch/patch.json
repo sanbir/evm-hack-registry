@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Set the rollover index only when a new queue item is pushed",
+  "summary": "enlistInRollover() now writes `ownerToRollOverQueueIndex` inside the `else` that pushes a new item, as Y2K merged in Earthquake PR 128. A second enlist updates the caller's own slot and leaves the index on it, so the withdraw lock check reads the caller's 100e18 epoch-1 lock and reverts `AlreadyRollingOver`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Y2K-Finance/Earthquake/pull/128",
+    "note": "The Sherlock recommendation (issue 2) and the fix Y2K merged in Earthquake PR 128 (merge commit 4da8bba) are the same change: the `ownerToRollOverQueueIndex[_receiver] = rolloverQueue.length` assignment moves from after the if/else into the `else` branch. PR 128 also renames assets to shares in the queue and changes other code; only the index move is adopted. No storage layout or interface change, and no line outside the moved assignment shifts."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18533-h-1-funds-can-be-stolen-because-of-incorrect-update-to-owner.sol",
+      "patched": "patch/src/test/18533-h-1-funds-can-be-stolen-because-of-incorrect-update-to-owner.sol"
+    }
+  ],
+  "test": "test/18533-h-1-funds-can-be-stolen-because-of-incorrect-update-to-owner_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AlreadyRollingOver",
+    "maxProfitWei": "0",
+    "label": "Reverts with AlreadyRollingOver: the attacker gets 0 and the vault keeps all 201e18"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 119,
+    "title": "Fix: the lock check reads the attacker's own slot and reverts",
+    "text": "The second enlist updated queue slot 0 and no longer touched the index, so ownerToRollOverQueueIndex is still 1. withdraw() reads slot 0: epoch 1 with 100e18 booked, and 100e18 - 100e18 is below the 100e18 requested, so it reverts AlreadyRollingOver. The revert unwinds run(); the attacker gets 0 and the vault keeps all 201e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 214,
+      "title": "Same attack: the attacker starts with none of the underlying",
+      "text": "run() starts exactly as before. The constructor left 100e18 of the attacker's epoch-1 shares in the vault, all enlisted for rollover. Cash on the attacker is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 216,
+      "title": "The attacker enlists the same 100e18 again",
+      "text": "The filler holds queue slot 1 on epoch 2, so the queue length is 2. Index 1 is non-zero, so this takes the update path, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 105,
+      "title": "The caller's own slot is updated in place",
+      "text": "rolloverQueue[0] gets assets = 100e18 and epochId = 1. With the fix, the index write now sits in the else branch, so this update leaves ownerToRollOverQueueIndex at 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 217,
+      "title": "The stored index still names slot 0",
+      "text": "indexAfter is 1, not the queue length 2. The tail item (the filler on epoch 2) is no longer what the lock check will read."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 118,
+      "title": "withdraw reads the attacker's 100e18 epoch-1 lock",
+      "text": "item is rolloverQueue[0]: epoch 1, 100e18. The epoch matches the withdraw and 100e18 - 100e18 = 0 is below the 100e18 requested."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 119,
+      "title": "Fix: the withdraw reverts AlreadyRollingOver",
+      "text": "The locked 100e18 cannot leave. The revert unwinds run(): the attacker holds 0, the vault still holds 201e18, and queue slot 0 still books the 100e18 lock."
+    }
+  ]
+}

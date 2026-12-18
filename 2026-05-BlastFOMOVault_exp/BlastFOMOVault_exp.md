@@ -212,6 +212,68 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Only let externally owned accounts claim the Blast Mode bonus.** `claimBonus()` now starts
+its checks with `require(msg.sender == tx.origin)`, so the claimer can no longer be a contract
+and a transaction can make at most one claim, from the account that signed it. The check takes
+the blank line after `_syncHypeScore()`, so no other line moves; storage layout, constructor,
+immutables and the external interface are unchanged.
+
+```diff
+     function claimBonus(address referrer) external nonReentrant {
+         _syncHypeScore();
+-
++        require(msg.sender == tx.origin, unicode"EOA only / 仅限外部账户领取"); // FIX: no contract (CREATE clone) claimers
+         require(hypeScoreStored >= threshold, unicode"Blast mode inactive / Blast Mode 未开启");
+         require(blastRound > 0, unicode"No blast round / 尚未进入爆发轮次");
+         require(lastClaimedRound[msg.sender] < blastRound, unicode"Already claimed / 当前轮次已领取");
+```
+
+**Why it stops the exploit.** The attack is one transaction. Its factory flash-borrows 120 WBNB
+and trades BlastFOMO so the TaxProcessor forwards 4.66 BNB of tax to the vault. That lifts hype
+from 542 to 1,007.7 (threshold 1,000), opens blast round 1 and leaves 6.55 BNB in `bonusPool`.
+The factory then claims through 100 freshly created EIP-1167 clones, each taking about 5% of
+what is left. With the fix every clone is refused with `EOA only`: the clone is `msg.sender`,
+the attacker's EOA is `tx.origin`. The factory ignores the failed calls, but without the bonus
+BNB it cannot repay the flash loan, so its deployment reverts and the attack contract reverts
+with `CREATE failed`. The vault keeps its 3.665 BNB and the attacker gets nothing.
+
+**Provenance.** No post-mortem, fix commit or fixed redeploy of BlastFOMOVault was found:
+searches for the vault, the BlastFOMO token and `claimBonus` turn up only the ExVul and SlowMist
+alerts on X, and the vault has no public repository. The patch is ours: the in-contract part of
+remediation item 1 above (EOA-only claims), which removes the free contract identities the
+attack needs. It does not make an EOA a person. One holder can still claim from several EOAs,
+but each claim then needs its own signed transaction, so the pump that opens Blast Mode and the
+claims can no longer be one atomic, flash-loan-funded transaction, and other claimers can take
+their share in between. A complete fix (a holding snapshot or stake, or a signed claim ticket,
+items 1–2) changes the claim interface and the product design. Note on the sections above: the
+vault was not in Blast Mode before the attack (hype 542, `blastRound` 0); the attacker's own
+tax opened round 1 inside the attack transaction.
+
+**Verified with Foundry.** The patched source ([patch/src/src/BlastFOMOVault.sol](patch/src/src/BlastFOMOVault.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.24, 200 runs,
+cancun), immutables carried over, and etched over the live vault at the fork block
+([patch/runtime/](patch/runtime/0xbfb18b2c1c1b6b099f0e2b1e962c03210f24900e.hex)).
+[test/BlastFOMOVault_patch.sol](test/BlastFOMOVault_patch.sol) runs the same attack contract
+against both versions:
+
+```bash
+_shared/run_poc.sh 2026-05-BlastFOMOVault_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_cloneClaimsDrainVault` (control, original code) | PASS: attacker +1.289508079648543283 BNB; vault 3.665 → 1.810 BNB, `bonusPool` left at 0.0376 BNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `CREATE failed`; vault keeps 3.665312255337861049 BNB, `bonusPool` and attacker balance unchanged |
+| `test_patched_eoaClaimsOncePerRound` (Blast Mode still works) | PASS: 5 BNB of TaxProcessor revenue opens a round; an EOA claims 0.3458 BNB and its referrer 0.0071 BNB (2%); a second claim reverts `Already claimed`; a contract claimer reverts `EOA only` |
+
+The PoC's own `testExploit` still passes in the same run (attacker +1.289508079648543283 BNB).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the first clone's claim, which is
+now refused.
+
 ## How to reproduce
 
 ```bash

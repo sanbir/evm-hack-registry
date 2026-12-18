@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Settle a bet whose blockhash expired as a loss instead of re-rolling it",
+  "summary": "_trySettle() no longer substitutes keccak256(block.prevrandao, betId, block.timestamp) when blockhash(bet.blockNum + 2) has expired; such a bet now settles as a loss. Leaving a losing bet open past the 256-block window no longer buys a fresh, caller-readable seed, so selective settlement stops paying.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://t.me/s/defimon_alerts/2809",
+    "note": "No fixed BlindBox redeploy or protocol post-mortem was found. Defimon's analysis (alerts 2808/2809) names the cause: losing bets were left unsettled until blockhash(N+2) expired, then settled in a block of the attacker's choosing because the fallback seed is computable in advance. The code fix is ours: remove the fallback and treat an expired seed as a loss. A refund on expiry was rejected because it is itself a free option (a bettor who sees a losing blockhash(N+2) would wait 256 blocks for the refund). No storage, interface or immutable changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1f8336aef584795e282fece8de356babd7734c59",
+      "chainId": 56,
+      "contractName": "BlindBox",
+      "files": [
+        "contracts/BlindBoxV2.sol"
+      ]
+    }
+  ],
+  "test": "test/ATMBlindBox_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "E(6)",
+    "label": "Reverts: the expired bet settles as a loss with no payout, so the sweep has 0 ATM to send and ATM rejects the zero transfer (E(6)); the dEaD pool keeps its 585,000 ATM"
+  },
+  "fix": {
+    "contract": "0x1f8336aef584795e282fece8de356babd7734c59",
+    "file": "contracts/BlindBoxV2.sol",
+    "line": 128,
+    "title": "Fix: an expired seed is a loss, never a re-roll",
+    "text": "blockhash(bet.blockNum + 2) returned 0 because the target block is out of the 256-block window. The patched contract has no fallback seed, so hash stays 0 and won is false whatever the parity. The attacker's waiting no longer buys a seed they can read before broadcasting settle()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/2026-03-ATMBlindBox.sol",
+      "line": 89,
+      "title": "Same attack: settle the bet after its blockhash expired",
+      "text": "As in the vulnerable run, bet #5136 (300,000 ATM, even parity) was opened and its target blockhash is out of reach. The exploit calls the permissionless settle(5136), expecting the predictable fallback seed."
+    },
+    {
+      "contract": "0x1f8336aef584795e282fece8de356babd7734c59",
+      "file": "contracts/BlindBoxV2.sol",
+      "line": 112,
+      "title": "N+2 gate passes as before",
+      "text": "block.number is past bet.blockNum + 2, so _trySettle goes on to look up the settlement hash."
+    },
+    {
+      "contract": "0x1f8336aef584795e282fece8de356babd7734c59",
+      "file": "contracts/BlindBoxV2.sol",
+      "line": 117,
+      "title": "blockhash(target) is 0: the seed has expired",
+      "text": "The target block is outside the EVM's 256-block BLOCKHASH window. The original code would now build keccak256(prevrandao, betId, timestamp), a value the caller knows in advance. The patched code takes no fallback: hash stays 0."
+    },
+    {
+      "contract": "0x1f8336aef584795e282fece8de356babd7734c59",
+      "file": "contracts/BlindBoxV2.sol",
+      "line": 128,
+      "title": "Fix: the expired bet is a loss",
+      "text": "won = hash != 0 && parity matches, so an expired bet always loses. The bet is marked settled and nothing is paid out of the dEaD pool."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/2026-03-ATMBlindBox.sol",
+      "line": 90,
+      "title": "Nothing to sweep: the attack reverts",
+      "text": "The exploit tries to forward its ATM balance to the attacker, but no payout arrived, so the balance is 0. ATMToken rejects a zero-amount transfer with E(6), which reverts the whole attack transaction: the 585,000 ATM payout never leaves dEaD."
+    }
+  ]
+}

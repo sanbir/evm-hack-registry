@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Convert ETH-quoted feeds to USD with the ETH/USD price",
+  "summary": "`ChainlinkOracle.getPrice()` now checks the feed's `description()`: a feed quoted in ETH (`CBETH / ETH`) is multiplied by the ETH/USD price of the `WETH` feed, so cbETH is priced as cbETH/ETH x ETH/USD (~$2,206.68) instead of the raw 1.1227 exchange rate read as dollars. The victim's account is then healthy and `liquidateBorrow()` is refused.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://forum.moonwell.fi/t/mip-x43-cbeth-oracle-incident-summary/2068",
+    "note": "Moonwell's post-mortem: MIP-X43 configured the cbETH market's OEV wrapper on the Chainlink cbETH/ETH exchange-rate feed and the oracle used that raw rate (~1.12) as a USD price, without multiplying by ETH/USD. Moonwell's response was a configuration change, MIP-B57 (https://github.com/moonwell-fi/moonwell-contracts-v2/blob/main/proposals/mips/mip-b57/b57.md): setFeed(\"cbETH\", cbETH_COMPOSITE_ORACLE), restoring Chainlink cbETH/ETH x ETH/USD. That composite oracle has no code or state in this fork dump, so the replay cannot use it. This code fix is ours: it removes the named cause in ChainlinkOracle itself by applying the same cbETH/ETH x ETH/USD composition to any feed whose description ends in \" / ETH\"; USD feeds and Moonwell's composite oracles (which have no description(), caught) are unchanged. No storage, constructor or interface change. Storage override: Chainlink aggregator 0x08F9654349B33B955133b28e35dbEcCe9950c219 slot 0x30 is its description string \"CBETH / ETH\", read from Base at block 42,194,663 (cast storage ... 48 --block 42194663); the sparse dump never captured it because the vulnerable code never reads descriptions. The other feeds read in this run are \"X / USD\" feeds (ETH, USDC, DAI, EURC, BTC, TBTC, MORPHO, WELL on Base) or composites; their descriptions are missing from the dump too and read as empty, which the patch also treats as not ETH-quoted, matching their real values."
+  },
+  "storageOverrides": {
+    "0x08f9654349b33b955133b28e35dbecce9950c219": {
+      "0x30": "0x4342455448202f20455448000000000000000000000000000000000000000016"
+    }
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xec942be8a8114bfd0396a5052c36027f2ca6a9d0",
+      "chainId": 8453,
+      "contractName": "ChainlinkOracle",
+      "files": ["src/core/Oracles/ChainlinkOracle.sol"]
+    }
+  ],
+  "test": "test/Moonwell_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AS",
+    "label": "Reverts with AS: cbETH is priced at $2,206.68, the victim is healthy, liquidateBorrow() seizes nothing and the swap of 0 cbETH fails; the victim keeps all its mcbETH"
+  },
+  "fix": {
+    "contract": "0xec942be8a8114bfd0396a5052c36027f2ca6a9d0",
+    "file": "src/core/Oracles/ChainlinkOracle.sol",
+    "line": 87,
+    "title": "Fix: the cbETH/ETH rate is converted to dollars",
+    "text": "The cbETH feed describes itself as \"CBETH / ETH\": its answer, 1.1227, is ETH per cbETH, not dollars. getPrice() multiplies it by the WETH feed's ETH/USD price ($1,965.58), giving $2,206.68 instead of $1.12. With the correct price the victim's account has $285,067 of liquidity and no shortfall, so the Comptroller rejects the liquidation."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Same attack: flash-borrow 0.1299 WETH",
+      "text": "start() takes the same Aerodrome flash loan of 0.129906 WETH as in the vulnerable run. Nothing has changed outside the oracle."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "Try to liquidate the victim",
+      "text": "mWETH.liquidateBorrow() asks the Comptroller whether the victim is underwater. The Comptroller prices every market in the victim's account through ChainlinkOracle, starting with cbETH."
+    },
+    {
+      "contract": "0xec942be8a8114bfd0396a5052c36027f2ca6a9d0",
+      "file": "src/core/Oracles/ChainlinkOracle.sol",
+      "line": 86,
+      "title": "The oracle checks what the cbETH feed is quoted in",
+      "text": "The feed still returns 1.1227, the cbETH/ETH exchange rate. The patched getPrice() reads the feed's description, \"CBETH / ETH\", and sees an ETH quote, not a USD price."
+    },
+    {
+      "contract": "0xec942be8a8114bfd0396a5052c36027f2ca6a9d0",
+      "file": "src/core/Oracles/ChainlinkOracle.sol",
+      "line": 87,
+      "title": "Fix: cbETH = cbETH/ETH x ETH/USD",
+      "text": "The rate is multiplied by the ETH/USD price of the WETH feed: 1.1227 x $1,965.58 = $2,206.68. The victim's cbETH collateral is worth real money again; its account shows $285,067 of liquidity, so liquidateBorrow() returns COMPTROLLER_REJECTION and seizes nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "Nothing to redeem",
+      "text": "The attacker holds 0 mcbETH, so redeem() returns 0 cbETH instead of 242.68."
+    },
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "The swap of 0 cbETH reverts",
+      "text": "The Aerodrome pool rejects a zero-amount swap with AS. The whole transaction unwinds: the flash loan is never used, the attacker gets no ETH and the victim keeps all 1,245,405,786,250 mcbETH."
+    }
+  ]
+}

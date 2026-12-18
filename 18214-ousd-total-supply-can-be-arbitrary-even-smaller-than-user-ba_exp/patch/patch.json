@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Track the opted-out supply and refuse a total supply below it",
+  "summary": "OUSD now keeps `nonRebasingSupply`, the total of the fixed balances of opted-out accounts (added on `rebaseOptOut` and on mints to opted-out accounts), and `changeSupply` requires the new supply to be at least that total. A supply change can then only rescale the rebasing part, so `changeSupply(1)` against a 100-token opted-out balance reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/OriginProtocol/origin-dollar/commit/153bd8a2dd3dc7b2ba6e0f48c075af3f78588152",
+    "note": "Trail of Bits' fix log marks TOB-OUSD-023 partially fixed (commits 153bd8a and a0d61d3). In OUSD at 153bd8a, rebaseOptOut and _mint keep nonRebasingSupply current, and changeSupply rescales only _totalSupply.sub(nonRebasingSupply), so SafeMath reverts when the new supply is below the opted-out total; 153bd8a also recomputes _totalSupply as the rebasing supply plus nonRebasingSupply. a0d61d3 only adds a NatSpec warning that the sum of balances may exceed totalSupply. The PoC's reduced OUSD has no nonRebasingSupply at all, so the patch adds that counter as OUSD maintains it (including OUSD's \"Account has not opted in\" check, so a balance is counted once) and writes the SafeMath underflow as an explicit require with a reason string. OUSD's recomputation step is a no-op here: the model stores balances directly and does not rescale rebasing accounts. Storage is only appended (one new variable after totalSupply); the interface gains the nonRebasingSupply getter."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18214-ousd-total-supply-can-be-arbitrary-even-smaller-than-user-ba.sol",
+      "patched": "patch/src/test/18214-ousd-total-supply-can-be-arbitrary-even-smaller-than-user-ba.sol"
+    }
+  ],
+  "test": "test/18214-ousd-total-supply-can-be-arbitrary-even-smaller-than-user-ba_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Supply below non-rebasing balances",
+    "label": "Reverts with Supply below non-rebasing balances: the supply cannot be cut below the 100 opted-out tokens"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 36,
+    "title": "Fix: the supply cut below the opted-out balance reverts",
+    "text": "changeSupply(1) now first checks the new supply against nonRebasingSupply, which holds the 100 tokens the exploit fixed by opting out. 1 is below 100, so the call reverts with Supply below non-rebasing balances. The revert unwinds the whole run: totalSupply never drops below the opted-out balance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 33,
+      "title": "Same run: a fresh OUSD is deployed",
+      "text": "run() deploys the patched OUSD exactly as before. It now has one more storage variable, nonRebasingSupply, starting at 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 34,
+      "title": "100 tokens are minted to the exploit",
+      "text": "mint(address(this), 100) sets the balance and totalSupply to 100. The account is still rebasing, so nonRebasingSupply stays 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 35,
+      "title": "Opting out now records the fixed balance",
+      "text": "rebaseOptOut() marks the account as non-rebasing and, with the fix, adds its 100 tokens to nonRebasingSupply. From here on the supply must cover those 100 fixed tokens."
+    },
+    {
+      "contract": "exploit",
+      "line": 36,
+      "title": "Fix: changeSupply(1) reverts",
+      "text": "The new supply of 1 is below nonRebasingSupply (100), so require(newSupply >= nonRebasingSupply) fails with Supply below non-rebasing balances. The run reverts before the Proof event: no state where balanceOf (100) exceeds totalSupply is ever reached."
+    }
+  ]
+}

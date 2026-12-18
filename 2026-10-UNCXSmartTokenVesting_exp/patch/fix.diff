@@ -1,0 +1,11 @@
+--- a/contracts/VestingManager.sol
++++ b/contracts/VestingManager.sol
+@@ -614,6 +614,8 @@
+                 vestedShare = _depositedShares[vestingId];
+             }
+         }
++        // FIX: shares release() already paid out left _totalTokenShares there; never remove them again
++        if (vestedShare < schedule.released) vestedShare = schedule.released;
+ 
+         // Update total shares safely
+         uint256 sharesToRemove = _depositedShares[vestingId] - vestedShare;

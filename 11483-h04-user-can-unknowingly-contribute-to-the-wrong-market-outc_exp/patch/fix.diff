@@ -1,0 +1,10 @@
+--- a/test/11483-h04-user-can-unknowingly-contribute-to-the-wrong-market-outc.sol
++++ b/test/11483-h04-user-can-unknowingly-contribute-to-the-wrong-market-outc.sol
+@@ -72,6 +72,7 @@
+ 
+     function disavowCrowdsourcers() public virtual {
+         require(forking, "fork");
++        preemptiveDisputeCrowdsourcer = Crowdsourcer(address(0));
+         Crowdsourcer initialReporter = participants[0];
+         delete participants;
+         participants.push(initialReporter);

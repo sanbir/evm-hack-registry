@@ -341,6 +341,75 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Reject liquidations where the liquidator is the borrower.** `liquidateBorrow()` now requires
+`targetAccount != msg.sender` before it takes the liquidator's collateral pointer. This is
+remediation item 1 above and nothing more: no storage layout change, no interface change, and the
+guard fills an empty line, so no line numbers move.
+
+```diff
+         // Liquidator might already hold some of the collateral asset
+-
++        require(targetAccount != msg.sender); // FIX: no self-liquidation, so the two supply pointers below never alias
+ 
+             Balance storage supplyBalance_LiquidatorCollateralAsset
+          = supplyBalances[localResults.liquidator][assetCollateral];
+```
+
+**Why it stops the exploit.** The duplication needs `supplyBalances[targetAccount][assetCollateral]`
+and `supplyBalances[msg.sender][assetCollateral]` to be the same slot, so that the liquidator's
+credit (`current + seized`) overwrites the borrower's debit (`current − seized`). Two different
+accounts always give two different slots, so once self-liquidation is refused the seize can only
+move collateral between accounts. In the PoC the attacker contract names itself as
+`targetAccount`; the call reverts, the revert hands back the 39.5395 ETH it sent and unwinds the
+borrow, the supply and the Balancer flash loan. The attacker gains nothing and the aWETH market
+keeps all of its 44.17 ETH. Liquidation by another account works as before: the borrower loses
+exactly what the liquidator gains.
+
+**Provenance.** No fix commit, fixed redeploy or official post-mortem from Alkemi was found.
+[BlockSec's analysis](https://blocksec.com/blog/weekly-web3-security-incident-roundup-mar-9-mar-15-2026)
+names the cause (the two supply pointers alias when liquidator and borrower are the same address);
+the code fix is ours. It is the guard Compound v2 has in `liquidateBorrowFresh`
+([`if (borrower == liquidator) revert LiquidateLiquidatorIsBorrower();`](https://github.com/compound-finance/compound-protocol/blob/master/contracts/CToken.sol)),
+written as a `require` so that the ETH sent with the call is refunded by the revert. It has no
+reason string because the implementation is already at the contract size limit: with a reason
+string the patched runtime is 24,606 bytes, over the 24,576-byte EIP-170 cap, so it could not be
+redeployed; the bare `require` gives 24,535 bytes. BlockSec also points out that
+`calculateDiscountedRepayToEvenAmount()` caps the repay with `closeFactorMantissa` instead of the
+account's shortfall, so healthy positions can be liquidated (remediation item 4). That is a
+separate bug and is left unchanged here: it is why the attacker's over-collateralized position was
+liquidatable at all, but on its own it moves collateral to a liquidator rather than creating it,
+and fixing it alone would leave the duplication open to any borrower who goes underwater.
+
+**Verified with Foundry.** The patched source
+([patch/src/AlkemiEarnPublic.sol](patch/src/AlkemiEarnPublic.sol)) is compiled with the on-chain
+implementation's exact compiler settings (v0.4.24, optimizer, 1 run) and etched over the
+`AlkemiEarnPublic` implementation behind the proxy at the fork block
+([patch/runtime/](patch/runtime/0x85a948fd70b2b415bda93324581fb5fff1293df7.hex)).
+[test/AlkemiEarn_patch.sol](test/AlkemiEarn_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2026-03-AlkemiEarn_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_selfLiquidationDrainsMarket` (control, original code) | PASS: attacker ends with 43.45395 ETH; the aWETH market loses 43.45395 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts; attacker 0 ETH, market cash stays 44.171246686849020997 ETH, no supply or debt left behind |
+| `test_patched_directSelfLiquidationReverts` (self-liquidation outside a flash loan) | PASS: reverts, the 39.5395 ETH sent is refunded, supply 50 ETH and debt unchanged |
+| `test_patched_thirdPartyLiquidationMovesCollateral` (liquidation still works) | PASS: another account repays 39.5395 ETH and seizes 43.49345 ETH; borrower keeps 6.50655 ETH, the two balances sum to 50 ETH, and the seized ETH is withdrawable |
+
+The PoC's own `testExploit()` fails on the local fork state with `CreateCollision` (the dumped state
+already has code at its `new Attacker()` address), with or without the patch test; the patch test
+deploys the same attack with CREATE2 instead.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed implementation. "Go to the fix" stops on the new `require` in
+`liquidateBorrow()`, where the self-liquidation reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several unrelated PoCs

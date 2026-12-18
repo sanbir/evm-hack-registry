@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Cap the principal paid on withdraw at what the order's LP redeems for",
+  "summary": "withdraw() keeps the USDT amount `vault.redeemLP()` returns for the order's own LP and pays out at most that much principal. An order minted at a manipulated spot price can no longer withdraw its full face value out of other depositors' LP.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blocksec.com/blog/weekly-web3-security-incident-roundup-mar-30-apr-5-2026",
+    "note": "BlockSec's incident roundup names the cause: the protocol put user funds into LP positions that move with the market but still promised to settle a fixed amount on withdrawal, so withdrawals paid historical face value instead of the LP's redeemable value. No protocol post-mortem, fix commit or patched redeploy was found (searched ExVul's alert, BlockSec, rekt.news and general web search). The code fix is ours: it removes the named cause in DayContract.withdraw() by capping the principal at the USDT the order's LP actually redeemed for. No storage, immutable, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x587984549f7e61c0ed8131b1f6614f592573a43c",
+      "chainId": 56,
+      "contractName": "DayContract",
+      "files": [
+        "contracts/DayContract.sol"
+      ]
+    }
+  ],
+  "test": "test/DayContract_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Attack completes but loses ~19,053 USDT: the 36 inflated-spot orders get back only what their LP redeems for (~173.5-176 USDT each instead of 1,000) and the vault's shared LP is untouched"
+  },
+  "fix": {
+    "contract": "0x587984549f7e61c0ed8131b1f6614f592573a43c",
+    "file": "contracts/DayContract.sol",
+    "line": 205,
+    "occurrence": 3,
+    "title": "Fix: principal is capped at the order's redeemed LP value",
+    "text": "This is the first order deposited at the inflated spot price. Its LP has just been redeemed for about 176 USDT, so `returnAmount` drops from the 1,000 USDT face value to that amount. The vault is asked to pay only what the order's own LP brought back, and no longer sells other depositors' LP to make up the difference."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Same attack: 38 registered deposit helpers",
+      "text": "run() registers under the live sponsor and deploys 38 DayHelper contracts with 1,000 USDT each, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "Spike PSTAR with 2M USDT",
+      "text": "After two fair deposits, a 2,000,000 USDT buy inflates the PSTAR/USDT spot price."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "36 deposits still mint LP at the inflated spot",
+      "text": "deposit() is unchanged: each 1,000 USDT order still records principal = 1,000 USDT while its LP is minted against the skewed reserves."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Dump PSTAR: the orders' LP is now worth far less",
+      "text": "Selling the PSTAR back to USDT leaves each inflated-spot order holding LP that redeems for only about 173.5-176 USDT, against a recorded principal of 1,000 USDT."
+    },
+    {
+      "contract": "0x587984549f7e61c0ed8131b1f6614f592573a43c",
+      "file": "contracts/DayContract.sol",
+      "line": 194,
+      "occurrence": 13,
+      "title": "withdraw() keeps what the order's LP redeemed for",
+      "text": "For the first inflated order, vault.redeemLP() removes the order's own LP and swaps it to USDT. The patched withdraw() stores the returned amount in `redeemed` instead of discarding it. (The two fair orders before it redeemed for ~1,050 USDT and were paid their full 1,000.)"
+    },
+    {
+      "contract": "0x587984549f7e61c0ed8131b1f6614f592573a43c",
+      "file": "contracts/DayContract.sol",
+      "line": 205,
+      "occurrence": 3,
+      "title": "Fix: the payout is capped",
+      "text": "`returnAmount` is 1,000 USDT of principal, but `redeemed` is only ~176 USDT, so the payout is cut to ~176 USDT."
+    },
+    {
+      "contract": "0x66426a835c71c20ac222c8441117f78aa8f2ff12",
+      "line": 312,
+      "occurrence": 5,
+      "title": "The vault pays only what the order brought back",
+      "text": "settlePrincipal() now asks for ~176 USDT, which the vault already holds from the redemption, so `_ensureUSDTBalance` sells none of the shared LP. Across all 38 withdrawals the attack ends ~19,053 USDT down and the vault keeps all 376,824 of its LP tokens."
+    }
+  ]
+}

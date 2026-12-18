@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Only accept affiliate validators deployed from the known template",
+  "summary": "`Affiliates` now records every validator it deploys from the known template (`createAffiliateValidator`), and `Market.setAffiliateValidator` only accepts `address(0)` or a registered validator. A market creator can no longer install a validator that reverts on purpose, so the affiliate payment can no longer be switched off.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AugurProject/augur/commit/8e62ffe80226c385d01dcb0ffc9fc1d601dd7da6",
+    "note": "OpenZeppelin's H01 recommended restricting the validator to legitimate AffiliateValidator contracts; Augur fixed it in commit 8e62ffe8 with an `affiliateValidators` registry filled by `Affiliates.createAffiliateValidator()` and a `require` in `Market.initialize`. The patch adopts that allowlist: the template is the PoC's `HonestValidator` (the PoC has no Ownable AffiliateValidator, so the ownership transfer is left out), and the check sits in `setAffiliateValidator`, where this reduction sets the validator. The same commit also replaced the 30,000-gas low-level call with a direct call to the now-trusted validator; that part is not needed once only template validators can be installed and is left out. The require carries a reason string for readability (Augur's has none)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/11480-h01-malicious-market-can-arbitrarily-decide-when-to-pay-affi.sol",
+      "patched": "patch/src/test/11480-h01-malicious-market-can-arbitrarily-decide-when-to-pay-affi.sol"
+    }
+  ],
+  "test": "test/11480-h01-malicious-market-can-arbitrarily-decide-when-to-pay-affi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "unknown affiliate validator",
+    "label": "Reverts with \"unknown affiliate validator\": no fee recorded, the creator skims 0 CASH"
+  },
+  "fix": {
+    "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+    "line": 113,
+    "title": "Fix: the market refuses an unregistered validator",
+    "text": "setAffiliateValidator now requires address(0) or a validator that Affiliates deployed from the known template. The attacker's MaliciousValidator was deployed by the exploit, so affiliateValidators[malicious] is false and the call reverts with \"unknown affiliate validator\". No trade is recorded with it, so the 1,000 CASH affiliate payment can never be switched off."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 202,
+      "title": "Same attack: referrer publishes a fingerprint",
+      "text": "run() starts exactly as before. The referrer's fingerprint differs from the trader's, so the self-referral check would not clear the referrer."
+    },
+    {
+      "contract": "exploit",
+      "line": 203,
+      "title": "Trader names that referrer",
+      "text": "setReferrer records the referrer in Affiliates, unchanged by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 204,
+      "title": "Market creator tries to install their own validator",
+      "text": "The exploit asks the attack market to use MaliciousValidator, whose validateReference always reverts."
+    },
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 113,
+      "title": "Fix: the validator is not from the template",
+      "text": "affiliates.affiliateValidators(malicious) is false: only validators created by Affiliates.createAffiliateValidator() are registered. The require reverts with \"unknown affiliate validator\", the whole run() unwinds, and the creator receives 0 CASH."
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Start the strategy only through governance, minting to a named recipient",
+  "summary": "The public `startPool()` becomes the internal `_init(address to)`, which mints the initial strategy tokens to an explicit recipient instead of `msg.sender`, as Yield's strategy-v2 does with its governance-gated `init(to)`. A front-runner has no public entry point to the first mint, so it cannot claim the LP's preloaded base.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/yieldprotocol/strategy-v2/blob/master/src/Strategy.sol",
+    "note": "Trail of Bits recommended not minting to the caller (TOB-YP2-009). Yield first made startPool `auth` (commit 3512afa, 2021-10-08); the report's Fix Log (2021-10-18) still lists the finding as Not fixed, as that version still minted to msg.sender. Yield's Strategy v2 then moved the first mint to `init(address to) external auth`, which calls the internal `_init(to)` and mints to `to`. The patch applies that design to the PoC's Strategy: the minting function becomes internal `_init(to)`. An `auth`/owner check would not hold in this PoC's model, because the Exploit deploys the Strategy and would become its governance, so the governance-gated external `init` lives in the functionality test (a Strategy subclass deployed by governance). Because the patched contract no longer has `startPool()`, the patched Exploit reaches the old selector through a one-function interface (IStrategyV1) and sends the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/16983-failure-to-use-the-batched-transaction-flow-may-enable-theft.sol",
+      "patched": "patch/src/test/16983-failure-to-use-the-batched-transaction-flow-may-enable-theft.sol"
+    }
+  ],
+  "test": "test/16983-failure-to-use-the-batched-transaction-flow-may-enable-theft_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the front-run startPool() call: no strategy tokens are minted to the attacker"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 22,
+    "title": "Fix: there is no public startPool() to front-run",
+    "text": "The exploit sends the same `startPool()` call as before, but the patched Strategy only has the internal `_init(address to)`, which mints to a recipient named by governance code. No function matches the selector and there is no fallback, so the call reverts with empty data and `run()` reverts with it. The 100 base the LP preloaded are never minted to the front-runner."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 20,
+      "title": "Same attack: a fresh Strategy",
+      "text": "run() starts exactly as in the vulnerable run and deploys the Strategy. Nothing is minted yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 21,
+      "title": "The LP's base is preloaded",
+      "text": "`seed(100)` models the honest LP transferring 100 base into the Strategy without the batched router flow. This step is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 22,
+      "title": "The attacker front-runs startPool()",
+      "text": "The attacker sends `startPool()`, the same selector as in the vulnerable run, hoping to receive the initial mint as `msg.sender`."
+    },
+    {
+      "contract": "exploit",
+      "line": 22,
+      "title": "Fix: the call reverts",
+      "text": "The patched Strategy has no external `startPool()`: the first mint only happens through the internal `_init(to)`, which in Yield's design only governance's `init(to)` reaches, to the recipient it names. The call reverts, so the attacker holds 0 strategy tokens and `totalSupply` stays 0."
+    }
+  ]
+}

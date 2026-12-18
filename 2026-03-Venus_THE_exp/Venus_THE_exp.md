@@ -382,6 +382,122 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Track vToken cash internally instead of reading the raw token balance.** `getCashPrior()` now
+returns a stored `internalCash` that only `doTransferIn` (mint, repay) and `doTransferOut`
+(redeem, borrow) change, instead of `IERC20(underlying).balanceOf(address(this))`. The new
+variable takes the first slot of the existing storage gap (`__gap` shrinks from 46 to 45), so no
+existing slot moves; the only interface additions are the `internalCash()` getter and the admin
+migration function `sweepTokenAndSync()`. This is the fix Venus shipped after the incident
+([PR #664](https://github.com/VenusProtocol/venus-protocol/pull/664), VIP 600 on BNB Chain),
+applied verbatim to the verified `VBep20Delegate`.
+
+```diff
+     function doTransferIn(address from, uint256 amount) internal virtual override returns (uint256) {
+         IERC20 token = IERC20(underlying);
+         uint256 balanceBefore = token.balanceOf(address(this));
+         token.safeTransferFrom(from, address(this), amount);
+         uint256 balanceAfter = token.balanceOf(address(this));
++        uint256 actualAmount = balanceAfter - balanceBefore;
++        internalCash += actualAmount;
+         // Return the amount that was *actually* transferred
+-        return balanceAfter - balanceBefore;
++        return actualAmount;
+     }
+ 
+     function doTransferOut(address payable to, uint256 amount) internal virtual override {
++        internalCash -= amount;
+         IERC20 token = IERC20(underlying);
+         token.safeTransfer(to, amount);
+     }
+ 
+     function getCashPrior() internal view override returns (uint) {
+-        return IERC20(underlying).balanceOf(address(this));
++        return internalCash;
++    }
++
++    function sweepTokenAndSync(uint256 transferAmount) external {
++        require(msg.sender == admin);
++
++        if (transferAmount > 0) {
++            IERC20(underlying).safeTransfer(msg.sender, transferAmount);
++            emit TokenSwept(msg.sender, transferAmount);
++        }
++
++        uint256 oldInternalCash = internalCash;
++        internalCash = IERC20(underlying).balanceOf(address(this));
++        emit CashSynced(oldInternalCash, internalCash);
+     }
+```
+
+```diff
+     uint256 public flashLoanAmount;
+ 
++    uint256 public internalCash;
++
+-    uint256[46] private __gap;
++    uint256[45] private __gap;
+```
+
+(NatSpec comment changes and the two new event declarations, `CashSynced` and `TokenSwept`, are
+left out above; the full diff is [patch/fix.diff](patch/fix.diff).)
+
+**Why it stops the exploit.** The attack's first step sends 36,096,716 THE straight to vTHE with
+`transferFrom`. On the original code that raises vTHE's cash from 11.17M to 47.27M THE and its
+exchange rate about 3.8x, so the account's 12,128,992 vTHE back the USDC, CAKE and WBNB borrows.
+With the fix no vToken function runs during the donation, so `internalCash` and the exchange rate
+stay where they were (0.10087 THE per vTHE; 12.23M THE of collateral). The first
+`vUSDC.borrowBehalf(…, 1,581,455 USDC)` then fails the Comptroller's liquidity check with a
+shortfall of about $1.07M, `borrowFresh()` reverts with `"math error"`, and the whole transaction
+unwinds: no USDC, CAKE or WBNB is borrowed and no debt is added. `borrowBehalf` itself is
+unchanged; it only reaches what the account's real collateral covers.
+
+**Provenance.** Venus's [post-mortem](https://community.venus.io/t/the-market-incident-post-mortem/5712)
+gives the cause as donations raising the vTHE balance (and so the exchange rate) without passing
+the supply-cap check in `mintAllowed()`, and the
+[patch thread](https://community.venus.io/t/multi-chain-patch-fix-for-the-market-donation-attack/5718)
+describes the internal-cash fix. The patch takes the code changes of PR #664 (merge commit
+`7c95843`) to `VBep20.sol` and `VTokenInterfaces.sol` as they are, except for the PR's deletion of
+one blank line between imports, which is left out to keep line numbers stable. After the upgrade
+`internalCash` is 0 until the admin calls `sweepTokenAndSync(0)`, which sets it to the market's
+underlying balance; the PR documents this step as mandatory. The forge test runs that admin call
+on vTHE, vUSDC, vCAKE and vWBNB (all four delegate to this implementation). The Playground cannot
+run it, so its Patched mode writes the result directly: slot 26 of each market = its underlying
+balance at the fork block. Note: the post-mortem calls `0x1A35…6231`, which this write-up calls
+the victim, the "primary attacker address": an existing supplier holding 84.4% of vTHE that also
+donated THE.
+
+**Verified with Foundry.** The patched sources
+([patch/src/contracts/Tokens/VTokens/VBep20.sol](patch/src/contracts/Tokens/VTokens/VBep20.sol),
+[patch/src/contracts/Tokens/VTokens/VTokenInterfaces.sol](patch/src/contracts/Tokens/VTokens/VTokenInterfaces.sol))
+are compiled with the on-chain implementation's exact compiler settings and etched over
+`VBep20Delegate` at the fork block
+([patch/runtime/](patch/runtime/0x1be1ce8352328278ac4e0488436c0f1607282550.hex)).
+[test/Venus_THE_patch.sol](test/Venus_THE_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2026-03-Venus_THE_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitBorrowsOntoVictim` (control, original code) | PASS: attack contract ends with 913,858.26 CAKE + 1,972.53 WBNB; vTHE exchange rate 1.0087e28 → 3.8420e28 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `math error`; attack contract holds 0 CAKE / 0 WBNB; the account's USDC/CAKE/WBNB debt and the THE/CAKE/WBNB held by vTHE/vCAKE/vWBNB are unchanged |
+| `test_patched_donationDoesNotMoveExchangeRate` | PASS: a 36,096,716 THE transfer into vTHE leaves its exchange rate (1.0087e28) and `getCash()` unchanged |
+| `test_patched_supplyAndBorrowStillWork` (functionality) | PASS: USDC supply and borrow work; a second supplier gets 379,425.72 vUSDC worth his 10,000 USDC; `internalCash` follows every transfer and equals the real balance |
+| `test_patched_migrationState` | PASS: `sweepTokenAndSync(0)` writes exactly the slot-26 values the Playground uses |
+
+The PoC's own `testTraceDrivenPoC` fails on this fork state before and after the patch (its first
+assertion expects no code at the attack-contract address, but `anvil_state.json` holds a 1-byte
+`0x00` there); the control test above runs the same attack contract instead.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vTokens. "Go to the fix" jumps to `getCashPrior()` returning
+`internalCash` while the Comptroller values the account's vTHE.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several unrelated PoCs that

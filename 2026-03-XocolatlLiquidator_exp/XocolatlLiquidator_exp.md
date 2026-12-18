@@ -233,6 +233,69 @@ flowchart TD
 
 Xocolatl's own post-incident reference contract pins the reserve via the accounting registry rather than a raw caller argument — see the referenced commit.
 
+## Fix
+
+**Only liquidate through the HouseOfReserve registered for the reserve token ID.** `liquidateUser()`
+now asks `AssetsAccountant` which house it registered for the reserve token ID that the caller's
+`houseOfReserve` reports, and reverts with the contract's existing `AccountLiquidator_invalidInput()`
+error unless that house is the address passed in. It is one line on the blank line after the
+token-ID reads, so no other line moves; no storage, immutable, constructor or interface change.
+
+```diff
+         uint256 reserveTokenID_ = hOfReserve.reserveTokenID();
+         uint256 backedTokenID_ = hOfReserve.backedTokenID();
+-
++        if (assetsAccountant.houseOfReserves(reserveTokenID_) != houseOfReserve) revert AccountLiquidator_invalidInput();
+         (uint256 reserveBal, ) = _checkBalances(userToLiquidate, reserveTokenID_, backedTokenID_);
+```
+
+**Why it stops the exploit.** The attack only works because the fake reserve can copy the real
+cbETH/WETH token IDs, so the accounting touches real victim balances, while lying about the price.
+`AssetsAccountant.houseOfReserves(reserveTokenID)` maps each reserve token ID to the one house its
+admin registered (`registerHouse()` refuses to overwrite an entry); for the cbETH token ID that is
+the genuine cbETH `HouseOfReserve` (`0x5c4a…8A58`), not the attacker's contract. The first
+`liquidateUser(victim, fakeReserve)` call now reverts before the fake price is read, the revert
+unwinds the whole `execute()`, and no collateral moves: the first victim keeps its 3.2185 cbETH of
+collateral and the cbETH (3.2623) and WETH (0.2170) vaults keep their balances, against 3.2495 cbETH
+and 0.2162 WETH drained on the original code. Because the reserve is now pinned, the price and
+health ratio come from the genuine reserve's own oracle too.
+
+**Provenance.** No post-mortem or fixed `AccountLiquidator` was found: the La-DAO
+`xocolatl-contracts` repository has no commit after the incident, and `liquidateUser()` still takes
+the caller's reserve on every branch. The reference commit cited by this write-up
+([10c68fb](https://github.com/La-DAO/xocolatl-contracts/blob/10c68fb1bfd41196359bf35b8e0fb97a305898f2/contracts/AccountLiquidator.sol),
+February 2025) is the vulnerable code, not a post-incident fix, so the Remediation section's closing
+remark about a post-incident reference contract is not supported. The patch is derived: it is
+Remediation item 1, implemented with the registry lookup the protocol's own
+[`HouseOfCoin.mintCoin()`](https://github.com/La-DAO/xocolatl-contracts/blob/dev/contracts/HouseOfCoin.sol)
+already applies to the same caller-supplied argument (`houseOfReserves(reserveTokenID)`), through the
+`IAssetsAccountant` interface `AccountLiquidator` already imports. A pinned reserve also covers items
+2 and 5; a price floor (item 3) would not, since a fake reserve could return any price.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/AccountLiquidator.sol](patch/src/contracts/AccountLiquidator.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and etched
+over the `AccountLiquidator` implementation behind the proxy at the fork block
+([patch/runtime/](patch/runtime/0xeab948ec7ce3f403b63787ba3884aaf43d07ca9c.hex)).
+[test/XocolatlLiquidator_patch.sol](test/XocolatlLiquidator_patch.sol) runs the PoC's own
+`XocolatlLiquidationAttack` against both versions. The fork snapshot never captured the two
+`houseOfReserves` entries (the vulnerable code never reads them), so the patched runs restore their
+real values at block 43,801,482 (read with `cast storage --block 43801482`: the genuine cbETH and
+WETH reserves); the Playground overlay sets the same two slots.
+
+```bash
+_shared/run_poc.sh 2026-03-XocolatlLiquidator_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_fakeReserveDrainsCollateral` (control, original code) | PASS: attacker gains 3.249507847244806886 cbETH and 0.216195570911748935 WETH; first victim's collateral 3.2185 → 0.0126 cbETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `execute()` reverts with `AccountLiquidator_invalidInput()`; attacker balances, both vaults and the victim's cbETH/WETH collateral unchanged |
+| `test_patched_honestLiquidationThroughRegisteredReserve` (liquidation still works) | PASS: after a 10% price drop (42,833.55 → 38,550.20) on the genuine cbETH reserve, a keeper pays 83,749.17 of the backed asset, the victim's debt drops by that amount and 2.4139 cbETH of collateral moves to the keeper |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed liquidator. "Go to the fix" stops on the registry check that rejects
+the fake reserve on the first liquidation call.
+
 ## How to reproduce
 
 The PoC is designed to run **fully offline** via the shared anvil harness from the committed `anvil_state.json` (no RPC needed):

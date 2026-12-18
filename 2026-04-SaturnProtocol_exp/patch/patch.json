@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let the withdrawal queue settle only out of the vested STRC balance",
+  "summary": "`burnQueuedShares()` now requires `strcAmount <= strcBalance - getUnvestedAmount()`, the same guard `convertFromStrc()` already applies. A settlement can no longer burn into the still-vesting reward, so `strcBalance >= getUnvestedAmount()` always holds and `totalAssets()` / `convertFromStrc()` can never underflow.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x2b7074cf6681382b70e239063931ebe83c0f4e0a#code",
+    "note": "Saturn upgraded the sUSDat proxy (Upgraded event at block 26,091,045, 2026-09-30, tx 0xead3a4bde840e188af9dfdd42f5aaa1187dd3b60abb628f461df6d9d5406f50f) from this implementation to a rewritten v2 StakedUSDat (0x2b7074cf…). v2 retires strcBalance/vestingAmount and removes burnQueuedShares(): the unvested reward sits in its own bucket (surplusVestingAmount / _surplusSwept) and queued redemptions (redeemQueuedShares) are paid only from usdatBalance, which never contains unvested surplus. So a settlement can no longer consume the unvested reward. The full rewrite (new storage, modules, USDat-denominated surplus) cannot be applied to v1; the patch keeps that invariant with a one-line guard in burnQueuedShares(): settle only out of the vested balance, as convertFromStrc() already requires. The guard is our code. It also follows the disclosure's advice to keep getUnvestedAmount() <= strcBalance on every path that mutates state, burnQueuedShares in particular. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x2005e0ca201a37694125ff267ae57872bea0a0ce",
+      "chainId": 1,
+      "contractName": "StakedUSDat",
+      "files": [
+        "src/StakedUSDat.sol"
+      ]
+    }
+  ],
+  "test": "test/SaturnProtocol_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InsufficientBalance()",
+    "label": "burnQueuedShares reverts with InsufficientBalance(): strcBalance stays 937,807,798,606 above the 82,087,963 still vesting, so totalAssets() keeps working"
+  },
+  "fix": {
+    "contract": "0x2005e0ca201a37694125ff267ae57872bea0a0ce",
+    "file": "src/StakedUSDat.sol",
+    "line": 561,
+    "occurrence": 4,
+    "title": "Fix: a settlement can only burn vested STRC",
+    "text": "burnQueuedShares() now checks `strcAmount <= strcBalance - getUnvestedAmount()` before it touches strcBalance. Here the vested balance is 937,807,798,606 - 82,087,963 = 937,725,710,643 STRC units and the queue asks to burn 937,725,710,644, one more than that, so the call reverts with InsufficientBalance(). strcBalance never drops below the reward that is still vesting, so `strcBalance - getUnvestedAmount()` in totalAssets() and convertFromStrc() cannot underflow."
+  },
+  "story": [
+    {
+      "contract": "0x2005e0ca201a37694125ff267ae57872bea0a0ce",
+      "file": "src/StakedUSDat.sol",
+      "line": 560,
+      "occurrence": 1,
+      "title": "Same call: the WithdrawalQueue settles a batch",
+      "text": "The real WithdrawalQueue address calls burnQueuedShares(0, 937,725,710,644), exactly as in the vulnerable run. The caller check passes: only the queue may settle."
+    },
+    {
+      "contract": "0x2005e0ca201a37694125ff267ae57872bea0a0ce",
+      "file": "src/StakedUSDat.sol",
+      "line": 238,
+      "occurrence": 1,
+      "title": "The new guard reads what is still vesting",
+      "text": "getUnvestedAmount() returns 82,087,963: the part of the last reward (vestingAmount 850,000,000) that has not vested yet. Of strcBalance 937,807,798,606, only 937,725,710,643 is vested."
+    },
+    {
+      "contract": "0x2005e0ca201a37694125ff267ae57872bea0a0ce",
+      "file": "src/StakedUSDat.sol",
+      "line": 561,
+      "occurrence": 4,
+      "title": "Fix: the burn exceeds the vested balance and reverts",
+      "text": "937,725,710,644 is one more than the vested 937,725,710,643, so the require fails with InsufficientBalance(). `strcBalance -= strcAmount` never runs and strcBalance stays 937,807,798,606."
+    },
+    {
+      "contract": "0x2005e0ca201a37694125ff267ae57872bea0a0ce",
+      "file": "src/StakedUSDat.sol",
+      "line": 238,
+      "occurrence": 4,
+      "title": "The invariant still holds",
+      "text": "The follow-up getUnvestedAmount() read returns 82,087,963 again, now far below strcBalance (937,807,798,606). `strcBalance - getUnvestedAmount()` in totalAssets() and convertFromStrc() stays positive: the vault's $96.41M valuation and its conversions keep working."
+    }
+  ]
+}

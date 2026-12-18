@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop calling the pool controller's sellToken from inside a taxed transfer",
+  "summary": "TENDRIL's `_transfer` still takes the 30% sell tax to `_poolControl`, but no longer calls `_poolControl.sellToken(amount)` in the middle of the seller's transfer. A sell can then no longer make the controller dump, `controlburn` the pair's TENDRIL and `sync` before the seller's own input reaches the pair.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://en.cryptonomist.ch/2026/11/06/sell-triggered-token-burn-tendril/",
+    "note": "No official post-mortem, fix commit or patched redeploy of TENDRIL was found. Public analyses (CertiK Alert as summarised by Phemex/PANews, Cryptonomist, CoinStats) name the cause: the sell hook calls the controller's sellToken with the full sell amount, which burns the pair's TENDRIL (controlburn) and syncs the reserves before the rest of the sell arrives. The pool controller is unverified, so the patch is in the verified token: it removes that one call from the transfer hook (the write-up's remediation item 1). The tax itself, storage layout and external interface are unchanged; controlburn stays restricted to _poolControl. The code fix is ours."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb1afdfd850da168f2cc9f742e11cdda5273973d2",
+      "chainId": 56,
+      "contractName": "TENDRIL",
+      "files": [
+        "TENDRIL.sol"
+      ]
+    }
+  ],
+  "test": "test/TENDRIL_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts with \"BEP20: transfer amount exceeds balance\": the sell returns 1,354,775 USDT, the exploit is 2,757,289 USDT short of its 30.64M flash take, and the pair keeps its 555,670 USDT"
+  },
+  "fix": {
+    "contract": "0xb1afdfd850da168f2cc9f742e11cdda5273973d2",
+    "file": "TENDRIL.sol",
+    "line": 249,
+    "occurrence": 1,
+    "title": "Fix: the taxed sell no longer triggers sellToken",
+    "text": "The 30% tax still goes to the pool controller, but `_transfer` goes straight on to `amount -= taxAmount` without calling `sellToken(amount)`. Nothing dumps into the pair, nothing is controlburned and nothing is synced before the seller's 70% arrives, so the sell is priced against the pair's real reserves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/TENDRIL_exp.sol",
+      "line": 121,
+      "title": "Same attack: flash-take 30.64M USDT",
+      "text": "Inside the Infinity Vault lock, vault.take pulls 30,641,402 USDT into the exploit, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/TENDRIL_exp.sol",
+      "line": 131,
+      "title": "Buy TENDRIL ammo on the unrestricted route",
+      "text": "The exploit buys TENDRIL through USDT, FLAP, TENDRIL with 14,546 USDT. The patch does not touch buys."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/TENDRIL_exp.sol",
+      "line": 138,
+      "title": "Skew the pair and load the controller",
+      "text": "A 4,097,517 USDT buy is routed to the pool controller, pumping the pair's USDT reserve to about 4.65M, as before."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/TENDRIL_exp.sol",
+      "line": 147,
+      "title": "Sell all TENDRIL into the pair",
+      "text": "The exploit sells its ~39.05B TENDRIL. The 30% tax is still charged and sent to the pool controller."
+    },
+    {
+      "contract": "0xb1afdfd850da168f2cc9f742e11cdda5273973d2",
+      "file": "TENDRIL.sol",
+      "line": 249,
+      "occurrence": 1,
+      "title": "Fix: no sellToken, no controlburn",
+      "text": "The patched _transfer no longer calls sellToken(amount). The pair's TENDRIL is not burned and not synced, so the untaxed 70% (27.34B TENDRIL) swaps against the real reserves and gets 1,354,775 USDT back, against 4,421,023 USDT in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/TENDRIL_exp.sol",
+      "line": 153,
+      "title": "The flash take cannot be repaid",
+      "text": "The exploit holds 27,884,113 USDT, 2,757,289 short of the 30,641,402 it borrowed, so USDT.transfer to the vault reverts with \"BEP20: transfer amount exceeds balance\". The revert unwinds the whole lock and the pair keeps its 555,670 USDT."
+    }
+  ]
+}

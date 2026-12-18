@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record the safe's owners before a signer transaction and reject any change after it",
+  "summary": "checkTransaction() now stores a hash of `safe.getOwners()` and checkAfterExecution() reverts `SignersCannotChangeOwners` if the owner list differs afterwards, as Hats shipped in hats-zodiac. A signer transaction can no longer call `removeOwner`, so the valid-signer count that `_getCorrectThreshold()` reads is the one from before the transaction and the threshold cannot be lowered from 3 to 2.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Hats-Protocol/hats-zodiac/commit/3ba11e06e40aa1d9253371d5365e8c5f385420ea",
+    "note": "The auditors recommended saving safe.getThreshold() in checkTransaction() and comparing against it after execution (the PoC's HatsSignerGateFixed control does that). Hats instead fixed issues 118, 52 and 48 together by forbidding signer transactions from changing the owners (PR #5, commit 3ba11e0 '118, 52, 48 - prevent signers from changing owners'): checkTransaction() records _existingOwnersHash = keccak256(abi.encode(owners)) and checkAfterExecution() reverts SignersCannotChangeOwners on a mismatch, keeping the existing threshold check. The patch applies only that change; the new state variable is appended after the gate's last variable, and the HatsSignerGateFixed control contract is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/10281-h-9-signers-can-bypass-checks-and-change-threshold-within-a.sol",
+      "patched": "patch/src/test/10281-h-9-signers-can-bypass-checks-and-change-threshold-within-a.sol"
+    }
+  ],
+  "test": "test/10281-h-9-signers-can-bypass-checks-and-change-threshold-within-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SignersCannotChangeOwners",
+    "maxProfitWei": "0",
+    "label": "Reverts with SignersCannotChangeOwners: the threshold stays 3 and the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 137,
+    "title": "Fix: the owner list changed, so the removal reverts",
+    "text": "checkAfterExecution() hashes the safe's owners after the removeOwner call: A, B. That does not match the A, B, C hash checkTransaction recorded, so it reverts SignersCannotChangeOwners. The removal is undone, the threshold stays 3, and the revert unwinds the whole run before the two-signature transfer."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 239,
+      "title": "Same attack: the safe is funded with 1,000 tokens",
+      "text": "run() starts exactly as before. Three signers and a threshold of 3 guard this balance."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 122,
+      "title": "Two signatures are still below the threshold of 3",
+      "text": "The early two-signature transfer reverts InvalidSigners, as before. The attacker holds 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 249,
+      "title": "All three signers remove one owner and set the threshold to 2",
+      "text": "The same single safe transaction as in the vulnerable run: removeOwner(C) with newThreshold = 2."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 126,
+      "title": "checkTransaction records the owners",
+      "text": "Three valid signatures meet the threshold of 3, so the pre-check passes. It now also stores the hash of the owner list A, B, C before the removal runs."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 132,
+      "title": "The threshold check still passes",
+      "text": "After the removal the threshold is 2 and two valid signers remain, so this comparison alone would accept it, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 137,
+      "title": "Fix: the owner list changed, the removal reverts",
+      "text": "SignersCannotChangeOwners. The owners are no longer A, B, C, so the post-check reverts. The removal and the whole run are rolled back: the threshold stays 3 and the 1,000 tokens never leave the safe."
+    }
+  ]
+}

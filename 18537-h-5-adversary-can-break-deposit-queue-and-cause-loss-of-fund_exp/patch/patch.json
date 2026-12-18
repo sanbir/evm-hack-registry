@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Drop the ERC1155 receiver callback from the queue mint",
+  "summary": "`Carousel._mint` credits the shares and returns without calling `_doSafeTransferAcceptanceCheck`, as Y2K did in its custom ERC1155. A receiver that reverts in `onERC1155Received` can no longer abort `mintDepositInQueue`, so the tail item is popped and every deposit queued before it is minted.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Y2K-Finance/Earthquake/pull/124",
+    "note": "Sherlock recommended overriding _mint to remove the safeMint behaviour. Y2K agreed (3xHarry) and shipped PR #124 (merge commit fe9ae7b), which adds src/v2/CustomERC1155/ERC1155.sol whose _mint has the _doSafeTransferAcceptanceCheck call commented out (\"remove _doSafeTransferAcceptanceCheck to prevent reverting in queue\"); the Sherlock fix reviewer (IAm0x52) approved it. The patch makes the same one-line removal in this PoC's Carousel._mint. The rest of PR #124 (deployment scripts, factory and controller changes) is unrelated to this finding and is not adopted. Trade-off accepted by the protocol: a contract receiver that cannot handle ERC1155 still gets its shares minted."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18537-h-5-adversary-can-break-deposit-queue-and-cause-loss-of-fund.sol",
+      "patched": "patch/src/test/18537-h-5-adversary-can-break-deposit-queue-and-cause-loss-of-fund.sol"
+    }
+  ],
+  "test": "test/18537-h-5-adversary-can-break-deposit-queue-and-cause-loss-of-fund_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "queue did not revert",
+    "label": "Reverts with queue did not revert: the queue clears, the user is minted 100e18 and withdraws it, so nothing is stuck"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 99,
+    "occurrence": 1,
+    "title": "Fix: the tail is minted without calling the receiver",
+    "text": "_mint credits the attacker's 1e18 shares and returns. The acceptance check that called onERC1155Received is gone, so the attacker's reverting hook never runs and mintDepositInQueue carries on to pop the item."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "Same run: the attacker queues 1e18 behind the user",
+      "text": "run() starts as before. The user has queued 100e18, the attacker's reverting receiver queues 1e18 and is the tail."
+    },
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "The relayer mints both queue items",
+      "text": "mintDepositInQueue(2) walks the queue from the tail, so the attacker is minted first, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 99,
+      "occurrence": 1,
+      "title": "Fix: the attacker is credited, no callback",
+      "text": "_mint adds 1e18 shares to the attacker and returns. onERC1155Received is not called, so its revert(\"reject\") never fires."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 99,
+      "occurrence": 2,
+      "title": "The user's 100e18 is minted next",
+      "text": "The tail was popped and the loop reaches index 0. The user is credited 100e18 shares and the queue is empty."
+    },
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "The user holds 100e18 shares",
+      "text": "sharesAfter is 100e18, not 0. The mint call did not revert, so queueReverted stays false."
+    },
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "The user withdraws 100e18",
+      "text": "user.pull burns the shares and the vault pays out 100e18. Only the attacker's 1e18 is left in the vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 187,
+      "title": "The freeze never happened",
+      "text": "The run requires the queue call to have reverted. It did not, so require(queueReverted) fails with queue did not revert and the run is rolled back: nothing is stuck."
+    }
+  ]
+}

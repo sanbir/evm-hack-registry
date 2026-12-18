@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require Compound's redeem to return 0 in CompoundStrategy.liquidate()",
+  "summary": "`liquidate()` now wraps `cToken.redeem(...)` in `require(... == 0, \"Redeem failed\")`. A redemption Compound refuses (error 9, no cash in the market) reverts the liquidation instead of being reported as success while the 100 USDC stay in Compound.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/OriginProtocol/origin-dollar/commit/ed83f5d637cfb3cbd17f6faa250c2339e0fc0c7b",
+    "note": "Trail of Bits (TOB-OUSD-019) recommended checking the return value of every listed call. Origin fixed the finding in commit ed83f5d6 ('[TOB-OUSD-019] Check return values of external contract calls', PR #387); its CompoundStrategy.liquidate() hunk is applied verbatim to the Playground's single-file copy of the audited CompoundStrategy. The rest of that commit (Governor, IStrategy return types, Aave/ThreePool strategies, deposit/withdraw return values) is not part of this PoC's path and is left out. The one line becomes four, so later lines move down by three."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "siteFile": "18210-lack-of-return-value-checks-can-lead-to-unexpected-results-t.sol"
+    }
+  ],
+  "test": "site:18210-lack-of-return-value-checks-can-lead-to-unexpected-results-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Redeem failed",
+    "label": "Reverts with Redeem failed: Compound's error 9 is no longer swallowed, so liquidate() cannot report the 100 USDC as moved to the Vault"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 1257,
+    "title": "Fix: liquidate() requires redeem to return 0",
+    "text": "cToken.redeem(5000 cUSDC) returns 9 (INSUFFICIENT_CASH) because the market has no cash. The patched liquidate() checks the code and reverts with Redeem failed instead of continuing as if the redemption had worked."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 1490,
+      "title": "Governor calls liquidate()",
+      "text": "As before, the strategy holds 5000 cUSDC (100 USDC) in a Compound market whose cash a borrower has drawn out. The Governor calls liquidate() to pull everything back to the Vault."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 1256,
+      "title": "The strategy holds cUSDC to redeem",
+      "text": "cToken.balanceOf(strategy) is 5000 cUSDC, so liquidate() redeems the whole position."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 1257,
+      "title": "Fix: the error code is checked",
+      "text": "Compound returns 9 without reverting or transferring anything. require(... == 0, \"Redeem failed\") turns that silent failure into a revert: the run is rolled back, nothing is reported as liquidated, and the 100 USDC position is still on the strategy's books for a retry once the market has cash."
+    }
+  ]
+}

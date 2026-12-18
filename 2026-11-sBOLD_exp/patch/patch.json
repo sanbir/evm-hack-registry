@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Require each swap to spend exactly the approved collateral and clear the leftover approval",
+  "summary": "SwapLogic._execute now records the collateral balance before the adapter call, resets the adapter's allowance to zero afterwards, and reverts with `CollateralNotSpent` unless exactly `_inAmount` of the collateral left the vault. A swap whose executor delivers BOLD without taking the collateral no longer passes, and no approval is left for a later swap to pull.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.certora.com/blog/provable-sbold-exploit-leftover-approval-attack",
+    "note": "K3 Capital's post-mortem (https://x.com/k3_capital/status/2123395654214967426) names the cause: _execute only checked that enough BOLD arrived, never that the collateral left, and left the router approval in place. Certora's analysis gives the same fix as pseudocode (collateral balance before, approve(router, 0) after, require collateralSpent == amountIn). No fixed sBOLD was deployed (the vault stayed paused), so the Solidity code is ours, written to that description."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x50bd66d59911f5e086ec87ae43c811e0d059dd11",
+      "chainId": 1,
+      "contractName": "sBold",
+      "files": [
+        "contracts/libraries/logic/SwapLogic.sol"
+      ]
+    }
+  ],
+  "test": "test/sBOLD_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CollateralNotSpent",
+    "label": "Reverts with CollateralNotSpent on the first fake swap: the 4 WETH was approved but never taken, so nothing is drained"
+  },
+  "fix": {
+    "contract": "0x50bd66d59911f5e086ec87ae43c811e0d059dd11",
+    "file": "contracts/libraries/logic/SwapLogic.sol",
+    "line": 150,
+    "title": "Fix: the swap must spend the collateral it was approved",
+    "text": "After the 1inch call, _execute clears the allowance and compares the vault's WETH balance with the balance before the call. The attacker's executor took no WETH (the 1inch order named a dummy source token), so 4 WETH is still there and the swap reverts with CollateralNotSpent."
+  },
+  "story": [
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 119,
+      "title": "Same attack: the dummy source token is deployed",
+      "text": "swap1 will name this token as the 1inch source token. transferFrom on it does nothing."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 121,
+      "title": "Morpho lends 10,000 wstETH",
+      "text": "That collateral opens a Liquity V2 trove for 9.01M BOLD, as in the vulnerable run."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 168,
+      "title": "9M BOLD is deposited for shares",
+      "text": "Deposits are untouched by the fix. Next the exploit sends 4 WETH to the vault."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 190,
+      "title": "swap1: the executor delivers BOLD, the WETH stays",
+      "text": "The vault approves its 4 WETH to 1inch and calls it. The attacker's executor sends 7,159 BOLD and takes nothing."
+    },
+    {
+      "contract": "0x50bd66d59911f5e086ec87ae43c811e0d059dd11",
+      "file": "contracts/libraries/logic/SwapLogic.sol",
+      "line": 150,
+      "title": "Fix: the collateral was not spent, so the swap reverts",
+      "text": "The vault still holds the 4 WETH it approved. CollateralNotSpent reverts the whole attack: no share price pump, no redeem, no leftover approval to pull the WETH back."
+    }
+  ]
+}

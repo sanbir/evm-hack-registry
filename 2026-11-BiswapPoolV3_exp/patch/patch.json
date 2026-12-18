@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove in-range burned liquidity from active liquidity even when the withdrawal rounds to zero",
+  "summary": "`burn()` now decrements `state.liquidity` (and `liquidityX`, `feeTimesL`, `fee`) whenever the burned range contains the current point, the same range test `mint()` uses to add it, instead of only when the current-point amounts `yc`/`xc` are non-zero. A burn slice that rounds to zero still takes its liquidity out of the active figure, so no phantom liquidity is left for the swap back.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/SlowMist_Team/status/2125415036600606938",
+    "note": "SlowMist's incident alert (also summarised at https://coinfomania.com/biswappoolv3-suffers-51k-loss-due-to-liquidity-flaw/ and https://cryip.co/?p=22501) names the cause: burn() skips the active-liquidity update when both current-point amounts round to zero. No Biswap statement, fix commit or patched redeploy was found, and upstream iZiSwap-core (izumiFinance/iZiSwap-core, contracts/liquidity.sol) still has the same `withRet.yc > 0 || withRet.xc > 0` guard. The code fix is ours: replace that guard with the in-range test `leftPt <= currentPoint < rightPt`, which is exactly the branch in which _computeWithdrawXY computes yc/xc/liquidityX and the branch in which mint() adds the liquidity (mint's yc is rounded up, so it is never zero in range). One line in the verified LiquidityModule; no storage, interface or other logic change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xcbc519bbd6e48061641ac2c332d050fc673e44a1",
+      "chainId": 56,
+      "contractName": "LiquidityModule",
+      "files": ["contracts/core/liquidity.sol"]
+    }
+  ],
+  "test": "test/BiswapPoolV3_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "phantom",
+    "label": "Reverts with \"phantom\": after the ten burns state.liquidity is back to 0, so there is nothing to sell the pool's WBNB against and the flash loan unwinds"
+  },
+  "fix": {
+    "contract": "0xcbc519bbd6e48061641ac2c332d050fc673e44a1",
+    "file": "contracts/core/liquidity.sol",
+    "line": 486,
+    "occurrence": 1,
+    "title": "Fix: the zero-amount burn still leaves active liquidity",
+    "text": "The first 484,700,000 slice still withdraws 0 tokens at point -400001, but the guard now asks whether the range [-400050, -400000) contains the current point, not whether the amounts are non-zero. It does, so state.liquidity drops by the slice. After the tenth slice it is 0 again, the same as after one full-size burn."
+  },
+  "story": [
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 71,
+      "title": "Same attack: borrow 11,283 WBNB",
+      "text": "run() takes the same PancakeV3 flash loan as in the vulnerable run."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 81,
+      "title": "Sell the WBNB into the pool",
+      "text": "swapX2Y drives the current point down to -400001 and pays out the BUSD that funds the mint. The fix does not touch swaps."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 82,
+      "title": "Mint 4,847,000,000 liquidity across the current point",
+      "text": "mint() is unchanged: the range contains the current point, so the liquidity is added to state.liquidity, as before."
+    },
+    {
+      "contract": "0xcbc519bbd6e48061641ac2c332d050fc673e44a1",
+      "file": "contracts/core/liquidity.sol",
+      "line": 486,
+      "occurrence": 1,
+      "title": "Fix: each zero-amount slice now lowers active liquidity",
+      "text": "The slice still rounds to 0 tokens, but the burned range is in range, so state.liquidity = curLiquidity - liquidDelta runs. Ten slices take it from 4,847,000,000 back to 0."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 87,
+      "title": "No phantom liquidity: the attack stops",
+      "text": "The exploit checks that state.liquidity still holds the minted 4,847,000,000 before swapping back. It is 0, so the check reverts with \"phantom\" and the flash loan, the dump and the mint are all rolled back. Without that check the swap back would buy 0 WBNB below -394508 and the pool would revert it with \"PR\"; either way the pool keeps the dumped WBNB."
+    }
+  ]
+}

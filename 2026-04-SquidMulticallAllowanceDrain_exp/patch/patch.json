@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let only the Squid router call run()",
+  "summary": "`run()` now starts with `require(msg.sender == SQUID_ROUTER)`, where `SQUID_ROUTER` is the Squid router constant (`0xce16…D666`, the contract whose `squidMulticall()` is this multicall). An outside caller can no longer make the multicall send `transferFrom(victim, attacker, amount)`, so allowances users granted to it by mistake cannot be spent by others.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blocksec.com/blog/weekly-web3-security-incident-roundup-apr-6-apr-12-2026",
+    "note": "BlockSec's analysis puts the loss down to a user approving SquidMulticall instead of the Squid Router, combined with run() taking arbitrary targets and calldata from any caller. It says that in normal use the multicall runs as a helper inside the Router's flow, and recommends restricting who can call such helpers or which targets they may call. No Squid fix commit, statement or patched redeploy was found: the multicall on BSC is unchanged. The code fix is ours: run() accepts calls only from the Squid router. The router address is a constant (not an immutable), so the patched runtime can be etched over the deployed contract; squidMulticall() on 0xce16F69375520ab01377ce7B88f5BA8C48F8D666 returns 0xad6cea45f98444a922a2b4fe96b8c90f0862d2f4 on BSC, Arbitrum and Base (read via public RPCs). The patch assumes the router is the multicall's only legitimate caller. Nothing else changes: no storage (the contract has none), no interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xad6cea45f98444a922a2b4fe96b8c90f0862d2f4",
+      "chainId": 56,
+      "contractName": "SquidMulticall",
+      "files": [
+        "contracts/router/SquidMulticall.sol"
+      ]
+    }
+  ],
+  "test": "test/SquidMulticallAllowanceDrain_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SquidMulticall: caller is not the router",
+    "label": "Reverts with \"caller is not the router\": the victim keeps its 1.0 ETH and the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0xad6cea45f98444a922a2b4fe96b8c90f0862d2f4",
+    "file": "contracts/router/SquidMulticall.sol",
+    "line": 21,
+    "title": "Fix: run() only takes calls from the Squid router",
+    "text": "The first statement of run() compares msg.sender with the Squid router constant. The caller here is the attacker's EOA, so the require fails before the loop starts. The transferFrom(victim, attacker, 1e18) call is never sent, and the victim's balance and its unlimited allowance to the multicall stay as they were."
+  },
+  "story": [
+    {
+      "contract": "0xad6cea45f98444a922a2b4fe96b8c90f0862d2f4",
+      "file": "contracts/router/SquidMulticall.sol",
+      "line": 10,
+      "title": "Same attack: the attacker calls run()",
+      "text": "The attacker's EOA calls SquidMulticall.run() with the same single Call as before: callType Default, target the Binance-Peg ETH token, callData transferFrom(victim, attacker, 1 ETH), value 0, payload 0x. The multicall's dispatcher routes it to run() as usual."
+    },
+    {
+      "contract": "0xad6cea45f98444a922a2b4fe96b8c90f0862d2f4",
+      "file": "contracts/router/SquidMulticall.sol",
+      "line": 21,
+      "title": "Fix: the caller is not the Squid router",
+      "text": "require(msg.sender == SQUID_ROUTER) fails: only the Squid router, which builds route calls itself, may steer the multicall. The call reverts with \"SquidMulticall: caller is not the router\" and the Default call at the bottom of the loop is never reached. The victim keeps its 1.0 ETH."
+    }
+  ]
+}

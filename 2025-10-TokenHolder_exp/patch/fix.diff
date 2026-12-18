@@ -1,0 +1,20 @@
+--- a/src/BorrowerOperationsV6.sol
++++ b/src/BorrowerOperationsV6.sol
+@@ -105,7 +105,7 @@
+         // Security checks
+         // require(whitelistedDexes[whitelistedDex], "DEX not whitelisted");
+         // require(whitelistedTokens[address(tokenCollateral)], "Token not whitelisted");
+-        // require(whitelistedDexes[inchRouter], "Router not whitelisted");
++        require(whitelistedDexes[inchRouter], "Router not whitelisted");
+         
+         // Calculate total amount needed and ensure it doesn't exceed max approval
+         uint256 totalAmount = borrowAmount + msg.value;
+@@ -144,7 +144,7 @@
+     function sell(uint256 loanId, bytes calldata sellingCode, TokenHolder tokenHolder, address inchRouter, address integratorFeeAddress, address whitelistedDex) external payable nonReentrant {
+         // Security checks
+         // require(whitelistedDexes[whitelistedDex], "DEX not whitelisted");
+-        // require(whitelistedDexes[inchRouter], "Router not whitelisted");
++        require(whitelistedDexes[inchRouter], "Router not whitelisted");
+         
+         // this is memory, won't change even loan is repaid
+         (,uint256 borrowAmount, Collateral memory collateral, uint256 collateralAmount,,address borrower, uint256 userPaid) = tokenHolder.loans(loanId);

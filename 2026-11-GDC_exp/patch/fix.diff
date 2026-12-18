@@ -1,0 +1,27 @@
+--- a/GDCToken.sol
++++ b/GDCToken.sol
+@@ -735,10 +735,6 @@
+         }
+ 
+         _sendBNB(companyAccount, companyBNB);
+-        // 独立入口携带本次奖励资金，不触发 Main.receive 的入金逻辑。
+-        // Main 失败时整笔卖出回滚，不能吞掉错误后把应发奖励改给公司。
+-        IGDCMain(main).onSellRewards{value: refBNB + nodeBNB}(seller, refBNB, nodeBNB);
+-        emit SellRewardsForwarded(seller, main, refBNB, nodeBNB);
+         _sendBNB(rewardAccount, awardBNB);
+ 
+         // 此时内部换币、加池和 BNB 发奖均已完成，但外层 Router 尚未收到卖家 30% 的输入。
+@@ -749,6 +745,13 @@
+             _applySellExtraDeflation(seller, totalAmount);
+         }
+ 
++        // Referral payouts call the seller's upline addresses. Pay them only after the burn
++        // above has synced the pair, so no upline code can move the reserves that burn reads.
++        // 独立入口携带本次奖励资金，不触发 Main.receive 的入金逻辑。
++        // Main 失败时整笔卖出回滚，不能吞掉错误后把应发奖励改给公司。
++        IGDCMain(main).onSellRewards{value: refBNB + nodeBNB}(seller, refBNB, nodeBNB);
++        emit SellRewardsForwarded(seller, main, refBNB, nodeBNB);
++
+         emit SellDistributed(seller, totalAmount, taxGdc);
+         _swapping = false;
+     }

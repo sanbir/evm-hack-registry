@@ -1,0 +1,10 @@
+--- a/src/market/VTSwapHook.sol
++++ b/src/market/VTSwapHook.sol
+@@ -182,6 +182,7 @@
+     function _getUnspecifiedAmount(
+         IPoolManager.SwapParams calldata params
+     ) internal override returns (uint256 unspecifiedAmount) {
++        if (params.amountSpecified >= 0) revert("Exact output not supported"); // quote and reserve update treat specifiedAmount as the input
+         uint256 specifiedAmount;
+         address vtSwapHookHelper = IProtocol(protocol).vtSwapHookHelper();
+         (specifiedAmount, unspecifiedAmount) = IVTSwapHookHelper(vtSwapHookHelper).doGetUnspecifiedAmount(

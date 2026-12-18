@@ -1,0 +1,11 @@
+--- a/test/19123-yield-ninja-withdraw-accounting.sol
++++ b/test/19123-yield-ninja-withdraw-accounting.sol
+@@ -4,7 +4,7 @@
+ // AuditVault 19123: Yield Ninja withdraw accounting. Reduced local model preserves the reported state transition.
+ 
+ contract Vulnerable {
+-    uint256 public shares = 100; uint256 public assets = 100; function withdraw(uint256 amount) external { shares -= amount; }
++    uint256 public shares = 100; uint256 public assets = 100; function withdraw(uint256 amount) external { uint256 r = amount * assets / shares; shares -= amount; assets -= r; }
+ }
+ 
+ contract Exploit {

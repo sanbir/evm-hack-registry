@@ -72,6 +72,57 @@ flowchart TD
 
 Delete the creator's `safeTransferFrom` into the pair. The reward should be taken once, on `expire`, and approved to the oracle.
 
+## Fix
+
+**Remove the creator's prepaid proposer-reward transfer.** `createLongShortPair` now only deploys
+the pair; the reward is taken once, by `expire()`, which approves exactly that amount to the
+oracle. `LongShortPair`, the storage layout and the interface are unchanged. This is the fix UMA
+shipped in [PR 3523](https://github.com/UMAprotocol/protocol/pull/3523)
+([commit 32d91ed](https://github.com/UMAprotocol/protocol/pull/3523/commits/32d91ed24a23f6149e408c5f6323faee1e927358)).
+
+```diff
+     function createLongShortPair() external returns (LongShortPair lsp) {
+         lsp = new LongShortPair(collateral, oracle, proposerReward);
+-        if (proposerReward > 0) {
+-            // @> VULN: prepaid proposer reward is pulled into the pair and never forwarded to the oracle
+-            collateral.safeTransferFrom(msg.sender, address(lsp), proposerReward);
+-        }
++        // FIX: no prepaid transfer; expire() takes the proposer reward once and approves it to the oracle.
+     }
+```
+
+**Why it stops the exploit.** The trapped 100 was the creator's transfer into the pair, which
+`expire()` never approves to the oracle. With the transfer gone the pair starts at 0, `expire()`
+pulls 100 and the oracle takes all of it, so the pair ends at 0 and the proposer still claims
+100. The run's check that 100 is left in the pair fails with `prepaid stuck` and the run is
+rolled back. Repeating the same steps outside that check, the deployer is not charged at
+creation and ends with its 200 (100 paid on expire, 100 claimed back as proposer).
+
+**Provenance.** OpenZeppelin's C01 recommendation was to remove the duplicate transfer. UMA's
+commit 32d91ed in PR 3523 deletes the `if (params.proposerReward > 0) safeTransferFrom(...)` block
+from `LongShortPairCreator`; commit 9bab1ff, the one the report cites, only removes the
+now-stale "caller must approve `proposerReward`" NatSpec line. The patch deletes the same block
+from the PoC's creator and leaves a one-line comment in its place.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/10705-c01-trapped-proposer-reward-openzeppelin-uma-audit-l2-bridge.sol](patch/src/test/10705-c01-trapped-proposer-reward-openzeppelin-uma-audit-l2-bridge.sol);
+[test/10705-c01-trapped-proposer-reward-openzeppelin-uma-audit-l2-bridge_patch.sol](test/10705-c01-trapped-proposer-reward-openzeppelin-uma-audit-l2-bridge_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_prepaid_reward_stuck` (control, original code) | PASS: proposer claims 100, the prepaid 100 stays in the pair |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `prepaid stuck`; replaying the steps, creation pulls 0, proposer paid 100, pair ends at 0, second claim 0 |
+| `test_patched_createExpireClaimStillWorks` (functionality) | PASS: deployer charged 0 at creation, expirer funds 100 once, proposer receives 100, pair empty; a zero-reward pair creates and expires |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed creator. "Go to the fix" stops on the pair deployment, which is now
+all `createLongShortPair` does.
+
 ## How to reproduce
 
 ```bash

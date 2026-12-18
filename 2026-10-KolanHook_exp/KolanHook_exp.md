@@ -142,6 +142,82 @@ sequenceDiagram
 4. **`accept` after expiry can stay permissionless only if the settlement is price-bounded.** A keeper is not required for safety if the hook refuses to trade beyond the window's original range. Adding an owner check and leaving the spot read unchanged would not stop the owner from running this themselves.
 5. **The 1% swap tax is not a control.** It reduced the ETH that reached the pool from 6.7 to 6.633 and skimmed **0.080605196262208268 ETH** on the way out. The surplus was still **1.280491451506671761 ETH**.
 
+## Fix
+
+**Refuse to settle a window in a block in which the pool's spot was moved by a swap.**
+`beforeSwap()` records the block number of every swap the hook did not start itself, and
+`_close()`, which both `accept()` and `cancel()` go through, reverts with `SpotMovedThisBlock()`
+when that block is the current one. The settlement logic, the buy-back, the access check and
+the external interface are unchanged. The only storage change is one variable appended after
+the last one (`lastSwapBlock`, slot 7, which the deployed contract never writes, so it is 0 at
+the fork block); no immutables or constructor code change.
+
+```diff
+     mapping(uint256 id => mapping(uint256 => Cut)) internal _cuts;
++    uint256 internal lastSwapBlock;
+ 
+     error Insolvent();
++    error SpotMovedThisBlock();
+ 
+     function _close(uint256 id, Window memory w, bool keep) private {
++        if (lastSwapBlock == block.number) revert SpotMovedThisBlock();
+         (uint256 burned, bool backInPlace) =
+             abi.decode(POOL_MANAGER.unlock(abi.encode(Action.Close, abi.encode(id, keep))), (uint256, bool));
+ 
+     function beforeSwap(address sender, PoolKey calldata, SwapParams calldata params, bytes calldata)
+         external
+         onlyPoolManager
+         returns (bytes4, BeforeSwapDelta, uint24)
+     {
++        if (sender != address(this) && lastSwapBlock != block.number) lastSwapBlock = block.number;
+         if (!_ethIsSpecified(params)) {
+```
+
+**Why it stops the exploit.** Every price in the settlement comes from `getSlot0` of the pool
+the hook guards: whether a window is `backInPlace` and where its escrowed ETH is put back as
+liquidity. The attack works only because the same transaction first moves that spot with a
+6.7 ETH swap, then settles windows 10 and 42 against it, then swaps back. Every swap on the pool
+goes through the hook's `beforeSwap()` (liquidity adds and donations are blocked), so the 6.7 ETH
+swap now stamps the block, and `accept(10)` reverts with `SpotMovedThisBlock()` before it reads
+the spot. The flash loan unwinds: the attacker gains **0 ETH** (vulnerable code: **1.280491451506671761 ETH**),
+the hook keeps its **2.309861111111111114 ETH**, and both windows stay open. The hook's own
+buy-back swaps are not stamped, so several windows can still be settled in one transaction; an
+outside swap only delays settlement to the next block.
+
+**Provenance.** Derived. No official post-mortem, fix commit or redeployed hook was found (web
+search for the incident, the project site, and the two analyses under References, which describe
+the bug only). The patch implements the first remediation item above: a swap in the same
+transaction (here, the same block) must not be able to decide how a window settles. It does not
+remove the spot read itself, so an attacker who holds the price down across a block boundary
+(and survives arbitrage for that block) is not excluded; a TWAP would be the larger redesign.
+Note on remediation item 3: in the recorded transaction window 10 was settled through the
+`backInPlace` restore path (`WindowClosed` reports `backInPlace = true`; its cuts are re-added
+from tick 92480 to 94640) and only window 42 took `_addEthAbove`. So restoring the cuts at a
+manipulated spot is not safe either: window 10's 2 ETH, restored as a bid for KLN at the window's
+old prices, is the bulk of the 2.2 ETH escrow the reverse swap collects. That is why the guard sits in front of the
+whole settlement rather than on one branch.
+
+**Verified with Foundry.** The patched source ([patch/src/src/KolanHook.sol](patch/src/src/KolanHook.sol))
+is compiled with the on-chain contract's exact settings (solc 0.8.26, via-IR, cancun),
+immutables carried over, and etched over the live hook at the fork block
+([patch/runtime/](patch/runtime/0x0136fecf49e0217bfd2d9551e8e7b05f174ba8ec.hex)).
+[test/KolanHook_patch.sol](test/KolanHook_patch.sol) runs a verbatim copy of the PoC's
+`KolanHookExploit` against both versions, offline from `anvil_state.json`:
+
+```bash
+_shared/run_poc.sh 2026-10-KolanHook_exp --match-path test/KolanHook_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsEscrow` (control, original code) | PASS: attacker ends with 1.280491451506671761 ETH; the hook's 2.309861111111111114 ETH goes to 0; both windows closed |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `SpotMovedThisBlock()`; attacker 0 ETH, hook still holds 2.309861111111111114 ETH (= `held.eth`), windows 10 and 42 still open |
+| `test_patched_acceptWorksInALaterBlock` (settlement still works) | PASS: a trader's 6.7 ETH buy gets 133,113.398476051441599733 KLN and stamps the block; `accept(10)` in that block reverts; in the next block a third party accepts both expired windows and the owners receive exactly their 23,126.925448255121033021 and 984.620498563695423304 KLN; the hook stays solvent |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed hook. "Go to the fix" jumps to the check in `_close()` where
+`accept(10)` reverts, right after the 6.7 ETH swap stamped the block.
+
 ## How to reproduce
 This folder now ships an **`anvil_state.json`**, so the offline harness replays the exploit with no network:
 

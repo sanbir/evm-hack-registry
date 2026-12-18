@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject an xLOOT id that appears twice in one redeem",
+  "summary": "`_redeemable()` now reverts with `Duplicate xLoot` when an id repeats an earlier entry of the same `xloots` array. Each owned NFT can then add its unredeemed epochs to `claimable` at most once per call, so repeating 7 ids 155 times no longer multiplies the payout.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/DefimonAlerts/status/2044709964091187660",
+    "note": "No post-mortem with a fix and no fixed redeploy was found: the proxy's only Upgraded event (block 18,834,095) points to the vulnerable implementation 0xf3a3648b…, which is still the active one. DefimonAlerts' alert names the cause (rewards summed per supplied id before nextRedeem advances, ownerOf the only check). The fix is ours: an in-call duplicate check next to the existing ownerOf check. It accepts ids in any order (the attacker's own list, like a wallet's, is unsorted), so a strictly-increasing requirement was not used; moving the cursor writes into the loop would make _redeemable and claimableOf non-view. No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf3a3648bb1da9d3aea107da77e6f5ba9cf313127",
+      "chainId": 1,
+      "contractName": "Staking",
+      "files": [
+        "contracts/Staking.sol"
+      ]
+    }
+  ],
+  "test": "test/XLootStaking_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Duplicate xLoot",
+    "label": "Reverts with Duplicate xLoot: no ETH leaves the staking pool and the attacker gains nothing"
+  },
+  "fix": {
+    "contract": "0xf3a3648bb1da9d3aea107da77e6f5ba9cf313127",
+    "file": "contracts/Staking.sol",
+    "line": 398,
+    "title": "Fix: a repeated xLOOT id reverts",
+    "text": "Before an id may add its epochs to claimable, _redeemable() compares it with every earlier entry of the array. The second entry of the attacker's list is id 128 again, so the call reverts with Duplicate xLoot. claimableOf() and redeem() share _redeemable(), so the inflated total can neither be previewed nor paid.",
+    "occurrence": 5
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/XLootStaking_exp.sol",
+      "line": 141,
+      "title": "Same attack: flash-borrow 2.1 WETH",
+      "text": "run() borrows 2.1 WETH from the Balancer Vault exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/XLootStaking_exp.sol",
+      "line": 156,
+      "title": "The ETH still commits a new epoch",
+      "text": "The unwrapped 2.1 ETH is sent to Staking.receive(), which commits the pending epoch as before. The fix does not touch epoch accounting: each of the 7 NFTs is still owed one epoch's epn."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/XLootStaking_exp.sol",
+      "line": 161,
+      "title": "The attacker previews 1,085 entries",
+      "text": "claimableOf(this, duplicatedIds()) is called with the 7 owned ids repeated 155 times each. It runs the same _redeemable() that redeem() uses."
+    },
+    {
+      "contract": "0xf3a3648bb1da9d3aea107da77e6f5ba9cf313127",
+      "file": "contracts/Staking.sol",
+      "line": 397,
+      "title": "Ownership passes for the repeated id",
+      "text": "The first entry (id 128) was counted normally. The second entry is id 128 again; the attacker owns it, so require(ownerOf(id) == account) passes once more. Ownership alone cannot tell a repeat from a new NFT.",
+      "occurrence": 8
+    },
+    {
+      "contract": "0xf3a3648bb1da9d3aea107da77e6f5ba9cf313127",
+      "file": "contracts/Staking.sol",
+      "line": 398,
+      "title": "Fix: the repeat reverts",
+      "text": "The second entry equals the first, so require(xloots[k] != id) fails with Duplicate xLoot. The revert unwinds the flash loan callback: no ETH leaves the staking pool and the 2.1 ETH epoch commit is rolled back too.",
+      "occurrence": 5
+    }
+  ]
+}

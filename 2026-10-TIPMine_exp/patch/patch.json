@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Cap the daily release at 2% of the pair's live TIP balance",
+  "summary": "`mine()` now also caps `releaseAmount` at 2% of `poolBalance()`, the TIP the TIP/SOL pair holds at that moment. The release is burned and distributed out of the pair and the pair is synced, so one `mine()` can move the TIP reserve by at most 2%; a pool the attacker first shrank with a buy is no longer wiped out by a fixed 2,000,000,000 TIP release.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy of TIPMine was found (searched the web for the contract address, TIPMine/TIP and the @TenArmorAlert alert; the X post itself is not readable without login). The root cause is that mine() pulls a release sized against the unmined supply (2% of 100,000,000,000 TIP) out of the live Pancake pair and syncs it, while anyone can call mine() right after shrinking the pair's TIP balance with a buy: 2,000,000,000 TIP then leaves a pool that holds 2,000,053,839 TIP. The patch sizes the release against the pair's live balance as well (TIPMine already declares poolBalance() in its ITIPTokenMine interface), so on an undisturbed pool the release is unchanged (2,000,000,000 TIP at the fork block) and on a manipulated pool it is 2% of what is left. Making mine() owner-only was not chosen: the deflationary pool burn is the token's design, and a keeper's mine() would still release a fixed amount against whatever balance the pool has at that moment. Three lines added in mine(); no storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x412c7bd213d4fea88b582a8a0e5b80e2f2d10993",
+      "chainId": 56,
+      "contractName": "TIPMine",
+      "files": ["TIP/1015/TIPMine.sol"]
+    }
+  ],
+  "test": "test/TIPMine_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Attack completes at a loss: the exploit gets back 4,502.40 of its 36,000 SOL and the pair keeps 32,212.60 SOL"
+  },
+  "fix": {
+    "contract": "0x412c7bd213d4fea88b582a8a0e5b80e2f2d10993",
+    "file": "TIP/1015/TIPMine.sol",
+    "line": 135,
+    "title": "Fix: the release is capped at 2% of the pair's TIP",
+    "text": "mine() reads the pair's live TIP balance, 2,000,053,839.58 TIP after the attacker's dump, and caps the release at 2% of it: 40,001,076.79 TIP instead of the 2,000,000,000 TIP the original released (2% of the unmined 100,000,000,000). The burn and the distributions still come out of the pair and still sync it, but the TIP reserve only drops by 2%, so TIP's price in SOL rises by about 2% instead of 37,000-fold."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/TIPMinePlay.sol",
+      "line": 41,
+      "title": "Same attack: dump 35,121 SOL into the pair",
+      "text": "After a 1 SOL buy, the attacker buys with 35,121 SOL exactly as in the vulnerable run. The pair is left with about 2,000,053,839 TIP and 35,837 SOL; the attacker holds about 3,920,000,000 TIP."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/TIPMinePlay.sol",
+      "line": 42,
+      "title": "Call the still-permissionless mine()",
+      "text": "mine() has no caller check and the one-day timer is open, so the call goes through as before. What changes is how much it takes out of the pair."
+    },
+    {
+      "contract": "0x412c7bd213d4fea88b582a8a0e5b80e2f2d10993",
+      "file": "TIP/1015/TIPMine.sol",
+      "line": 134,
+      "title": "mine() reads the pair's TIP balance",
+      "text": "poolBalance() returns the 2,000,053,839.58 TIP left in the pair after the dump; 2% of it is 40,001,076.79 TIP."
+    },
+    {
+      "contract": "0x412c7bd213d4fea88b582a8a0e5b80e2f2d10993",
+      "file": "TIP/1015/TIPMine.sol",
+      "line": 135,
+      "title": "Fix: the release is capped",
+      "text": "releaseAmount drops from 2,000,000,000 TIP (2% of the unmined supply) to 40,001,076.79 TIP (2% of the pool)."
+    },
+    {
+      "contract": "0x412c7bd213d4fea88b582a8a0e5b80e2f2d10993",
+      "file": "TIP/1015/TIPMine.sol",
+      "line": 151,
+      "title": "The pool burn is 32 million TIP, not 1.6 billion",
+      "text": "burnFromPool still burns 80% of the release out of the pair and syncs it: 32,000,861.43 TIP. With the distributions the pair keeps about 1,960,052,763 TIP, instead of the 53,839 TIP the original left. Its SOL reserve stays at 35,837."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/TIPMinePlay.sol",
+      "line": 43,
+      "title": "The sell now loses money",
+      "text": "Selling the held TIP into a pool that still holds almost 2 billion TIP returns only part of the SOL the buys put in: the attacker ends with 4,502.40 SOL of its 36,000 (a 31,497.60 SOL loss) and the pair keeps 32,212.60 SOL."
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+--- a/svtv2.sol
++++ b/svtv2.sol
+@@ -212,11 +212,11 @@
+         emit Transfer(from, address(this), fee);
+         received = amount - fee;
+ 
+-        // 卖出销毁:只要累计未达 9 万就一直烧(即使已进二阶段也继续),烧不完挂账
+-        if (isSell && totalSellBurned < BURN_TARGET) {
+-            uint256 burnedNow = _burnFromPool(received);
+-            if (totalSellBurned < BURN_TARGET && received > burnedNow) pendingPoolBurn += received - burnedNow;
+-        }
++        // FIX: a taxed sell no longer burns SVT out of the pair and sync()s it. Burning the pair's
++        // SVT while its WBNB stays put raised the price without anyone paying for it, and the seller
++        // skimmed the sold tokens back. The 3% fee above is now the whole cost of a sell: the pair's
++        // reserves move only through its own swap, mint and burn. Nothing adds to pendingPoolBurn
++        // any more, so _burnFromPool (which burns the pair's balance and syncs) is not reached.
+     }
+ 
+     // 池内 WBNB 是否已先付(反闪电买入校验)

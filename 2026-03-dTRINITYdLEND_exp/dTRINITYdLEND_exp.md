@@ -141,6 +141,99 @@ sequenceDiagram
 3. **Cap the index change per call.** A single flash moving the index by 39,985× is not interest. Revert if `premium * RAY / totalLiquidity` exceeds a few basis points.
 4. **The borrow is not a second bug.** Once the index is wrong, LTV math on oracle price × underlying amount is behaving. Fixing only `borrow` leaves the inflated aToken redeemable by whoever holds the dust shares.
 
+## Fix
+
+**Book the whole flash-loan premium to the treasury instead of the liquidity index.** In
+`FlashLoanLogic._handleFlashLoanRepayment()` the premium is no longer split into a protocol part
+and an LP part, and the `cumulateToLiquidityIndex()` call is gone: the whole premium is added to
+`accruedToTreasury`. The borrower pays the same 5 bps; the only change is who is credited with it.
+No storage, struct or external interface changes. This is the fix dTRINITY shipped after the
+incident: a new `FlashLoanLogic` library
+([`0xc203e16f…a141`](https://etherscan.io/address/0xc203e16f3cebc860f6cd3e71e1fb01e2a77ba141#code))
+linked into a new `L2Pool` implementation
+([`0xeaa40d04…4f1a`](https://etherscan.io/address/0xeaa40d04b02726a130c3fd54da7aee7835974f1a#code))
+that the pool proxy now uses.
+
+```diff
+         DataTypes.ReserveData storage reserve,
+         DataTypes.FlashLoanRepaymentParams memory params
+     ) internal {
+-        uint256 premiumToProtocol = params.totalPremium.percentMul(params.flashLoanPremiumToProtocol);
+-        uint256 premiumToLP = params.totalPremium - premiumToProtocol;
++        // Route the full flash-loan premium to the protocol treasury.
++        //
++        // Rationale: attributing any part of the premium to suppliers via
++        // `cumulateToLiquidityIndex()` makes the reserve-wide liquidity index
++        // sensitive to a thin aToken supply, which is the core condition behind
++        // empty / near-empty reserve index inflation exploits.
++        //
++        // This keeps the total premium paid by the borrower unchanged, while
++        // removing the supplier-side instantaneous index jump that made the
++        // exploit possible.
++        uint256 premiumToProtocol = params.totalPremium;
+         uint256 amountPlusPremium = params.amount + params.totalPremium;
+ 
+         DataTypes.ReserveCache memory reserveCache = reserve.cache();
+         reserve.updateState(reserveCache);
+-        reserveCache.nextLiquidityIndex = reserve.cumulateToLiquidityIndex(
+-            IERC20(reserveCache.aTokenAddress).totalSupply() +
+-                uint256(reserve.accruedToTreasury).rayMul(reserveCache.nextLiquidityIndex),
+-            premiumToLP
+-        );
+ 
+         reserve.accruedToTreasury += premiumToProtocol.rayDiv(reserveCache.nextLiquidityIndex).toUint128();
+```
+
+**Why it stops the exploit.** The attack needs each flash premium to be divided by the reserve's
+one-wei supply. With the fix a premium never touches `liquidityIndex`; it becomes scaled treasury
+balance at the current index. Against the patched library the same loop runs all 400 flash loans
+without reaching the target, the cbBTC index stays at exactly 1e27, and the premiums (17,707,326
+scaled sats) go to the treasury. The attacker's single wei of aCBBTC is then worth one wei:
+tx1's drain loop reverts with `32` (`NOT_ENOUGH_AVAILABLE_USER_BALANCE`), so the 0.8 cbBTC
+donation stays in the reserve. The 257,328.63 dUSD borrow still goes through, but as an ordinary
+loan against 7.72101004 cbBTC of real collateral: tx2's drain loop reverts with `51` (its first
+deposit now exceeds the reserve's supply cap) and withdrawing the collateral directly reverts with
+`35` (`HEALTH_FACTOR_LOWER_THAN_LIQUIDATION_THRESHOLD`). The attacker ends 869,808,331 sats of cbBTC
+down (collateral, donation and premiums), the collateral stays locked, and the debt is backed.
+Suppliers no longer earn flash-loan premiums; on this pool that income goes to the treasury.
+
+**Provenance.** dTRINITY's own fix. The verified sources of the old implementation
+([`0xfda3a0ef…9e84`](https://etherscan.io/address/0xfda3a0effe2f3917aa60e0741c6788619ae19e84#code))
+and the new one differ in `FlashLoanLogic.sol` only in this function; the patched file is
+byte-identical to the verified fixed source. The same upgrade also added an admin-only
+`clearReserveUserConfiguration()` to `Pool.sol` for cleaning up the drained reserve; that is
+incident clean-up, not part of the fix, and is left out. No dTRINITY post-mortem describing the
+fix was found. Two corrections to the sections above: the pool and library sources are verified on
+Etherscan (the real code is in the diff, not only a reconstruction), and the real denominator is
+`totalSupply()` plus the treasury's accrued balance, together about one wei here. The fix dTRINITY
+shipped is not the V3.1 virtual-balance port that Remediation item 1 calls the known fix.
+
+**Verified with Foundry.** The patched library is
+[patch/src/contracts/dlend/core/protocol/libraries/logic/FlashLoanLogic.sol](patch/src/contracts/dlend/core/protocol/libraries/logic/FlashLoanLogic.sol).
+[patch/build-runtime.py](patch/build-runtime.py) fetches the library's verified input, checks that
+the unpatched source recompiles byte-identical to the on-chain `FlashLoanLogic` at
+`0x8d369c2f…7688`, compiles the patched file with the same settings and `BorrowLogic` link, and
+writes
+[patch/runtime/0x8d369c2f439de8475e095940b081e067859b7688.hex](patch/runtime/0x8d369c2f439de8475e095940b081e067859b7688.hex);
+with `--compare-deployed` it confirms that runtime equals dTRINITY's deployed fixed library apart
+from the self-address and metadata.
+[test/dTRINITYdLEND_patch.sol](test/dTRINITYdLEND_patch.sol) etches it over the library and runs
+the PoC's attack (`testNetCostIsZero`'s steps) against both versions.
+
+```bash
+ETHERSCAN_API_KEY=<key> python3 patch/build-runtime.py --compare-deployed
+_shared/run_poc.sh 2026-03-dTRINITYdLEND_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_indexInflationLeavesBadDebt` (control, original code) | PASS: 150 flash loans, index 6226621999999999999999999979728276; net cbBTC 0; 257,328.632216555425511184 dUSD kept, same amount of debt left |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: 400 flash loans, index stays 1e27; drains revert with `32` and `51`, collateral withdraw with `35`; attacker net cbBTC −869,808,331 sats; 772,101,005 sats of collateral locked against the 257,328.63 dUSD debt |
+| `test_patched_flashLoanPremiumGoesToTreasury` (functionality) | PASS: a 0.5 cbBTC flash loan costs 25,000 sats; the premium stays in the reserve as treasury balance, the index does not move, and a supplier withdraws her full 1 cbBTC |
+
+The EVM Playground has no **Patched** mode for this hack: the page has no Playground replay of
+this PoC to patch.
+
 ## How to reproduce
 
 Offline, from the committed state. `_shared/run_poc.sh` loads `anvil_state.json`, starts anvil, and rewrites the test's `http://127.0.0.1:8545` URL.

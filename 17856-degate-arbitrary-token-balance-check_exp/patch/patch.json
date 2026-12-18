@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit the balance change the exchange measured, for every token",
+  "summary": "`deposit` now credits `physicalBalance - beforeBalance`, the amount that actually arrived, instead of the nominal `amount`. A token anyone added before the owner could turn on `checkBalance` is no longer over-credited, so no credit exceeds what the exchange holds and none is locked.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/DeGate.pdf",
+    "note": "Trail of Bits (TOB-DeGate-4) recommended warning users or disallowing the addition of arbitrary tokens. The report's Detailed Fix Log records 'Risk accepted by the client': DeGate only added a front-end warning, so there is no protocol code fix. Restricting addToken does not hold in this model (the exploit deploys the exchange, there is no owner). The patch instead removes the root cause the finding names, an opt-in balance check: it credits the measured balance change for every token, which is what DeGate's own checkBalance path in DefaultDepositContract.deposit does (amountReceived = balanceAfter - balanceBefore). One line changes; the owner's strict per-token flag, the layout and the interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/17856-degate-arbitrary-token-balance-check.sol",
+      "patched": "patch/src/test/17856-degate-arbitrary-token-balance-check.sol"
+    }
+  ],
+  "test": "test/17856-degate-arbitrary-token-balance-check_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "deposit was not credited",
+    "label": "Reverts with deposit was not credited: the 100 deposit is credited at the 90 that arrived, so no unbacked credit is created"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 47,
+    "title": "Fix: the deposit credits only what arrived",
+    "text": "The exploit deposits 100 of the freshly added token, whose checkBalance flag is still off. The patched ExchangeV3.deposit credits physicalBalance - beforeBalance, the 90 that arrived after the 10% burn, not the nominal 100. Credit and holdings stay equal at 90."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 45,
+      "title": "Same run: pick an arbitrary token",
+      "text": "run() starts exactly as before, with a new token address the exchange has never seen."
+    },
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "Anyone adds the token, check still off",
+      "text": "addToken registers the token with checkBalance = false, as in the vulnerable run. The fix does not depend on the owner turning the flag on in time."
+    },
+    {
+      "contract": "exploit",
+      "line": 47,
+      "title": "Fix: the deposit credits what arrived",
+      "text": "deposit(token, 100): only 90 arrives (the token burns 10%). The patched exchange credits the measured change, 90, instead of 100, so creditedBalance equals physicalBalance."
+    },
+    {
+      "contract": "exploit",
+      "line": 48,
+      "title": "No over-credit, the run reverts",
+      "text": "The run requires the buggy credit of 100. It got 90, so require reverts with deposit was not credited and the whole run is rolled back: no unbacked credit and no locked withdrawal."
+    }
+  ]
+}

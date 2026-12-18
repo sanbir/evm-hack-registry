@@ -87,6 +87,77 @@ Unlock from the time and ratio rule, not only from `totalDelegated >= purchased`
 + }
 ```
 
+## Fix
+
+**Unlock on claim once 90 days have passed and half is delegated.** `delegatePurchased` only
+records the delegated amount; the `totalDelegated >= purchased` unlock is removed. `claim` now
+applies the legal rule each time it runs: when `block.timestamp >= 90 days` and
+`totalDelegated * 2 >= purchased`, it unlocks the full purchased amount and deletes the lock
+(`purchased` and the `totalDelegated` counter go to 0). The storage layout and the interface are
+unchanged. This is the model SKALE shipped in
+[skalenetwork/skale-manager#92](https://github.com/skalenetwork/skale-manager/pull/92), the PR the
+audit marks as addressing the issue.
+
+```diff
+     function delegatePurchased(address holder, uint256 amount) external {
+         totalDelegated[holder] += amount;
+-        // @> VULN: no 90-day check; unlock only if delegated >= every purchased token, so 600 of 1000 stays locked
++        // FIX: no unlock decision here any more; claim() re-checks the 90-day half-delegation rule each time
+         emit Checked(totalDelegated[holder], purchased[holder]);
+-        if (totalDelegated[holder] >= purchased[holder]) {
+-            unlocked[holder] = purchased[holder];
+-        }
+     }
+ 
+     function claim(address holder) external returns (uint256 amount) {
++        if (block.timestamp >= 90 days && totalDelegated[holder] * 2 >= purchased[holder]) { // FIX: legal unlock rule
++            unlocked[holder] = purchased[holder];
++            purchased[holder] = 0; // FIX: the lock is deleted once unlocked
++            totalDelegated[holder] = 0;
++        }
+         amount = unlocked[holder];
+         require(amount > 0, "locked");
+         unlocked[holder] = 0;
+```
+
+**Why it stops the exploit.** The harm is the frozen balance: 1,000 SKL purchased, 600 delegated,
+the timestamp (8,000,000) past 90 days (7,776,000), and `claim` still reverts with `locked`. With
+the fix the unlock decision no longer depends on the delegation covering every purchased token at
+the moment it is recorded. `claim` checks 8,000,000 >= 7,776,000 and 1,200 >= 1,000, unlocks the
+1,000 SKL and pays it to the holder. The run's assertion that the buggy claim fails
+(`require(!buggyClaimed)`) therefore reverts with `buggy claim` and the run is rolled back.
+Re-running the same state, `claim` pays 1,000 SKL and a second claim reverts with `locked`.
+
+**Provenance.** ConsenSys Diligence only recommended implementing the lock according to the legal
+requirement. SKALE fixed it in PR #92 (merge commit `18f67d22`), which moved the launch lock into
+`TokenLaunchLocker`: `handleDelegationAdd` only records the delegated amount and its month, and
+`calculateLockedAmount`, run whenever the token checks a holder's locked balance, unlocks when
+`delegated * 2 >= locked` and `month + 3 <= currentMonth`, then deletes the lock and the delegated
+counter. The patch applies that model to this reduction: the check moves from `delegatePurchased`
+to `claim`, and the reduction's own clock (90 days from timestamp 0, the rule the PoC's
+`FixedState` control uses) stands in for three months counted from the delegation month. The
+Remediation diff above keeps the check inside `delegatePurchased`, so it is still evaluated only
+when a delegation is recorded; a holder who reaches half before day 90 would stay locked. The patch
+evaluates it on every claim instead, as SKALE's code does.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/13826-tokens-are-unlocked-only-when-delegation-ends-addressed-cons.sol](patch/src/test/13826-tokens-are-unlocked-only-when-delegation-ends-addressed-cons.sol);
+[test/13826-tokens-are-unlocked-only-when-delegation-ends-addressed-cons_patch.sol](test/13826-tokens-are-unlocked-only-when-delegation-ends-addressed-cons_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_half_delegated_stays_locked_until_control_unlocks` (control, original code) | PASS: buggy claim 0, control pays 1000000000000000000000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `buggy claim`; on the same state `claim` pays the holder 1000000000000000000000 and a second claim reverts with `locked` |
+| `test_patched_unlockFollowsNinetyDayHalfRule` (functionality) | PASS: fully delegated before day 90 stays locked, unlocks at exactly 90 days; 499 of 1,000 stays locked, a later delegation to exactly 500 unlocks on the next claim |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed state. "Go to the fix" stops on the new check at the top of `claim`.
+
 ## How to reproduce
 
 ```bash

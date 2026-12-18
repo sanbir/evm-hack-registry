@@ -184,6 +184,67 @@ flowchart TD
 4. **Do not let the caller both mint at the old rate and redeem at the new rate in one transaction.** A snapshot of `unitShares` at the start of `Core.issue`, or a delay before `actualizeFee` takes effect, removes the atomic round trip. Restricting the caller to the manager stops outsiders. It does not fix a manager who runs the same donation.
 5. **Tx2 shows the vault was still solvent after tx1.** A single 4.05 WETH pass did not empty ETHMACOAPY. Pausing `actualizeFee`, or forcing a settle that rewrites `unitShares` with the floored formula, is what stops the second caller at block 26,132,516.
 
+## Fix
+
+**Round the recomputed unitShares down, not up.** `calculateNewUnitShares()` now ends in `div`
+instead of `divCeil`. Settlement's `calculateNextSetNewUnitShares` already rounds down, so the fee
+path now uses the same direction. Nothing else changes: same storage layout, same interface, and
+`actualizeFee()` is still public.
+
+```diff
+             address(this)
+         );
+ 
+-        return currentSetAmount.mul(naturalUnit).divCeil(totalSupply());
++        return currentSetAmount.mul(naturalUnit).div(totalSupply()); // FIX: round down, never above the vault balance
+     }
+```
+
+**Why it stops the exploit.** After the donation, the exact ratio of vault base set to rSet supply
+sits just above 12263. `divCeil` stored 12264, and that one extra unit is worth
+0.140948713161425283 base set across the attacker's 140948.713161425283 rSet. That was the whole
+margin. Rounded down, the stored rate is 12263. The redeem then returns 1728.454069498558245429
+base set, which is 0.080628987769754571 less than the attacker issued and donated. Unwound to WETH,
+the same attack finishes **5.410919774714593280 WETH short** of its 116000 WETH principal, and that
+WETH stays in the Vault. More generally, a floored `unitShares` never lets the supply claim more
+base set than the Vault holds for the rebalancing set. A donor can therefore win back at most its
+pro-rata share of backing that was already surplus, minus the part of the donation that goes to
+other holders.
+
+**Provenance.** Derived. No post-mortem, fix commit or patched redeploy from Set Protocol was found.
+Searched: Set Protocol's Medium, the `SetProtocol/set-protocol-contracts` repository (its `master`
+still has `divCeil` in `IncentiveFee.calculateNewUnitShares`), and news coverage of SlowMist's alert
+on the sibling `0x54e8…` vault. That coverage attributes the loss to `actualizeFee()`'s calculation
+and reports no patch. This patch is remediation item 3 above ("round in one direction"). Item 1,
+skipping the update when `feeQuantity == 0`, would leave the ceil in place whenever a fee is
+charged. Rounding down removes the over-claim on both paths with a one-word change.
+
+**Verified with Foundry.** The patched source ([patch/src/RebalancingSetTokenV3.sol](patch/src/RebalancingSetTokenV3.sol))
+recompiles to the on-chain bytecode with the explorer's settings (solc 0.5.7, 200 runs). It is
+etched over ETHMACOAPY at the fork block
+([patch/runtime/](patch/runtime/0xb647a1d7633c6c4d434e22ee9756b36f2b219525.hex)).
+[test/SetProtocolETHMACOAPY_patch.sol](test/SetProtocolETHMACOAPY_patch.sol) runs the PoC's own
+`SetAttacker` against both versions. Like the PoC, it forks the public archive RPC at block 26,132,513.
+
+```bash
+_shared/run_poc.sh 2026-10-SetProtocolETHMACOAPY_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: `unitShares` 12253 → 12264, attacker +4.047988247781965824 WETH, Vault −4.047988247781965824 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `unitShares` 12253 → 12263, attacker −5.410919774714593280 WETH, Vault +5.410919774714593280 WETH, rSet backing 0.201477110384418282 held vs 0.197757030427071689 claimed |
+| `test_patched_issueRedeemAndActualizeFeeStillWork` (functionality) | PASS: a 1000 WETH issue → redeem round trip returns 1000 WETH. `actualizeFee()` stores `floor(held × naturalUnit / totalSupply)` = 7493, and a second call leaves it there |
+
+Before the attack, the set already held less base set than its stored rate claimed: 0.120848122614663711
+held against 0.197595767252948659 claimed at 12253. So any `actualizeFee()` call, original or
+patched, lowers the rate to the real backing. The fix changes that result by at most one unit, and
+always in the direction that keeps the set backed.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `RebalancingSetTokenV3`. "Go to the fix" stops on the `div` that stores
+12263 instead of 12264.
+
 ## How to reproduce
 **There is no `anvil_state.json` in this folder.** The offline harness refuses to start:
 

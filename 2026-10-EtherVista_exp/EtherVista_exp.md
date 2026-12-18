@@ -172,6 +172,66 @@ sequenceDiagram
 3. **Harden router management.** `setRouter`/`setRouterSetter` change a globally trusted role that gates every pair's privileged surface. Guard them behind a timelock and/or multisig, and emit events; an instantaneous single-key rewrite of `router` is a protocol-wide takeover primitive.
 4. **Scope router trust per pair.** Consider binding each pair to an immutable router at initialization rather than reading a mutable global `factory.router()` on every privileged call.
 
+## Fix
+
+**Compute the K check on 256-bit reserves with checked math.** `swap()`'s invariant becomes
+`require(balance0.mul(balance1) >= uint(_reserve0).mul(_reserve1), "K")`: the `uint112`
+reserves are widened to `uint256` before they are multiplied, as in Uniswap V2, and the pair's
+own `SafeMath` reverts on any overflow. That one line is the whole patch. Storage layout,
+constructor and external interface are unchanged, and router management is left alone.
+
+```diff
+         uint amount1In = balance1 > _reserve1 - amount1Out ? balance1 - (_reserve1 - amount1Out) : 0;
+         require(amount0In > 0 || amount1In > 0, 'EtherVista: INSUFFICIENT_INPUT_AMOUNT');
+         { 
+-        require(balance0 * balance1 >= reserve0 * reserve1, "K");
++        require(balance0.mul(balance1) >= uint(_reserve0).mul(_reserve1), "K");
+         }
+ 
+         _update(balance0, balance1, _reserve0, _reserve1);
+```
+
+**Why it stops the exploit.** The drain depends on the right-hand side collapsing from the real
+product of the reserves (~2.68e42) to the value wrapped mod 2^112 (~3.76e33). With the reserves
+widened, the check compares against the real product. The attacker's first swap takes
+21.365578479614736555 WETH for 1 wei of VISTA, which leaves the pair with about 3e10 wei of
+WETH and 125,302 VISTA. That product is far below 2.68e42, so `swap()` reverts with `K`. The
+revert rolls back the whole attack transaction: the pool keeps all 21.365578509624935898 WETH
+and 125,302.577879645672649896 VISTA, and the attacker router ends with 0 WETH and only its
+1 wei VISTA seed.
+
+**Provenance.** SlowMist's [alert](https://x.com/SlowMist_Team/status/2108427455572918626) and
+its [Hacked database](https://hacked.slowmist.io/?c=ETH) name the cause: an integer overflow in
+the K-invariant check of `EtherVistaPair.swap()`, reached through a contract installed as the
+factory router. No EtherVista statement, fix commit or patched redeploy was found, and the pair
+is not upgradeable, so the code fix is ours. It is remediation item 1 above and restores
+[Uniswap V2's invariant](https://github.com/Uniswap/v2-core/blob/master/contracts/UniswapV2Pair.sol)
+without V2's 0.3% fee adjustment (EtherVista takes its fees outside the pair). The router takeover
+(item 3, a `routerSetter` key with no timelock) is a separate access-control issue and is not
+part of this patch: with the fix, even a malicious router can only trade at the real constant
+product.
+
+**Verified with Foundry.** The patched source ([patch/src/EtherVistaPair.sol](patch/src/EtherVistaPair.sol))
+is compiled with the on-chain contract's exact settings (solc 0.5.16), reproducing the deployed
+bytecode apart from the changed line, and etched over the live pair at the fork block
+([patch/runtime/](patch/runtime/0xfdd05552f1377aa488afed744c8024358af02041.hex)).
+[test/EtherVista_patch.sol](test/EtherVista_patch.sol) runs the PoC's own `EtherVistaAttackRouter`
+with the same router takeover and the same amounts against both versions:
+
+```bash
+_shared/run_poc.sh 2026-10-EtherVista_exp --match-path test/EtherVista_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker router ends with 7.477952467865157795 WETH and 43,855.902196275763910452 VISTA; the pool loses 7.477952467865157795 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `K`; pool still holds 21.365578509624935898 WETH and 125,302.577879645672649896 VISTA, reserves unchanged, attacker gets 0 WETH |
+| `test_patched_honestSwapStillWorks` (honest swap) | PASS: a 1 WETH → 5,602.474258634634335094 VISTA swap priced on x·y=k goes through and updates the reserves; asking for 1 wei more reverts with `K` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `swap()`. "Go to the fix" jumps to the widened K check, where the
+first swap now reverts.
+
 ## How to reproduce
 
 Live-fork reproduction (no committed anvil state):

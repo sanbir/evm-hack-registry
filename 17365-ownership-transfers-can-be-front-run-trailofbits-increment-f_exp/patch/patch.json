@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make the deployer perp at construction and restrict transferPerpOwner to the current perp",
+  "summary": "The constructor sets `perp = msg.sender` and `transferPerpOwner` now requires `msg.sender == perp`, as Increment shipped in its release of `PerpOwnable`. There is no unowned window left to race: Eve's call reverts `PerpOwnable_NotPerp`, so she never becomes perp and cannot pull the 1,000 UA.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Increment-Finance/increment-protocol/blob/e7e9938288e4c07df741f09b62e027188c0e92a6/contracts/utils/PerpOwnable.sol",
+    "note": "Trail of Bits (TOB-INC-5) recommended moving PerpOwnable into Perpetual and gating transferPerpOwner with hasRole (manager or governance); the published report has no fix log. Increment's public repository shows the audited PerpOwnable at commit 9e63bd0 (\"trail-of-bits-final-report\") and the fixed one at e7e9938 (\"initial release\"): the constructor makes the deployer perp, transferPerpOwner is onlyPerp, and the OwnershipAlreadyClaimed check is dropped. The patch applies that change to the PoC's PerpOwnable, reusing its existing PerpOwnable_NotPerp error (the pull guard's) for the onlyPerp check. In the PoC the Exploit contract plays the admin that deploys PerpOwnable, so it becomes perp; Eve is a separate contract. PerpOwnableTwoStep (the write-up's control model) is left unchanged in the patched copy."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/17365-ownership-transfers-can-be-front-run-trailofbits-increment-f.sol",
+      "patched": "patch/src/test/17365-ownership-transfers-can-be-front-run-trailofbits-increment-f.sol"
+    }
+  ],
+  "test": "test/17365-ownership-transfers-can-be-front-run-trailofbits-increment-f_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "PerpOwnable_NotPerp()",
+    "label": "Reverts with PerpOwnable_NotPerp: Eve never becomes perp and the attacker receives 0 UA"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/17365-ownership-transfers-can-be-front-run-trailofbits-increment-f.sol",
+    "line": 47,
+    "title": "Fix: only the current perp can transfer perp",
+    "text": "perp was set to the deployer in the constructor, so it is no longer address(0) waiting for the first caller. Eve is not perp, so `transferPerpOwner` reverts `PerpOwnable_NotPerp` before `perp` is written. The revert propagates through Eve and `run()`, so the mint is rolled back, perp stays with the deployer and nothing is pulled."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "Same attack: the reserves are 1,000 UA",
+      "text": "run() starts as before by minting 1,000 UA into PerpOwnable. This time perp is already the deployer, set in the constructor."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/17365-ownership-transfers-can-be-front-run-trailofbits-increment-f.sol",
+      "line": 18,
+      "title": "1,000 UA is minted into PerpOwnable",
+      "text": "Only perp can pull this balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "Eve front-runs the admin's ownership transfer",
+      "text": "She calls transferPerpOwner with her own address, the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/17365-ownership-transfers-can-be-front-run-trailofbits-increment-f.sol",
+      "line": 85,
+      "title": "Eve submits herself as the recipient",
+      "text": "The recipient is non-zero, so the zero-address check passes."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/17365-ownership-transfers-can-be-front-run-trailofbits-increment-f.sol",
+      "line": 47,
+      "title": "Fix: Eve is not perp, the call reverts",
+      "text": "msg.sender is Eve and perp is the deployer, so `PerpOwnable_NotPerp` fires. perp is never set to Eve, the pull never happens, and the whole run reverts with the attacker holding 0 UA."
+    }
+  ]
+}

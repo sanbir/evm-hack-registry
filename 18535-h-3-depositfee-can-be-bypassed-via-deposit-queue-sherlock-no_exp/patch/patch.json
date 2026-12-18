@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The Playground exploit (Exploit.run in the synthetic file) creates epoch 1 and queue-mints into it in the same block, at the epoch's creation instant, where the linear deposit fee is exactly 0 for direct and queue deposits alike. A patched replay therefore runs identically to the vulnerable one (fee computed as 0, treasury still receives 0, all of the exploit's checks pass) and a Patched mode would show nothing being blocked; the exploit cannot be changed and the Playground cannot warp time inside run(). The harm needs a late mint (the PoC's Foundry test warps to epochBegin), so the fix is verified with Foundry only. test_patched_playgroundRunIsAtZeroFeeInstant documents this.",
+  "title": "Charge the time-based deposit fee when minting queued deposits",
+  "summary": "mintDepositInQueue() now takes the same linear depositFee as a direct deposit (computed by a new getEpochDepositFee() helper for the target epoch at mint time), sends it to the treasury, and mints `assets - fee - relayerFee`. Routing a late deposit through the epoch-0 queue and self-relaying the mint no longer avoids the fee.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Y2K-Finance/Earthquake/pull/126/commits/f6e9e28182b69168a6ac57cdc16acee284210f21",
+    "note": "Y2K's fix for Sherlock 2023-03-Y2K issue #75 (PR #126, commit f6e9e28): the fee block in mintDepositInQueue and the getEpochDepositFee() helper are copied verbatim. Not adopted, because they do not address this bug: the same commit's refactor of _deposit() to call the helper (behaviour-identical), and its minQueueDeposit storage variable / ConstructorArgs field / two-argument minRequiredDeposit modifier (a queue anti-DDoS measure; changing ConstructorArgs would also break the PoC's constructor call). The issue's recommendation (take a share of the relayer fee) was not what the protocol shipped."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18535-h-3-depositfee-can-be-bypassed-via-deposit-queue-sherlock-no.sol",
+      "patched": "patch/src/test/18535-h-3-depositfee-can-be-bypassed-via-deposit-queue-sherlock-no.sol"
+    }
+  ],
+  "test": "test/18535-h-3-depositfee-can-be-bypassed-via-deposit-queue-sherlock-no_patch.sol"
+}

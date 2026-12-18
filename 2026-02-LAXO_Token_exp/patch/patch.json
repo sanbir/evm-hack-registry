@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "LAXOToken 0x62951cad7659393bf07fbe790cf898a3b6d317cb is verified on BscScan (sources/LAXOToken_62951C/, 14 files, solc v0.8.20+commit.a1b79de6, optimizer 200 runs, EVM shanghai), but the Playground bundle public/poc-data/2026-02-LAXO_Token.json has no contractSources entry for it (the page anchors the vulnerability on the exploit contract), and build-poc-patch.mjs cannot fetch it either (the Etherscan V2 key does not serve BSC and the source cache has no entry), so there is no source view to overlay. patch/build-runtime.py checks that the verified source recompiles to the deployed runtime in anvil_state.json (every byte before the CBOR metadata, with the four immutables masked), compiles the patched copy with the same settings, checks that the storage layout and the immutables are unchanged, copies the on-chain immutable values in and writes patch/runtime/<laxo>.hex, which the Foundry test etches over the token.",
+  "title": "Stop burning LAXO out of the pair and syncing it on every sell",
+  "summary": "The sell branch of `LAXOToken._transfer()` no longer moves up to 95% of the sale amount from the LAXO/USDT pair to `0xdead` and no longer calls `pair.sync()`. That burn ran before the sale was priced, so the seller sold into a curve it had just shrunk with no USDT leaving the pair; without it a sale is priced on the pair's real reserves and the flash-loan round trip cannot pay its loan back.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.certik.com/blog/sof-laxo-incident-analysis",
+    "note": "CertiK's incident analysis attributes the exploit to a 'burn-before-sync' sell path: on a transfer to the pair the token takes the sell fee, burns from the pool and calls sync() before the pool computes the USDT output. Verichains (https://blog.verichains.io/p/laxo-token-exploit-amm-reserve-manipulation) says the same and recommends no specific fix. No project post-mortem, fix commit or fixed redeploy of LAXOToken was found. The code fix is ours: it removes the pool-side burn and the sync() from the sell branch, which is item 1 and 2 of the write-up's Remediation. The 5% sell fee, the fund swap, the hourly 0.0208% deflation burn, the buy quota and the 99.99% cap are unchanged; MAX_SELL_BURN stays as an (unused) public constant so the interface does not change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x62951cad7659393bf07fbe790cf898a3b6d317cb",
+      "chainId": 56,
+      "contractName": "LAXOToken",
+      "files": ["contracts/LAXOToken.sol"],
+      "verifiedSource": "https://bscscan.com/address/0x62951CaD7659393BF07fbe790cF898A3B6d317CB#code",
+      "original": "sources/LAXOToken_62951C/contracts_LAXOToken.sol",
+      "runtimeBuilder": "patch/build-runtime.py",
+      "compiler": "solc 0.8.20, optimizer 200 runs, evm shanghai"
+    }
+  ],
+  "test": "test/LAXO_Token_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "amountOut check",
+    "maxProfitWei": "0",
+    "label": "Reverts at the PoC's own amountOut check: the final dump would pay 318,367 USDT against 350,175 owed, nothing burned from the pair, the pair keeps all its USDT"
+  }
+}

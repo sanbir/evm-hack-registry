@@ -96,6 +96,85 @@ sequenceDiagram
     Note over V,D: victim underlying = 1358.5 MUTE<br/>LOSS = 641.5 MUTE (~32%)
 ```
 
+## Fix
+
+**Let the bond buyer set a minimum payout and revert below it.** `deposit` gets a `min_payout`
+parameter and reverts with `Bond payout below minimum` when the payout it computed (after the
+`max_buy` branch) is lower. Pricing, the ~5% `epochStart` adjustment, the storage layout and the
+other functions are unchanged. The patch is applied to the PoC's single-file copy of `MuteBond`
+(the Playground source); the audited `src/mute/bonds/MuteBond.sol` used by the control test is left
+as it was.
+
+```diff
+-    function deposit(uint value, address _depositor, bool max_buy) external returns (uint) {
++    function deposit(uint value, address _depositor, bool max_buy, uint min_payout) external returns (uint) {
+         uint payout = payoutFor(value);
+         if (max_buy == true) {
+             value = maxPurchaseAmount();
+@@
+             require(payout <= maxPayout, "Bond too large");
+             require(payout <= maxDeposit(), "Deposit too large");
+         }
++        require(payout >= min_payout, "Bond payout below minimum"); // FIX: the buyer bounds the payout it accepts
+ 
+         totalDebt = totalDebt.add(value);
+         totalPayoutGiven = totalPayoutGiven.add(payout);
+@@
+         epochStart = epochStart.add(timeElapsed.mul(5).div(100)); // @> VULN: front-run purchases move epochStart and lower later payouts
+-        // FIX: accept a minimum-payout/price argument in deposit and revert if the realised payout is below it.
+         if (epochStart >= clock)
+             epochStart = clock;
+```
+
+The patched copy of the PoC's `Exploit` still sends the same `deposit(uint256,address,bool)`
+calldata. It goes through a one-function interface (`IMuteBondV1`, declared at the end of the file),
+because the patched bond no longer declares that function:
+
+```diff
+-            bond.deposit(minPurchaseValue, address(this), false);
++            IMuteBondV1(address(bond)).deposit(minPurchaseValue, address(this), false);
+@@
+-        victimPayout = bond.deposit(VICTIM_VALUE, VICTIM, false);
++        victimPayout = IMuteBondV1(address(bond)).deposit(VICTIM_VALUE, VICTIM, false);
+```
+
+**Why it stops the exploit.** The attack works because the victim's `deposit` accepts whatever
+payout the bond computes when it executes. With the fix the victim signs its quote into the call:
+2,000 MUTE for 10 LP, or 1,980 MUTE with 1% slippage. The twenty minimum-size front-run purchases
+still move `epochStart` and drag `bondPrice()` from 200 to 135.85, but the victim's deposit would
+now pay only 1,358.5 MUTE, below its floor, so it reverts and the victim keeps its 10 LP. The
+three-argument entry point without a floor is gone, so the unchanged `Exploit` reverts at its first
+front-run purchase and `run()` reverts with it: nothing is bonded, `epochStart` never moves and the
+victim is never filled.
+
+**Provenance.** Code4rena recommended exactly this: "Add a min payout parameter so that users can
+specify the expected payout", reverting when the actual payout is lower
+([report](https://code4rena.com/reports/2023-03-mute), H-02, issue #24); the sponsor confirmed the
+issue. No fix commit, mitigation review or fixed redeploy was found, so the patch implements the
+recommendation. The check sits after the `max_buy` branch, so it bounds the payout on both paths.
+The ~5% `epochStart` adjustment is the sponsor's intended demand mechanism (issue #9) and is not
+removed.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/16039-h-02-attacker-can-front-run-bond-buyer-and-make-them-buy-it.sol](patch/src/test/16039-h-02-attacker-can-front-run-bond-buyer-and-make-them-buy-it.sol);
+[test/16039-h-02-attacker-can-front-run-bond-buyer-and-make-them-buy-it_patch.sol](test/16039-h-02-attacker-can-front-run-bond-buyer-and-make-them-buy-it_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `testRealMuteBondFrontRunLowersVictimPayout` (control, original audited code) | PASS: price 200 → 135.85 after 20 front-run buys; victim paid 1,358.5 MUTE instead of 2,000 (loss 641.5) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts at the first front-run purchase; no LP bonded, no MUTE paid out, `epochStart` unchanged, victim's dMute underlying 0 |
+| `test_patched_frontRunVictimDepositRevertsBelowMinPayout` | PASS: victim's `min_payout` is 1,980 MUTE; after 20 front-run buys (price 135.85, payout 1,358.5) its deposit reverts with `Bond payout below minimum` and it keeps its LP |
+| `test_patched_depositWithMinPayoutStillWorks` | PASS: a buyer passing its quote gets 2,000 MUTE locked in dMute; the next buyer gets its own fresh 1,950 MUTE quote |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed bond. "Go to the fix" stops on the first front-run purchase, which now
+reverts.
+
 ## Reproduce
 
 ```bash

@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add the elliptic-curve pairing check to the Swap validator",
+  "summary": "`Swap` now scales each later note by a hash-derived `x_j`, folds the notes into sigma/gamma accumulators and ends with `validatePairing(0x84)`, which checks `e(sigma_acc, g2) * e(gamma_acc, t2) == 1` against the trusted setup's `t2`. Notes built on the plain generator are not trusted-setup commitments, so the forged proof fails the pairing and no fabricated note is returned.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AztecProtocol/aztec-v1/commit/e9ddc568c180f2c6f03c33993f3111abd57571c9",
+    "note": "Trail of Bits recommended validating Swap output notes with the same pairing check as the other Join-Split validators. AZTEC shipped it in aztec-v1 commit e9ddc568 (\"re-add pairing check to swap validator\", 2019-09-13). The patch applies that commit's Swap.sol change verbatim to the PoC's Swap contract; the result is the same code as the file's SwapFixed. A later commit (be6539f6, \"rework swap x computation\") changed how x_j is derived (powers of one hash instead of a hash chain); it is not part of this fix."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/16736-aztec-swap-validator-missing-pairing-check.sol",
+      "patched": "patch/src/test/16736-aztec-swap-validator-missing-pairing-check.sol"
+    }
+  ],
+  "test": "test/16736-aztec-swap-validator-missing-pairing-check_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "vulnerable Swap rejected the forged proof",
+    "label": "Reverts: the patched Swap fails the pairing (AZTEC error 400), so no forged output note is returned"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/16736-aztec-swap-validator-missing-pairing-check.sol",
+    "line": 905,
+    "title": "Fix: the pairing check rejects the forged notes",
+    "text": "validatePairing calls the bn128 pairing precompile on (sigma_acc, g2) and (gamma_acc, t2). For trusted-setup notes sigma = gamma^y, so the product is 1. The forged notes use the plain generator G and the attacker does not know y, so the precompile returns 0 and Swap reverts with error 400 instead of returning proofOutputs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 1477,
+      "title": "Same attack: submit the forged transcript",
+      "text": "run() builds the same four fabricated notes (plain generator G, values 100 and 1e18) and sends them to Swap exactly as before."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/16736-aztec-swap-validator-missing-pairing-check.sol",
+      "line": 759,
+      "title": "Later notes are scaled by x_j",
+      "text": "The commitment checks pass as before. New in the patched loop: from note 1 on, k, a and c are multiplied by x_j, a hash of the commitments, so the notes can be combined into one pairing."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/16736-aztec-swap-validator-missing-pairing-check.sol",
+      "line": 824,
+      "title": "Notes are folded into the accumulators",
+      "text": "Each note's sigma^(-c*x_j) is added into sigma_acc and gamma^(c*x_j) into gamma_acc. The vulnerable loop computed neither."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/16736-aztec-swap-validator-missing-pairing-check.sol",
+      "line": 838,
+      "title": "The restored pairing check runs",
+      "text": "After the loop, Swap now calls validatePairing(0x84), with t2 taken from the crs argument, before it compares challenges."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/16736-aztec-swap-validator-missing-pairing-check.sol",
+      "line": 903,
+      "title": "The pairing precompile is called",
+      "text": "The bn128 pairing precompile (0x08) evaluates e(sigma_acc, g2) * e(gamma_acc, t2). It returns 1 only if sigma = gamma^y for the setup's secret y."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/16736-aztec-swap-validator-missing-pairing-check.sol",
+      "line": 905,
+      "title": "Fix: the pairing fails",
+      "text": "The forged notes are built on G, not on trusted-setup points, so the product is not 1. Swap reverts with error 400 and returns no proofOutputs."
+    },
+    {
+      "contract": "exploit",
+      "line": 1479,
+      "title": "No fabricated note is admitted",
+      "text": "The staticcall returns ok = false. require(ok) reverts with \"vulnerable Swap rejected the forged proof\": no forged note reaches the note registry."
+    }
+  ]
+}

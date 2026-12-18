@@ -1,0 +1,34 @@
+--- a/test/13297-collateralizationoracle-fei-in-excluded-deposits-contributes.sol
++++ b/test/13297-collateralizationoracle-fei-in-excluded-deposits-contributes.sol
+@@ -109,16 +109,12 @@
+         uint256 n = _deposits.length;
+         for (uint256 j = 0; j < n; j++) {
+             address d = _deposits[j];
+-            if (!_excluded[d]) {
+-                (uint256 b, uint256 f) = Deposit(d).resistantBalanceAndFei();
+-                balSum += b;
+-                controlled += f;
+-                countedFei = controlled;
+-                s1 = countedFei + s0 - 1;
+-            } else {
+-                skipped += 1;
+-                s2 = s1 + skipped;
+-            }
++            // FIX: no exclusion check; every deposit's balance and FEI are read
++            (uint256 b, uint256 f) = Deposit(d).resistantBalanceAndFei();
++            balSum += b;
++            controlled += f;
++            countedFei = controlled;
++            s1 = countedFei + s0 - 1;
+         }
+         uint256 pcv = 0;
+         if (balSum != 0) {
+@@ -128,7 +124,7 @@
+         }
+         protocolControlledValue = pcv;
+         s3 = s2 + protocolControlledValue;
+-        userCirculatingFei = fei.totalSupply() - controlled; // @> VULN: excluded FEI counts as circulating.
++        userCirculatingFei = fei.totalSupply() - controlled; // FIX: controlled now includes every deposit's FEI
+         s4 = s3 + userCirculatingFei;
+         protocolEquity = int256(protocolControlledValue) - int256(userCirculatingFei);
+         s5 = s4 + uint256(protocolEquity);

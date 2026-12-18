@@ -1,0 +1,13 @@
+--- a/contracts/core/MT.sol
++++ b/contracts/core/MT.sol
+@@ -710,8 +710,8 @@
+ 					}
+ 					
+ 						// 记录待销毁数量（扣除手续费后的净额，等抽底池时一起销毁）
+-						pendingBurnAmount += netAmount;
+-						emit PendingBurnRecorded(sender, netAmount);
++					// FIX: netAmount goes to the pair below; do not also add it to pendingBurnAmount
++					// (the daily pool burn would then take the same sold tokens out of the pair again)
+ 					
+ 					// 净额转账给Pair（让swap能成功）
+ 					super._transfer(sender, recipient, netAmount);

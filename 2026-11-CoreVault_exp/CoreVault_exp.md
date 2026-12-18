@@ -67,6 +67,43 @@ sequenceDiagram
 2. Ignore a sample written in the same transaction as the redemption.
 3. Cap the redemption rate by a previously stored observation that the caller cannot update in the same call.
 
+## Fix
+
+**Price CoreVault accounting in WBNB from the Pancake TWAP, not caller-written spot samples.** `OracleLib.getAccountingPrices` now refreshes the cumulative-price TWAP of the WBNB/USDT pair that the library already keeps (`updateWbnbTwap`, at least 30 minutes between updates) and returns `wbnbTwapPerUsd` as the WBNB accounting price, instead of the average of `wbnbAvgWindow`. Two lines change. Storage layout, the library's functions and every caller stay as they are. If no TWAP has been computed yet, the price is 0 and the callers revert with `CoreVault_PriceUnavailable`, as they already do for a missing price.
+
+```diff
+     if (s.wbnbPerUsd > 0) wbnbPerUsd = s.wbnbPerUsd;
+ 
+     _updateAccountingSnapshots(s);
+-
+-    uint256 avgW = wbnbPerUsd > 0 ? wbnbPerUsd : _avgWbnbPerUsdView(s);
++    updateWbnbTwap(s);
++    uint256 avgW = wbnbPerUsd > 0 ? wbnbPerUsd : s.wbnbTwapPerUsd;
+     wbnbPerUsd = avgW;
+```
+
+**Why it stops the exploit.** The attack dumps 195,000 flash-borrowed WBNB into the pair, which moves the spot from 0.001429 to 0.139586 WBNB per USD. It then calls `CoreVault.getWbnbPerUsd()`, and the last sample is more than 3 minutes old, so that call writes the dumped spot as the third sample. The redemption then reads the window average, 0.047481 WBNB per USD, about 33x the market rate, and InsurancePool pays 260.22 BNB for a 5,480 USD position. A Pancake pair's cumulative price is updated at the first trade of a block with the reserves from before that trade, so the dump adds nothing to it. The TWAP read in the same transaction stays at the market rate (0.001431 WBNB per USD in the test), and the redemption pays 7.84 BNB. That does not cover the dump's swap loss, so the creation cannot repay its flash loan and reverts. At the fork block itself the WBNB TWAP has never been initialized. There the price is 0: the exploit's own check reverts before it redeems, and a direct redemption reverts with `CoreVault_PriceUnavailable`.
+
+**Provenance.** Derived. No post-mortem, fix commit or patched redeploy could be found. The incident reports ([CertiK's alert as relayed by edgeX](https://pro.edgex.exchange/en-US/news/article/corevault-flash-loan-oracle-attack-certik)) describe a flash-loan oracle attack that inflated a redemption about 33x and say the operators published no response. One correction to the sections above: at the fork block `wbnbAvgWindow` is **not** empty. It holds three samples (`filled = 3`, about 0.001429 WBNB per USD each). The trace shows `getWbnbPerUsd()` pushing the dumped spot as the newest sample, so the manipulated value is one third of the average, which is where the 33x comes from. That is also why remediation 1 above (revert below 3 samples) would not have stopped this transaction. Remediation 2 (skip a same-transaction sample) is not enough either, because a sample written in an earlier transaction stays in the window after the dump is unwound. The patch takes the WBNB price from the pair's 30-minute TWAP, which the library already computes but the accounting path never used. Only the WBNB leg changes. The OSK and FIST block windows behind deposit and yield pricing share the same design, but this redemption does not use them, so they are left as they are.
+
+**Verified with Foundry.** The library at `0xb5ecba…77de` is not verified on BscScan, but `OracleLib.sol` is part of the verified source of the CoreVault logic facet ([patch/verified/CoreVaultLogicFacet.standard-input.json](patch/verified/CoreVaultLogicFacet.standard-input.json)). [patch/build-runtime.py](patch/build-runtime.py) checks that this source recompiles to the deployed library runtime byte for byte, compiles [patch/src/src/core/OracleLib.sol](patch/src/src/core/OracleLib.sol) and writes [patch/runtime/0xb5ecba5212b0298de25537b817de9da870ab77de.hex](patch/runtime/0xb5ecba5212b0298de25537b817de9da870ab77de.hex). [test/CoreVault_patch.sol](test/CoreVault_patch.sol) etches that runtime over the library, which patches every contract that delegatecalls it.
+
+```bash
+python3 patch/build-runtime.py
+_shared/run_poc.sh 2026-11-CoreVault_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_redeemsAtDumpedSpot` (control, original code) | PASS: average used 0.047481 WBNB per USD (market 0.001429); attacker gains 160.257898629710162994 BNB, InsurancePool loses 259.092783959966824034 BNB |
+| `test_vulnerable_spotDumpMovesAccountingPrice` (control) | PASS: `getWbnbPerUsd()` goes from 0.001429 to 0.047481 after a 195,000 WBNB dump |
+| `test_patched_exploitBlocked` (same attack, patched code, fork block) | PASS: the creation reverts; attacker and InsurancePool balances unchanged; a direct redemption reverts with `CoreVault_PriceUnavailable` |
+| `test_patched_exploitBlockedWithLiveTwap` (same attack after a 31-minute TWAP) | PASS: the redemption pays 7.84 BNB, the flash loan cannot be repaid, and the creation reverts; balances unchanged |
+| `test_patched_accountingPriceIgnoresSpotDump` (functionality) | PASS: accounting price 0.001431 WBNB per USD (TWAP, within 1% of the market rate), unchanged after a 195,000 WBNB dump |
+| `test_patched_honestRedemptionPaysTwapRate` (functionality) | PASS: the same position redeemed without a dump pays 7.837099274025842616 BNB = 5,478.31 USD x TWAP |
+
+The EVM Playground above has no **Patched** mode for this hack: the library is not verified at its own address, and the Playground has no source view for it, the vault or the facet.
+
 ## How to reproduce
 
 Offline, from this folder:

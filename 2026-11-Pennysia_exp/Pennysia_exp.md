@@ -60,6 +60,81 @@ sequenceDiagram
 3. Do not treat `balanceOf` of a caller-chosen token as proof that a swap spent the input.
 4. Users who approved `0x3aad97e5a91b8e43b7dc830aceb004307678795e` should revoke that approval. The team later set `swapEnabled` to false. Revocation is still what stops a later call.
 
+## Fix
+
+**Only call SYNC venues the owner has allowlisted.** `executeSyncAttempt` now reverts with
+`VenueNotAllowed` unless the route's `venue` is on an owner-managed allowlist
+(`syncVenueAllowed`, set with `setSyncVenueAllowed`). This is remediation item 1 above. The
+mapping is appended in `SettlementSync`, the last contract in the inheritance order with storage,
+so the existing layout (slots 0-4) is unchanged. The error and event are declared in the same
+file. No existing function changes its interface.
+
+```diff
+         // Validate route
+         if (venue == address(0) || venue == address(this)) revert SelfVenueForbidden();
++        if (!syncVenueAllowed[venue]) revert VenueNotAllowed(venue);
+         if (spendAs != address(0) && allowanceTarget == address(0)) revert InvalidAddress();
+         if (allowanceTarget == address(this)) revert SelfVenueForbidden();
+@@
+         TokenLib.settleBalances(sellToken, spendAs, buyToken, ctx.caller, ctx.feeTo, netBuy, spendAfter, buyAfter);
+     }
++
++    error VenueNotAllowed(address venue);
++
++    event SyncVenueAllowedUpdated(address indexed venue, bool allowed);
++
++    /// @dev Owner-managed SYNC venue allowlist (default empty). Settlement holds user approvals,
++    ///      so it must only ever call vetted swap venues, never a token or other arbitrary target.
++    mapping(address => bool) public syncVenueAllowed;
++
++    function setSyncVenueAllowed(address venue, bool allowed) external onlyOwner {
++        syncVenueAllowed[venue] = allowed;
++        emit SyncVenueAllowedUpdated(venue, allowed);
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack needs the settlement contract itself to send
+`transferFrom(victim, settlement, 5,000 USDC)` to USDC, because only the settlement contract holds
+the victim's approval. With the fix, the SYNC attempt reverts at the allowlist check before
+anything is approved or called, since USDC is not an allowlisted venue. `executeSwap` has no other
+route to try and reverts with `AllSoftAttemptsFailed`. The victim keeps its 5,000 USDC and its
+approval is not spent. The exploit cannot add USDC itself: `setSyncVenueAllowed` is `onlyOwner`.
+
+**Provenance.** SlowMist's alert
+([relayed by Phemex/PANews, 2026-11-13](https://phemex.com/news/article/pennysia-ethereum-settlement-contract-exploited-via-arbitrary-external-call-vulnerability-103420))
+names the cause: an arbitrary external call that turns users' leftover approvals into transfers.
+Pennysia's response was operational (`swapEnabled` set to false, users told to revoke). No fixed
+contract or fix commit was published, so this code fix is ours. It follows the contract's own
+owner-switch pattern (`setSwapEnabled`, `setSodaxOpenEnabled`); the SODAX path already pins its
+call targets, and the SYNC path did not. Items 2 and 3 (selector filtering, distrusting `balanceOf`
+of a caller-chosen `spendAs`) are left out: once only vetted routers can be called, the settlement
+never sends a `transferFrom` that spends a third party's approval. The allowlist starts empty, so
+the owner must add each router before SYNC routes work again.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/modules/SettlementSync.sol](patch/src/src/modules/SettlementSync.sol)) is
+compiled with the on-chain contract's exact compiler settings (solc 0.8.36, via-IR) and etched over
+the live `PennysiaSettlement` at the fork block
+([patch/runtime/](patch/runtime/0x3aad97e5a91b8e43b7dc830aceb004307678795e.hex)).
+[test/Pennysia_patch.sol](test/Pennysia_patch.sol) runs the same `PennysiaExploit` against both
+versions:
+
+```bash
+_shared/run_poc.sh 2026-11-Pennysia_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_victimDrained` (control, original code) | PASS: victim loses 5,000 USDC, the exploit receives 5,000 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `AllSoftAttemptsFailed`; victim keeps 49,254.532487 USDC and its approval, exploit gets 0 |
+| `test_patched_onlyOwnerCanAllowVenue` (access control) | PASS: a non-owner `setSyncVenueAllowed` reverts `NotOwner`; the owner can set it |
+| `test_patched_allowlistedVenueSwapStillWorks` (functionality) | PASS: an honest 100-token → 250 USDC swap through an allowlisted venue pays the user 250 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the allowlist check in
+`executeSyncAttempt`, where the attempt reverts before `venue.call` runs.
+
 ## How to reproduce
 
 Offline, from this folder:

@@ -1,0 +1,10 @@
+--- a/X7Pioneer.sol
++++ b/X7Pioneer.sol
+@@ -1407,6 +1407,7 @@
+     function claimRewards(uint256[] memory tokenIds) public nonReentrant {
+         if (lastETHBalance < address(this).balance) {
+             totalRewards += (address(this).balance - lastETHBalance);
++            lastETHBalance = address(this).balance;
+         }
+ 
+         uint256 claimable;

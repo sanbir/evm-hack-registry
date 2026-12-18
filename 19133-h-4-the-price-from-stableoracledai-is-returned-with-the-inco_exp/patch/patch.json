@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Average the 18-decimal DAI/ETH answer without the extra 1e10",
+  "summary": "`getPriceUSD` now adds `uint256(price)` to the DEX quote as is, instead of `uint256(price) * 1e10`. Both legs of the average are 18 decimals, so DAI/USD comes out at `1e18` instead of `199999999`, and 1 DAI mints 1 USSD instead of about 5e27.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/USSDofficial/ussd-contracts/commit/58d1fe09d64dffa301fe1359f9d1ea2be58dad20",
+    "note": "USSD removed the `* 1e10` from StableOracleDAI.getPriceUSD in commit 58d1fe0 (USSDofficial/ussd-contracts, June 2023, after the Sherlock contest). The same commit also inverts the Chainlink answer (`1e36 / price`) to fix a separate finding (H-1, inverted base rate, AuditVault 19130) and renames variables; this patch adopts only the decimal part, which is what this finding is about. The Sherlock recommendation's diff, `(DAIWethPrice + uint256(price) / 2)`, has the parentheses in the wrong place (it halves only the Chainlink leg); the patch keeps the original `(a + b) / 2` average."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19133-h-4-the-price-from-stableoracledai-is-returned-with-the-inco.sol",
+      "patched": "patch/src/test/19133-h-4-the-price-from-stableoracledai-is-returned-with-the-inco.sol"
+    }
+  ],
+  "test": "test/19133-h-4-the-price-from-stableoracledai-is-returned-with-the-inco_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "overmint",
+    "label": "Reverts with overmint: the oracle prices DAI at 1e18, so 1 DAI mints 1 USSD, not the ~5e27 the run expects; nothing is minted"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 112,
+    "occurrence": 10,
+    "title": "Fix: the DAI/ETH answer is averaged as an 18-decimal number",
+    "text": "The fixed return (line 114, marked just below) adds uint256(price) to the DEX quote without the * 1e10. The compiler (via-IR) folds that arithmetic into the code of the latestRoundData() line, so the step stops here, on the last instruction of the price computation. Both legs are 2e18, their average is 2e18, and wethPriceUSD * 1e18 / 2e18 = 1e18: DAI is priced at one dollar instead of 199999999."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "Same run: approve the minter to pull 1 DAI",
+      "text": "run() starts as before. The attacker holds 1 DAI, which a fair oracle turns into exactly 1 USSD."
+    },
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "Deposit the DAI through mintForToken",
+      "text": "The minter sizes the mint as daiAmount * 1e18 / price, with price taken from StableOracleDAI."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 130,
+      "title": "The minter reads StableOracleDAI.getPriceUSD",
+      "text": "The Uniswap quote, the WETH/USD price and the Chainlink DAI/ETH answer are all 18-decimal 2e18, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 112,
+      "occurrence": 10,
+      "title": "Fix: both DAI/ETH legs are averaged at 18 decimals",
+      "text": "The fixed return on line 114 runs here (via-IR attributes its arithmetic to the latestRoundData() line). (2e18 + 2e18) / 2 = 2e18, and 2e18 * 1e18 / 2e18 = 1e18. The vulnerable line added 2e28 instead of 2e18 and returned 199999999."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 131,
+      "title": "Mint size is 1 USSD for 1 DAI",
+      "text": "ussdOut = 1e18 * 1e18 / 1e18 = 1e18. The deposit is priced at par, not at the ~5e27 USSD the vulnerable oracle allowed."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "The over-mint never happens",
+      "text": "The run requires a balance of 5000000025000000125000000625 USSD. It holds 1e18, so require(... == BUGGY_MINT) reverts with overmint and the whole run is rolled back: no USSD minted, the attacker keeps its 1 DAI."
+    }
+  ]
+}

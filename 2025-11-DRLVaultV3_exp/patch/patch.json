@@ -1,0 +1,92 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Check the pool's spot price against its 10-minute TWAP before every swap quote",
+  "summary": "`getQuoteForUSDC()` and `getQuoteForWETH()`, the QuoterV2 quotes every vault swap derives its `amountOutMinimum` from, now first call `_checkTwap()`: it reads the pool's 10-minute TWAP tick with `observe()` and reverts if the spot tick is more than `slippageBps` (0.5% = 50 ticks) away from it. A price crashed inside the attack transaction is not in the TWAP, so `swapToWETH()` can no longer sell the vault's USDC at it.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/the-drlvaultv3-exploit-a-slippage",
+    "note": "Verichains' post-mortem names the cause: the vault computes amountOutMinimum on-chain from a QuoterV2 quote of the same pool, in the same transaction, so the slippage baseline moves with the manipulated price; it recommends taking the minimum from the caller (computed off-chain) or from a trusted oracle / TWAP. No fix commit or patched redeploy was found (web search for the incident, the post-mortem and DeFiHackLabs; the post-mortem only notes the attacker address is whitehat-tagged). The code fix is ours: a spot-vs-TWAP bound using the pool's own observe() oracle, in the two quote helpers every swap path (swapToWETH, swapToUsdc, _swapExactInput) prices through, with the vault's existing slippageBps as the allowed deviation. The window is 10 minutes, not 30: the pool's observation ring (cardinality 76) covers only ~29.6 minutes at the fork block, so observe([1800, 0]) reverts OLD even for honest calls. The pool address is derived with the already-imported PoolAddress library from QuoterV2's immutable factory(), the pool's view functions come from a small new interface; one constant and one internal view function are added. No storage, constructor, immutable or external-interface change. swapAllToWETH() (onlyOwner, amountOutMinimum 0) is not touched: it does not quote and is not used by this exploit. storageOverrides: the sparse fork dump holds only slots 0x41/0x42 of the pool's observation ring (observations[57..58], slot 8 + index); the 12 other ring slots observe([600, 0]) reads in the patched run are set to their real values at block 23,769,386, read with `cast storage 0xE0554a476A092703abdB3Ef35c80e0D76d32939F <slot> --block 23769386` from an Ethereum archive RPC (eth.drpc.org; spot-checked on 1rpc.io)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8aa6b0e10bd6dbaf5159967f92f2e740afe2b4c3",
+      "chainId": 1,
+      "contractName": "DRLVaultV3",
+      "files": [
+        "src/DRLVaultV3.sol"
+      ]
+    }
+  ],
+  "test": "test/DRLVaultV3_patch.sol",
+  "storageOverrides": {
+    "0xe0554a476a092703abdb3ef35c80e0d76d32939f": {
+      "0x1c": "0x01002a700a000033875194ee6a67713850fb3e40930016bf6823197c6911efaf",
+      "0x1d": "0x01002a700a000033875194f20066cb9d2aecf6b26b0016bf6846b1a86911efbb",
+      "0x25": "0x01002a700a00003387519532849a4f5d77ad7979340016bf6ac763c46911f093",
+      "0x26": "0x01002a700a000033875195361a99a9c2519f31eb0c0016bf6aeafc506911f09f",
+      "0x27": "0x01002a700a00003387519539b09904272b90ea5ce40016bf6b0e95006911f0ab",
+      "0x28": "0x01002a700a0000338751953d46985e8c0582a2cebc0016bf6b322e106911f0b7",
+      "0x29": "0x01002a700a0000338751954808966dba9357cc24460016bf6b9cf9646911f0db",
+      "0x2a": "0x01002a700a0000338751954b9e95c81f6d4984961e0016bf6bc092d46911f0e7",
+      "0x2b": "0x01002a700a0000338751954f34952284473b3d07f60016bf6be42c746911f0f3",
+      "0x2f": "0x01002a700a0000338751956be48ff5ab16c90096ba0016bf6d00f9f86911f153",
+      "0x30": "0x01002a700a00003387519573108eaa74caac717a6b0016bf6d482d206911f16b",
+      "0x43": "0x01002a700a000033875193e8dcccc3ad185277b1920016bf5dfcbcc46911ec43"
+    }
+  },
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Price deviates from TWAP",
+    "label": "Reverts with Price deviates from TWAP: the flash loan unwinds, the vault keeps its 100,000 USDC and the attacker gains 0 WETH"
+  },
+  "fix": {
+    "contract": "0x8aa6b0e10bd6dbaf5159967f92f2e740afe2b4c3",
+    "file": "src/DRLVaultV3.sol",
+    "line": 818,
+    "title": "Fix: the quote refuses a spot tick 123,372 ticks off the TWAP",
+    "text": "Before QuoterV2 prices the vault's 100,000 USDC, `_checkTwap()` compares the pool's spot tick with its 10-minute TWAP tick. The attacker's dump has pushed the spot tick to 71,048 while the TWAP (194,420) still reflects the honest ~3,600 USDC/WETH price, a gap of 123,372 ticks against an allowed 50 (`slippageBps`). The require reverts, so no amountOutMinimum is ever derived from the crashed price and no USDC leaves the vault."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "Same attack: zero-capital flash loan",
+      "text": "The attacker borrows 13,980,773 USDC from Morpho, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Crash the pool",
+      "text": "The whole loan is dumped into the USDC/WETH 0.01% pool through the DexRouter. The spot tick falls from 194,432 to 71,048: in the pool, WETH now costs a tiny fraction of a USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "Call the vault's permissionless swapToWETH()",
+      "text": "`swapToWETH(100,000 USDC)` is still public, so the attacker can trigger the vault's swap at the crashed price."
+    },
+    {
+      "contract": "0x8aa6b0e10bd6dbaf5159967f92f2e740afe2b4c3",
+      "file": "src/DRLVaultV3.sol",
+      "line": 634,
+      "title": "The vault asks for a quote",
+      "text": "As before, swapToWETH() calls getQuoteForUSDC() to set its minimum output. On the original code this quote came straight from the crashed pool."
+    },
+    {
+      "contract": "0x8aa6b0e10bd6dbaf5159967f92f2e740afe2b4c3",
+      "file": "src/DRLVaultV3.sol",
+      "line": 720,
+      "title": "The quote first checks the TWAP",
+      "text": "getQuoteForUSDC() now starts with `_checkTwap(fee)`: it reads the pool's spot tick (71,048) and its 10-minute TWAP tick (194,420) via `observe([600, 0])`. The dump happened in this transaction, so it is not in the average."
+    },
+    {
+      "contract": "0x8aa6b0e10bd6dbaf5159967f92f2e740afe2b4c3",
+      "file": "src/DRLVaultV3.sol",
+      "line": 818,
+      "title": "Fix: Price deviates from TWAP",
+      "text": "The spot tick is 123,372 ticks from the TWAP, far beyond the 50 ticks `slippageBps` allows. The call reverts, Morpho's flash loan unwinds, and the vault keeps its 100,000 USDC."
+    }
+  ]
+}

@@ -142,6 +142,74 @@ and/or enforce a looser invariant `totalSupply() <= calcLpTokenSupply(reserves)`
 with explicit rounding directions so the Well never issues more LP at the margin
 than the reserves back.
 
+## Fix
+
+**Round ConstantProduct2.calcReserve up instead of to the nearest integer.** This is the fix
+Beanstalk shipped ([Basin commit 876da9a](https://github.com/BeanstalkFarms/Basin/pull/84/commits/876da9a8f0df4118a701299397b36065c8a92530)):
+`LibMath.roundedDiv` (round half up) is replaced by `roundUpDiv`, and `calcReserve` uses it.
+`calcLpTokenSupply` still rounds down, the `Well` contract is not touched, and no interface or
+storage changes.
+
+```diff
+ library LibMath {
+-    function roundedDiv(uint a, uint b) internal pure returns (uint) {
+-        uint halfB = (b % 2 == 0) ? (b / 2) : (b / 2 + 1);
+-        return (a % b >= halfB) ? (a / b + 1) : (a / b);
++    function roundUpDiv(uint a, uint b) internal pure returns (uint) { // FIX: division rounded up (Basin 876da9a)
++        if (a == 0) return 0;
++        return (a - 1) / b + 1;
+     }
+@@
+         reserve = lpTokenSupply ** 2 / EXP_PRECISION;
+-        reserve = LibMath.roundedDiv(reserve, reserves[j == 1 ? 0 : 1]);
++        reserve = LibMath.roundUpDiv(reserve, reserves[j == 1 ? 0 : 1]); // FIX: round the reserve UP, not to nearest
+     }
+```
+
+**Why it stops the exploit.** A one-token exit pays `reserves[j] - calcReserve(...)`. Rounding
+the new reserve to the nearest integer sometimes rounds it down, so the Well pays out one unit
+too many and the remaining reserves back less LP than `totalSupply()`. In this sequence that
+starts at the first exit (5267 LP for token0), which leaves `totalSupply()` 16 above
+`calcLpTokenSupply(reserves)`. Rounding up makes the Well keep the marginal unit, so the
+invariant Beanstalk adopted, `totalSupply() <= calcLpTokenSupply(reserves)`, holds after every
+step of the same sequence. At the end `totalSupply()` is the same
+11147372824829848634002160778655, but `calcLpTokenSupply(reserves)` is
+11147372824829848634007585055128, 5424276473 above it instead of 3479563729 below. The
+324542928 LP exit that underflowed now pays out 204746277 token0, and the PoC's own check
+`require(totalSupplyAfter > calcSupplyAfter, "totalSupply did not drift above calc supply")`
+reverts `run()`.
+
+**Provenance.** Cyfrin recommended a rounding-direction flag on the Well function, handling the
+last token separately in `removeLiquidity`, and the looser invariant `totalSupply() <=
+calcLpTokenSupply(reserves)`. Beanstalk kept the interface and fixed the rounding inside
+`ConstantProduct2` (commit 876da9a, applied here verbatim), and adopted the looser invariant.
+This differs from the write-up above in two places. The drift comes from the rounding in
+`calcReserve`, not from the proportional split in `removeLiquidity`: that split rounds down,
+and starting from `calcLpTokenSupply(reserves) >= totalSupply()` it keeps the inequality (the
+patch test checks it after both `removeLiquidity` calls). And `calcLPTokenUnderlying`
+(commit 5271e9a, from a different finding) moved the split into the Well function, but
+`ConstantProduct2` still computes it proportionally, so it does not change this PoC's math.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18431-protocols-invariants-can-be-broken-cyfrin-beanstalk-wells-ma.sol](patch/src/test/18431-protocols-invariants-can-be-broken-cyfrin-beanstalk-wells-ma.sol);
+[test/18431-protocols-invariants-can-be-broken-cyfrin-beanstalk-wells-ma_patch.sol](test/18431-protocols-invariants-can-be-broken-cyfrin-beanstalk-wells-ma_patch.sol)
+runs the same `Exploit` against it and replays the same sequence with an invariant check after
+every step.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_invariantBreak_bricks_valid_removeLiquidityOneToken` (control, original code) | PASS: `totalSupply()` 3479563729 above `calcLpTokenSupply(reserves)`; the 324542928 LP exit reverts |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with "totalSupply did not drift above calc supply"; replayed sequence keeps `totalSupply() <= calcLpTokenSupply(reserves)` at all 9 checks; the 324542928 LP exit pays 204746277 token0 |
+| `test_patched_liquidityFlowsStillWork` (Well still works) | PASS: 1000/1000 seed mints 1e27 LP; a 1e25 LP one-token exit pays exactly 19.9 token0; proportional exit and a final one-token exit burn all LP |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Well function. "Go to the fix" stops on the first one-token exit,
+where the Well asks `calcReserve` for the new reserve, now rounded up.
+
 ## How to reproduce
 
 ```bash

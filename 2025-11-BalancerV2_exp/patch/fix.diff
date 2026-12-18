@@ -1,0 +1,58 @@
+--- a/contracts/ComposableStablePool.sol
++++ b/contracts/ComposableStablePool.sol
+@@ -317,10 +317,10 @@
+         bool isGivenIn = swapRequest.kind == IVault.SwapKind.GIVEN_IN;
+ 
+         _upscaleArray(registeredBalances, scalingFactors);
+-        swapRequest.amount = _upscale(
+-            swapRequest.amount,
+-            scalingFactors[isGivenIn ? registeredIndexIn : registeredIndexOut]
+-        );
++        // Round the given amount in the Pool's favor: an amount in down, an amount out up.
++        swapRequest.amount = isGivenIn
++            ? _upscale(swapRequest.amount, scalingFactors[registeredIndexIn])
++            : swapRequest.amount.mulUp(scalingFactors[registeredIndexOut]);
+ 
+         (
+             uint256 preJoinExitSupply,
+--- a/@balancer-labs/v2-pool-utils/contracts/BaseGeneralPool.sol
++++ b/@balancer-labs/v2-pool-utils/contracts/BaseGeneralPool.sol
+@@ -73,7 +73,8 @@
+         uint256[] memory scalingFactors
+     ) internal virtual returns (uint256) {
+         _upscaleArray(balances, scalingFactors);
+-        swapRequest.amount = _upscale(swapRequest.amount, scalingFactors[indexOut]);
++        // amountOut tokens are exiting the Pool, so we round up: the amount in is quoted for at least what leaves.
++        swapRequest.amount = FixedPoint.mulUp(swapRequest.amount, scalingFactors[indexOut]);
+ 
+         uint256 amountIn = _onSwapGivenOut(swapRequest, balances, indexIn, indexOut);
+ 
+--- a/contracts/ComposableStablePool.sol
++++ b/contracts/ComposableStablePool.sol
+@@ -317,10 +317,10 @@
+         bool isGivenIn = swapRequest.kind == IVault.SwapKind.GIVEN_IN;
+ 
+         _upscaleArray(registeredBalances, scalingFactors);
+-        swapRequest.amount = _upscale(
+-            swapRequest.amount,
+-            scalingFactors[isGivenIn ? registeredIndexIn : registeredIndexOut]
+-        );
++        // Round the given amount in the Pool's favor: an amount in down, an amount out up.
++        swapRequest.amount = isGivenIn
++            ? _upscale(swapRequest.amount, scalingFactors[registeredIndexIn])
++            : swapRequest.amount.mulUp(scalingFactors[registeredIndexOut]);
+ 
+         (
+             uint256 preJoinExitSupply,
+--- a/@balancer-labs/v2-pool-utils/contracts/BaseGeneralPool.sol
++++ b/@balancer-labs/v2-pool-utils/contracts/BaseGeneralPool.sol
+@@ -73,7 +73,8 @@
+         uint256[] memory scalingFactors
+     ) internal virtual returns (uint256) {
+         _upscaleArray(balances, scalingFactors);
+-        swapRequest.amount = _upscale(swapRequest.amount, scalingFactors[indexOut]);
++        // amountOut tokens are exiting the Pool, so we round up: the amount in is quoted for at least what leaves.
++        swapRequest.amount = FixedPoint.mulUp(swapRequest.amount, scalingFactors[indexOut]);
+ 
+         uint256 amountIn = _onSwapGivenOut(swapRequest, balances, indexIn, indexOut);
+ 

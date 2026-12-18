@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Measure the balance change on every deposit, not only on flagged tokens",
+  "summary": "`deposit` now reads `balanceOf(address(this))` before and after `transferFrom` for every token and credits the difference, instead of crediting the requested `amount` whenever `needCheckBalance` is false. A fee-on-transfer token registered by a depositor is credited only what arrived, so no credit exceeds the tokens backing it.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/DeGate.pdf",
+    "note": "Trail of Bits (TOB-DeGate-4) recommends making users aware of the limitation or disallowing arbitrary tokens. DeGate accepted the risk (Fix Log: \"We will add a warning about this limitation on front-end\"), and DefaultDepositContract on the degatedev/protocols degate_mainnet branch still credits `amount` when needCheckBalance is false, so there is no protocol code fix to adopt. Making registerToken owner-only would also break the honest first deposit that registers a token. The patch removes the root cause instead: the balance-delta path the contract already uses for flagged tokens now runs for all tokens. Both balance reads must change; the write-up's earlier one-line diff (only balanceAfter) would credit the whole pool balance because balanceBefore stays 0. needCheckBalance and setCheckBalance stay in place, so layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/17856-token-management-diculties-caused-by-the-addition-of-arbitra.sol",
+      "patched": "patch/src/test/17856-token-management-diculties-caused-by-the-addition-of-arbitra.sol"
+    }
+  ],
+  "test": "test/17856-token-management-diculties-caused-by-the-addition-of-arbitra_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "overcredit",
+    "label": "Reverts with overcredit: Alice's 1000 deposit is credited only the 900 that arrived, so she cannot withdraw Bob's tokens and Bob's 900 stays covered"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 83,
+    "title": "Fix: the credit is the measured balance change",
+    "text": "balanceAfter is now always balanceOf(address(this)), and balanceBefore was read before the transfer. The exchange held Bob's 900 before and 1800 after, so the diff is 900: Alice is credited what arrived, not the 1000 she asked for. needCheckBalance no longer decides whether the deposit is measured."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "Same attack: Alice deposits the fee token",
+      "text": "run() starts as before. The token was registered by Bob's earlier deposit and the owner never called setCheckBalance. Bob's deposit was already measured, so he is credited 900, the amount that reached the exchange."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 81,
+      "title": "The balance is read before the transfer",
+      "text": "balanceBefore is now balanceOf(address(this)) for every token: 900, Bob's tokens. In the vulnerable code it was 0 because the flag was off."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 82,
+      "title": "The token still keeps a 10% fee",
+      "text": "transferFrom pulls 1000 from Alice. 100 is burned and 900 arrives, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 83,
+      "title": "Fix: balanceAfter is measured too",
+      "text": "balanceAfter is balanceOf(address(this)) = 1800, not the requested 1000. The diff is 1800 - 900 = 900."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 87,
+      "title": "Alice is credited 900",
+      "text": "credits[Alice] grows by 900. Every credit on the exchange is now backed by a token it holds."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "The over-credit never happens",
+      "text": "The run requires a credit of the full 1000. It got 900, so require(credited == CHUNK) reverts with overcredit and the whole run is rolled back: Alice withdraws nothing and Bob's 900 stays in the exchange."
+    }
+  ]
+}

@@ -79,6 +79,100 @@ sequenceDiagram
     Note over Att: 99e18 shares, net fee = 0
 ```
 
+## Fix
+
+**Charge the time-based deposit fee when minting queued deposits.** `mintDepositInQueue()` now
+takes the same linear `depositFee` a direct deposit pays, for the target epoch at the moment of
+the mint, sends it to the treasury and mints `assets - fee - relayerFee`. The fee formula moves
+into a new view helper, `getEpochDepositFee()`, with the same arithmetic as `_deposit()`. No
+storage, constructor or existing function signature changes. This is the fix Y2K shipped for
+this issue ([Earthquake PR #126, commit f6e9e28](https://github.com/Y2K-Finance/Earthquake/pull/126/commits/f6e9e28182b69168a6ac57cdc16acee284210f21)).
+
+```diff
+         while ((length - _operations) <= i) {
+             // this loop impelements FILO (first in last out) stack to reduce gas cost and improve code readability
+             // changing it to FIFO (first in first out) would require more code changes and would be more expensive
++
++            uint256 assetsToDeposit = queue[i].assets;
++
++            if (depositFee > 0) {
++                (uint256 feeAmount, uint256 assetsAfterFee) = getEpochDepositFee(_epochId, assetsToDeposit);
++                assetsToDeposit = assetsAfterFee;
++                _asset().safeTransfer(treasury, feeAmount);
++            }
++
+             _mintShares(
+                 queue[i].receiver,
+                 _epochId,
+-                queue[i].assets - relayerFee
++                assetsToDeposit - relayerFee
+             );
+             emit Deposit(
+                 msg.sender,
+                 queue[i].receiver,
+                 _epochId,
+-                queue[i].assets - relayerFee
++                assetsToDeposit - relayerFee
+             );
+```
+
+```diff
++    function getEpochDepositFee(uint256 _id, uint256 _assets)
++        public
++        view
++        returns (uint256 feeAmount, uint256 _assetsAfterFee)
++    {
++        (uint256 maxX, , uint256 minX) = getEpochConfig(_id);
++        // deposit fee is calcualted linearly between time of epoch creation and epoch starting (deposit window)
++        // this is because late depositors have an informational advantage
++        uint256 fee = _calculateFeePercent(int256(minX), int256(maxX));
++        // min minRequiredDeposit modifier ensures that _assets has high enough value to not devide by 0
++        // 0.5% = multiply by 10000 then divide by 50
++        feeAmount = _assets.mulDivDown(fee, 10000);
++        _assetsAfterFee = _assets - feeAmount;
++    }
+```
+
+**Why it stops the exploit.** The dodge works because the queue mint never applies the fee. With
+the fix the self-relayed `mintDepositInQueue(1, 1)` at `epochBegin` sends the full `2.5e18` fee
+to the treasury and mints `100e18 − 2.5e18 − 1e18 = 96.5e18` shares. The attacker still gets
+the `1e18` relayer fee back, so they end with `96.5e18` shares + `1e18` asset = `97.5e18`, exactly
+what the honest direct depositor holds. Queue deposits minted early pay little or nothing: at
+epoch creation the fee is 0, so relayers who mint promptly keep the queue cheap for honest users.
+
+**Provenance.** The fee block in `mintDepositInQueue()` and the `getEpochDepositFee()` helper are
+copied from Y2K's commit f6e9e28 (PR #126, the sponsor's fix for
+[Sherlock issue #75](https://github.com/sherlock-audit/2023-03-Y2K-judging/issues/75)). Two other
+parts of that commit are left out because they do not fix this bug: `_deposit()` switched to the
+same helper (no change in behaviour), and a `minQueueDeposit` setting (new storage, constructor
+field and modifier argument) raises the minimum queue deposit against queue spam; the PR's later
+commit 9c65916 applies that minimum to `enlistInRollover`. The issue's recommendation, taking a
+share of the relayer fee, is not what Y2K shipped.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18535-h-3-depositfee-can-be-bypassed-via-deposit-queue-sherlock-no.sol](patch/src/test/18535-h-3-depositfee-can-be-bypassed-via-deposit-queue-sherlock-no.sol)
+([patch/fix.diff](patch/fix.diff));
+[test/18535-h-3-depositfee-can-be-bypassed-via-deposit-queue-sherlock-no_patch.sol](test/18535-h-3-depositfee-can-be-bypassed-via-deposit-queue-sherlock-no_patch.sol)
+runs the PoC's scenario (relayer fee `1e18`, deposit fee 250 bps, `100e18` deposits, warped to
+`epochBegin`) against the original and the patched `Carousel`.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_queueMintSkipsDepositFee` (control, original code) | PASS: direct deposit pays `2.5e18`, queue path pays `0`; attacker `99e18` shares vs `97.5e18` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: queue mint pays `2.5e18` to the treasury; attacker `96.5e18` shares + `1e18` relayer fee = the direct depositor's `97.5e18` |
+| `test_patched_relayerMintAtEpochCreationStillFeeFree` (functionality) | PASS: a queued deposit minted by a relayer at epoch creation pays no fee; user gets `99e18` shares, relayer `1e18` |
+| `test_patched_queueMintChargesSameFeeAsDirectDeposit` (functionality) | PASS: mid-window both queued deposits pay `1.25e18` (125 bps), the same as a direct deposit at that moment |
+| `test_patched_playgroundRunIsAtZeroFeeInstant` | PASS: the Playground exploit's run happens at epoch creation, where the fee is 0, so it completes unchanged |
+
+The EVM Playground above has no **Patched** mode for this finding: its exploit creates the epoch
+and mints from the queue in the same block, when the linear fee is still 0 for every deposit, so a
+patched replay would run exactly like the vulnerable one. The fee bypass only shows on a late
+mint, which the Foundry test reaches by warping to `epochBegin`.
+
 ## Run
 
 ```bash

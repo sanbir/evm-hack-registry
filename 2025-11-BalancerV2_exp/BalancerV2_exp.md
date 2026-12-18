@@ -386,6 +386,81 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Round a given-out swap amount up when scaling it.** In `GIVEN_OUT` swaps the pool now upscales the
+requested amount out with `mulUp` instead of `_upscale`'s `mulDown`: in `BaseGeneralPool._swapGivenOut`
+(token-to-token swaps) and in the `GIVEN_OUT` branch of `ComposableStablePool._swapWithBpt` (BPT
+joins/exits). Given-in amounts, balances, downscaling, storage layout and the external interface are
+unchanged. Both attacked pools run the same verified source, so the same patch is etched over both.
+
+```diff
+// ComposableStablePool.sol — _swapWithBpt
+         _upscaleArray(registeredBalances, scalingFactors);
+-        swapRequest.amount = _upscale(
+-            swapRequest.amount,
+-            scalingFactors[isGivenIn ? registeredIndexIn : registeredIndexOut]
+-        );
++        // Round the given amount in the Pool's favor: an amount in down, an amount out up.
++        swapRequest.amount = isGivenIn
++            ? _upscale(swapRequest.amount, scalingFactors[registeredIndexIn])
++            : swapRequest.amount.mulUp(scalingFactors[registeredIndexOut]);
+
+// BaseGeneralPool.sol — _swapGivenOut
+         _upscaleArray(balances, scalingFactors);
+-        swapRequest.amount = _upscale(swapRequest.amount, scalingFactors[indexOut]);
++        // amountOut tokens are exiting the Pool, so we round up: the amount in is quoted for at least what leaves.
++        swapRequest.amount = FixedPoint.mulUp(swapRequest.amount, scalingFactors[indexOut]);
+```
+
+**Why it stops the exploit.** The value leaks in phase 2, on the 17-wei "trick" swaps of osToken
+(scaling factor 1.0581). On the original code `17 × 1.0581 = 17.99` was rounded down to 17, so the pool
+priced the swap as if almost 6% less osToken were leaving: with 18 wei of osToken left it charged
+625,492 wei of WETH, and the return leg then refilled the pool with 5,182 osToken for 891,000 wei of
+WETH. Repeated over 30 rounds, that is what tilts the invariant toward the attacker. With `mulUp` the
+17 wei count as 18 and the same swap costs 1,071,109 wei; the return leg now prices the last wei of
+osToken honestly and asks only 10 osToken, so the pool holds 11 wei of osToken instead of the 5,183 the
+attacker's off-chain simulation (which still assumes round-down) expects. The next precomputed step asks
+for 5,165 wei of osToken out of 11, `StableMath._calcInGivenOut` underflows with `BAL#001`
+(`SUB_OVERFLOW`), and the whole `batchSwap` reverts. The wstETH/wETH attack reverts the same way. Both
+pools keep every token and the beneficiary receives nothing.
+
+**Provenance.** Balancer's post-mortem
+([Nov 3 exploit post-mortem](https://medium.com/balancer-protocol/nov-3-exploit-post-mortem-51dcbeb6b020))
+names the cause: in exact-out swaps the amount out is scaled by decimals and rate and rounded down by
+`_upscale` before the amount in is computed. Balancer V2 pools are immutable, so the incident response
+was pausing pools and recovery mode, not a code change; the code fix above is ours. It rounds the one
+scaled amount the post-mortem names in the pool's favor: an amount leaving the pool is rounded up, so the
+trader always pays for all of it (`_upscale`'s comment already admits it rounds "in the same direction for
+all amounts" only because the error was assumed to be negligible). Note that the post-mortem places the cause in the regular exact-out swap path
+(`_swapGivenOut`), not only in the BPT join/exit swaps that the sections above emphasise, and not in
+`StableMath`'s `+1` on the amount in (that rounding already favors the pool).
+
+**Verified with Foundry.** The patched sources
+([patch/src/contracts/ComposableStablePool.sol](patch/src/contracts/ComposableStablePool.sol),
+[patch/src/@balancer-labs/v2-pool-utils/contracts/BaseGeneralPool.sol](patch/src/@balancer-labs/v2-pool-utils/contracts/BaseGeneralPool.sol))
+are compiled with the on-chain pools' exact compiler settings (solc 0.7.1, the original bytecode is
+reproduced first), immutables carried over, and etched over both pools at the fork block
+([patch/runtime/](patch/runtime/0xdacf5fa19b1f720111609043ac67a9818262850c.hex)).
+[test/BalancerV2_patch.sol](test/BalancerV2_patch.sol) runs the unchanged `AttackerC` against both versions
+(deployed with CREATE2: the fork state already has code at the test's first CREATE address):
+
+```bash
+_shared/run_poc.sh 2025-11-BalancerV2_exp --match-path test/BalancerV2_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsBothPools` (control, original code) | PASS: beneficiary gains 6,588.25 WETH, 6,851.12 osToken, 4,227.26 wstETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: both `batchSwap`s revert with `BAL#001`; pool balances unchanged (4,922.36 WETH / 6,851.58 osToken and 4,270.84 wstETH / 1,977.06 WETH); beneficiary gets nothing |
+| `test_patched_swapsStillWork` (functionality) | PASS: a `GIVEN_OUT` swap of WETH for exactly 10.000000000000000017 osToken delivers that amount and costs 10,560,839,950,115,675,646 wei (1 wei more than on the original code); a `GIVEN_IN` swap of 10 WETH returns exactly the same 9.468747 osToken as before |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pools. "Go to the fix" stops on the 17-wei trick swap, where the amount out
+is now scaled up to 18.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project. It depends on Balancer V2's `StableMath` +

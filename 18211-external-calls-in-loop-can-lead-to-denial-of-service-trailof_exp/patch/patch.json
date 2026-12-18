@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Skip a reverting asset in the approval loop and let the governor remove assets",
+  "summary": "`safeApproveAllTokens` wraps each asset's `approve` in `try`/`catch` and emits `ApprovalFailed` for a reverting asset instead of reverting the whole loop, and the new governor-only `removeAsset` (Origin's `removePToken`) lets the list shrink. A paused asset no longer traps the administrative call, so the run's check that it stayed uncallable fails.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/OriginProtocol/origin-dollar/pull/388",
+    "note": "Trail of Bits (Origin Dollar review, TOB-OUSD-020) recommended allowing iteration over part of the loop or removing elements; Appendix E (fix log) marks it Fixed in Origin PR #388, which added InitializableAbstractStrategy.removePToken(uint256) (swap-and-pop, onlyGovernor, PTokenRemoved event). The patch adds that function as removeAsset, with the governor set to the deployer because the reduction has no governance contract (addAsset stays as open as in the PoC). removePToken alone does not change this run: safeApproveAllTokens still reverts on the paused asset until governance removes it in a later transaction. So the patch also isolates per-asset failures with try/catch, the remediation the write-up names; that part is ours, not Origin's. try/catch covers the reverting-asset trigger this PoC models, removeAsset covers the list-growth trigger (gas) of the report's exploit scenario. Storage layout is unchanged (governor is an immutable); existing functions keep their signatures."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18211-external-calls-in-loop-can-lead-to-denial-of-service-trailof.sol",
+      "patched": "patch/src/test/18211-external-calls-in-loop-can-lead-to-denial-of-service-trailof.sol"
+    }
+  ],
+  "test": "test/18211-external-calls-in-loop-can-lead-to-denial-of-service-trailof_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "unbounded loop remained callable",
+    "label": "Reverts with unbounded loop remained callable: safeApproveAllTokens succeeds with the paused asset in the list, so the administrative call is not trapped"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 46,
+    "title": "Fix: the approval loop survives the paused asset",
+    "text": "The exploit calls safeApproveAllTokens exactly as before. The healthy asset approves; the paused asset's approve reverts with \"paused asset\", but the patched loop catches that, emits ApprovalFailed for it and carries on. The call returns ok = true instead of reverting."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 43,
+      "title": "Same run: governance deploys the strategy",
+      "text": "run() starts as before. The exploit plays governance: it deploys AaveStrategy, so it is also the patched strategy's governor."
+    },
+    {
+      "contract": "exploit",
+      "line": 45,
+      "title": "A paused asset joins the list",
+      "text": "A healthy FailingAsset(false) and a paused FailingAsset(true) are added to assetsMapped, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "Fix: the loop skips the paused asset",
+      "text": "safeApproveAllTokens approves the healthy asset, catches the paused asset's revert and emits ApprovalFailed for it. The call returns ok = true."
+    },
+    {
+      "contract": "exploit",
+      "line": 47,
+      "title": "Proof records no trap",
+      "text": "Proof is emitted with reverted = false: the administrative call went through with both assets still listed."
+    },
+    {
+      "contract": "exploit",
+      "line": 48,
+      "title": "The trap never appears",
+      "text": "The run requires the call to have reverted. It did not, so require(!ok) reverts with \"unbounded loop remained callable\" and the run is rolled back."
+    }
+  ]
+}

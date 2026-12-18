@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Sum the position's net cost as its gross fees, so the borrowing fee is counted once",
+  "summary": "`totalNetCostAmount` becomes `positionFeeAmount + fundingFeeAmount + borrowingFeeAmount - traderDiscountAmount`, the form GMX shipped. The borrowing fee (pool slice plus receiver slice) enters the cost once instead of once in full and again through `feeReceiverAmount`, so the close charges 1,000 and the receiver is paid 300, not 600.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/gmx-io/gmx-synthetics/commit/221d20776766123c8692882cc163809bf3ae311b",
+    "note": "Sherlock issue 135 recommended affiliateRewardAmount + feeReceiverAmount + feeAmountForPool + fundingFeeAmount. The sponsor's fix commit 221d207 (linked by xvi10 on the issue) instead writes the gross sum positionFeeAmount + fundingFeeAmount + borrowingFeeAmount - referral.traderDiscountAmount, which is the same total with each fee counted once. The patch uses that shipped line verbatim. The PoC's reduced PositionFees/ReferralFees structs lacked positionFeeAmount and traderDiscountAmount, so the patch adds both memory-struct fields (zero here, as all position fees and discounts are zero in this reduction). No storage variable or function signature changes. The commit's other changes (a PositionBorrowingFees sub-struct and event fields) are not part of this bug."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18638-h-12-fee-receiver-is-given-twice-the-amount-of-borrow-fees-i.sol",
+      "patched": "patch/src/test/18638-h-12-fee-receiver-is-given-twice-the-amount-of-borrow-fees-i.sol"
+    }
+  ],
+  "test": "test/18638-h-12-fee-receiver-is-given-twice-the-amount-of-borrow-fees-i_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid",
+    "label": "Reverts with paid: the close charges 1,000 and pays the receiver 300 once, so the 600 double payment never happens and the run is rolled back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 137,
+    "title": "Fix: the net cost counts the borrowing fee once",
+    "text": "totalNetCostAmount is now positionFeeAmount + fundingFeeAmount + borrowingFeeAmount - traderDiscountAmount: 0 + 0 + 1,000 - 0 = 1,000. The receiver's 300 slice is part of the 1,000 and is not added a second time through feeReceiverAmount."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 193,
+      "title": "Same close: the position is settled",
+      "text": "run() starts as before. 1,000 of borrowing fees have accrued and the receiver factor is 30 percent."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 101,
+      "title": "1,300 USD of collateral is deposited (unchanged)",
+      "text": "The market holds the trader's deposit, enough to cover the old double charge."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 118,
+      "title": "The borrowing fee is 1,000 USD",
+      "text": "It contains the pool's 700 and the receiver's 300. feeReceiverAmount is still increased by the 300 slice, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 137,
+      "title": "Fix: the net cost is the gross fees",
+      "text": "positionFeeAmount + fundingFeeAmount + borrowingFeeAmount - traderDiscountAmount is 1,000. The vulnerable sum added feeReceiverAmount and the full borrowing fee and came to 1,300."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 141,
+      "title": "There is no extra to pay out",
+      "text": "1,000 charged minus the fair 1,000 is 0. There is no second copy of the slice."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 107,
+      "title": "300 USD is transferred to the fee receiver",
+      "text": "feeReceiverAmount plus an extra of 0: the receiver gets its slice once. The pool is paid its 700 next, and 300 stays with the trader."
+    },
+    {
+      "contract": "exploit",
+      "line": 197,
+      "title": "The double payment never happens",
+      "text": "The run requires the receiver to have been paid 600. It was paid 300, so require reverts with paid and the whole close is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Size the partial collateral sell as balance * amountToBuyLeftUSD / collateralval",
+  "summary": "The audited branch of `BuyUSSDSellCollateral` now multiplies the collateral balance by `amountToBuyLeftUSD` before dividing by `collateralval`, with no extra 1e18 divisions. The sub-1 USD ratio no longer truncates to 0, so the peg-down leg sells the 250e18 COLL it needs instead of nothing.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2023-05-USSD-judging/issues/535",
+    "note": "Sherlock 2023-05 USSD H-6 recommends deleting the superfluous 1e18 factor; the issue thread has no sponsor fix link, and USSDofficial/ussd-contracts main still carries the original expression after its post-audit commits (checked to fbfc4a0, 2023-07-21), so no shipped fix exists. Taken literally, deleting only the trailing / 1e18 still leaves (amountToBuyLeftUSD * 1e18 / collateralval) / 1e18, which truncates to 0 in this branch. The patch implements the report's reduced formula, balance * amountToBuyLeftUSD / collateralval (multiply before divide), on the same two lines."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19135-h-6-wrong-computation-of-the-amounttosellunit-variable-sherl.sol",
+      "patched": "patch/src/test/19135-h-6-wrong-computation-of-the-amounttosellunit-variable-sherl.sol"
+    }
+  ],
+  "test": "test/19135-h-6-wrong-computation-of-the-amounttosellunit-variable-sherl_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy sold",
+    "label": "Reverts with buggy sold: the patched rebalancer sells 250e18 COLL, not 0, so the run's check for the zero sell fails"
+  },
+  "fix": {
+    "contract": "0x387f0302b9e2977e69ebe7e2b2eb3ffc6e3f08aa",
+    "line": 155,
+    "title": "Fix: the sell size is balance * amountToBuyLeftUSD / collateralval",
+    "text": "The balance is multiplied by the 18-decimal USD amount still needed before dividing by the 18-decimal collateral value. Nothing is divided by 1e18 first, so the 1/4 ratio cannot truncate: 1000e18 * 250e18 / 1000e18 = 250e18 COLL."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 206,
+      "title": "Same run: peg-down asks for 250e6 of collateral",
+      "text": "run() starts exactly as before. The treasury holds 1000e18 COLL priced at 1 dollar."
+    },
+    {
+      "contract": "0x387f0302b9e2977e69ebe7e2b2eb3ffc6e3f08aa",
+      "line": 140,
+      "title": "Scale the request to 250e18 USD (unchanged)",
+      "text": "amountToBuyLeftUSD = 250e6 * 1e12. Collateral value is 1000e18, so the partial-sell branch with a pathsell runs, as before."
+    },
+    {
+      "contract": "0x387f0302b9e2977e69ebe7e2b2eb3ffc6e3f08aa",
+      "line": 155,
+      "title": "Fix: the sell size is 250e18",
+      "text": "amountToSellUnits = 1000e18 * 250e18 / 1000e18 = 250e18. The vulnerable expression gave 0 here."
+    },
+    {
+      "contract": "0x5c7e4deaa3668511b562af77bf5be1b7f8b48f90",
+      "line": 114,
+      "title": "The swap now moves collateral",
+      "text": "UniV3SwapInput gets 250e18, skips the zero-input return, and sends 250e18 COLL to the pool for 250e18 DAI."
+    },
+    {
+      "contract": "0x387f0302b9e2977e69ebe7e2b2eb3ffc6e3f08aa",
+      "line": 168,
+      "title": "DAI raised is 250e18",
+      "text": "DAItosell is the DAI balance delta across the swap: 250e18, the amount the peg-down buy needs. The treasury keeps 750e18 COLL."
+    },
+    {
+      "contract": "exploit",
+      "line": 210,
+      "title": "The zero sell never happens",
+      "text": "The run requires soldUnits to be 0. It is 250e18, so require(sold == 0) reverts with buggy sold and the whole run is rolled back."
+    }
+  ]
+}

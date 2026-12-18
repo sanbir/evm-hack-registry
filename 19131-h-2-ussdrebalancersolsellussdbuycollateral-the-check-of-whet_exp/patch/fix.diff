@@ -1,0 +1,13 @@
+--- a/test/19131-h-2-ussdrebalancersolsellussdbuycollateral-the-check-of-whet.sol
++++ b/test/19131-h-2-ussdrebalancersolsellussdbuycollateral-the-check-of-whet.sol
+@@ -244,8 +244,8 @@
+                         IUSSD(USSD).UniV3SwapInput(collateral[i].pathbuy, daibought / portions);
+                     }
+                 } else {
+-                    // @> VULN: `||` is true for every token, so DAI is not skipped and pathbuy sells it.
+-                    if (collateral[i].token != uniPool.token0() || collateral[i].token != uniPool.token1()) {
++                    // FIX: `&&` skips a collateral that is either pool token, so DAI's pathbuy never runs.
++                    if (collateral[i].token != uniPool.token0() && collateral[i].token != uniPool.token1()) {
+                         // don't touch DAI if it's needed to be bought (it's already bought)
+                         IUSSD(USSD).UniV3SwapInput(collateral[i].pathbuy, daibought / portions);
+                     }

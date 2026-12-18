@@ -113,6 +113,84 @@ Offline `anvil_state.json` not shipped (large multi-protocol state; ONLINE only)
 
 ---
 
+## Fix
+
+**Price withdrawals at the higher of the TWAP and the live pool price.** One line of
+`withdraw()` now takes its i6 price from a new internal view, `_settlementPrice()`, added at the
+end of the contract. It keeps the TWAP (and `minTwapPrice`) as the floor and uses the pool's spot
+price when that is higher. Nothing else changes: no storage layout change, no constructor or
+interface change, and `invest()` and `updateTwap()` are untouched.
+
+```diff
+-        uint256 effectivePrice = twapPrice > minTwapPrice ? twapPrice : minTwapPrice;
++        uint256 effectivePrice = _settlementPrice(); // FIX: never below the live pool price
+ 
+         uint256 tokensToTransfer = (totalUsdtToWithdraw * WAD) / effectivePrice;
+         require(projectToken.balanceOf(address(this)) >= tokensToTransfer, "Not enough tokens in contract");
+     ...
+         IERC20(tokenAddress).safeTransfer(DEVELOPER, amount);
++    }
++
++    // FIX: withdraw() pays USDT-denominated rewards in i6. Price them at the higher of the
++    // TWAP and the pool's current spot price, so a payout never buys more i6 than the pool
++    // would sell for that USDT right now (a same-transaction pump cannot outrun the TWAP).
++    function _settlementPrice() internal view returns (uint256 price) {
++        price = twapPrice > minTwapPrice ? twapPrice : minTwapPrice;
++        if (uniswapPair == address(0)) return price;
++        IUniswapV2Pair pair = IUniswapV2Pair(uniswapPair);
++        (uint112 reserve0, uint112 reserve1, ) = pair.getReserves();
++        if (reserve0 == 0 || reserve1 == 0) return price;
++        (uint256 reserveToken, uint256 reserveUsdt) = pair.token0() == address(projectToken)
++            ? (uint256(reserve0), uint256(reserve1))
++            : (uint256(reserve1), uint256(reserve0));
++        uint256 spotPrice = (reserveUsdt * WAD) / reserveToken;
++        if (spotPrice > price) price = spotPrice;
+     }
+```
+
+**Why it stops the exploit.** The attack needs `withdraw()` to convert the ~6.2M USDT bonus
+at the pre-attack TWAP (~1.0516 USDT/i6) right after the 124M USDT referral invest has pushed the
+pool to ~15,528 USDT/i6. The bonus is still credited and `updateTwap()` still returns early, but
+the payout is now priced at the spot: 6,200,709.20 USDT (the 7x cap) buys ~399.3 i6, of which the
+attacker gets ~379.35 after the 5% burn, instead of ~5.6M i6. The PoC's own check
+(`i6Got > 1,000,000`) then reverts the whole transaction. Run without that check, the dump of
+~379 i6 returns ~5.56M USDT against ~124.9M USDT put in, and the i6 reserve grows instead of
+being emptied. A spot crash cannot be used the other way, because the TWAP stays the floor.
+
+**Provenance.** No fix commit, patched redeploy or official post-mortem from InfinitySix was
+found, and the DarkNavy and ExVul analyses give no remediation. BlockSec's
+[analysis](https://blocksec.com/blog/weekly-web3-security-incident-roundup-mar-30-apr-5-2026)
+names the cause (`invest()` moves the pool's spot price while `withdraw()` settles USDT balances
+at a TWAP that refreshes at most once a minute, and both can run in one transaction) and
+recommends anchoring payouts to the pool's live realizable value. This patch is our code form of
+that recommendation. It leaves the instant referral bonus in place: once the payout cannot be
+priced below the pool, the bonus pays its USDT value in i6 at the price anyone could buy at.
+
+**Verified with Foundry.** The patched source
+([patch/src/blackpanthercontract.sol](patch/src/blackpanthercontract.sol)) is compiled with the
+on-chain contract's exact compiler settings (solc 0.8.31, via-IR, 200 runs; the original source
+reproduces the deployed bytecode) and etched over the live `InfinitySix` at the fork block
+([patch/runtime/](patch/runtime/0x1cb36b0f1efd9b738997da3d5525364c7e82a18a.hex)).
+[test/InfinitySix_patch.sol](test/InfinitySix_patch.sol) runs the same exploit contract against
+both versions:
+
+```bash
+_shared/run_poc.sh 2026-03-InfinitySix_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: net profit 277,224.44 USDT; the i6 reserve falls from 5,504,107.29 to 31,068.91 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `expected multi-million i6 over-mint`; i6 reserve, pool USDT and the attacker's 124.9M USDT unchanged |
+| `test_patched_attackWithoutGuardLoses` (same steps, no PoC check) | PASS: spot 15,528.20 vs TWAP 1.0516; `withdraw()` pays 379.35 i6; the attacker ends with 5,559,219.22 USDT (loss ~119.3M) |
+| `test_patched_honestWithdrawStillPays` (functionality) | PASS: a 1,000 USDT investor withdraws after two days: 10.025 USDT owed, paid as 9.0329 i6 at max(TWAP 1.0516, spot 1.0543) minus the 5% burn |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `withdraw()`. "Go to the fix" jumps to the line where the payout
+price is raised from the stale TWAP to the ~15,528 spot.
+
+---
+
 ## References
 
 - ExVul: https://x.com/exvulsec/status/2038823338034987369

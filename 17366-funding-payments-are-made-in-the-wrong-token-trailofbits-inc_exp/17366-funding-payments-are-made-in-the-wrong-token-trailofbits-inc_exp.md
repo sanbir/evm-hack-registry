@@ -82,6 +82,79 @@ Convert the vBase funding figure with `indexPrice` before `settlePnL`, and credi
 +vault.settlePnL(account, fundingPayments * indexPrice / 1e18);
 ```
 
+## Fix
+
+**Convert each market's vBase funding to UA with its index price before settlePnL.** In
+`_settleUserFundingPayments`, each market's `settleTrader` figure is multiplied by that market's
+`indexPrice()` before it is added to `fundingPayments`, so the sum handed to `vault.settlePnL` is a
+UA amount. `settlePnL` credits UA. The perpetual, the storage layout and the interfaces are unchanged.
+
+```diff
+     function settlePnL(address account, int256 fundingPayments) external virtual {
+         require(msg.sender == clearingHouse, "ch");
+         if (fundingPayments > 0) {
+-            vBase.mint(account, uint256(fundingPayments));
++            ua.mint(account, uint256(fundingPayments)); // FIX: settlePnL credits the UA ledger
+         }
+     }
+```
+
+```diff
+         for (uint256 i = 0; i < numMarkets;) {
+-            fundingPayments += perpetual.settleTrader(account);
++            fundingPayments += perpetual.settleTrader(account) * perpetual.indexPrice() / 1e18; // FIX: vBase x index = UA
+             unchecked {
+                 ++i;
+             }
+         }
+         if (fundingPayments != 0) {
+-            // @> VULN: fundingPayments is vBase notional and is not multiplied by indexPrice
++            // FIX: fundingPayments is now UA: each market's vBase funding was multiplied by its indexPrice
+             vault.settlePnL(account, fundingPayments);
+         }
+```
+
+**Why it stops the exploit.** `settleTrader` still returns 0.05 vBase for Alice's 1 vBase short
+and the 0.05 cumulative gap. The clearing house now multiplies it by the 20,000 UA index:
+0.05 × 20,000 = 1,000 UA, and the vault credits 1,000 UA and no vBase. The run's check that Alice
+holds the unconverted 0.05 vBase (`require(vBase.balanceOf(ALICE) == VBASE_PAID, "token A")`)
+reverts with `token A` and the run is rolled back. Settled directly after the revert, the same
+funding pays her 1,000 UA and 0 vBase.
+
+**Provenance.** Trail of Bits' recommendation for TOB-INC-6: convert vBase amounts to UA with
+`vBase.indexPrice()` before `vault.settlePnL`. The report has no fix log for this finding.
+Increment's released code takes a different route to the same units:
+[`Perpetual._updateFundingRate`](https://github.com/Increment-Finance/increment-protocol/blob/0d0f0af4bce02bdaa38510e5607d735554bf58e2/contracts/Perpetual.sol#L1050)
+quotes the premium as `marketTwap - oracleTwap`, a UA-per-vBase price difference, where the
+audited commit divided it by `oracleTwap`
+([L1051 at 9e63bd0](https://github.com/Increment-Finance/increment-protocol/blob/9e63bd07e2df28ab8e14e6698d6c365e22ddcd22/contracts/Perpetual.sol#L1051)),
+so rate × vBase is already UA when funding accrues. This reduction has no accrual function (the
+cumulative rate is a constructor input), so the patch converts at settlement as recommended, and
+inside the loop rather than on the summed figure as the Remediation above shows, because each
+market has its own index. The reduction's `Vault.settlePnL` stands for the unit by minting vBase;
+on its own, the conversion would mint 1,000 vBase. The patch therefore also makes it credit UA,
+the ledger the reviewed `Vault.settlePnL` updates.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/17366-funding-payments-are-made-in-the-wrong-token-trailofbits-inc.sol](patch/src/test/17366-funding-payments-are-made-in-the-wrong-token-trailofbits-inc.sol);
+[test/17366-funding-payments-are-made-in-the-wrong-token-trailofbits-inc_patch.sol](test/17366-funding-payments-are-made-in-the-wrong-token-trailofbits-inc_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_pays_vbase_instead_of_1000_ua` (control, original code) | PASS: Alice paid 0.05 vBase and 0 UA; 1,000 UA owed |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `token A`, nothing paid; settled directly, Alice gets 1,000 UA and 0 vBase |
+| `test_patched_fundingSettlesInUaAtTheIndex` (functionality) | PASS: a 2 vBase short with a 0.01 gap at an index of 1,500 is paid 30 UA; a second settle pays nothing |
+| `test_patched_settlePnLStillRestricted` (functionality) | PASS: a caller other than the clearing house reverts with `ch`, nothing minted |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed clearing house. "Go to the fix" stops on the line that multiplies the
+0.05 vBase by the 20,000 index.
+
 ## How to reproduce
 
 ```bash

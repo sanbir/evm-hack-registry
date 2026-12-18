@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return the precalculated locked total instead of walking the delegation history",
+  "summary": "`getLockedCount` now returns `lockedTotal[holder]`, the running total `delegate()` already updates, instead of loading every entry of `byHolder[holder]`. The check is one storage read whatever the history length, so it fits in the transfer's 40,000 gas lock check and the holder's tokens can move.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/skalenetwork/skale-manager/pull/92",
+    "note": "ConsenSys Diligence recommended removing the iteration and precalculating the data so getLockedCount is O(1); the finding is marked fixed in skale-manager#92. In that PR (merge 18f67d2) TokenState no longer loops over delegations: DelegationController computes the locked amount from aggregates it updates when delegations change (_delegatedByHolder, _lockedInPendingDelegations). The PoC's TokenState already keeps such an aggregate (lockedTotal, updated in delegate()), so the patch makes getLockedCount return it. The PoC models no unlock or undelegation, so no decrement is needed here; a full implementation updates the total at those state changes too, as the PR's month-indexed aggregates do."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/13825-getlockedcount-is-iterating-over-all-history-of-delegations.sol",
+      "patched": "patch/src/test/13825-getlockedcount-is-iterating-over-all-history-of-delegations.sol"
+    }
+  ],
+  "test": "test/13825-getlockedcount-is-iterating-over-all-history-of-delegations_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "vulnerable transfer",
+    "label": "Reverts with vulnerable transfer: the lock check fits in 40,000 gas, so the 1,000-token transfer is no longer blocked"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 43,
+    "title": "Fix: one storage read instead of the history loop",
+    "text": "getLockedCount returns lockedTotal[holder], which delegate() updates as each delegation is recorded. None of the 48 delegations is locked, so it returns 0 in a single storage read, well inside the 40,000 gas the Wallet gives the lock check."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Same run: the transfer asks for the locked count",
+      "text": "The holder has 1,000 tokens and 48 past delegations. The Wallet calls getLockedCount with a 40,000 gas cap, exactly as before."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 43,
+      "title": "Fix: the locked total is read, not recomputed",
+      "text": "lockedTotal[holder] is 0. No delegation is loaded, so the call returns inside the cap however long the history is."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "The transfer is no longer blocked",
+      "text": "tryTransfer came back true: 1,000 free tokens, 0 locked. The run's next check, require(!vulnerableMoved), expects the transfer to be blocked, so it reverts with vulnerable transfer and the whole run is rolled back.",
+      "occurrence": 13
+    }
+  ]
+}

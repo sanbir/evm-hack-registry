@@ -60,6 +60,63 @@ flowchart TD
 
 Validate external addresses and returned balances before updating state, and make each one-time transition explicit. Add invariant tests covering zero/deflationary/epoch-boundary inputs.
 
+## Fix
+
+**Make reInsert revert on a zero ICR and always reinsert the trove.** `SortedTroves.reInsert`
+no longer reinserts the node only when `_newICR > 0`: it requires a positive ICR and then always
+puts the node back. Nothing else changes (same storage, same interface). This is the fix Liquity
+shipped for this finding ([liquity/dev commit df289a9](https://github.com/liquity/dev/commit/df289a9a239d04d3306fde4f9c42db0895f1b723)),
+with the same revert message.
+
+```diff
+     function reInsert(address _id, uint256 _newICR, uint256, address, address) external {
+         require(contains[_id], "missing");
+         contains[_id] = false;
+-        if (_newICR > 0) {
+-            contains[_id] = true;
+-        }
+-        // @> VULN: an ICR of zero removes the node but does not reinsert it.
++        require(_newICR > 0, "SortedTroves: ICR must be positive"); // FIX: a zero ICR reverts
++        contains[_id] = true;
++        // FIX (Liquity commit df289a9): the node is always reinserted, so a removed trove can no
++        // longer stay out of the list while TroveManager still believes it exists.
+     }
+```
+
+**Why it stops the exploit.** The harm needs `reInsert(trove, 0, …)` to succeed: it removes the
+node and skips the reinsert, so the list forgets a trove the manager still tracks and
+`addCollateral` reverts with `sorted trove missing`. With the fix that call reverts with
+`SortedTroves: ICR must be positive`, and the removal is rolled back with it. The run reverts,
+`confirmed` stays false, and on the same state the trove stays in the list and `addCollateral`
+succeeds.
+
+**Provenance.** Trail of Bits (TOB-LQT-013) recommended that no trove be (re-)inserted with
+ICR = 0. Liquity's commit df289a9 replaced the conditional reinsert with
+`require(_newICR > 0, "SortedTroves: ICR must be positive")` and an unconditional `_insert`; the
+report's Appendix G (Fix Log) marks the finding Fixed with that commit. The patch applies the same
+change to this reduced `SortedTroves`, with the `require` after the removal as in the commit.
+Liquity later also moved the sorted list to the price-independent nominal ICR (NICR) and kept the
+same check; that refactor is outside this reduced model. The generic Remediation section above
+does not describe this fix.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18030-liquity-zero-icr-trove-removal.sol](patch/src/test/18030-liquity-zero-icr-trove-removal.sol);
+[test/18030-liquity-zero-icr-trove-removal_patch.sol](test/18030-liquity-zero-icr-trove-removal_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reproduces_audit_harm` (control, original code) | PASS: the zero-ICR `reInsert` drops the trove, `addCollateral` reverts, `confirmed` is set |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `SortedTroves: ICR must be positive`; nothing confirmed or blocked; on the same state the trove stays listed and `addCollateral` succeeds |
+| `test_patched_reInsertWithPositiveIcrKeepsTrove` (functionality) | PASS: `reInsert` with ICR 150% and with ICR 1 keeps the trove, `addColl` works, `reInsert` of an unknown id still reverts with `missing` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed list. "Go to the fix" stops on the `reInsert` call that now reverts.
+
 ## How to reproduce
 
 ```bash

@@ -85,6 +85,84 @@ sequenceDiagram
 - Prefer explicit “claim rewards” then hard-balance transfer.
 - Cap sellable amount by proportional share of ETH reserve / invariant, not unbounded fixed price × synthetic supply.
 
+## Fix
+
+**Mark the payer's Tobin share as claimed before reading the recipient's balance.** In
+`transfer()`, `transferFrom()` and `mintSparkle()`, the existing `_tobinsClaimed` write for the
+first account moves up one step, to right after that account's balance is realized and before
+`balanceOf` is read for the second account. Nothing else changes: same storage layout, same
+interface, same number of lines. For two distinct accounts the result is identical (the second
+account's balance does not depend on the first account's claim); only the `from == to` case
+behaves differently.
+
+```diff
+         _balances[msg.sender] = balanceOf(msg.sender).sub(value).sub(taxAmount);
++        _tobinsClaimed[msg.sender] = _tobinsCollected;
+         _balances[to] = balanceOf(to).add(value);
+ 
+-        _tobinsClaimed[msg.sender] = _tobinsCollected;
+         _tobinsClaimed[to] = _tobinsCollected;
+         _tobinsCollected = _tobinsCollected.add(taxAmount);
+```
+
+`transferFrom()` gets the same move for `from`, and `mintSparkle()` for `msg.sender` (the same
+double read happens when the hardcoded `creator` mints):
+
+```diff
+         _balances[from] = balanceOf(from).sub(value).sub(taxAmount);
++        _tobinsClaimed[from] = _tobinsCollected;
+         _balances[to] = balanceOf(to).add(value);
+ 
+-        _tobinsClaimed[from] = _tobinsCollected;
+         _tobinsClaimed[to] = _tobinsCollected;
+```
+
+```diff
+         _balances[msg.sender] = balanceOf(msg.sender).add(buyerAmount);
++        _tobinsClaimed[msg.sender] = _tobinsCollected;
+         _balances[creator]= balanceOf(creator).add(creatorAmount);
+ 
+         _totalSupply = _totalSupply.add(amount);
+ 
+-        _tobinsClaimed[msg.sender] = _tobinsCollected;
+         _tobinsClaimed[creator] = _tobinsCollected;
+```
+
+**Why it stops the exploit.** The attack relies on the recipient-side `balanceOf(to)` adding the
+unclaimed Tobin share a second time to a balance that already includes it. With the fix the
+sender's claim is up to date when that read happens, so with `to == msg.sender` it returns the
+hard balance as it is, and a self-transfer leaves the account at its old balance minus the 2%
+tax (plus its pro-rata share of that tax). The same 55-round loop now shrinks the position from
+about 48,993 SPRK to about 28,151 SPRK instead of growing it to about 182,564. Selling that
+returns less than the 5 ETH minted: the attacker loses about 2.27 ETH and the reserve grows
+from 5.298 to 7.483 ETH instead of falling to 0.515 ETH.
+
+**Provenance.** Sparkle! (2019) has no owner, upgrade path or pause, and no post-mortem or fixed
+redeploy was found; TenArmor's alert is the only public report. The patch is our own: it is the
+first item of the fix class above (update `_tobinsClaimed` before any second `balanceOf` read),
+done by moving one existing line in each function that realizes two balances.
+
+**Verified with Foundry.** The patched source ([patch/src/Sparkle.sol](patch/src/Sparkle.sol))
+recompiles with the on-chain contract's exact compiler settings (solc 0.5.11) and is etched over
+the live token at the fork block ([patch/runtime/](patch/runtime/0x286ae10228c274a9396a05a56b9e3b8f42d1ce14.hex)).
+[test/SPRK_patch.sol](test/SPRK_patch.sol) runs the Playground's exploit contract against both
+versions:
+
+```bash
+_shared/run_poc.sh 2026-01-SPRK_exp --match-path test/SPRK_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_selfTransferDrainsReserve` (control, original code) | PASS: attacker +4.4897 ETH, reserve 5.298 → 0.515 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker −2.2694 ETH (no profit), reserve 5.298 → 7.483 ETH |
+| `test_patched_selfTransferCannotInflate` (self `transfer`, zero transfer and self `transferFrom`) | PASS: the balance never goes up |
+| `test_patched_transfersBetweenAccountsUnchanged` (mint, transfer, transferFrom, sell between distinct accounts) | PASS: every balance and `tobinsCollected` equal the original code's |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the moved `_tobinsClaimed` write in
+the first self-transfer.
+
 ## PoC
 
 ```bash

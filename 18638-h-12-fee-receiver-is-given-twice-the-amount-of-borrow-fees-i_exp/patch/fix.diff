@@ -1,0 +1,31 @@
+--- a/test/18638-h-12-fee-receiver-is-given-twice-the-amount-of-borrow-fees-i.sol
++++ b/test/18638-h-12-fee-receiver-is-given-twice-the-amount-of-borrow-fees-i.sol
+@@ -23,6 +23,7 @@
+ 
+ struct ReferralFees {
+     uint256 affiliateRewardAmount;
++    uint256 traderDiscountAmount;
+ }
+ 
+ struct FundingFees {
+@@ -35,6 +36,7 @@
+     uint256 feeReceiverAmount;
+     uint256 feeAmountForPool;
+     uint256 positionFeeAmountForPool;
++    uint256 positionFeeAmount;
+     uint256 borrowingFeeAmount;
+     uint256 totalNetCostAmount;
+ }
+@@ -131,9 +133,9 @@
+         fairNetCostAmount =
+             fees.referral.affiliateRewardAmount + fees.feeReceiverAmount + fees.feeAmountForPool + fees.funding.fundingFeeAmount;
+ 
+-        // @> VULN: feeReceiverAmount already contains borrowingFeeAmountForFeeReceiver, and borrowingFeeAmount is added in full
+-        fees.totalNetCostAmount = fees.referral.affiliateRewardAmount + fees.feeReceiverAmount + fees.positionFeeAmountForPool + fees.funding.fundingFeeAmount + fees.borrowingFeeAmount;
+-        // FIX: fees.totalNetCostAmount = fees.referral.affiliateRewardAmount + fees.feeReceiverAmount + fees.feeAmountForPool + fees.funding.fundingFeeAmount;
++        // FIX: the net cost is the gross fees, so the borrowing fee (pool slice + receiver slice) is counted once
++        fees.totalNetCostAmount = fees.positionFeeAmount + fees.funding.fundingFeeAmount + fees.borrowingFeeAmount - fees.referral.traderDiscountAmount;
++        // same total as the audit's affiliateRewardAmount + feeReceiverAmount + feeAmountForPool + fundingFeeAmount
+         totalNetCostAmount = fees.totalNetCostAmount;
+ 
+         uint256 extra = totalNetCostAmount - fairNetCostAmount;

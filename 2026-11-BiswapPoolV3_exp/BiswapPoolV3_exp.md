@@ -89,3 +89,40 @@ sequenceDiagram
     Attacker->>Flash: repay the loan
     Attacker->>Attacker: keep the BUSD
 ```
+
+## Fix
+
+**Remove in-range burned liquidity from active liquidity even when the withdrawal rounds to zero.** `burn()` in the pool's `LiquidityModule` now updates `state.liquidity`, `liquidityX`, `feeTimesL` and `fee` whenever the burned range contains the current point, instead of only when the current-point amounts `yc` / `xc` are non-zero. It is a one-line change to the guard: the storage layout, the interface and the rest of `burn()` stay as they were.
+
+```diff
+         // update state
+         Liquidity.Data storage lq = liquidity.get(msg.sender, leftPt, rightPt);
+ 
+-        if (withRet.yc > 0 || withRet.xc > 0) {
++        if (leftPt <= currentState.currentPoint && rightPt > currentState.currentPoint) {
+             state.liquidity = curLiquidity - liquidDelta;
+             state.liquidityX = withRet.liquidityX;
+             state.feeTimesL -= liquidDelta * lq.feeVote;
+```
+
+The new test is the same range test `_computeWithdrawXY` uses to compute `yc`, `xc` and `liquidityX`, and the same one under which `mint()` adds the liquidity. `mint()` rounds its current-point deposit up, so an in-range mint always adds to `state.liquidity`. An in-range burn now always subtracts, whatever the token amounts round to.
+
+**Why it stops the exploit.** Each of the ten 484,700,000 slices still withdraws 0 tokens at point `-400001`. But the range `[-400050, -400000)` contains that point, so every slice lowers `state.liquidity`, and after the tenth it is back to 0. The exploit's check that the 4,847,000,000 is still there fails with `"phantom"`, and the flash loan, the dump and the mint all unwind. The pool keeps its 51,075.48 BUSD and 0.337 WBNB. Without that check, the same sequence (dump, mint, ten slices) is left with no liquidity below `-394508`. The swap back would buy 0 WBNB, and the pool reverts it with `"PR"`. The 11,283 WBNB from the dump stays in the pool.
+
+**Provenance.** SlowMist's alert ([X post](https://x.com/SlowMist_Team/status/2125415036600606938), summarised by [Coinfomania](https://coinfomania.com/biswappoolv3-suffers-51k-loss-due-to-liquidity-flaw/) and [Cryip](https://cryip.co/?p=22501)) gives the cause: `burn()` skips the active-liquidity update when both current-point amounts round to zero. No Biswap statement, fix commit or patched redeploy was found. The upstream iZiSwap core (`izumiFinance/iZiSwap-core`, `contracts/liquidity.sol`) still has the same `withRet.yc > 0 || withRet.xc > 0` guard. The code change is therefore ours. It applies the fix described under "How it was fixed" above, which is a recommendation, not something the protocol is known to have shipped.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/core/liquidity.sol](patch/src/contracts/core/liquidity.sol)) compiles with the on-chain module's exact settings (solc 0.8.16, optimizer 200 runs; the original source reproduces the deployed bytecode). It is etched over the `LiquidityModule` at `0xcbC5…44a1`, which the pool delegatecalls for `mint` / `burn` ([patch/runtime/](patch/runtime/0xcbc519bbd6e48061641ac2c332d050fc673e44a1.hex)). [test/BiswapPoolV3_patch.sol](test/BiswapPoolV3_patch.sol) runs the Playground exploit and the bare attack sequence against both versions at the PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2026-11-BiswapPoolV3_exp --match-path test/BiswapPoolV3_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker gains 50,159.241217964610283528 BUSD; pool BUSD 51,075.48 → 81.50 |
+| `test_vulnerable_phantomLiquidityBuysWbnbBackForDust` (control, original code) | PASS: `state.liquidity` stays 4,847,000,000 after ten burns; the swap back buys 11,282.61 WBNB for 63,257 wei of BUSD |
+| `test_patched_exploitBlocked` (same exploit, patched code) | PASS: reverts with `"phantom"`; attacker gains 0; pool BUSD and WBNB unchanged |
+| `test_patched_noPhantomLiquidityAfterZeroAmountBurns` (same sequence, no self-check) | PASS: `state.liquidity` is 0 after ten burns; the swap back reverts with `"PR"`; the pool keeps 11,283.29 WBNB |
+| `test_patched_mintBurnCollectStillWork` (functionality) | PASS: an in-range mint and two partial burns move `state.liquidity` up and down by exactly the amounts; `collect` returns the deposit minus 2 wei WBNB and 4 wei BUSD of rounding; an out-of-range position never touches `state.liquidity` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed module. "Go to the fix" jumps to the first zero-amount burn, where `state.liquidity` is now lowered.

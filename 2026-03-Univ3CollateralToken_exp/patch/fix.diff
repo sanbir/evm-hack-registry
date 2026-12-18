@@ -1,0 +1,29 @@
+--- a/contracts/lending/wrapper/Univ3CollateralToken.sol
++++ b/contracts/lending/wrapper/Univ3CollateralToken.sol
+@@ -73,7 +73,7 @@
+     _positionValuator.verifyPool(tokenId);
+ 
+     IVault vault = IVault(_vaultController.vaultAddress(vaultId));
+-    add_to_list(vault.minter(), tokenId);
++    add_to_list(address(vault), tokenId); // FIX: credit the position to this vault only, not to its minter
+     //note total supply?
+     //note emit mint event?
+ 
+@@ -86,7 +86,7 @@
+   function transfer(address recipient, uint256 positionIndex) public override returns (bool) {
+     IVault vault = IVault(_msgSender());
+     require(vault.id() > 0, "Only Vaults");
+-    address minter = vault.minter();
++    address minter = address(vault); // FIX: the list is keyed by the vault, the same key deposit() uses
+ 
+     address univ3_vault_address = _nftVaultController.NftVaultAddress(vault.id());
+     require(univ3_vault_address != address(0x0), "no VaultNft");
+@@ -129,7 +129,7 @@
+     IVault V = IVault(vault);
+     require(V.id() > 0, "Univ3CollateralToken: OnlyVaults");
+ 
+-    address account = V.minter();
++    address account = vault; // FIX: value only the positions deposited into this vault
+     uint256 totalValue = 0;
+     for (uint256 i; i < _underlyingOwners[account].length; i++) {
+       totalValue = totalValue + get_token_value(_underlyingOwners[account][i]);

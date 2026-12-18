@@ -1,0 +1,18 @@
+--- a/test/13843-users-can-burn-delegated-tokens-using-re-entrancy-attack-add.sol
++++ b/test/13843-users-can-burn-delegated-tokens-using-re-entrancy-attack-add.sol
+@@ -84,13 +84,13 @@
+     {
+         require(from != address(0), "ERC777: burn from the zero address");
+ 
++        _callTokensToSend(operator, from, address(0), amount, data, operatorData); // FIX: notify the holder first
++
+         uint256 locked = _getAndUpdateLockedAmount(from);
+         if (locked > 0) {
+             require(_balances[from] >= locked.add(amount), "Token should be unlocked for burning");
+         }
+ 
+-        _callTokensToSend(operator, from, address(0), amount, data, operatorData);
+-
+         // Update state variables
+         _totalSupply = _totalSupply.sub(amount);
+         this.writeBurnedBalance(from, amount);

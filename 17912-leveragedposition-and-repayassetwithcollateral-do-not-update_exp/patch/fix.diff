@@ -1,0 +1,11 @@
+--- a/test/17912-leveragedposition-and-repayassetwithcollateral-do-not-update.sol
++++ b/test/17912-leveragedposition-and-repayassetwithcollateral-do-not-update.sol
+@@ -98,7 +98,7 @@
+     }
+ 
+     function leveragedPosition(uint256 borrowAssets) external isSolvent(msg.sender) {
+-        // @> VULN: debt is increased and solvency reads exchangeRate, but updateExchangeRate is never called
++        updateExchangeRate(); // FIX: refresh the rate before booking debt and checking solvency
+         debt[msg.sender] += borrowAssets;
+     }
+ 

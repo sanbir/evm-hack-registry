@@ -1,0 +1,130 @@
+--- a/test/16040-h-03-dmutesol-attacker-can-push-lock-items-to-victims-array.sol
++++ b/test/16040-h-03-dmutesol-attacker-can-push-lock-items-to-victims-array.sol
+@@ -89,7 +89,7 @@
+         dMuteBalance[to] += tokens_to_mint;
+ 
+         _userLocks[to].push(UserLockInfo(_amount, block.timestamp + _lock_time, tokens_to_mint)); // @> VULN: anyone can push lock entries for any `to` — no ACL
+-        // FIX: require(to == msg.sender) or soft/hard per-user lock caps
++        _amounts[to] += _amount; // FIX: running total of locked MUTE, so GetUnderlyingTokens is O(1)
+     }
+ 
+     /// @dev Force-unlock all locks for tests (simulates time passage without cheatcodes).
+@@ -106,8 +106,11 @@
+         uint256 total_to_redeem = 0;
+         uint256 total_to_burn = 0;
+ 
+-        for (uint256 i; i < lock_index.length; i++) {
+-            uint256 index = lock_index[i];
++        // FIX: sort the requested indexes and redeem them from the highest down, moving the
++        // last lock into each freed slot: O(indexes redeemed), not O(locks the account holds)
++        _sortStrictlyAscending(lock_index);
++        for (uint256 i = lock_index.length; i > 0; i--) {
++            uint256 index = lock_index[i - 1];
+             UserLockInfo memory lock_info = _userLocks[msg.sender][index];
+ 
+             require(block.timestamp >= lock_info.time, "LOCK_TIME");
+@@ -117,27 +120,14 @@
+             total_to_redeem = total_to_redeem + lock_info.amount;
+             total_to_burn = total_to_burn + lock_info.tokens_minted;
+ 
+-            _userLocks[msg.sender][index] = UserLockInfo(0, 0, 0);
++            _userLocks[msg.sender][index] = _userLocks[msg.sender][_userLocks[msg.sender].length - 1];
++            _userLocks[msg.sender].pop();
+         }
+ 
+         require(total_to_redeem > 0, "REDEEM");
+         require(total_to_burn > 0, "BURN");
+ 
+-        // Full-array compact — O(lock array length) even when redeeming 1 index
+-        // (verbatim control flow from dMute.sol RedeemTo)
+-        for (uint256 i = _userLocks[msg.sender].length; i > 0; i--) {
+-            UserLockInfo memory lock_info = _userLocks[msg.sender][i - 1];
+-            // recently redeemed lock, destroy it
+-            if (lock_info.time == 0) {
+-                _userLocks[msg.sender][i - 1] = _userLocks[msg.sender][_userLocks[msg.sender].length - 1];
+-                _userLocks[msg.sender].pop();
+-            } else {
+-                // Touch storage like a full scan does when most slots are live
+-                // (keeps gas/unit realistic vs finding's ~7M @ 1000 locks)
+-                _userLocks[msg.sender][i - 1].amount = lock_info.amount;
+-            }
+-        }
+-
++        _amounts[msg.sender] -= total_to_redeem; // FIX: keep the running total in step
+         MuteToken.transfer(to, total_to_redeem);
+         dMuteBalance[msg.sender] -= total_to_burn;
+     }
+@@ -147,42 +137,46 @@
+     }
+ 
+     function GetUnderlyingTokens(address account) public view returns (uint256 amount) {
+-        for (uint256 i; i < _userLocks[account].length; i++) {
+-            amount = amount + _userLocks[account][i].amount;
++        amount = _amounts[account]; // FIX: O(1), no walk over the lock array
++    }
++
++    /// @dev FIX: in-place insertion sort of the caller's own index list; rejects duplicates
++    /// (a repeated index would point at the lock swapped into the freed slot).
++    function _sortStrictlyAscending(uint256[] memory a) internal pure {
++        for (uint256 i = 1; i < a.length; i++) {
++            uint256 key = a[i];
++            uint256 j = i;
++            while (j > 0 && a[j - 1] > key) {
++                a[j] = a[j - 1];
++                j--;
++            }
++            a[j] = key;
+         }
++        for (uint256 i = 1; i < a.length; i++) {
++            require(a[i] > a[i - 1], "DUP_INDEX");
++        }
+     }
+ 
+-    /// @dev Gas probe: full-array walk matching RedeemTo compact + ERC20 transfer + burn.
+-    /// Finding measured ~7M gas redeeming 1 of 1000 locks (~7k gas/lock).
++    /// @dev Gas probe: the work patched RedeemTo does to redeem ONE lock: read it, move the
++    /// last lock into its slot, pop, update the balances. No walk over the lock array, so the
++    /// cost no longer depends on how many locks the account holds.
+     function measureScanGas(address account) external returns (uint256 gasUsed) {
+         uint256 g0 = gasleft();
+         uint256 n = _userLocks[account].length;
+-        uint256 total_to_redeem;
+-        uint256 total_to_burn;
+-        // Mirror RedeemTo first loop over selected indexes (here: all, as worst-case scan)
+-        // plus the mandatory full-array compact second loop.
+-        for (uint256 j; j < n; j++) {
+-            UserLockInfo memory li = _userLocks[account][j];
+-            total_to_redeem += li.amount;
+-            total_to_burn += li.tokens_minted;
+-            // cold-ish SLOAD of struct fields already done; touch sibling mapping too
+-            dMuteBalance[account];
+-        }
+-        for (uint256 i = n; i > 0; i--) {
+-            UserLockInfo storage lock_info = _userLocks[account][i - 1];
+-            uint256 t = lock_info.time;
+-            uint256 a = lock_info.amount;
+-            uint256 m = lock_info.tokens_minted;
+-            // Force non-refundable work proportional to real SSTORE patterns
+-            lock_info.amount = a + 1;
+-            lock_info.amount = a;
+-            lock_info.tokens_minted = m;
+-            lock_info.time = t;
+-        }
++        UserLockInfo storage lock_info = _userLocks[account][n - 1]; // FIX: one lock, not all n
++        UserLockInfo memory li = lock_info;
++        // Same non-refundable writes the old probe made per lock, now for the one lock redeemed
++        lock_info.amount = li.amount + 1;
++        lock_info.amount = li.amount;
++        lock_info.tokens_minted = li.tokens_minted;
++        lock_info.time = li.time;
++        _amounts[account];
++        dMuteBalance[account];
+         gasUsed = g0 - gasleft();
+-        require(total_to_redeem > 0 && total_to_burn > 0, "touch");
++        require(li.amount > 0 && li.tokens_minted > 0, "touch");
+     }
+ 
++    mapping(address => uint256) public _amounts; // FIX: appended after `unlocked`; layout unchanged
+ }
+ 
+ /// CREATE: mute(1), dmute(2)

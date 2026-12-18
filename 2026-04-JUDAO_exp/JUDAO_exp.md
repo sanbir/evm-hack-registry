@@ -162,6 +162,78 @@ flowchart TD
 4. **Make `isBurnPair` / `getSellFee` flash-loan resistant** — use a TWAP (e.g. a rolling EMA over ≥20 min) instead of spot reserves, or bound the per-block reserve move, so a single transaction cannot arm the burn.
 5. **Add a reentrancy/style lock and sanity invariant** that `IERC20(JUDAO).balanceOf(pair) == pair.reserve1` is never violated by the token's own actions; revert if a hook would desync it.
 
+## Fix
+
+**Stop the sell hook from burning JUDAO out of the pair and calling sync().** In the sell branch
+of `JUDAOToken._update` (`to == basePair`), the `isBurnPair` case no longer moves the sold amount
+of JUDAO out of the Pancake pair (half to `0xDead`, half to the token), no longer calls
+`pair.sync()`, and no longer credits stakers with the JUDAO it took. The seller's JUDAO still
+reaches the pair as an ordinary sell. Nothing else changes: no storage, interface or constructor
+change, and the once-a-day mining in `sync(true)` is left as designed.
+
+```diff
+             if(isBurnPair){
+-                uint256 fundAmount = amount/2;
+-                super._update(basePair,address(0xDead),amount-fundAmount);
+-                super._update(basePair,address(this),fundAmount);
+-                ISwapPair(basePair).sync();
+-                accERC20PerPower+=fundAmount*1e36/totalPower;
++                // FIX: a sell no longer burns or taxes JUDAO held by the pair (uint256 fundAmount = amount/2; removed)
++                // FIX: removed super._update(basePair,address(0xDead),amount-fundAmount): never burn JUDAO out of the pair
++                // FIX: removed super._update(basePair,address(this),fundAmount): never take JUDAO out of the pair
++                // FIX: removed ISwapPair(basePair).sync(): the token must not rewrite the pair's reserves
++                // FIX: removed accERC20PerPower+=fundAmount*1e36/totalPower (no fundAmount is collected any more)
+             }
+```
+
+**Why it stops the exploit.** The hook runs before the seller's JUDAO is credited to the pair
+(`super._update(from, to, …)` is the last line of the sell branch). On the original code it first
+removed `amount` JUDAO from the pair's existing balance and synced, cutting the recorded JUDAO
+reserve by 5,481,832 JUDAO (27,691,730 → 22,209,897), and only then deposited the attacker's
+JUDAO, which the attacker swapped against the shrunken reserve for 2,528,741 USDT. With the fix the
+same attack (same exploit, same block) still buys 5,481,832 JUDAO with 2,299,887.74 flash-loaned
+USDT and still triggers today's 2% mining, but the reserve is not cut: the 5,317,377 JUDAO it
+deposits after the 3% sell fee swaps for only 2,165,355.22 USDT. That is 134,532 USDT short of the
+flash loan, so the exploit's own `require(..., "insufficient repayment")` reverts and the pair
+keeps its USDT.
+
+**Provenance.** [Verichains' analysis](https://blog.verichains.io/p/judao-hack-analysic) names the
+cause: when `getSellFee()` returns `isBurnPair`, the sell branch burns half the sold amount out of
+the pair, sends the other half to the token and calls `basePair.sync()` a second time, leaving
+the JUDAO reserve too low. No fix commit or patched redeploy of JUDAO was published; the code fix
+is ours. It removes the burn-from-pair and the `sync()` (the core of remediation items 1 and 2)
+without adding the seller-side burn that item 1 suggests, which would change the token's
+economics rather than remove the bug; the reward credit goes with it because the JUDAO that
+backed it is no longer collected. A correction to the
+sections above: the outer transfer does **not** credit the pair before the hook runs. The hook
+burns `amount` from the pair's existing reserve first and the seller's tokens arrive afterwards,
+which is exactly the surplus (`balanceOf(pair) - reserve1`) the attacker then swaps.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/JUDAO.sol](patch/src/contracts/JUDAO.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.30, optimizer 200,
+cancun; the original bytecode is reproduced), immutables carried over, and etched over the live
+token at the fork block ([patch/runtime/](patch/runtime/0xf55dff7898930a2d28cdbc39d615b1624ac86888.hex)).
+[test/JUDAO_patch.sol](test/JUDAO_patch.sol) runs the unchanged `JUDAOExploit` against both
+versions:
+
+```bash
+_shared/run_poc.sh 2026-04-JUDAO_exp --match-path test/JUDAO_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker gains 206,239.70 USDT + 36 BNB; pair USDT 11,470,690.09 → 11,004,858.17 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `insufficient repayment`; attacker gains nothing; pair USDT and JUDAO reserves unchanged |
+| `test_patched_sellNoLongerCutsReserve` (buy and sell still work) | PASS: with `isBurnPair` true, an honest user buys 277,885.64 JUDAO for 100,000 USDT and sells it back for 93,574.76 USDT (fees only); nothing is burned to `0xDead` and the pair's JUDAO reserve grows 32,943,596 → 33,230,312 |
+
+The PoC's own `testExploit` fails with `CreateCollision` on this fork state (the state already has
+code at the test contract's first CREATE address), with or without the patch test; the patch test
+deploys the same exploit with CREATE2 instead.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the sell branch right after the
+now-empty `isBurnPair` block, where execution moves straight on to the normal sell fee.
+
 ## How to reproduce
 
 The PoC runs fully **offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed:

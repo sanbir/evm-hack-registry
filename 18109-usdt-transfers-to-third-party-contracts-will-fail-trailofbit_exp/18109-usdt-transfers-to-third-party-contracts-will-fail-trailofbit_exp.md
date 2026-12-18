@@ -89,6 +89,80 @@ Do not call `increaseAllowance`. Set the allowance with the ERC-20 `approve` pat
 
 A high-level `approve` that ABI-decodes a bool still reverts on USDT, because USDT `approve` returns no bool. The low-level call is the part that accepts that shape.
 
+## Fix
+
+**Set the contract's allowance with ERC-20 approve and accept USDT's empty return data.**
+`releaseToContract` calls `approve(contractAddr, amount)` instead of `increaseAllowance`, through a
+low-level call that treats empty return data as success. The model's third-party `ContractWallet`
+pulls with the same USDT-aware call. Nothing else changes: no state, and the external functions
+keep their signatures (`IERC20Minimal` lists `approve` instead of `increaseAllowance`).
+
+```diff
+ interface IERC20Minimal {
+-    function increaseAllowance(address spender, uint256 addedValue) external returns (bool);
++    function approve(address spender, uint256 amount) external returns (bool); // FIX: increaseAllowance is not ERC-20
+     function balanceOf(address account) external view returns (uint256);
+@@
+     {
+-        bool pulled = IERC20Pull(token).transferFrom(msg.sender, beneficiary, amount);
+-        require(pulled, "pull");
++        (bool ok, bytes memory ret) = token.call(abi.encodeCall(IERC20Pull.transferFrom, (msg.sender, beneficiary, amount))); // MODEL: a USDT-aware wallet
++        require(ok && (ret.length == 0 || abi.decode(ret, (bool))), "pull"); // MODEL: accepts USDT's empty return data
+         return true;
+@@
+     function releaseToContract(address token, address contractAddr, address beneficiary, uint256 amount) external {
+         uint256 adjustedAmount = amount;
+-        // @> VULN: increaseAllowance is not ERC-20. USDT does not implement it and returns no bool, so this reverts and the transfer to the contract never commits.
+-        IERC20Minimal(token).increaseAllowance(contractAddr, adjustedAmount);
++        (bool ok, bytes memory ret) = token.call(abi.encodeCall(IERC20Minimal.approve, (contractAddr, adjustedAmount))); // FIX: ERC-20 approve, not increaseAllowance
++        require(ok && (ret.length == 0 || abi.decode(ret, (bool))), "approve failed"); // FIX: accept USDT's empty return data
+         ITransferWithBeneficiary(contractAddr).transferWithBeneficiary(token, adjustedAmount, beneficiary, 1);
+```
+
+**Why it stops the exploit.** The release failed because USDT has no `increaseAllowance`, so the
+call reverted before the contract wallet was ever called. With the fix the pool calls `approve`,
+which USDT implements. USDT returns no data, and the check accepts that. The wallet then pulls
+1,000 USDT (1000000000) to the beneficiary: the pool keeps 0 and the allowance is used up. The
+PoC's run asserts that the USDT release failed (`require(usdtReleased == false, ...)`), so on the
+patched code `run()` reverts with `usdt release returned`. Replaying the same release step by step
+pays the beneficiary in full. A token whose `approve` returns `false` still makes the release
+revert, with `approve failed`.
+
+**Provenance.** Meson's commit "Fix TOB issue 11"
+([f315c60](https://github.com/eXterkTi/meson-contracts-solidity/commit/f315c602c3e91ab474dc476f19a61e3b4f1fa46c),
+14 September 2022) removed `increaseAllowance` from `IERC20Minimal` and replaced the call with
+`IERC20Minimal(token).approve(contractAddr, adjustedAmount)`. The upstream `MesonFi` repository is
+no longer public; the link is a copy that keeps its history. That high-level `approve` ABI-decodes
+a bool, and USDT's `approve` returns none, so taken literally it still reverts on USDT. The patch
+keeps Meson's semantics (approve exactly the amount, then call `transferWithBeneficiary`) but makes
+the call the way Meson's own `_safeTransfer` makes `transfer`: a low-level call with
+`require(success && (data.length == 0 || abi.decode(data, (bool))))`. Trail of Bits recommended
+approving the current allowance plus the amount; Meson shipped a plain `approve` of the amount, so
+the Root cause section's "which is what the report recommended" is only roughly true. The model's
+`ContractWallet` also ABI-decoded a bool from USDT's `transferFrom`. Such a wallet could never
+receive USDT from anyone, so the patch gives it the same USDT-aware pull. That change is to the
+model, not to Meson.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18109-usdt-transfers-to-third-party-contracts-will-fail-trailofbit.sol](patch/src/test/18109-usdt-transfers-to-third-party-contracts-will-fail-trailofbit.sol);
+[test/18109-usdt-transfers-to-third-party-contracts-will-fail-trailofbit_patch.sol](test/18109-usdt-transfers-to-third-party-contracts-will-fail-trailofbit_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_usdt_release_sticks_and_control_pays` (control, original code) | PASS: 1000000000 USDT stuck in the pool, 0 paid to the beneficiary, control token 1000000000 paid |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `usdt release returned`; the same release leaves 0 USDT in the pool and pays the beneficiary 1000000000 |
+| `test_patched_returningTokenReleaseStillWorks` (functionality) | PASS: the token that returns `true` is still released in full, allowance used up |
+| `test_patched_falseApproveReverts` (functionality) | PASS: a token whose `approve` returns `false` makes the release revert with `approve failed` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed code. "Go to the fix" stops on the `approve` call that replaces
+`increaseAllowance`.
+
 ## How to reproduce
 
 ```bash

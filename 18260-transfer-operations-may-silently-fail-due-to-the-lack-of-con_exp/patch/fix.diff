@@ -1,0 +1,16 @@
+--- a/test/18260-transfer-operations-may-silently-fail-due-to-the-lack-of-con.sol
++++ b/test/18260-transfer-operations-may-silently-fail-due-to-the-lack-of-con.sol
+@@ -13,11 +13,12 @@
+ 
+ library Transfers {
+     function safeTransfer(address token, address to, uint256 value) internal {
+-        // @> A call to a non-existent token returns success without moving tokens.
++        require(token.code.length > 0, "Token has no code"); // FIX: a call to an account with no code would succeed
+         (bool success, bytes memory data) = token.call(abi.encodeWithSignature("transfer(address,uint256)", to, value));
+         require(success && (data.length == 0 || abi.decode(data, (bool))), "Transfer fail");
+     }
+     function safeTransferFrom(address token, address from, address to, uint256 value) internal {
++        require(token.code.length > 0, "Token has no code"); // FIX: same existence check before transferFrom
+         (bool success, bytes memory data) = token.call(abi.encodeWithSignature("transferFrom(address,address,uint256)", from, to, value));
+         require(success && (data.length == 0 || abi.decode(data, (bool))), "TransferFrom fail");
+     }

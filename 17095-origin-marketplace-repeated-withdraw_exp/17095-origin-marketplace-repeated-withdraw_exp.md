@@ -60,6 +60,62 @@ flowchart TD
 
 Validate external addresses and returned balances before updating state, and make each one-time transition explicit. Add invariant tests covering zero/deflationary/epoch-boundary inputs.
 
+## Fix
+
+**Zero the listing deposit before paying it out.** `withdrawListing` copies `listingDeposit` to
+a local, sets it to 0 and then moves the local amount. Nothing else changes: the storage layout,
+the interface and the `depositManager` / target checks are as before. This is the fix Origin
+shipped in `V01_Marketplace` ([commit bd60260](https://github.com/OriginProtocol/origin/commit/bd60260336feed7cc55bffffff3b953eec0a50f5)).
+
+```diff
+     function withdrawListing(uint256, address target, bytes32) external {
+         require(msg.sender == depositManager, "Must be depositManager");
+         require(target != address(0), "No target");
+-        // @> VULN: no withdrawn flag is checked before transferring listing.deposit.
+-        marketplaceBalance -= listingDeposit;
+-        balances[target] += listingDeposit;
++        uint256 deposit = listingDeposit;
++        listingDeposit = 0; // FIX: Prevent multiple deposit withdrawals
++        marketplaceBalance -= deposit;
++        balances[target] += deposit;
+     }
+```
+
+**Why it stops the exploit.** The drain needs every repeat of `withdrawListing` to pay the same
+20 deposit again. With the fix the first call refunds the 20 and leaves `listingDeposit` at 0, so
+the other five calls still pass the `depositManager` check but move 0. The exploit recovers 20,
+not 120, its check `require(recovered == 120)` reverts with `listing was not withdrawn repeatedly`,
+and the marketplace keeps its 100 reserve. Run outside that check, the six withdrawals pay 20 in
+total and the reserve stays at 100.
+
+**Provenance.** Trail of Bits recommended a flag that marks a listing as withdrawn, checked
+before each withdrawal. Origin zeroed the deposit instead: `listing.deposit = 0; // Prevent
+multiple deposit withdrawals` first appeared in the new `V01_Marketplace`
+([commit 35ac9dc](https://github.com/OriginProtocol/origin/commit/35ac9dcae72316cd455219fbe8c50faf0432869f),
+after the token transfer), and commit bd60260 ("Update Marketplace contract to use CEI pattern")
+moved it before the transfer through a local `deposit`. The deployed `V00_Marketplace` source
+was left unchanged. The patch applies that final form to this PoC's single-listing Marketplace.
+A zeroed deposit also serves as the withdrawn flag: a repeat call has nothing left to pay.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/17095-origin-marketplace-repeated-withdraw.sol](patch/src/test/17095-origin-marketplace-repeated-withdraw.sol);
+[test/17095-origin-marketplace-repeated-withdraw_patch.sol](test/17095-origin-marketplace-repeated-withdraw_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reproduces_audit_harm` (control, original code) | PASS: six withdrawals recover 120, the 100 reserve is drained to 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `listing was not withdrawn repeatedly`; reserve stays 100, attacker paid 0; the same six withdrawals outside the check pay 20 in total |
+| `test_patched_depositIsRefundedOnce` (functionality) | PASS: only the deposit manager can withdraw; the 20 deposit is refunded once, a repeat pays 0, a later 30 listing is refunded; reserve back to 100 each time |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Marketplace. "Go to the fix" stops on the second `withdrawListing`
+call, which now pays nothing; the Marketplace's changed lines are in "View the fix".
+
 ## How to reproduce
 
 ```bash

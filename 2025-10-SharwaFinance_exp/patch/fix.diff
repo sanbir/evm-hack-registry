@@ -1,0 +1,53 @@
+--- a/contracts/modularSwapRouter/uniswap/UniswapModuleBase.sol
++++ b/contracts/modularSwapRouter/uniswap/UniswapModuleBase.sol
+@@ -102,7 +102,7 @@
+         ERC20(tokenInContract).transferFrom(marginAccount, address(this), amountIn);
+ 
+         ISwapRouter.ExactInputParams memory params = _prepareInputParams(amountIn);
+-        params.amountOutMinimum = amountOutMinimum;
++        params.amountOutMinimum = _withOracleFloor(amountIn, amountOutMinimum);
+         amountOut = swapRouter.exactInput(params);
+ 
+         ERC20(tokenOutContract).transfer(marginAccount, amountOut);
+@@ -152,4 +152,12 @@
+             amountInMaximum: type(uint256).max 
+         });
+     }
++
++    /**
++     * @notice Raises a swap's minimum output to a floor derived from an independent price.
++     * @dev No price source here: the caller's minimum is kept. Modules with a price feed override it.
++     */
++    function _withOracleFloor(uint256 /*amountIn*/, uint256 amountOutMinimum) internal virtual returns (uint256) {
++        return amountOutMinimum;
++    }
+ }
+--- a/contracts/modularSwapRouter/uniswap/UniswapModuleWithChainlink.sol
++++ b/contracts/modularSwapRouter/uniswap/UniswapModuleWithChainlink.sol
+@@ -72,7 +72,7 @@
+ 
+     // VIEW FUNCTIONS //
+ 
+-    function getPositionValue(uint256 amountIn) external override returns (uint amountOut) {
++    function getPositionValue(uint256 amountIn) public override returns (uint amountOut) {
+         require(dataFeed != address(0), "invalid module");
+         uint latestPrice = getChainlinkDataFeedLatestAnswer();
+         uint tokenInDecimals = ERC20(tokenInContract).decimals();
+@@ -119,4 +119,17 @@
+ 
+         return uint256(data);
+     }
++
++    // INTERNAL FUNCTIONS //
++
++    uint256 private constant MAX_SWAP_SLIPPAGE_BPS = 200; // 2%
++
++    /**
++     * @notice A swap may return no less than the Chainlink value of amountIn, minus MAX_SWAP_SLIPPAGE_BPS.
++     * @dev Stops a swap from executing at a spot price manipulated away from the oracle.
++     */
++    function _withOracleFloor(uint256 amountIn, uint256 amountOutMinimum) internal override returns (uint256) {
++        uint256 oracleFloor = getPositionValue(amountIn) * (10000 - MAX_SWAP_SLIPPAGE_BPS) / 10000;
++        return amountOutMinimum > oracleFloor ? amountOutMinimum : oracleFloor;
++    }
+ }

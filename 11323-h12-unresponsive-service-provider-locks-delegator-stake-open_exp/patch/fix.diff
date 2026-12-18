@@ -1,0 +1,25 @@
+--- a/test/11323-h12-unresponsive-service-provider-locks-delegator-stake-open.sol
++++ b/test/11323-h12-unresponsive-service-provider-locks-delegator-stake-open.sol
+@@ -102,16 +102,16 @@
+         address delegator = msg.sender;
+         require(_undelegateRequestIsPending(delegator), "Pending lockup expected");
+         require(undelegateRequests[delegator].lockupExpiryBlock <= block.number, "Lockup must be expired");
+-        // @> VULN: an unresponsive SP never claims, so _claimPending stays true and this require reverts
+-        require(!_claimPending(undelegateRequests[delegator].serviceProvider), "Undelegate not permitted for SP pending claim");
++        // FIX: anyone may now claim for the SP, so the exit settles a pending claim instead of reverting
++        if (_claimPending(undelegateRequests[delegator].serviceProvider)) claimRewardsFor(undelegateRequests[delegator].serviceProvider);
+         unstakeAmount = undelegateRequests[delegator].amount;
+         token.transferFrom(address(this), delegator, unstakeAmount);
+     }
+ 
+-    function claimRewardsFor(address sp) external {
+-        // absent on the vulnerable manager — only the SP could move the round forward
+-        sp;
+-        revert("only service provider");
++    function claimRewardsFor(address sp) public {
++        // FIX: callable by anyone for any SP (Audius PR #556: claimRewards(address _serviceProvider)).
++        // Processing the claim records this block as the SP's last claim, so claimPending turns false.
++        claimsManager.staking().updateClaimHistory(sp, block.number);
+     }
+ }
+ 

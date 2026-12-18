@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Buy from the full budget and check minOutput against the actual refund",
+  "summary": "swapNFTsForSpecificNFTsThroughETH now passes the full `outputAmount` to `_swapETHForSpecificNFTs`, so the refund covers every unspent wei, and then requires the refund to be at least `minOutput`. The slippage floor becomes a check instead of a deduction, so nothing is left behind in the router.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2023-06-01-Sudoswap.md",
+    "note": "Sudoswap acknowledged the finding and shipped no fix (the router was to be replaced by VeryFastRouter; LSSVMRouter.sol on lssvm2 main still has `outputAmount - minOutput`). Cyfrin recommended passing minOutput through to the refund calculation and validating it. The patch implements that intent in the smallest form: the internal function refunds from the full budget, and the caller checks the refunded amount against minOutput, the same aggregate check _swapNFTsForToken already does."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18411-specified-minoutput-will-remain-locked-in-lssvmrouterswapnft.sol",
+      "patched": "patch/src/test/18411-specified-minoutput-will-remain-locked-in-lssvmrouterswapnft.sol"
+    }
+  ],
+  "test": "test/18411-specified-minoutput-will-remain-locked-in-lssvmrouterswapnft_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "minOutput not locked in router",
+    "label": "Reverts with \"minOutput not locked in router\": Alice is refunded the full 1.0 WETH and the router keeps 0"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 182,
+    "title": "Fix: the full 1.9 WETH budget goes into the buy-and-refund step",
+    "text": "The router now passes `outputAmount` (1.9 WETH) to _swapETHForSpecificNFTs instead of `outputAmount - minOutput` (1.11). The refund there is computed from what is actually left after paying for the NFT, so it returns the whole 1.0 WETH surplus. minOutput is then checked against that refund (1.0 >= 0.79) rather than held back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 313,
+      "title": "Same swap: 1 WETH attached, minOutput = 0.79",
+      "text": "Alice runs the same NFT-for-specific-NFT swap as before: sell NFT #1, buy NFT #4, attach 1 WETH, and protect herself with minOutput = 0.79 WETH."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 196,
+      "title": "Sell half is unchanged",
+      "text": "The router sells NFT #1 into the pool and receives 0.9 WETH of proceeds, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 177,
+      "title": "Budget: 0.9 + 1.0 = 1.9 WETH",
+      "text": "outputAmount becomes the sale proceeds plus the attached value, 1.9 WETH."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 182,
+      "title": "Fix: nothing is carved out of the budget",
+      "text": "The full 1.9 WETH is passed to _swapETHForSpecificNFTs. minOutput is no longer subtracted from the amount the refund is computed from."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 243,
+      "title": "Refund: the whole 1.0 WETH surplus",
+      "text": "After the 0.9 WETH NFT purchase, remainingValue is 1.9 - 0.9 = 1.0 WETH, and all of it goes back to Alice."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 184,
+      "title": "The slippage floor is a check now",
+      "text": "require(outputAmount >= minOutput): 1.0 >= 0.79, so the swap goes through. A floor above the real surplus would revert the swap instead of under-refunding."
+    },
+    {
+      "contract": "exploit",
+      "line": 324,
+      "title": "Nothing is locked, so the PoC's harm check fails",
+      "text": "The router's balance is 0, not 0.79, so the PoC's `require(routerLocked == MIN_OUTPUT)` reverts with \"minOutput not locked in router\". Alice got her NFT and her full 1.0 WETH refund."
+    }
+  ]
+}

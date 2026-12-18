@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make a passed proposal wait one day before it can be executed",
+  "summary": "execute() now requires `block.timestamp >= proposal.createdAt + EXECUTION_DELAY` (1 day, the minimum voting period). Seats bought with a flash loan can still propose and vote, but nothing they pass can run in the same transaction, and the live seat tally is re-checked a day later, when the bought stake can be outranked.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://news.bitcoin.com/security/x-100-global-loses-millions-as-three-seat-senate-is-hijacked/",
+    "note": "X100 published no post-mortem, fix commit or patched redeploy that we could find (searched news coverage, the referenced security-firm alerts and the project channels named in them). The incident reports name the cause as governance with no voting snapshot, no minimum stake age and no execution delay. The code fix is ours: it adds the missing execution delay to Senate.execute(), reusing the 1-day minimum voting period so every proposal (deadline = createdAt + votingPeriod >= 1 day) still has an execution window. It adds only a constant and an error: no storage, no immutables, no constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x79f35a33fe2813414851c4ae8daeacd14d822a46",
+      "chainId": 1,
+      "contractName": "Freezer",
+      "files": [
+        "project/contracts/Senate.sol"
+      ]
+    }
+  ],
+  "test": "test/X100Senate_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ExecutionTooEarly",
+    "label": "execute() reverts with ExecutionTooEarly: the flash loan unwinds, the treasury keeps its 400,000 X and the attacker gets 0 USDT"
+  },
+  "fix": {
+    "contract": "0x79f35a33fe2813414851c4ae8daeacd14d822a46",
+    "file": "project/contracts/Senate.sol",
+    "line": 171,
+    "title": "Fix: a passed proposal cannot run in the block it was created",
+    "text": "execute() now checks that EXECUTION_DELAY (1 day) has passed since the proposal was created. The attacker's proposal was created a moment ago in this same transaction, so execute() reverts with ExecutionTooEarly. The treasury swap never runs, and the revert unwinds the votes, the seats, the thin pool and the Aave flash loan with it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 245,
+      "title": "Same attack: flash-borrow USDT from Aave",
+      "text": "run() flash-borrows 1,942,457.64 USDT from Aave V3 exactly as in the vulnerable run. Everything that follows happens inside the flash-loan callback."
+    },
+    {
+      "contract": "exploit",
+      "line": 257,
+      "title": "The two seats are still bought",
+      "text": "The fix does not change who can sit on the Senate. Two senator contracts each freeze 19,000.000001 X, call applyForSenate() and take 2 of the 3 seats, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 331,
+      "title": "The treasury dump is proposed",
+      "text": "Senator A proposes the same v3Swap of 400,000 treasury X into the thin pool, with amountOutMinimum = 0. propose() still records the proposer's For."
+    },
+    {
+      "contract": "exploit",
+      "line": 332,
+      "title": "Senator B votes: 2 of 3",
+      "text": "The second For makes the proposal pass on the current seats. On the original code this was enough to execute immediately."
+    },
+    {
+      "contract": "exploit",
+      "line": 333,
+      "title": "execute() in the same transaction",
+      "text": "The exploiter calls execute() right away, because the flash loan must be repaid before the transaction ends."
+    },
+    {
+      "contract": "0x79f35a33fe2813414851c4ae8daeacd14d822a46",
+      "file": "project/contracts/Senate.sol",
+      "line": 171,
+      "title": "Fix: too early, the whole attack reverts",
+      "text": "The proposal was created 0 seconds ago and may only run one day after creation. execute() reverts with ExecutionTooEarly before tallying or calling v3Swap, so the treasury keeps its 400,000 X and the flash loan is rolled back."
+    }
+  ]
+}

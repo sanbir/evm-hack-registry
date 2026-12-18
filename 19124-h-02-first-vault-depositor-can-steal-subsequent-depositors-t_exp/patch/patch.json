@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock the first 1000 vault shares and refuse deposits that mint zero shares",
+  "summary": "Vault.deposit() now applies both UniswapV2 protections the audit recommends: the first deposit mints `MINIMUM_LIQUIDITY` (1000) shares to `address(0)` out of the depositor's amount, and every deposit must mint a non-zero number of shares. Nobody can own the whole supply of an empty vault for 1 wei, and a deposit that would round to 0 shares reverts instead of handing its tokens to the existing holders.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Pashov%20Audit%20Group/2022-11-01-Yield%20Ninja.md",
+    "note": "Pashov (H-02) recommends both UniswapV2 protections: mint the first 1000 shares to the zero address (UniswapV2Pair L119-121) and require minted shares != 0 (L125). The report has no fix log and the audited repository (0xTK421/ninja-core-contracts) is no longer public. Ninja's later deployed vaults (e.g. NYProfitTakingVaultBaseV3 at Fantom 0x54fd6f493a97b851e91753b6bba8b7b267f17117) keep the same share formula with neither check, so there is no shipped code fix to adopt. The patch applies both recommended checks to the PoC's Vault.deposit(): the first deposit mints `_amount - MINIMUM_LIQUIDITY` to the depositor and MINIMUM_LIQUIDITY to address(0), and `require(shares != 0)` covers every deposit. Where UniswapV2 lets SafeMath underflow on a first mint below 1000, the patch states it as `require(_amount > MINIMUM_LIQUIDITY, \"INSUFFICIENT_FIRST_DEPOSIT\")` (same condition, readable revert). Storage layout and interface are unchanged apart from the new public constant."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19124-h-02-first-vault-depositor-can-steal-subsequent-depositors-t.sol",
+      "patched": "patch/src/test/19124-h-02-first-vault-depositor-can-steal-subsequent-depositors-t.sol"
+    }
+  ],
+  "test": "test/19124-h-02-first-vault-depositor-can-steal-subsequent-depositors-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INSUFFICIENT_FIRST_DEPOSIT",
+    "label": "Reverts with INSUFFICIENT_FIRST_DEPOSIT: the 1-wei first deposit cannot pay for the 1000 locked shares, so no vault is rigged and Alice keeps her 10e18"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 99,
+    "title": "Fix: the first deposit must cover 1000 locked shares",
+    "text": "The vault is empty, so this is the first deposit. It now has to exceed MINIMUM_LIQUIDITY (1000): the depositor gets `_amount - 1000` shares and 1000 shares are locked at address(0) for good. The attacker deposits 1 wei, so deposit() reverts with INSUFFICIENT_FIRST_DEPOSIT. Without a lone 1-wei share there is nothing for the donation to inflate, and the whole run unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 223,
+      "title": "Same attack: an empty vault is deployed",
+      "text": "run() deploys the underlying token, the (patched) Vault and Alice exactly as before. The vault has no shares yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 236,
+      "title": "The attacker deposits 1 wei first",
+      "text": "As in the vulnerable run, the attacker front-runs Alice with a 1-wei deposit, hoping to own the empty vault's entire share supply."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 98,
+      "title": "Empty vault: first-deposit branch",
+      "text": "totalSupply() is 0, so deposit() takes the first-deposit branch, which sets the share price for everyone after."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 99,
+      "title": "Fix: 1 wei cannot pay for 1000 locked shares",
+      "text": "require(_amount > MINIMUM_LIQUIDITY) fails for 1 wei, so deposit() reverts with INSUFFICIENT_FIRST_DEPOSIT. The revert unwinds run(): no donation, no zero-share deposit by Alice, nothing withdrawn. Alice keeps her 10e18."
+    }
+  ]
+}

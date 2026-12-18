@@ -78,6 +78,58 @@ The attacker receives 1000 USDC that no deposit transferred in. The phantom cred
 
 Require `token.code.length > 0` before the low-level call, or compare the token balance before and after and require it increased by `amount`.
 
+## Fix
+
+**Require the token address to hold code before calling transferFrom.** `_unsafeDepositToken`
+gets one `require(token.code.length > 0, ...)` before the low-level call, on the line that held
+the VULN comment, so no other line moves. Storage layout, the external interface, `postSwap`,
+`withdraw` and the control function `postSwapChecked` are unchanged. This is the fix Meson
+shipped for TOB-MES-10: Trail of Bits' [fix review](https://github.com/trailofbits/publications/blob/master/reviews/MesonProtocolFixReview.pdf)
+marks the finding Resolved because the call "is now paired with OpenZeppelin's Address.isContract".
+
+```diff
+     function _unsafeDepositToken(address token, address sender, uint256 amount) internal {
+         require(token != address(0), "Token not supported");
+         require(amount > 0, "Amount must be greater than zero");
+-        // @> VULN: call on a codeless token returns success with empty data, which this require accepts
++        require(token.code.length > 0, "The given token address is not a contract"); // FIX: Address.isContract(token)
+         (bool success, bytes memory data) = token.call(
+             abi.encodeWithSelector(bytes4(0x23b872dd), sender, address(this), amount)
+         );
+```
+
+**Why it stops the exploit.** The attack needs the `transferFrom` call on `address(0xdead)` to
+come back as `success` with empty returndata, so that `postSwap` books 1000 USDC of credit that
+no transfer backed. With the fix the codesize check fails first: `postSwap` reverts with
+"The given token address is not a contract", the low-level call never runs, `credit` stays 0,
+and `run()` reverts before `withdraw`. The pool keeps its 1000 USDC (1000000000 base units) and
+the attacker receives 0. Posts with a real token are unaffected.
+
+**Provenance.** Meson's later `MesonStates._unsafeDepositToken` reads
+`require(Address.isContract(token), "The given token address is not a contract");` right before
+the `transferFrom` call. The patch inlines that check as `token.code.length > 0`, which is what
+`Address.isContract` does in OpenZeppelin 4.x, and keeps Meson's message. The report's second
+option, a balance-before/after comparison, was not what Meson shipped and is not used here.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18108-lack-of-contract-existence-check-on-transfer-transferfrom-ca.sol](patch/src/test/18108-lack-of-contract-existence-check-on-transfer-transferfrom-ca.sol);
+[test/18108-lack-of-contract-existence-check-on-transfer-transferfrom-ca_patch.sol](test/18108-lack-of-contract-existence-check-on-transfer-transferfrom-ca_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_codeless_deposit_withdraws_real_usdc` (control, original code) | PASS: phantom credit 1000000000 while the pool still held 1000000000; 1000000000 withdrawn |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with "The given token address is not a contract"; credit 0, pool keeps 1000000000, attacker 0 |
+| `test_patched_realTokenDepositAndWithdrawStillWork` (functionality) | PASS: a real 250 USDC `postSwap` moves 250000000 into the pool, books the same credit, and `withdraw` pays it back |
+| `test_patched_realTokenWithoutAllowanceReverts` (functionality) | PASS: a real-token post without allowance still reverts with "transferFrom failed" |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the codesize check that now reverts.
+
 ## Sources
 
 - AuditVault finding: [18108-lack-of-contract-existence-check-on-transfer-transferfrom-ca](https://github.com/Auditware/AuditVault/blob/main/findings/18108-lack-of-contract-existence-check-on-transfer-transferfrom-ca.md)

@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restrict mintRebalancer and burnRebalancer to the rebalancer",
+  "summary": "Both supply hooks get the `onlyBalancer` modifier, `require(msg.sender == rebalancer, \"bal\")`, as USSD shipped after the audit. The rebalancer address is set by the controller through `setRebalancer`, so an outside caller can no longer mint unbacked USSD or burn the contract's inventory.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/USSDofficial/ussd-contracts/commit/58d1fe09d64dffa301fe1359f9d1ea2be58dad20",
+    "note": "The Sherlock finding recommends making mintRebalancer onlyBalancer; the issue has no linked fix PR. USSD's commit 58d1fe0 (2023-06-12, 'add tick liquidity calculation, corrections and bug fixes') adds onlyBalancer to both mintRebalancer and burnRebalancer, reusing the contract's existing modifier `require(msg.sender == address(rebalancer), \"bal\")` and the onlyControl `setRebalancer`. The reduced USSD had neither, so the patch appends the `rebalancer` variable, the two modifiers and `setRebalancer` after `collateralFactor()`. USSD's controller is an AccessControl role (STABLE_CONTROL_ROLE) granted by the admin; the reduction uses a single `control` address set to the deployer. In this PoC the deployer is the Exploit contract's constructor (the protocol setup); run(), the attack, never appoints a rebalancer, so the gate holds. Storage order is unchanged (new variables come after `collateral`), and the constructor and all other contracts, the Exploit included, are untouched."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19137-h-8-lack-of-access-control-for-mintrebalancer-and-burnrebala.sol",
+      "patched": "patch/src/test/19137-h-8-lack-of-access-control-for-mintrebalancer-and-burnrebala.sol"
+    }
+  ],
+  "test": "test/19137-h-8-lack-of-access-control-for-mintrebalancer-and-burnrebala_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bal",
+    "maxProfitWei": "0",
+    "label": "Reverts with bal: no USSD is minted, supply stays 1,000 and the collateral factor stays 1.0"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 67,
+    "title": "Fix: onlyBalancer rejects the outside caller",
+    "text": "mintRebalancer now runs onlyBalancer first. The caller is the exploit, not the rebalancer (none has been appointed), so require(msg.sender == rebalancer, \"bal\") fails before token.mint runs. The revert unwinds run(): no unbacked USSD, supply stays 1,000 and collateralFactor stays 1e6."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Same attack: read the peg before the mint",
+      "text": "run() starts exactly as before. Supply is 1,000 and recorded collateral is 1,000, so collateralFactor is 1e6, a $1 peg."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 54,
+      "title": "collateralFactor divides collateral by totalSupply",
+      "text": "The view is unchanged by the fix. The rebalancer sizes its trades off this quotient, which is why outside supply changes must be impossible."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "An unprivileged caller invokes mintRebalancer(9,000)",
+      "text": "The same call as in the vulnerable run: 9,000 USSD to be minted onto the USSD contract by a caller that is not the rebalancer."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 67,
+      "title": "Fix: onlyBalancer reverts with bal",
+      "text": "msg.sender is the exploit and the rebalancer slot is still unset, so the check fails. token.mint never runs: supply stays 1,000, the USSD contract holds no unbacked inventory and the peg reading stays 1.0."
+    }
+  ]
+}

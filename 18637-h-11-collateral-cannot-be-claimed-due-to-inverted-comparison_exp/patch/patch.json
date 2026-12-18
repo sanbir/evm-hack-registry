@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert the claim only when nothing remains to claim",
+  "summary": "claimCollateral's guard is flipped from `adjustedClaimableAmount >= claimedAmount` to `adjustedClaimableAmount <= claimedAmount`. A fresh credit (adjusted 1000, claimed 0) passes the check and the 1000 COLL is transferred to the trader; a claim reverts only once the adjusted amount has been paid out.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/gmx-io/gmx-synthetics/commit/e5e13fed04533525de7c4f88f6497049e428fd06",
+    "note": "GMX's fix commit e5e13fe (\"fix claiming of collateral\", 2023-03-21) changes exactly this operator in MarketUtils.claimCollateral, matching the Sherlock recommendation for issue 136. The sponsor's comment links gmx-synthetics PR 70, but that URL now resolves to an unrelated 2024 PR; the commit is the shipped change. The patch applies the same one-operator change to the PoC's MarketUtils (plus the comment above it); layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18637-h-11-collateral-cannot-be-claimed-due-to-inverted-comparison.sol",
+      "patched": "patch/src/test/18637-h-11-collateral-cannot-be-claimed-due-to-inverted-comparison.sol"
+    }
+  ],
+  "test": "test/18637-h-11-collateral-cannot-be-claimed-due-to-inverted-comparison_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "claim did not revert",
+    "label": "Reverts with claim did not revert: the trader's claim pays out the 1000 COLL, so no collateral is locked in the market"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 149,
+    "title": "Fix: the guard reverts only when the credit is already claimed",
+    "text": "The check is now `adjustedClaimableAmount <= claimedAmount`. Here adjusted is 1000 COLL and claimed is 0, so 1000 <= 0 is false and the claim continues: claimedAmount is set to 1000 and the 1000 COLL is transferred to the trader."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 218,
+      "title": "Same run: the market is credited 1000 collateral for the trader",
+      "text": "run() starts as before. creditClaimable mints 1000 COLL onto the market and stores claimableAmount 1000 with factor 1e30. claimedAmount stays 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 111,
+      "title": "The market takes custody of the 1000 collateral (unchanged)",
+      "text": "escrowed is the market's COLL balance after the mint, 1000. This is what the trader is owed."
+    },
+    {
+      "contract": "exploit",
+      "line": 221,
+      "title": "The trader's claim is submitted",
+      "text": "claimCollateral is called for the trader, with the trader as receiver, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 149,
+      "title": "Fix: 1000 <= 0 is false, so the claim goes through",
+      "text": "The flipped guard only reverts when the adjusted amount has already been claimed. claimedAmount is 0, so the check passes."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 155,
+      "title": "The 1000 COLL is paid to the trader",
+      "text": "remainingClaimableAmount is 1000 - 0. claimedAmount is recorded as 1000 and the transfer moves the full 1000 COLL out of the market to the trader."
+    },
+    {
+      "contract": "exploit",
+      "line": 240,
+      "title": "Nothing is locked, so the run's own check fails",
+      "text": "The run requires the claim to have reverted. It did not: the trader holds 1000 COLL and the market 0. require(claimReverted) reverts with claim did not revert and the whole run is rolled back."
+    }
+  ]
+}

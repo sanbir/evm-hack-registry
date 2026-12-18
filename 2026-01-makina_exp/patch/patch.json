@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restrict position accounting to the Machine's mechanic and security council",
+  "summary": "Caliber's `accountForPosition()` and `accountForPositionBatch()` get an `onlyAccountingAuthorized` modifier: only the hub Machine's mechanic (outside recovery mode) or its security council may re-value a position. An attacker can no longer re-price the position against Curve pools it has just pumped, so it cannot push the inflated value into `lastTotalAum` and the DUSD/USDC pool's rate oracle in the same transaction.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/MakinaHQ/makina-core/commit/618b8f393be8857ec165070b2ecb33087cc02140",
+    "note": "Makina's post-mortem (https://makinafi.substack.com/p/post-mortem-january-20th-2026-incident) names permissionless accounting as an enabling factor; its fix (makina-core #194, commit 618b8f3, shipped in v1.1 with restricted accounting enabled on every Machine) adds onlyAccountingAuthorized to Caliber.accountForPosition/accountForPositionBatch. In the real fix the modifier asks the hub Machine's new isAccountingAuthorized(), which needs new MakinaGovernable storage (a restricted-mode flag and an accounting-agent list) in the Machine. The deployed Machine has neither, so this patch inlines isAccountingAuthorized() with restricted mode on and no extra agents: securityCouncil always, mechanic when not in recovery mode, read from the existing IMakinaGovernable getters. Only the Caliber is patched. The commit's second guard (a max share-price change rate in Machine.updateTotalAum, plus updateTotalAum itself becoming permissioned) is left out: it needs new Machine storage and a risk-manager setting, and the Caliber change alone already removes the attacker-timed re-valuation. Makina also removed all Curve accounting instructions from the allowlist (an operational change, not code). storageOverrides: the sparse fork dump never read three slots that the new check reads; their real values at block 24,273,361 were read with eth_getStorageAt from an Ethereum archive node (public eth.drpc.org endpoint; the same query returns the dump's own value for the neighbouring riskManagerTimelock/recoveryMode slot): Caliber proxy ERC-7201 slot 0x32461b\u20264b00 = _hubMachineEndpoint (the Machine 0x6b00\u2026f721), Machine proxy ERC-7201 slot 0x7e7020\u2026e000 = _mechanic (0x425b\u20263bef) and \u2026e001 = _securityCouncil (0x89fa\u20260afc)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x06147e073b854521c7b778280e7d7dbafb2d4898",
+      "chainId": 1,
+      "contractName": "Caliber",
+      "files": [
+        "src/caliber/Caliber.sol"
+      ]
+    }
+  ],
+  "storageOverrides": {
+    "0xd1a1c248b253f1fc60eacd90777b9a63f8c8c1bc": {
+      "0x32461bf02c7aa4aa351cd04411b6c7b9348073fbccf471c7b347bdaada044b00": "0x0000000000000000000000006b006870c83b1cd49e766ac9209f8d68763df721"
+    },
+    "0x6b006870c83b1cd49e766ac9209f8d68763df721": {
+      "0x7e702089668346e906996be6de3dfc0cb2b0c125fc09b3c0391871825913e000": "0x000000000000000000000000425bbc2cff0c7e7960baa9bac2f0cb67b41d3bef",
+      "0x7e702089668346e906996be6de3dfc0cb2b0c125fc09b3c0391871825913e001": "0x00000000000000000000000089faa3b02ef5ab185b8ace489af62748acb50afc"
+    }
+  },
+  "test": "test/makina_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UnauthorizedCaller()",
+    "label": "Reverts with UnauthorizedCaller(): the position is never re-valued, the DUSD/USDC pool keeps its USDC"
+  },
+  "fix": {
+    "contract": "0x06147e073b854521c7b778280e7d7dbafb2d4898",
+    "file": "src/caliber/Caliber.sol",
+    "line": 149,
+    "title": "Fix: only the mechanic or the security council may re-value a position",
+    "text": "accountForPosition() now runs onlyAccountingAuthorized first. The caller is the attacker's contract, which is neither the hub Machine's mechanic nor its security council, so the call reverts with UnauthorizedCaller() before the Weiroll script reads the pumped Curve pools. The position keeps its keeper-accounted value, lastTotalAum is never inflated and the DUSD rate oracle stays at the honest share price."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/makina.sol",
+      "line": 103,
+      "title": "Same attack: load the DUSD/USDC pool",
+      "text": "run() adds 100M USDC to the DUSD/USDC Curve pool and swaps 10M USDC for DUSD, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/makina.sol",
+      "line": 110,
+      "title": "Pump the pools the position is valued from",
+      "text": "170M USDC goes into the 3Pool and the MIM/3Crv pool is skewed with a deposit, a one-coin withdrawal and a 120M 3Crv swap. These are the reserves the Caliber's accounting script reads."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/makina.sol",
+      "line": 114,
+      "title": "Try to re-value the position",
+      "text": "The exploit calls accountForPosition() with the allowlisted accounting instruction and Merkle proof replayed from the real attack, as before."
+    },
+    {
+      "contract": "0x06147e073b854521c7b778280e7d7dbafb2d4898",
+      "file": "src/caliber/Caliber.sol",
+      "line": 149,
+      "title": "Fix: the caller is not authorized to run accounting",
+      "text": "onlyAccountingAuthorized compares the caller with the hub Machine's securityCouncil() and mechanic(). The exploit contract is neither, so the call reverts with UnauthorizedCaller() and the whole attack transaction unwinds: no inflated position value, no NAV jump, no DUSD sold at a premium."
+    }
+  ]
+}

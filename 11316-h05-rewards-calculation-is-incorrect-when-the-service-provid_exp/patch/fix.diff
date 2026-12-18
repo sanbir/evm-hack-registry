@@ -1,0 +1,43 @@
+--- a/test/11316-h05-rewards-calculation-is-incorrect-when-the-service-provid.sol
++++ b/test/11316-h05-rewards-calculation-is-incorrect-when-the-service-provid.sol
+@@ -57,31 +57,33 @@
+         delegator = _delegator;
+     }
+ 
+-    function _processClaim() internal {
++    function _processClaim() internal returns (uint256 mintedRewards) {
+         token.mint(address(this), FAIR_REWARDS);
++        return FAIR_REWARDS; // FIX: processClaim returns the rewards it minted
+     }
+ 
+     function _validateClaimRewards()
+         internal
+-        returns (uint256 totalBalanceInStaking, uint256 totalBalanceInSPFactory, uint256 totalBalanceOutsideStaking)
++        returns (uint256 totalBalanceInStaking, uint256 totalBalanceInSPFactory, uint256 totalBalanceOutsideStaking, uint256 mintedRewards)
+     {
+         uint256 spLockedStake = LOCKED;
+-        _processClaim();
++        uint256 _mintedRewards = _processClaim();
+         uint256 _totalBalanceInStaking = token.balanceOf(address(this));
+         uint256 _totalBalanceInSPFactory = UNLOCKED.add(spLockedStake);
+         _totalBalanceInSPFactory = _totalBalanceInSPFactory.sub(spLockedStake);
+         uint256 _totalBalanceOutsideStaking = _totalBalanceInSPFactory.add(DELEGATED);
+-        return (_totalBalanceInStaking, _totalBalanceInSPFactory, _totalBalanceOutsideStaking);
++        return (_totalBalanceInStaking, _totalBalanceInSPFactory, _totalBalanceOutsideStaking, _mintedRewards);
+     }
+ 
+     function claimRewards() external {
+         (
+             uint256 totalBalanceInStaking,
+             uint256 totalBalanceInSPFactory,
+-            uint256 totalBalanceOutsideStaking
++            uint256 totalBalanceOutsideStaking,
++            uint256 mintedRewards
+         ) = _validateClaimRewards();
+-        // @> VULN: totalRewards is locked stake plus minted rewards, not the minted rewards alone
+-        uint256 _totalRewards = totalBalanceInStaking.sub(totalBalanceOutsideStaking);
++        // FIX: totalRewards is the amount processClaim minted, not staking minus outside balance
++        uint256 _totalRewards = mintedRewards;
+         totalRewards = _totalRewards;
+         uint256 totalActiveFunds = totalBalanceOutsideStaking;
+         uint256 delegateStakeToSP = DELEGATED;

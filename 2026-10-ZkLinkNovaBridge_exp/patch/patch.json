@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Clear the transient finalize hash at the start and end of every claim",
+  "summary": "`claimMessage()` now zeroes `finalizeMessageHash` before it calls the source message service, and zeroes both `finalizeMessageHash` and `claiming` right after it reads the hash. Only a `receiveMessage` callback made during this claim can satisfy the check, so a second claim in the same transaction can no longer borrow the first claim's hash.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://etherscan.io/address/0x3ea913793fc60d515faa923fc011b513ac2c15fc#code",
+    "note": "No zkLink post-mortem or fix commit was published; reports say only that the Arbitrator contracts were patched. On 2026-11-18 (block 26,442,149, via Safe execTransaction) the Arbitrator proxy was upgraded to 0x3ea91379…15fc, whose source is not verified. Its runtime bytecode zeroes the finalizeMessageHash slot before setting claiming = 1, has receiveMessage set claiming = 2, and after the call reads both slots, zeroes them and requires claiming == 2 plus the hash match. We apply the clearing part of that behaviour to the verified Arbitrator source (no claiming = 2 handshake: with the hash zeroed at entry, only a callback made during this claim can set it). The replacement source was not reconstructed. The proxy's relayers(SyncL2TxHashRelayer) also reads false today; that operational change is not part of this code patch."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7a0bb4805ecb7fd3c8dabbe4afa0e91cb1761e34",
+      "chainId": 1,
+      "contractName": "Arbitrator",
+      "files": [
+        "contracts/Arbitrator.sol"
+      ]
+    }
+  ],
+  "test": "test/ZkLinkNovaBridge_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Incorrect finalize data",
+    "label": "Reverts with \"Incorrect finalize data\": no batch root is installed and no ETH or tokens leave the escrow"
+  },
+  "fix": {
+    "contract": "0x7a0bb4805ecb7fd3c8dabbe4afa0e91cb1761e34",
+    "file": "contracts/Arbitrator.sol",
+    "line": 228,
+    "occurrence": 1,
+    "title": "Fix: the first claim consumes the hash it was given",
+    "text": "Right after the genuine claim returns, this assembly block reads finalizeMessageHash and now also zeroes it and the claiming flag (the new lines 230-231) before the check. The approval that the Linea callback produced is used once, by this claim, and is gone before the attacker's second claim starts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/ZkLinkNovaBridge_exp.sol",
+      "line": 183,
+      "title": "Same attack: a genuine claim through the public relayer",
+      "text": "Attacker._populate calls SyncL2TxHashRelayer with the real Linea message service and the historical claim bytes, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x7a0bb4805ecb7fd3c8dabbe4afa0e91cb1761e34",
+      "file": "contracts/Arbitrator.sol",
+      "line": 175,
+      "title": "The callback authenticates this claim",
+      "text": "Inside the genuine claim, the gateway calls receiveMessage, which stores finalizeMessageHash for the syncL2TxHash payload. Unchanged: this is the legitimate path.",
+      "occurrence": 2
+    },
+    {
+      "contract": "0x7a0bb4805ecb7fd3c8dabbe4afa0e91cb1761e34",
+      "file": "contracts/Arbitrator.sol",
+      "line": 228,
+      "title": "Fix: the hash is consumed",
+      "text": "claimMessage reads the hash, then zeroes finalizeMessageHash and claiming (lines 230-231) before checking it. The genuine claim still passes and forwards syncL2TxHash as before.",
+      "occurrence": 1
+    },
+    {
+      "contract": "exploit",
+      "file": "test/ZkLinkNovaBridge_exp.sol",
+      "line": 189,
+      "title": "Second claim aims at EthereumGateway",
+      "text": "_installRoot calls the relayer again in the same transaction, now with EthereumGateway as the source message service and sendMessage(syncBatchRoot) as the claim calldata."
+    },
+    {
+      "contract": "0x7a0bb4805ecb7fd3c8dabbe4afa0e91cb1761e34",
+      "file": "@openzeppelin/contracts/utils/Address.sol",
+      "line": 135,
+      "occurrence": 3,
+      "title": "The arbitrary call still runs",
+      "text": "The second claim zeroed the hash again on entry (line 217). Address.functionCall still reaches EthereumGateway.sendMessage, which calls ZkLink.syncBatchRoot for batch 116409. No receiveMessage happens, so finalizeMessageHash stays zero."
+    },
+    {
+      "contract": "0x7a0bb4805ecb7fd3c8dabbe4afa0e91cb1761e34",
+      "file": "contracts/Arbitrator.sol",
+      "line": 234,
+      "occurrence": 5,
+      "title": "The check fails and everything unwinds",
+      "text": "Zero is not the hash of the relayer's tuple, so the require reverts with \"Incorrect finalize data\". The revert undoes syncBatchRoot and the whole transaction, so no root is installed and no withdrawal is ever attempted."
+    }
+  ]
+}

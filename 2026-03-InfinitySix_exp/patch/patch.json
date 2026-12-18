@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price withdrawals at the higher of the TWAP and the live pool price",
+  "summary": "withdraw() converts USDT-denominated rewards into i6 at `max(twapPrice, spot price)` instead of the TWAP alone. A same-transaction invest can push the spot price far above the lagging TWAP, but the payout can then never buy more i6 than the pool's current price allows.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blocksec.com/blog/weekly-web3-security-incident-roundup-mar-30-apr-5-2026",
+    "note": "BlockSec's analysis names the cause (invest() moves the pool's spot price while withdraw() settles USDT balances at a TWAP that only refreshes once a minute, and both run in one transaction) and recommends anchoring payouts to the pool's live realizable value rather than a stale price. No InfinitySix fix commit, patched redeploy or official post-mortem was found (DarkNavy's and ExVul's analyses give no remediation). The code is ours: one line in withdraw() now calls a new internal view _settlementPrice() appended at the end of the contract, which keeps the TWAP (and minTwapPrice) as a floor and raises the price to the pool's spot price when that is higher. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1cb36b0f1efd9b738997da3d5525364c7e82a18a",
+      "chainId": 56,
+      "contractName": "InfinitySix",
+      "files": [
+        "blackpanthercontract.sol"
+      ]
+    }
+  ],
+  "test": "test/InfinitySix_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected multi-million i6 over-mint",
+    "label": "Reverts with \"expected multi-million i6 over-mint\": withdraw() pays ~379 i6 instead of ~5.6M, the reserve and the pool keep everything"
+  },
+  "fix": {
+    "contract": "0x1cb36b0f1efd9b738997da3d5525364c7e82a18a",
+    "file": "blackpanthercontract.sol",
+    "line": 1054,
+    "title": "Fix: the payout is priced at the live pool price, not the stale TWAP",
+    "text": "withdraw() now asks _settlementPrice() for the i6 price. It starts from the TWAP (still the stale ~1.0516 USDT/i6, because updateTwap() returned early) and raises it to the pool's spot price when that is higher. After the 124M USDT referral invest the spot is ~15,528 USDT/i6, so the ~6.2M USDT payout is priced at ~15,528 instead of ~1.05."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Same attack: ~124.9M USDT capital on the exploit",
+      "text": "run() starts exactly as in the vulnerable run, with the dealt USDT capital that stands in for the live flash loans."
+    },
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "Sponsor invest under GENESIS",
+      "text": "invest(885,815.60 USDT, GENESIS) registers the exploit as a sponsor and records a TWAP observation; twapPrice stays ~1.0516 USDT/i6 for the rest of the transaction."
+    },
+    {
+      "contract": "0x1cb36b0f1efd9b738997da3d5525364c7e82a18a",
+      "file": "blackpanthercontract.sol",
+      "line": 251,
+      "occurrence": 6,
+      "title": "Referral invest still credits ~6.2M USDT directBonus",
+      "text": "The helper invests 124,014,184.40 USDT with the exploit as referrer. The 5% directBonus is still credited instantly (the patch does not touch invest()), and the invest pushes the pool's spot price to ~15,528 USDT/i6."
+    },
+    {
+      "contract": "0x1cb36b0f1efd9b738997da3d5525364c7e82a18a",
+      "file": "blackpanthercontract.sol",
+      "line": 920,
+      "occurrence": 3,
+      "title": "withdraw(): updateTwap() still returns early",
+      "text": "Inside the same minute updateTwap() returns without refreshing, so twapPrice is still ~1.0516. Up to here nothing differs from the vulnerable run."
+    },
+    {
+      "contract": "0x1cb36b0f1efd9b738997da3d5525364c7e82a18a",
+      "file": "blackpanthercontract.sol",
+      "line": 1054,
+      "title": "Fix: settle at the higher of TWAP and spot",
+      "text": "_settlementPrice() reads the pool reserves: spot ~15,528 USDT/i6 is far above the TWAP, so the payout is priced at the spot."
+    },
+    {
+      "contract": "0x1cb36b0f1efd9b738997da3d5525364c7e82a18a",
+      "file": "blackpanthercontract.sol",
+      "line": 830,
+      "title": "~399 i6 instead of ~5.9M",
+      "text": "tokensToTransfer = 6,200,709.20 USDT (the 7x cap) * 1e18 / ~15,528 = ~399.3 i6; after the 5% burn the exploit gets ~379.35 i6. The vulnerable code paid ~5.6M i6 for the same claim and nearly emptied the reserve."
+    },
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "The over-mint never happens: the attack reverts",
+      "text": "The exploit's own check (i6Got > 1,000,000) fails and the whole transaction reverts. Without that check the dump of ~379 i6 would return ~5.56M USDT against ~124.9M invested."
+    }
+  ]
+}

@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop the sell hook from burning JUDAO out of the pair and calling sync()",
+  "summary": "On a sell, the isBurnPair branch of `_update` no longer moves the sold amount of JUDAO out of the Pancake pair (half to 0xDead, half to the token) and no longer calls `pair.sync()`. The seller's JUDAO still arrives in the pair as a normal sell, so the pair's reserve is never cut by an attacker-chosen amount.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/judao-hack-analysic",
+    "note": "Verichains' analysis names the cause: when getSellFee() returns isBurnPair, the sell branch of JUDAO's _update burns half the sold amount out of the pair, moves the other half to the token and calls basePair.sync() a second time, leaving the JUDAO reserve too low. No fix commit or patched redeploy of JUDAO was published. The code fix is ours: remove that burn-from-pair, the sync() and the reward credit it funded. The once-a-day mining in sync(true), bounded at 2% of the reserve, is left as designed. No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf55dff7898930a2d28cdbc39d615b1624ac86888",
+      "chainId": 56,
+      "contractName": "JUDAOToken",
+      "files": [
+        "contracts/JUDAO.sol"
+      ]
+    }
+  ],
+  "test": "test/JUDAO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "insufficient repayment",
+    "label": "Reverts with \"insufficient repayment\": the sell no longer cuts the pair's JUDAO reserve, so the swap returns less USDT than the flash loan; the pair keeps its USDT"
+  },
+  "fix": {
+    "contract": "0xf55dff7898930a2d28cdbc39d615b1624ac86888",
+    "file": "contracts/JUDAO.sol",
+    "line": 381,
+    "title": "Fix: the sell goes on without touching the pair's JUDAO",
+    "text": "getSellFee() still reports isBurnPair, but the patched branch no longer burns half the sold amount out of the pair, moves the other half to the token or calls pair.sync(). Execution goes straight to the normal sell fee. The pair's JUDAO reserve stays at 27,691,730 instead of being cut by the 5,481,832 JUDAO the attacker is selling."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "Same attack: buy JUDAO with 2.3M flash-loaned USDT",
+      "text": "Inside the Moolah flash loan the exploit spends all 2,299,887.74 USDT on JUDAO through the router, exactly as before, and receives 5,481,832 JUDAO after the 3% buy fee."
+    },
+    {
+      "contract": "0xf55dff7898930a2d28cdbc39d615b1624ac86888",
+      "file": "contracts/JUDAO.sol",
+      "line": 365,
+      "title": "Transfer into the pair = 'sell'",
+      "text": "The exploit transfers its JUDAO straight to the pair. The hook treats it as a sell and enters the sell branch, as in the vulnerable run."
+    },
+    {
+      "contract": "0xf55dff7898930a2d28cdbc39d615b1624ac86888",
+      "file": "contracts/JUDAO.sol",
+      "line": 367,
+      "title": "Daily mining still runs (unchanged)",
+      "text": "sync(true) performs today's mining: 2% of the pair's JUDAO goes to stakers and 0xDead and the pair is synced (28,256,867 to 27,691,730 JUDAO). This is bounded and once a day; the fix leaves it alone."
+    },
+    {
+      "contract": "0xf55dff7898930a2d28cdbc39d615b1624ac86888",
+      "file": "contracts/JUDAO.sol",
+      "line": 381,
+      "title": "Fix: no burn out of the pair, no second sync()",
+      "text": "isBurnPair is true, but the patched branch is empty: nothing is burned from the pair and sync() is not called again. The hook moves straight on to the normal 3% sell fee."
+    },
+    {
+      "contract": "0xf55dff7898930a2d28cdbc39d615b1624ac86888",
+      "file": "contracts/JUDAO.sol",
+      "line": 424,
+      "title": "The seller's JUDAO lands on an intact reserve",
+      "text": "5,317,377 JUDAO (the sale minus fees) is credited to the pair. Its recorded JUDAO reserve was not cut first, so this is just an ordinary sell waiting to be swapped."
+    },
+    {
+      "contract": "exploit",
+      "line": 149,
+      "title": "The direct swap pays the market price",
+      "text": "pair.swap() prices the 5,317,377 JUDAO against the real reserve and returns 2,165,355.22 USDT, against 2,528,741 USDT on the vulnerable code."
+    },
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "Repayment check reverts",
+      "text": "The exploit holds 134,532 USDT less than the 2,299,887.74 USDT it borrowed, so its own require fails with \"insufficient repayment\". The whole transaction unwinds and the pair keeps its USDT."
+    }
+  ]
+}

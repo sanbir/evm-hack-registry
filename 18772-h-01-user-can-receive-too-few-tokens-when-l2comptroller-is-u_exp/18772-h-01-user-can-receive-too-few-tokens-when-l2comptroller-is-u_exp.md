@@ -187,6 +187,66 @@ l1BurntAmountOf[l1Depositor] = totalAmountBurntOnL1;
 
 Fixed exactly this way in dHEDGE [PR #17](https://github.com/dhedge/buyback-contract/pull/17/).
 
+## Fix
+
+**Revert when a replayed message would lower the recorded L1 burnt amount.** `buyBackFromL1()`
+reads the depositor's recorded `l1BurntAmountOf` and reverts with a new
+`DecreasingBurntAmount(depositor, prevBurntAmount, givenBurntAmount)` error if the incoming
+`totalAmountBurntOnL1` is smaller, before the store. Nothing else changes: no storage variable is
+added or moved and the external interface is the same apart from the new error. This is the fix
+dHEDGE shipped ([buyback-contract PR #17](https://github.com/dhedge/buyback-contract/pull/17)).
+
+```diff
+     error Paused();
++    error DecreasingBurntAmount(address depositor, uint256 prevBurntAmount, uint256 givenBurntAmount);
+ ...
+-        // RECOMMENDED FIX (dHEDGE PR #17) — enforce monotonic increase:
+-        //   if (totalAmountBurntOnL1 < l1BurntAmountOf[l1Depositor]) revert DecreasingBurntAmount();
++        uint256 prevBurntAmount = l1BurntAmountOf[l1Depositor];
++
++        // FIX (dHEDGE PR #17): a failed message replayed out of order must not lower the recorded total.
++        if (totalAmountBurntOnL1 < prevBurntAmount) {
++            revert DecreasingBurntAmount(l1Depositor, prevBurntAmount, totalAmountBurntOnL1);
++        }
++
+         // Store the new total amount of tokens burnt on L1 and claimed against on L2.
+-        l1BurntAmountOf[l1Depositor] = totalAmountBurntOnL1; // @> VULN: no monotonic-increase guard — ...
++        l1BurntAmountOf[l1Depositor] = totalAmountBurntOnL1;
+```
+
+**Why it stops the exploit.** The attack replays the later message first, which records 2e18,
+then the earlier message, which on the old code overwrote the credit down to 1e18. With the fix
+the second replay compares 1e18 with the recorded 2e18 and reverts with
+`DecreasingBurntAmount(victim, 2e18, 1e18)`, so the credit can only grow. In the PoC's single
+transaction the revert rolls back the whole run. Replayed as separate transactions, as on
+Optimism, the stale message just stays `failed`, the credit stays at 2e18, and the depositor
+claims the full 2e18 MTy once the pool is funded.
+
+**Provenance.** Zach Obront recommended a monotonic-increase check before the store; dHEDGE
+merged it in PR #17 (commit `e0b2318`) with the error arguments used here. The patch takes only
+that part of the PR: the same PR also moved the `assert` after the buy back (finding M-01) and
+dropped `whenNotPaused` from `claimAll` (G-01), which are separate findings and stay as in the PoC.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18772-h-01-user-can-receive-too-few-tokens-when-l2comptroller-is-u.sol](patch/src/test/18772-h-01-user-can-receive-too-few-tokens-when-l2comptroller-is-u.sol);
+[test/18772-h-01-user-can-receive-too-few-tokens-when-l2comptroller-is-u_patch.sol](test/18772-h-01-user-can-receive-too-few-tokens-when-l2comptroller-is-u_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: credit clamped to 1e18, victim receives 1e18 MTy of the 2e18 owed |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `DecreasingBurntAmount(victim, 2e18, 1e18)`; no credit lowered, victim not paid short |
+| `test_patched_outOfOrderReplayKeepsFullCredit` (replays as separate calls) | PASS: stale 1e18 replay reverts, credit stays 2e18, victim claims the full 2e18 |
+| `test_patched_inOrderBuyBacksAndClaimsWork` (functionality) | PASS: in-order messages credit 1e18 then 2e18, `claimAll` pays 2e18, a later 5e18 message pays the remaining 3e18 on delivery |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed comptroller. "Go to the fix" stops on the `DecreasingBurntAmount`
+revert hit by the stale 1e18 replay.
+
 ## How to reproduce
 
 ```bash

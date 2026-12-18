@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Debit the underlying the burned shares are worth, not the share count",
+  "summary": "`withdraw` now computes `r`, the underlying the burned shares are worth (`amount * assets / shares`, taken before the burn), and subtracts it from the recorded `assets` along with burning the shares. The underlying record then falls by exactly what leaves, instead of staying at 100 while shares drop to 90.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/solo/md/NinjaYielder-security-review.md",
+    "note": "Pashov's H-01 recommends changing `user.amount = user.amount - _shares;` to `user.amount = user.amount - r;` in NYProfitTakingVaultBaseV1.withdraw, where `r = (balance() * _shares) / totalSupply()` is the underlying paid out for the burned shares. The 2022 report has no fix log and the reviewed repository (0xTK421/ninja-core-contracts) is no longer public, so no shipped fix could be checked. The reduced model never debits the underlying record at all; the patch adds the recommended debit of `r`, computed before the burn as in the original withdraw. One line changes; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19123-yield-ninja-withdraw-accounting.sol",
+      "patched": "patch/src/test/19123-yield-ninja-withdraw-accounting.sol"
+    }
+  ],
+  "test": "test/19123-yield-ninja-withdraw-accounting_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Completes without effect: withdrawing 10 shares lowers assets from 100 to 90 along with shares, so the stale 100 never appears and success stays false"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "occurrence": 2,
+    "title": "Fix: the withdrawal debits the 10 underlying the shares are worth",
+    "text": "`bug.withdraw(10)` now computes `r = 10 * 100 / 100 = 10` before burning, then burns the 10 shares and subtracts `r` from `assets`, so both drop from 100 to 90. On the original code only the shares were burned and `assets` stayed at 100."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 18,
+      "title": "Same attack starts",
+      "text": "`attack()` runs the same steps as in the vulnerable run: withdraw 10 shares, then read shares and assets back. The vault starts at 100 shares and 100 underlying."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 2,
+      "title": "Fix: the burned shares' underlying is debited",
+      "text": "`bug.withdraw(10)` burns 10 shares and subtracts the 10 underlying they are worth from `assets`. The record of underlying now matches what is still in the vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 4,
+      "title": "Shares are read back",
+      "text": "The exploit calls `bug.shares()`: 90, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 6,
+      "title": "Assets are read back",
+      "text": "`bug.assets()` returns 90: the underlying still in the vault, not the stale 100 the original code left behind."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 7,
+      "title": "The stale record never appears",
+      "text": "The exploit checks for shares 90 with assets still at 100. It got 90 and 90, so `success` stays false: the 10 underlying that left are no longer counted as deposited."
+    }
+  ]
+}

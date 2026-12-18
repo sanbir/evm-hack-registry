@@ -1,0 +1,50 @@
+--- a/src/DRLVaultV3.sol
++++ b/src/DRLVaultV3.sol
+@@ -717,6 +717,7 @@
+ 
+     /// @notice Get quote for swapping USDC to WETH
+     function getQuoteForUSDC(uint24 _fee, uint256 _amountIn) public returns (uint256) {
++        _checkTwap(_fee); // FIX: refuse to quote at a spot price moved away from the pool's TWAP
+         IQuoterV2.QuoteExactInputSingleParams memory quoteParams = IQuoterV2.QuoteExactInputSingleParams({
+             tokenIn: token0, tokenOut: WETH, fee: _fee, amountIn: _amountIn, sqrtPriceLimitX96: 0
+         });
+@@ -727,6 +728,7 @@
+ 
+     /// @notice Get quote for swapping WETH to USDC
+     function getQuoteForWETH(uint24 _fee, uint256 _amountIn) public returns (uint256) {
++        _checkTwap(_fee); // FIX: refuse to quote at a spot price moved away from the pool's TWAP
+         IQuoterV2.QuoteExactInputSingleParams memory quoteParams = IQuoterV2.QuoteExactInputSingleParams({
+             tokenIn: WETH, tokenOut: token0, fee: _fee, amountIn: _amountIn, sqrtPriceLimitX96: 0
+         });
+@@ -794,4 +796,31 @@
+         address operator = IDRLFactory(vaultFactory).getOperator();
+         return operator;
+     }
++
++    // FIX: window of the pool's own price oracle, used as the reference price for every swap quote
++    // (10 minutes: the USDC/WETH 0.01% pool's 76-slot observation ring holds under 30 minutes of history)
++    uint32 private constant TWAP_PERIOD = 600;
++
++    /// @notice FIX: revert if the pool's spot tick is further from its 10-minute TWAP tick than slippageBps
++    /// (1 tick = 0.01% = 1 bps). The QuoterV2 quotes that set every swap's amountOutMinimum simulate the swap
++    /// on this same pool, so a price pushed inside the current transaction would otherwise set its own minimum.
++    function _checkTwap(uint24 _fee) internal view {
++        address pool = PoolAddress.computeAddress(
++            IPeripheryImmutableState(address(quoterV2)).factory(), PoolAddress.getPoolKey(token0, WETH, _fee)
++        );
++        (, int24 spotTick,,,,,) = IUniswapV3PoolTwap(pool).slot0();
++        uint32[] memory secondsAgos = new uint32[](2);
++        secondsAgos[0] = TWAP_PERIOD;
++        (int56[] memory tickCumulatives,) = IUniswapV3PoolTwap(pool).observe(secondsAgos);
++        int56 twapTick = (tickCumulatives[1] - tickCumulatives[0]) / int56(uint56(TWAP_PERIOD));
++        int56 deviation = int56(spotTick) - twapTick;
++        if (deviation < 0) deviation = -deviation;
++        require(deviation <= int56(uint56(slippageBps)), "Price deviates from TWAP");
++    }
+ }
++
++// FIX: view access to the pool's spot tick and TWAP oracle (not in the IUniswapV3Pool interface imported above)
++interface IUniswapV3PoolTwap {
++    function slot0() external view returns (uint160, int24, uint16, uint16, uint16, uint8, bool);
++    function observe(uint32[] calldata secondsAgos) external view returns (int56[] memory, uint160[] memory);
++}

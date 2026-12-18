@@ -190,6 +190,74 @@ Exact assert: `profit == 5_098_626_217_469_779_632` wei ETH.
 
 ---
 
+## Fix
+
+**Restrict initGood to market managers.** `initGood()` gets the market's existing
+`onlyMarketor` modifier, the role check (market-manager bit in the TTS token's `userConfig`)
+that already guards the market's manager-only functions. Only a market manager can then list a
+new normal good. This is item 2 of the mitigation notes above, nothing more: one changed line,
+no storage, interface or other function changes.
+
+```diff
+         bytes calldata _valuedata,
+         address _trader,
+         bytes calldata signature
+-    ) external payable override guardedEntry msgValue returns (bool) {
++    ) external payable override onlyMarketor guardedEntry msgValue returns (bool) {
+         _checkTrader(_trader);
+         if (_initial.amount0() < 500000 || _initial.amount0() > 2 ** 109)
+             revert TTSwapError(36);
+```
+
+**Why it stops the exploit.** The drain depends on one permissionless listing. The child calls
+`initGood(WETH, …)` with 8 flash-loaned WETH and 500,000 units of its own token, whose
+`transferFrom` does nothing and returns `true`. The market values those 500,000 units at the
+8 WETH (`V`) it just took in. Units of that token cost the attacker nothing, and selling a good
+only raises its quantity: `good1Swap` never lowers the good's value `V`. So 65 `buyGood` and
+8 `payGood` calls sell free units for the market's USDT, USDC, WBTC, BNB, SOL, ETH
+and WETH, worth more than the 8 WETH paid in. With the patch the listing step reverts with
+`TTSwapError(2)` because the child contract holds no market-manager role. The revert unwinds the
+flash loan and the attack contract's deployment, so the replay ends in `CREATE failed`. The
+market keeps its 3,595.518442 USDT, 1,851.028885 USDC and 0.02496356 WBTC, and the attacker
+gains nothing.
+
+**Provenance.** TTSwap published no post-mortem and no fix for this deployed market: the
+[ttswap-core](https://github.com/ttswap/ttswap-core) repository moved to a rewritten v2 market.
+Later issues there describe the same class: a worthless good listed by its creator drains real
+pools ([#271](https://github.com/ttswap/ttswap-core/issues/271),
+[#312](https://github.com/ttswap/ttswap-core/issues/312)). In v2 a new good's default safe line
+blocks all its swaps until the Market Manager relaxes it, so trading a new good needs manager
+approval. The patch puts that manager
+approval at the listing step of this version, using the contract's own modifier. The change is
+ours (derived), not TTSwap's code. Two corrections to the sections above: the attacker passed
+`goodConfig = 0` (the protocol defaults), not chosen fee/K values. The rates are the curve's own
+rates for an 8 WETH listing. The profit comes from selling an unlimited number of free units
+against a value that never shrinks, not from a skewed price.
+
+**Verified with Foundry.** The patched source ([patch/src/src/TTSwap_Market.sol](patch/src/src/TTSwap_Market.sol))
+is compiled with the on-chain implementation's exact settings (0.8.29, via-IR), immutables
+carried over. It is etched over the implementation behind the proxy
+([patch/runtime/](patch/runtime/0x97904142f8d4dfa3e54011cf5dc19dbcaf5dd6a6.hex)).
+[test/TTSwapMarket_patch.sol](test/TTSwapMarket_patch.sol) runs the Playground's attack contract
+against both versions:
+
+```bash
+_shared/run_poc.sh 2026-04-TTSwapMarket_exp --match-path test/TTSwapMarket_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_marketDrained` (control, original code) | PASS: attacker +5.098626217469779632 ETH; market USDT 3,595.518442 → 0, USDC 1,851.028885 → 0, WBTC 0.02496356 → 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `CREATE failed` (inner `TTSwapError(2)`); market USDT, USDC, WBTC, WETH and ETH unchanged; attacker +0 |
+| `test_patched_initGoodRejectsNonManager` | PASS: a non-manager listing a real token gets `TTSwapError(2)` |
+| `test_patched_managerListsAndUsersTrade` (functionality) | PASS: a market manager lists a real token against 1 WETH; a user buys 9,914.77 of it and 26.455289 USDT for 0.01 WETH each |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `initGood()`. "Go to the fix" jumps to the `onlyMarketor` revert
+that stops the listing.
+
+---
+
 ## References
 
 - ExVul: https://x.com/exvulsec/status/2049788573554229599

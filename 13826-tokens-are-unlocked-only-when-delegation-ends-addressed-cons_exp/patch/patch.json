@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Unlock on claim once 90 days have passed and half is delegated",
+  "summary": "`delegatePurchased` no longer decides the unlock with `totalDelegated >= purchased`. `claim` applies the legal rule every time it is called (`block.timestamp >= 90 days` and `totalDelegated * 2 >= purchased`), unlocks the full purchased amount and deletes the lock, as SKALE's `TokenLaunchLocker.calculateLockedAmount` does. 600 of 1,000 delegated past 90 days is now claimable.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/skalenetwork/skale-manager/pull/92",
+    "note": "ConsenSys Diligence only recommended implementing the lock per the legal requirement; SKALE marked the issue addressed by skale-manager PR #92 (merge commit 18f67d22c1dd278ec70dc1f66a1600ee382228cf). There the purchased-token lock moved to TokenLaunchLocker: handleDelegationAdd only records the delegated amount and its month, and calculateLockedAmount (run whenever the token checks the locked balance) unlocks when delegated * 2 >= locked and month + 3 <= currentMonth, then deletes the lock and the delegated counter. The patch applies that model to the PoC's reduced state: the check moves from delegatePurchased to claim, with the reduction's own clock (90 days from timestamp 0, the same rule the PoC's FixedState control uses) standing in for the three-month count from the delegation month. Storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/13826-tokens-are-unlocked-only-when-delegation-ends-addressed-cons.sol",
+      "patched": "patch/src/test/13826-tokens-are-unlocked-only-when-delegation-ends-addressed-cons.sol"
+    }
+  ],
+  "test": "test/13826-tokens-are-unlocked-only-when-delegation-ends-addressed-cons_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy claim",
+    "label": "Reverts with buggy claim: the patched claim unlocks and pays the holder's 1,000 SKL, so the run's check that it stays frozen fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 51,
+    "title": "Fix: claim applies the 90-day half-delegation rule",
+    "text": "claim first checks block.timestamp >= 90 days (8,000,000 >= 7,776,000) and totalDelegated * 2 >= purchased (1,200 >= 1,000 SKL). Both hold, so the full 1,000 SKL is unlocked and the lock is deleted. The check runs on every claim, so it no longer matters that the delegation itself did not cover every purchased token."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Same run: holder bought 1,000 SKL",
+      "text": "run() starts as before. purchased is 1,000 SKL, the launch tokens the lock applies to."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "600 SKL is delegated",
+      "text": "More than half and less than all of the purchased amount. The timestamp is already past 90 days."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 47,
+      "title": "Delegation only records the amount",
+      "text": "delegatePurchased adds 600 to totalDelegated. The old totalDelegated >= purchased unlock is gone; the decision now waits for claim."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "The holder claims",
+      "text": "On the vulnerable state this claim reverted with locked. Here it reaches the new check."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 51,
+      "title": "Fix: 90 days passed and half delegated",
+      "text": "8,000,000 >= 7,776,000 and 600 * 2 >= 1,000, so claim unlocks the 1,000 SKL, deletes the lock and transfers it to the holder."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 23,
+      "title": "The holder is paid 1,000 SKL",
+      "text": "claim transfers the unlocked 1,000 SKL from the state to the holder. On the vulnerable state this transfer never ran."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "occurrence": 4,
+      "title": "The frozen balance never appears",
+      "text": "claim returned 1,000 SKL, so buggyClaimed is set. The run requires the buggy claim to fail: require(!buggyClaimed) reverts with buggy claim and the run is rolled back. Re-running the same state, claim pays the holder 1,000 SKL."
+    }
+  ]
+}

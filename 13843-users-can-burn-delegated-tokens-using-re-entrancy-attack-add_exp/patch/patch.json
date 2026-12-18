@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Notify the holder before checking the unlocked amount in burn",
+  "summary": "`_burn` now calls `tokensToSend` first and reads the locked amount after it, as SKALE did in skale-manager#128. A delegation made inside the callback is then counted by the unlocked check, so the burn of delegated tokens reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/skalenetwork/skale-manager/pull/128/commits/c30cafc0b72dc79c20391d8fe72a2389eb85cdaf",
+    "note": "ConsenSys Diligence recommended calling _callTokensToSend before the unlocked-amount check; SKALE shipped exactly that reorder in LockableERC777._burn (commit c30cafc, PR #128). The same commit also moved nonReentrant from transfer/transferFrom/_send onto _callTokensToSend/_callTokensReceived; that part does not address this burn path and is not adopted. The PoC's SkaleTokenGuarded control contract is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/13843-users-can-burn-delegated-tokens-using-re-entrancy-attack-add.sol",
+      "patched": "patch/src/test/13843-users-can-burn-delegated-tokens-using-re-entrancy-attack-add.sol"
+    }
+  ],
+  "test": "test/13843-users-can-burn-delegated-tokens-using-re-entrancy-attack-add_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Token should be unlocked for burning",
+    "label": "Reverts with \"Token should be unlocked for burning\": nothing is burned, the victim keeps its 100e18"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 90,
+    "title": "Fix: the unlocked check now sees the callback's delegation",
+    "text": "tokensToSend has already run, so locked is the 100e18 the callback just delegated and this branch is no longer skipped. Its require needs a balance of locked + amount = 200e18, the victim holds 100e18, so the burn reverts with \"Token should be unlocked for burning\". The revert also undoes the delegation, the mint and the whole run."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "Same attack: the victim is minted 100e18",
+      "text": "run() starts exactly as before. The holder has no delegation, so all 100e18 are unlocked."
+    },
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "The victim burns its full balance",
+      "text": "burnAll calls burn for 100e18. The victim is still registered as its own tokens-sender."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 117,
+      "title": "The holder is notified first",
+      "text": "The patched _burn calls _callTokensToSend on line 87, before it reads the locked amount. tokensToSend now runs before the unlocked check, not between the check and the balance update."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 154,
+      "title": "The callback delegates the 100e18 being burned",
+      "text": "tokensToSend calls delegate for the full amount, as in the vulnerable run. delegated is now 100e18."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 155,
+      "title": "The callback records a delegation of 100e18",
+      "text": "delegatedInCallback reads 100e18. In the vulnerable run this is where the stale check had already passed; here the check has not run yet."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 90,
+      "title": "Fix: the burn of delegated tokens reverts",
+      "text": "locked is read after the callback and is 100e18, so the branch runs. The balance must cover locked + amount = 200e18 but the victim holds 100e18: the burn reverts with \"Token should be unlocked for burning\" and the revert rolls back the delegation and the whole run."
+    }
+  ]
+}

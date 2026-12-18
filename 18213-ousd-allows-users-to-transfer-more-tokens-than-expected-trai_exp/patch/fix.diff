@@ -1,0 +1,11 @@
+--- a/test/18213-ousd-allows-users-to-transfer-more-tokens-than-expected-trai.sol
++++ b/test/18213-ousd-allows-users-to-transfer-more-tokens-than-expected-trai.sol
+@@ -16,7 +16,7 @@
+     }
+ 
+     function transfer(address to, uint256 value) external returns (bool) {
+-        // @> creditsDeducted rounds down instead of checking the token balance first.
++        require(value <= balanceOf(msg.sender), "Transfer greater than balance"); // FIX: check the visible balance first
+         uint256 creditsDeducted = value * creditsPerToken / 1e18;
+         creditBalances[msg.sender] -= creditsDeducted;
+         emit Transfer(msg.sender, to, value);

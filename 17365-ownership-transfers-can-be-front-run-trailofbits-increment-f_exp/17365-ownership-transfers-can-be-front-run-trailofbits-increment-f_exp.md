@@ -73,6 +73,69 @@ The attacker receives 1,000 UA (`1000000000000000000000` base units). The admin 
 
 Replace the one-shot assignment with a two-step transfer. Only the admin may nominate. Only the nominee may accept, and only that acceptance writes `perp`.
 
+## Fix
+
+**Make the deployer perp at construction and restrict transferPerpOwner to the current perp.**
+The constructor sets `perp` to the deployer, and `transferPerpOwner` reverts unless the caller is
+the current `perp`. This is the fix Increment shipped in the released
+[`PerpOwnable.sol`](https://github.com/Increment-Finance/increment-protocol/blob/e7e9938288e4c07df741f09b62e027188c0e92a6/contracts/utils/PerpOwnable.sol).
+Storage layout and the external interface are unchanged. No state variable or error is added.
+
+```diff
+     constructor(Token ua_) {
+         ua = ua_;
++        perp = msg.sender; // FIX: the deployer holds perp from construction
++        emit PerpOwnerTransferred(address(0), msg.sender);
+     }
+ 
+     function transferPerpOwner(address recipient) external virtual {
+         if (recipient == address(0)) revert PerpOwnable_TransferZeroAddress();
+-        // @> VULN: the first caller sets perp. No role and no accept step.
+-        if (perp != address(0)) revert PerpOwnable_OwnershipAlreadyClaimed();
++        // FIX: onlyPerp. Only the current perp (the deployer) can hand perp on.
++        if (msg.sender != perp) revert PerpOwnable_NotPerp();
+         perp = recipient;
+         emit PerpOwnerTransferred(msg.sender, recipient);
+     }
+```
+
+**Why it stops the exploit.** The attack needs `perp` to be unset when Eve calls
+`transferPerpOwner`. After the fix there is never an unset window: the deployer (the PoC's
+`Exploit`, acting as the admin) is `perp` from the constructor on. Eve's call reverts
+`PerpOwnable_NotPerp`. The revert unwinds `run()`, so Eve never becomes `perp`, `pull` is never
+reached and the attacker receives 0 UA instead of 1,000. The deployer can still hand `perp` to the
+market once, and after that only the market holds the role.
+
+**Provenance.** Trail of Bits (TOB-INC-5) recommended moving the logic into `Perpetual` and gating
+`transferPerpOwner` with `hasRole` for the manager or governance role. The published report has no
+fix log. Increment's public repository has the audited `PerpOwnable` at commit `9e63bd0`
+("trail-of-bits-final-report") and the fixed one at `e7e9938` ("initial release"). The release
+makes the deployer `perp` in the constructor, puts `onlyPerp` on `transferPerpOwner` and drops the
+`OwnershipAlreadyClaimed` check. The patch applies that change. For the `onlyPerp` check it reuses
+the PoC's existing `PerpOwnable_NotPerp` error (the same one `pull` uses) instead of adding
+Increment's `PerpOwnable_NotOwner`. `PerpOwnableTwoStep`, the write-up's control model, is left
+unchanged in the patched copy.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/17365-ownership-transfers-can-be-front-run-trailofbits-increment-f.sol](patch/src/test/17365-ownership-transfers-can-be-front-run-trailofbits-increment-f.sol);
+[test/17365-ownership-transfers-can-be-front-run-trailofbits-increment-f_patch.sol](test/17365-ownership-transfers-can-be-front-run-trailofbits-increment-f_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_eve_claims_perp_and_pulls_1000` (control, original code) | PASS: Eve is `perp`, the attacker pulls 1,000 UA |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `PerpOwnable_NotPerp`; `perp` stays the deployer, the attacker holds 0 UA |
+| `test_patched_fundedBookStaysWithDeployer` | PASS: with 1,000 UA in the book, Eve's `take` and `grab` both revert and the reserves stay |
+| `test_patched_deployerHandsPerpToMarket` (functionality) | PASS: the deployer transfers `perp` to the market, the market pulls 1,000 UA, and neither the old deployer nor Eve can move `perp` again |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the `onlyPerp` check that rejects
+Eve.
+
 ## How to reproduce
 
 ```bash

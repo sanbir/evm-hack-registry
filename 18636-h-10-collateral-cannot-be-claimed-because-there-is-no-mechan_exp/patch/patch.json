@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let the config keeper set the claimable collateral factor, and pay claims while some is left",
+  "summary": "`Config._initAllowedBaseKeys` now allows `CLAIMABLE_COLLATERAL_FACTOR` and `_validateRange` caps it at 100%, so the keeper can release capped-impact collateral. `claimCollateral` reverts only when `adjusted <= claimed`, so a released factor pays the trader instead of reverting.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/gmx-io/gmx-synthetics/commit/3099774180530ea1518376edb153791c59f709e4",
+    "note": "H-10 (Sherlock 2023-02-gmx #137): GMX commit 3099774 ('add CLAIMABLE_COLLATERAL_FACTOR to Config') adds the key to allowedBaseKeys and adds it to the factor keys whose value must not exceed 100%. The PoC's reduced _validateRange has no such list, so the cap is one if-statement with the error GMX uses (ConfigValueExceedsAllowedRange). Allowing the key alone does not free the collateral: with the audited `>=` a 100% factor still reverts (the PoC's runFactorOnly shows this). GMX fixed that comparison separately in commit e5e13fe ('fix claiming of collateral', https://github.com/gmx-io/gmx-synthetics/commit/e5e13fed04533525de7c4f88f6497049e428fd06, Sherlock #136), and the patch applies it too. The 'pull/112' link in the Sherlock thread now resolves to an unrelated 2025 PR in gmx-synthetics, so the commits are cited instead."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18636-h-10-collateral-cannot-be-claimed-because-there-is-no-mechan.sol",
+      "patched": "patch/src/test/18636-h-10-collateral-cannot-be-claimed-because-there-is-no-mechan.sol"
+    }
+  ],
+  "test": "test/18636-h-10-collateral-cannot-be-claimed-because-there-is-no-mechan_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "factor set",
+    "label": "Reverts with factor set: the keeper can now set the claimable factor, so the run's check that it is locked out fails and nothing is left stuck"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 250,
+    "title": "Fix: the claimable factor key is allowed",
+    "text": "_initAllowedBaseKeys now marks CLAIMABLE_COLLATERAL_FACTOR, so _validateKey finds it allowed (`if (!allowed)` is false) and setUint goes on instead of reverting InvalidBaseKey. The keeper can release the trader's 1000 USDC, and with the corrected `<=` comparison a 100% factor pays all of it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 345,
+      "title": "Same run: 1000 USDC is recorded as claimable",
+      "text": "credit writes the trader's claimable-collateral amount and mints 1000 USDC into the market, exactly as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 154,
+      "title": "Corrected comparison: nothing released yet",
+      "text": "The factor is still 0, so the adjusted amount is 0. The check is now `adjusted <= claimed`: 0 <= 0 means nothing has been released yet, so this first claim correctly reverts. Once the factor is raised the same check pays."
+    },
+    {
+      "contract": "exploit",
+      "line": 357,
+      "title": "The keeper sets the claimable factor to 100%",
+      "text": "setUint is called with CLAIMABLE_COLLATERAL_FACTOR and 1e30, the same call that reverted InvalidBaseKey on the original Config."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 250,
+      "title": "Fix: the key is in the allow-list",
+      "text": "allowedBaseKeys[CLAIMABLE_COLLATERAL_FACTOR] is true, so `if (!allowed)` is false and _validateKey does not revert InvalidBaseKey."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 260,
+      "title": "The factor is capped at 100%",
+      "text": "1e30 is exactly 100%, so the new range check passes. A larger factor would revert ConfigValueExceedsAllowedRange, because it would pay out more than was recorded."
+    },
+    {
+      "contract": "exploit",
+      "line": 362,
+      "title": "The factor is stored",
+      "text": "setUint returned, so factorSet stays true. The DataStore now holds a factor of 1e30 for the trader's 1000 USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 375,
+      "title": "The lock-out check fails",
+      "text": "The run requires that the keeper could not set the factor. It could, so require(factorSet == false) reverts with factor set and the run is rolled back. On the patched code the trader's next claim is paid the full 1000 USDC."
+    }
+  ]
+}

@@ -412,6 +412,73 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Let only the Squid router call run().** `run()` now opens with
+`require(msg.sender == SQUID_ROUTER, ...)`. `SQUID_ROUTER` is a new constant holding the Squid
+router `0xce16F69375520ab01377ce7B88f5BA8C48F8D666`, the contract whose `squidMulticall()`
+returns this multicall. Nothing else changes: the call types, the loop and the external
+interface stay the same, and the contract has no storage to disturb. This is Remediation item 4
+above.
+
+```diff
+     bytes4 private constant ERC1155_TOKENRECEIVER_INTERFACE_ID = 0x4e2312e0;
++    // FIX: the Squid router (same address on every chain) is the only caller that builds run() calls.
++    address private constant SQUID_ROUTER = 0xce16F69375520ab01377ce7B88f5BA8C48F8D666;
+ 
+     /// @inheritdoc ISquidMulticall
+     function run(Call[] calldata calls) external payable {
++        require(msg.sender == SQUID_ROUTER, "SquidMulticall: caller is not the router"); // FIX
+         for (uint256 i = 0; i < calls.length; i++) {
+             Call memory call = calls[i];
+```
+
+**Why it stops the exploit.** The attack only works because anyone can steer the multicall, the
+address the victim approved, into calling `transferFrom(victim, attacker, 1e18)`. With the fix
+the attacker's EOA is rejected by the first statement of `run()`, before any call is made. The
+transaction reverts with `SquidMulticall: caller is not the router`. The victim keeps its
+1.507274710552108619 ETH, its `type(uint256).max` allowance is untouched and the attacker
+receives nothing. The router can still run routes: it sends the tokens in first, so the
+multicall's calls only ever move its own balance.
+
+**Provenance.** No fix commit, statement or patched redeploy from Squid was found, and the
+multicall on BSC is unchanged. BlockSec's analysis
+([weekly roundup, Apr 6-12 2026](https://blocksec.com/blog/weekly-web3-security-incident-roundup-apr-6-apr-12-2026))
+says the loss was not caused by a contract bug. It came from a user who approved `SquidMulticall`
+instead of the Squid Router, combined with `run()` taking arbitrary targets and calldata from any
+caller. It notes that in normal use the multicall runs as a helper inside the Router's flow, and
+recommends restricting who can call such helpers. The code fix is ours and follows that
+recommendation. The router address is a constant, not an immutable, so the patched runtime can
+be placed over the deployed contract. The pair was checked on BSC, Arbitrum and Base: on each,
+the router's `squidMulticall()` returns `0xaD6C…2F4`. The patch assumes the router is the multicall's only
+legitimate caller. Any other caller Squid relies on would have to be added to the check. BlockSec
+puts the user's total loss at about $517K across five chains. The Key info's "~$512K rescued"
+and Remediation item 5's account of a rescue are not confirmed there.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/router/SquidMulticall.sol](patch/src/contracts/router/SquidMulticall.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live
+`SquidMulticall` at the fork block
+([patch/runtime/](patch/runtime/0xad6cea45f98444a922a2b4fe96b8c90f0862d2f4.hex)).
+[test/SquidMulticallAllowanceDrain_patch.sol](test/SquidMulticallAllowanceDrain_patch.sol) runs the
+exploit transaction's call against both versions:
+
+```bash
+_shared/run_poc.sh 2026-04-SquidMulticallAllowanceDrain_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsApprovedVictim` (control, original code) | PASS: attacker gains 1.0 ETH, victim loses 1.0 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `caller is not the router`; victim keeps 1.507274710552108619 ETH, attacker 0, allowance unchanged |
+| `test_patched_routerRouteStillWorks` (router flow) | PASS: called by the router, a `Default` call pays alice 0.5 ETH and a `FullTokenBalance` call pays bob the remaining 1.499999999999999999 ETH (1 wei hot balance kept) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same `run()` call against the fixed contract. "Go to the fix" stops on the `require` that rejects
+the attacker before the loop starts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project and runs **offline** against a local

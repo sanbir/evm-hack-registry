@@ -1,0 +1,36 @@
+--- a/test/17097-remote-code-execution-through-arbitrary-erc20-implementation.sol
++++ b/test/17097-remote-code-execution-through-arbitrary-erc20-implementation.sol
+@@ -88,17 +88,26 @@
+         offers[listingID][offerID].status = 3;
+     }
+ 
+-    function paySeller(uint256 listingID, uint256 offerID) public {
++    function paySeller(uint256 listingID, uint256 offerID) internal {
+         Listing storage listing = listings[listingID];
+         Offer storage offer = offers[listingID][offerID];
+         uint256 value = offer.value - offer.refund;
+-        if (offer.currency == address(0)) {
+-            require(payable(offer.buyer).send(offer.refund), "ETH refund failed");
+-            require(payable(listing.seller).send(value), "ETH send failed");
++        // FIX: book the payouts instead of sending them; closing the offer no longer calls the currency
++        owed[offer.currency][offer.buyer] += offer.refund;
++        owed[offer.currency][listing.seller] += value;
++    }
++
++    // FIX: payouts are pulled per currency. A token that reverts only blocks withdrawals of itself.
++    mapping(address => mapping(address => uint256)) public owed; // currency => payee => amount
++
++    function withdraw(address currency) external {
++        uint256 amount = owed[currency][msg.sender];
++        owed[currency][msg.sender] = 0;
++        if (currency == address(0)) {
++            (bool ok, ) = payable(msg.sender).call{value: amount}("");
++            require(ok, "ETH send failed");
+         } else {
+-            require(IERC20(offer.currency).transfer(offer.buyer, offer.refund), "Refund failed"); // @> VULN: finalization requires the untrusted currency transfer to succeed
+-            // FIX: let the seller or arbitrator revoke an accepted offer without calling currency, and whitelist currencies
+-            require(IERC20(offer.currency).transfer(listing.seller, value), "Transfer failed");
++            require(IERC20(currency).transfer(msg.sender, amount), "Transfer failed");
+         }
+     }
+ 

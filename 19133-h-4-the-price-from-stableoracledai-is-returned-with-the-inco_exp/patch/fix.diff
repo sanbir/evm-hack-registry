@@ -1,0 +1,13 @@
+--- a/test/19133-h-4-the-price-from-stableoracledai-is-returned-with-the-inco.sol
++++ b/test/19133-h-4-the-price-from-stableoracledai-is-returned-with-the-inco.sol
+@@ -110,8 +110,8 @@
+         );
+         uint256 wethPriceUSD = ethOracle.getPriceUSD();
+         (, int256 price,,,) = priceFeedDAIETH.latestRoundData();
+-        // @> VULN: `price` is 18 decimals; `* 1e10` treats it as 8 and collapses DAI/USD.
+-        return (wethPriceUSD * 1e18) / ((DAIWethPrice + uint256(price) * 1e10) / 2);
++        // FIX: Chainlink DAI/ETH is already 18 decimals, so `price` is averaged as is (no `* 1e10`).
++        return (wethPriceUSD * 1e18) / ((DAIWethPrice + uint256(price)) / 2);
+     }
+ }
+ 

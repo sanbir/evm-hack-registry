@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restrict initGood to market managers",
+  "summary": "initGood() now carries the market's existing `onlyMarketor` modifier, the same role check that already gates the market's manager-only functions. An arbitrary caller can no longer list an attacker-minted token as a normal good, so there is no worthless good to sell for other goods' real inventory.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/exvulsec/status/2049788573554229599",
+    "note": "TTSwap published no post-mortem and no fix for the deployed v1.5 market; the ttswap-core repository moved to a rewritten v2 market. Later issues there describe the same class (github.com/ttswap/ttswap-core/issues/271 and /312: a worthless good listed by its creator drains real pools). In v2 a new good's default safe line blocks all its swaps until the Market Manager relaxes it, so trading a new good needs manager approval. The patch puts that manager approval at the listing step of the v1.5 code, using the market's own `onlyMarketor` modifier. One changed line: no storage, interface or other function changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x97904142f8d4dfa3e54011cf5dc19dbcaf5dd6a6",
+      "chainId": 1,
+      "contractName": "TTSwap_Market",
+      "files": [
+        "src/TTSwap_Market.sol"
+      ]
+    }
+  ],
+  "test": "test/TTSwapMarket_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CREATE failed",
+    "label": "Reverts: initGood rejects the attacker (not a market manager), the flash loan unwinds and the market keeps its inventory"
+  },
+  "fix": {
+    "contract": "0x97904142f8d4dfa3e54011cf5dc19dbcaf5dd6a6",
+    "file": "src/TTSwap_Market.sol",
+    "line": 110,
+    "title": "Fix: only a market manager may list a new good",
+    "text": "initGood() now runs `onlyMarketor` first. The modifier asks the TTS token contract for the caller's user config and reverts here with TTSwapError(2) unless the caller holds the market-manager role. The attacker's child contract holds no role, so the listing of its fake token reverts before any state changes."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 409,
+      "title": "Same attack: the owner starts it",
+      "text": "attack() is called by the attacker exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 413,
+      "title": "The historical attack bytecode is deployed again",
+      "text": "create() runs the same initcode: the factory deploys the child and the fake token, and the child flash-loans 8 WETH from Balancer and calls initGood on the market."
+    },
+    {
+      "contract": "0x97904142f8d4dfa3e54011cf5dc19dbcaf5dd6a6",
+      "file": "src/TTSwap_Market.sol",
+      "line": 282,
+      "title": "initGood is entered, now behind onlyMarketor",
+      "text": "The child calls initGood(WETH, 500000 fake units + 8 WETH, fakeToken, ...) as before. The patched function header adds `onlyMarketor`, which runs before any of the listing logic."
+    },
+    {
+      "contract": "0x97904142f8d4dfa3e54011cf5dc19dbcaf5dd6a6",
+      "file": "src/TTSwap_Market.sol",
+      "line": 110,
+      "title": "Fix: the caller is not a market manager",
+      "text": "The TTS token contract reports no market-manager role for the attacker's child contract, so onlyMarketor reverts with TTSwapError(2). The fake token is never listed, the 8 WETH is never invested and no buyGood/payGood drain can follow."
+    },
+    {
+      "contract": "exploit",
+      "line": 415,
+      "title": "Everything unwinds",
+      "text": "The revert unwinds the flash loan and the child's deployment, so create() returns address(0) and attack() reverts with \"CREATE failed\". The market keeps its USDT, USDC, WBTC, BNB, SOL and WETH, and the attacker gets nothing."
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+--- a/contracts/core/liquidity.sol
++++ b/contracts/core/liquidity.sol
+@@ -482,7 +482,7 @@
+         // update state
+         Liquidity.Data storage lq = liquidity.get(msg.sender, leftPt, rightPt);
+ 
+-        if (withRet.yc > 0 || withRet.xc > 0) {
++        if (leftPt <= currentState.currentPoint && rightPt > currentState.currentPoint) {
+             state.liquidity = curLiquidity - liquidDelta;
+             state.liquidityX = withRet.liquidityX;
+             state.feeTimesL -= liquidDelta * lq.feeVote;

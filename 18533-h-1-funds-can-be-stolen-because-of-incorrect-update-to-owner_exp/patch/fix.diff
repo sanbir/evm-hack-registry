@@ -1,0 +1,14 @@
+--- a/test/18533-h-1-funds-can-be-stolen-because-of-incorrect-update-to-owner.sol
++++ b/test/18533-h-1-funds-can-be-stolen-because-of-incorrect-update-to-owner.sol
+@@ -105,9 +105,9 @@
+             rolloverQueue[index].epochId = epoch;
+         } else {
+             rolloverQueue.push(QueueItem({assets: amount, receiver: msg.sender, epochId: epoch}));
++            // FIX: only a new queue item sets the index; an update keeps the caller's own slot.
++            ownerToRollOverQueueIndex[msg.sender] = rolloverQueue.length;
+         }
+-        // @> VULN: existing rollovers are pointed at the last queue index.
+-        ownerToRollOverQueueIndex[msg.sender] = rolloverQueue.length;
+     }
+ 
+     /// Same check as Carousel.notRollingOver: only the item selected by the

@@ -81,6 +81,58 @@ One thousand DAI that the rebalancer had just bought, and that the comment says 
 
 Replace `||` with `&&`, so a collateral that is either pool token is skipped. DAI then stays as the DAI that was just bought, and only non-pool collaterals are swapped.
 
+## Fix
+
+**Skip a collateral that is either pool token with && instead of ||.** The DAI skip in
+`SellUSSDBuyCollateral` becomes `token != token0 && token != token1`, and its comment says so.
+Those two lines are the only change: the storage layout, the interface and the rest of the
+function are as before.
+
+```diff
+                 } else {
+-                    // @> VULN: `||` is true for every token, so DAI is not skipped and pathbuy sells it.
+-                    if (collateral[i].token != uniPool.token0() || collateral[i].token != uniPool.token1()) {
++                    // FIX: `&&` skips a collateral that is either pool token, so DAI's pathbuy never runs.
++                    if (collateral[i].token != uniPool.token0() && collateral[i].token != uniPool.token1()) {
+                         // don't touch DAI if it's needed to be bought (it's already bought)
+                         IUSSD(USSD).UniV3SwapInput(collateral[i].pathbuy, daibought / portions);
+                     }
+```
+
+**Why it stops the exploit.** The harm is the second leg selling DAI's `daibought/portions`
+slice. DAI is `token1` of the USSD/DAI pool, so with `&&` the condition is false for DAI and its
+`pathbuy` is never called. COLL is neither pool token and is still bought. The same rebalance
+sells 2000 USSD for 2000 DAI, counts 2 underweight collaterals, sells 0 DAI on the DAI path and
+buys 1000 COLL, so the treasury keeps 1000 DAI and the sink receives nothing. The run's check
+that 1000 DAI was sold off (`require(sold == 1000e18, "sold off")`) reverts and the run is rolled back.
+
+**Provenance.** The Sherlock finding
+([issue 193](https://github.com/sherlock-audit/2023-05-USSD-judging/issues/193)) recommends
+replacing `||` with `&&`; the patch applies that. USSD's own fix
+([commit 58d1fe0](https://github.com/USSDofficial/ussd-contracts/commit/58d1fe09d64dffa301fe1359f9d1ea2be58dad20))
+replaced the condition with `collateral[i].pathbuy.length > 0`, which depends on DAI being
+configured with an empty `pathbuy`. This reduction gives DAI a non-empty DAI-to-DAI `pathbuy` to
+make the sold amount visible, so the shipped check would not skip it here. The `&&` check
+removes the wrong condition itself, whatever the configured path.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/19131-h-2-ussdrebalancersolsellussdbuycollateral-the-check-of-whet.sol](patch/src/test/19131-h-2-ussdrebalancersolsellussdbuycollateral-the-check-of-whet.sol);
+[test/19131-h-2-ussdrebalancersolsellussdbuycollateral-the-check-of-whet_patch.sol](test/19131-h-2-ussdrebalancersolsellussdbuycollateral-the-check-of-whet_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_sells_dai_that_should_stay` (control, original code) | PASS: 2000 DAI bought, 1000 DAI sold to the sink, treasury left with 0 DAI and 1000 COLL |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `sold off`; the sink holds 0 DAI; the same rebalance leaves the treasury 1000 DAI and 1000 COLL |
+| `test_patched_reversedPoolStillBuysNonPoolCollateral` (functionality) | PASS: with DAI as `token0` the first leg takes the other branch; DAI is still skipped and 1000 COLL is bought |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed rebalancer. "Go to the fix" stops on the `&&` check that skips DAI.
+
 ## How to reproduce
 
 ```bash

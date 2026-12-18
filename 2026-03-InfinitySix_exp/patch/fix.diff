@@ -1,0 +1,34 @@
+--- a/blackpanthercontract.sol
++++ b/blackpanthercontract.sol
+@@ -825,7 +825,7 @@
+         user.unwithdrawnSalary = 0; 
+         user.totalWithdrawn += totalUsdtToWithdraw;
+ 
+-        uint256 effectivePrice = twapPrice > minTwapPrice ? twapPrice : minTwapPrice;
++        uint256 effectivePrice = _settlementPrice(); // FIX: never below the live pool price
+ 
+         uint256 tokensToTransfer = (totalUsdtToWithdraw * WAD) / effectivePrice;
+         require(projectToken.balanceOf(address(this)) >= tokensToTransfer, "Not enough tokens in contract");
+@@ -1036,6 +1036,22 @@
+         require(msg.sender == DEVELOPER, "Only developer can rescue tokens");
+         require(tokenAddress != address(projectToken), "Cannot drain reward tokens");
+         IERC20(tokenAddress).safeTransfer(DEVELOPER, amount);
++    }
++
++    // FIX: withdraw() pays USDT-denominated rewards in i6. Price them at the higher of the
++    // TWAP and the pool's current spot price, so a payout never buys more i6 than the pool
++    // would sell for that USDT right now (a same-transaction pump cannot outrun the TWAP).
++    function _settlementPrice() internal view returns (uint256 price) {
++        price = twapPrice > minTwapPrice ? twapPrice : minTwapPrice;
++        if (uniswapPair == address(0)) return price;
++        IUniswapV2Pair pair = IUniswapV2Pair(uniswapPair);
++        (uint112 reserve0, uint112 reserve1, ) = pair.getReserves();
++        if (reserve0 == 0 || reserve1 == 0) return price;
++        (uint256 reserveToken, uint256 reserveUsdt) = pair.token0() == address(projectToken)
++            ? (uint256(reserve0), uint256(reserve1))
++            : (uint256(reserve1), uint256(reserve0));
++        uint256 spotPrice = (reserveUsdt * WAD) / reserveToken;
++        if (spotPrice > price) price = spotPrice;
+     }
+ }
+ 

@@ -1,0 +1,29 @@
+--- a/test/18772-h-01-user-can-receive-too-few-tokens-when-l2comptroller-is-u.sol
++++ b/test/18772-h-01-user-can-receive-too-few-tokens-when-l2comptroller-is-u.sol
+@@ -101,6 +101,7 @@
+     error OnlySelf();
+     error OnlyOwner();
+     error Paused();
++    error DecreasingBurntAmount(address depositor, uint256 prevBurntAmount, uint256 givenBurntAmount);
+ 
+     constructor(MockERC20 _tokenToBurn, MockERC20 _tokenToBuy) {
+         tokenToBurn = _tokenToBurn;
+@@ -146,10 +147,15 @@
+             revert ExceedingClaimableAmount(l1Depositor, 0, 0);
+         }
+ 
+-        // RECOMMENDED FIX (dHEDGE PR #17) — enforce monotonic increase:
+-        //   if (totalAmountBurntOnL1 < l1BurntAmountOf[l1Depositor]) revert DecreasingBurntAmount();
++        uint256 prevBurntAmount = l1BurntAmountOf[l1Depositor];
++
++        // FIX (dHEDGE PR #17): a failed message replayed out of order must not lower the recorded total.
++        if (totalAmountBurntOnL1 < prevBurntAmount) {
++            revert DecreasingBurntAmount(l1Depositor, prevBurntAmount, totalAmountBurntOnL1);
++        }
++
+         // Store the new total amount of tokens burnt on L1 and claimed against on L2.
+-        l1BurntAmountOf[l1Depositor] = totalAmountBurntOnL1; // @> VULN: no monotonic-increase guard — an out-of-order replay carrying a SMALLER totalAmountBurntOnL1 overwrites a previously-recorded larger value, permanently under-crediting the depositor
++        l1BurntAmountOf[l1Depositor] = totalAmountBurntOnL1;
+ 
+         // Try to buy back and transfer the MTy now. If the pool is empty this
+         // reverts; we swallow it and DO NOT update claimedAmountOf, so the amount

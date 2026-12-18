@@ -1,0 +1,40 @@
+--- a/test/10281-h-9-signers-can-bypass-checks-and-change-threshold-within-a.sol
++++ b/test/10281-h-9-signers-can-bypass-checks-and-change-threshold-within-a.sol
+@@ -89,6 +89,7 @@
+     error SignersCannotChangeThreshold();
+     error NotCalledFromSafe();
+     error InvalidSigners();
++    error SignersCannotChangeOwners(); // FIX
+ 
+     Safe public safe;
+     uint256 public minThreshold;
+@@ -96,6 +97,7 @@
+     uint256 public thresholdBefore;
+     address public hatAdmin;
+     mapping(address => bool) public wearsHat;
++    bytes32 internal _existingOwnersHash; // FIX: owners recorded by checkTransaction
+ 
+     constructor(Safe _safe, uint256 _min, uint256 _target) {
+         safe = _safe;
+@@ -120,14 +122,20 @@
+         if (validSigCount < safe.getThreshold() || validSigCount < minThreshold) {
+             revert InvalidSigners();
+         }
++        // FIX: record the existing owners for the post-flight check
++        _existingOwnersHash = keccak256(abi.encode(safe.getOwners()));
+     }
+ 
+     function checkAfterExecution(bytes32, bool) external virtual {
+         if (msg.sender != address(safe)) revert NotCalledFromSafe();
+-        // @> VULN: compared to the post-tx signer count, so removeOwner can lower the threshold in this transaction
++        // FIX: the owner set is pinned below, so this count can no longer be lowered in the same transaction
+         if (safe.getThreshold() != _getCorrectThreshold()) {
+             revert SignersCannotChangeThreshold();
+         }
++        // FIX: prevent signers from changing the owners
++        if (keccak256(abi.encode(safe.getOwners())) != _existingOwnersHash) {
++            revert SignersCannotChangeOwners();
++        }
+     }
+ 
+     function _getCorrectThreshold() internal view returns (uint256 _threshold) {

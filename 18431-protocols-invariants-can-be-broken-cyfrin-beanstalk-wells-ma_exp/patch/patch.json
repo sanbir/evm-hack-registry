@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Round ConstantProduct2.calcReserve up instead of to the nearest integer",
+  "summary": "`calcReserve` now divides with `LibMath.roundUpDiv` instead of `roundedDiv`, as Beanstalk did in Basin. A one-token exit can no longer leave the reserve a unit too low, so `totalSupply() <= calcLpTokenSupply(reserves)` holds after every step and the final withdrawal pays out instead of underflowing.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/BeanstalkFarms/Basin/pull/84/commits/876da9a8f0df4118a701299397b36065c8a92530",
+    "note": "Beanstalk's response to the finding: ConstantProduct2::calcReserve rounds up instead of to the nearest number (roundedDiv replaced by roundUpDiv in LibMath), calcLpTokenSupply keeps rounding down, and the Well maintains the looser invariant calcLpTokenSupply(reserves) >= totalSupply(). The patch applies those two source lines verbatim. The other half of the response (calcLPTokenUnderlying from H-03) keeps the proportional split for ConstantProduct2, so removeLiquidity is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18431-protocols-invariants-can-be-broken-cyfrin-beanstalk-wells-ma.sol",
+      "patched": "patch/src/test/18431-protocols-invariants-can-be-broken-cyfrin-beanstalk-wells-ma.sol"
+    }
+  ],
+  "test": "test/18431-protocols-invariants-can-be-broken-cyfrin-beanstalk-wells-ma_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "totalSupply did not drift above calc supply",
+    "label": "Reverts with the PoC's own check: totalSupply stays below calcLpTokenSupply and the 324542928 LP exit pays out 204746277 token0"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 374,
+    "occurrence": 1,
+    "title": "Fix: the one-token exit asks for a reserve rounded up",
+    "text": "The first one-token exit (5267 LP for token0) solves the new reserve with `calcReserve`, which now rounds up (line 145, `roundUpDiv`). On the original code this exit rounded to nearest, left the reserve one unit low and put totalSupply 16 above calcLpTokenSupply, the start of the drift. Rounded up, the Well keeps the marginal unit and the invariant totalSupply() <= calcLpTokenSupply(reserves) holds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 432,
+      "title": "Same sequence as before",
+      "text": "run() replays the finding's add/remove sequence with the same magic numbers, starting from the 1000/1000 Well with 1e27 LP."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 374,
+      "occurrence": 1,
+      "title": "Fix: calcReserve rounds the new reserve up",
+      "text": "The first one-token exit gets its new reserve from ConstantProduct2.calcReserve, which now divides with roundUpDiv. The Well pays out at most the exact amount, so calcLpTokenSupply(reserves) stays at or above totalSupply()."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 315,
+      "title": "Proportional withdrawal, unchanged",
+      "text": "removeLiquidity still pays `lpAmountIn * reserves[i] / lpTokenSupply`, rounded down. Starting from calcLpTokenSupply >= totalSupply, that split keeps the inequality, so it is not touched by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 443,
+      "title": "The invariant holds after the sequence",
+      "text": "totalSupply() = 11147372824829848634002160778655 (the same as before) but calcLpTokenSupply(reserves) = 11147372824829848634007585055128, 5424276473 above it. On the original code it was 3479563729 below."
+    },
+    {
+      "contract": "exploit",
+      "line": 459,
+      "title": "The 324542928 LP exit succeeds",
+      "text": "removeLiquidityOneToken for the remaining 324542928 LP no longer underflows: it pays out 204746277 token0, so finalWithdrawReverted stays false."
+    },
+    {
+      "contract": "exploit",
+      "line": 464,
+      "title": "The PoC's own harm check fails",
+      "text": "require(totalSupplyAfter > calcSupplyAfter) reverts with \"totalSupply did not drift above calc supply\": the drift the attack depends on never happens."
+    }
+  ]
+}

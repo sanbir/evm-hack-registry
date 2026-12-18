@@ -180,6 +180,110 @@ flowchart TD
 4. **Bound pool-excess exposure in `execute()`.** Only charge `_POOL_EXCESS_` when execution is provably initiated by an authorized operator (not merely by *any* caller that reaches `execute` via the paymaster). Alternatively, refuse to spend excess on externally-triggered executions, requiring the checkout to be fully funded (`heldAmount == targetAmount`) before payout.
 5. **Add kill-switch / pause to the old BOC.** Legacy relay contracts should carry a self-disable/pause that the team can flip the moment they are superseded, so a forgotten trust grant cannot be exercised later.
 
+## Fix
+
+**Restrict the old CheckoutPool's swap() and bridge() to an owner-set operator.** The old pool
+(`0x1304…c01A`) gets the operator gate the protocol added in its later CheckoutPool: an
+`operator` address, `setOperator()` (only the owner) and an `onlyOperator` modifier on `swap()`
+and `bridge()`. `operator` is appended after the last existing state variable, so the storage
+layout does not move; no existing function signature changes. This is the change Fun.xyz
+shipped in the later CheckoutPool ([`0x1929…d215`](https://polygonscan.com/address/0x1929347e025d4f5f8d6b2bd2261e2f4efcacd215#code)),
+ported to the old one.
+
+```diff
+     mapping(address depositAddress => CheckoutState checkout)
+         internal _CHECKOUTS_;
+ 
++    /// @dev Appended after the existing state variables (storage layout unchanged).
++    address public operator;
++
++    error OnlyOperatorAllowed(address caller, address operator);
++
+...
++    modifier onlyOperator() {
++        if (msg.sender != operator) {
++            revert OnlyOperatorAllowed(msg.sender, operator);
++        }
++        _;
++    }
+...
++    function setOperator(address newOperator) external onlyOwner {
++        operator = newOperator;
++    }
+...
+     function swap(
+         address depositAddress,
+         SwapParams calldata swapParams
+     )
+         external
+         notExpired(_CHECKOUTS_[depositAddress].params.expiration)
+         allowedSwapTarget(swapParams.target)
++        onlyOperator
+     {
+...
+     function bridge(
+         address depositAddress,
+         BridgeParams calldata bridgeParams
+     )
+         external
+         notExpired(_CHECKOUTS_[depositAddress].params.expiration)
+         allowedBridgeTarget(bridgeParams.target)
++        onlyOperator
+     {
+```
+
+**Why it stops the exploit.** `swap()` and `bridge()` both make the pool `CALL` a caller-chosen
+target with caller-chosen calldata, and with `_ALLOW_ALL_` on, any target passes. The old pool is
+still an operator of CheckoutPaymaster, so that call can be
+`activateAndCall(CheckoutPool, execute(...))`, which the paymaster accepts and forwards to the new
+pool's `execute()`. With the gate, the attacker's `bridge()` reverts with
+`OnlyOperatorAllowed(0x6ff2…d970, 0x0)` before any call leaves the pool: the attacker's smart
+account gets 0 USDC instead of 85,730, CheckoutPool keeps its 85,737.269319 USDC, its USDC excess
+is unchanged and the planted checkout is never executed. `swap()` is gated too because on the
+original code it is the same door: the test suite shows it pays the attacker the same 85,730 USDC.
+
+**Provenance.** The old pool's verified source marks both functions
+`// TODO: Only allow to be executed by an operator.`; the later CheckoutPool implements exactly
+this `operator` / `setOperator` / `onlyOperator` check on `swap()` and `bridge()`. Two deviations
+keep the patch minimal: `operator` is appended at the end instead of after `FORWARDER_FACTORY`
+(where the new contract has it, which would shift every later slot), and the error is declared in
+`CheckoutPool.sol` instead of the shared errors interface. The later contract also gates
+`executeWithPaymaster()` / `forwardFund()` and makes `execute()` paymaster-only; those are not
+needed to stop this attack and are left out. [BlockSec's analysis](https://blocksec.com/blog/weekly-web3-security-incident-roundup-mar-16-mar-22-2026)
+names the missing operator restriction on the legacy `bridge()` as the root cause and also
+recommends removing stale contracts from the paymaster's operator set; that is an operational
+step (`setOperators([oldPool], false)` on CheckoutPaymaster), not a code change, and it is not
+modelled here. No Fun.xyz post-mortem or fix commit for the old pool was found. Two corrections
+to the sections above: the old pool, CheckoutPool and CheckoutPaymaster all have verified source
+on Polygonscan ([old pool](https://polygonscan.com/address/0x13046f513802de93f3fc48f0cdb2cb7df22ec01a#code)),
+and the real `bridge()` has no `require(_ALLOW_ALL_())` and no caller check at all (`_ALLOW_ALL_`
+only lets any target pass `allowedBridgeTarget`). Per BlockSec, the attacker created the
+checkouts in both pools themselves with `deposit()` (the new pool's for 85,730 USDC with 1 USDC
+held) and made their smart account the UserOperation's sender and paymaster.
+
+**Verified with Foundry.** The patched source ([patch/src/src/CheckoutPool.sol](patch/src/src/CheckoutPool.sol))
+is compiled with the old pool's exact settings (solc 0.8.20, optimizer 200 runs, `paris`; the
+verified source reproduces the on-chain runtime byte for byte), the `ENTRY_POINT` immutable
+carried over, and etched over `0x1304…c01A` at the fork block
+([patch/runtime/](patch/runtime/0x13046f513802de93f3fc48f0cdb2cb7df22ec01a.hex)).
+[test/unverified_1304_patch.sol](test/unverified_1304_patch.sol) runs the same attack against
+both versions:
+
+```bash
+_shared/run_poc.sh 2026-03-unverified_1304_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_bridgeDrainsCheckoutPool` (control, original code) | PASS: attacker smart account 0 → 85,730 USDC; CheckoutPool loses 85,730 USDC, excess drops by 85,729 USDC |
+| `test_vulnerable_swapAlsoDrainsCheckoutPool` (control, original code) | PASS: the same call through `swap()` also pays the attacker 85,730 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `OnlyOperatorAllowed`; attacker 0 USDC, CheckoutPool keeps 85,737.269319 USDC, excess unchanged, checkout not executed |
+| `test_patched_swapIsOperatorOnly` (patched code) | PASS: the `swap()` route reverts with `OnlyOperatorAllowed`; no USDC moves |
+| `test_patched_operatorCanBridgeHonestCheckout` (functionality) | PASS: the owner sets an operator; a user's 100 USDC checkout to chain 1 bridges when the operator calls `bridge()` (a stranger's call reverts) and the checkout is closed |
+
+The EVM Playground above has no **Patched** mode for this hack: its recorded data has no source
+view for the old pool, so there is nothing to show the fix in.
+
 ## How to reproduce
 The PoC runs **fully offline** via the shared anvil harness from the committed fork state — no RPC needed. From the registry root:
 

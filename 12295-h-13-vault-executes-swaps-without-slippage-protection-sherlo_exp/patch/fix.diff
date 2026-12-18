@@ -1,0 +1,38 @@
+--- a/test/12295-h-13-vault-executes-swaps-without-slippage-protection-sherlo.sol
++++ b/test/12295-h-13-vault-executes-swaps-without-slippage-protection-sherlo.sol
+@@ -92,11 +92,11 @@
+         router = _router;
+     }
+ 
+-    function swapTokensMulti(uint256 amount) external returns (uint256) {
+-        uint256 amountOutMinimum = IQuoter(address(router)).quoteExactInput(
+-            abi.encodePacked(address(tokenIn), uint24(3000), address(tokenOut)),
+-            amount
+-        ); // @> VULN: min-out is the in-transaction spot quote, so a sandwich already in this tx sets the floor
++    function swapTokensMulti(uint256 amount, uint256 amountOutMinimum) external returns (uint256) {
++        // FIX: amountOutMinimum is the caller's floor, quoted off-chain before this transaction
++        // and passed in calldata (Derby's fix added SwapInOut.amountOutMin). The vault no longer
++        // quotes the pool it is about to trade: a same-transaction quote already includes any
++        // earlier trade in this transaction, so it could never reject a sandwiched fill.
+ 
+         uint256 balanceBefore = tokenOut.balanceOf(address(this));
+         ISwapRouter.ExactInputParams memory params = ISwapRouter.ExactInputParams({
+@@ -136,7 +136,7 @@
+         uint256 capital = tokenIn.balanceOf(address(this));
+ 
+         router.sellTokenIn(333 ether, address(this));
+-        vaultGot = vault.swapTokensMulti(500 ether);
++        vaultGot = ISwapVaultV1(address(vault)).swapTokensMulti(500 ether);
+         router.sellTokenOut(tokenOut.balanceOf(address(this)), address(this));
+ 
+         profit = tokenIn.balanceOf(address(this)) - capital;
+@@ -145,3 +145,9 @@
+         require(tokenOut.balanceOf(address(vault)) == vaultGot, "vault kept the bad fill");
+     }
+ }
++
++/// The pre-fix SwapVault entry point, which the patched vault no longer has. The unchanged
++/// attack reaches the same swapTokensMulti(uint256) selector with the same argument through it.
++interface ISwapVaultV1 {
++    function swapTokensMulti(uint256 amount) external returns (uint256);
++}

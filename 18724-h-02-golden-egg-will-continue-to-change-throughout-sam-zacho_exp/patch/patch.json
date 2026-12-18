@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Snapshot the total minted on the first samMint and use it for editionMaxMintable",
+  "summary": "The first `samMint` stores `_totalMinted()` in `_totalMintedSnapshot`, and past the cutoff `editionMaxMintable()` clamps that snapshot instead of the live total. The golden egg `(mintRandomness % editionMaxMintable) + 1` is then fixed when the SAM starts, so later SAM mints cannot move it off the token the buyer paid for.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/soundxyz/sound-protocol/blob/cd04022e178d071c3e86d201106335bc960161c4/contracts/core/SoundEditionV1_2.sol#L318-L332",
+    "note": "Zach Obront's recommendation: snapshot total minted on the first samMint and use it for editionMaxMintable(). Sound confirmed the fix in PR #17 of its private repository; the shipped code is in the public SoundEditionV1_2 (_totalMintedSnapshot / _totalMintedSnapshotInitialized set in samMint, read in editionMaxMintable). The patch applies that snapshot verbatim to the PoC's SoundEdition. It keeps the PoC's clamp to editionMaxMintableUpper: V1_2 also replaced that clamp with max(lower, t), a separate change that lets SAM mint past the upper cap, which this finding does not need. The two new state variables are appended after ownerOf; OpenGoldenEggMetadata, the EditionFixed control and the Exploit are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18724-h-02-golden-egg-will-continue-to-change-throughout-sam-zacho.sol",
+      "patched": "patch/src/test/18724-h-02-golden-egg-will-continue-to-change-throughout-sam-zacho.sol"
+    }
+  ],
+  "test": "test/18724-h-02-golden-egg-will-continue-to-change-throughout-sam-zacho_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "egg did not move to 3",
+    "label": "Reverts with egg did not move to 3: the egg stays token 4, which the buyer holds, and the 100 USDC purchase is rolled back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 73,
+    "occurrence": 5,
+    "title": "Fix: editionMaxMintable reads the snapshot, not the live total",
+    "text": "The SAM mint has raised total minted to 5, but the first samMint stored 4 in _totalMintedSnapshot. editionMaxMintable() now clamps the snapshot, so it returns 4 and the egg stays (7 % 4) + 1 = 4, the token the buyer holds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "Same run: the fixed-price sale has minted 4 tokens",
+      "text": "run() starts as before. mintRandomness is 7 and the seller holds ids 1 through 4. No samMint has happened, so no snapshot exists yet."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 74,
+      "title": "editionMaxMintable returns the live total, 4",
+      "text": "Before the SAM starts there is no snapshot, so the function clamps _totalMinted() as before: 4."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 122,
+      "title": "The egg is (7 % 4) + 1 = 4",
+      "text": "OpenGoldenEggMetadata is unchanged. The buyer treats id 4 as the golden egg."
+    },
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "The buyer pays the seller 100 USDC for token 4",
+      "text": "The payment and the transfer of token 4 to the buyer run as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 80,
+      "title": "The first SAM mint takes the snapshot",
+      "text": "No snapshot exists yet, so samMint stores the total minted, 4, and marks the snapshot as taken. Then it mints token 5 to the later minter as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 73,
+      "occurrence": 5,
+      "title": "Fix: editionMaxMintable reads the snapshot",
+      "text": "Total minted is 5, but the snapshot is set, so t is 4. The egg read again is (7 % 4) + 1 = 4, the token the buyer holds."
+    },
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "The egg did not move: the run reverts",
+      "text": "The run requires the egg to have moved to 3. It is still 4, so require reverts with egg did not move to 3 and the purchase is rolled back: the seller ends with 0 USDC."
+    }
+  ]
+}

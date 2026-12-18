@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Book offer payouts for withdrawal instead of transferring the currency at finalization",
+  "summary": "`paySeller` now credits the buyer refund and the seller payout to `owed[currency][payee]`, and payees pull them with `withdraw(currency)`. `finalize` never calls the offer currency, so a token that reverts on `transfer` can no longer keep an accepted offer open; it can only block withdrawals of itself.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/origin.pdf",
+    "note": "Trail of Bits (TOB-Origin-003) recommends, short term, a way to close an accepted offer without calling the _currency contract, and long term a currency whitelist. Origin risk-accepted the finding (Appendix D fix log: the token whitelist was to live in the client layer), so there is no protocol code fix. The patch applies the short-term recommendation to the existing close path: finalize books the payouts and a separate withdraw(currency) pays them, the pull-payment design ToB also suggests in Appendix B. A whitelist was not used because in this model the Exploit deploys the Marketplace, so an owner-managed whitelist would be controlled by the attacker. paySeller becomes internal (it is private in Origin's contract): a public booking function would let anyone credit payouts. The ETH branch is booked the same way, since a buyer contract that rejects ETH would brick it the same way. Storage layout of the existing variables is unchanged; owed is appended after offers."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/17097-remote-code-execution-through-arbitrary-erc20-implementation.sol",
+      "patched": "patch/src/test/17097-remote-code-execution-through-arbitrary-erc20-implementation.sol"
+    }
+  ],
+  "test": "test/17097-remote-code-execution-through-arbitrary-erc20-implementation_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "offer finalized",
+    "label": "Reverts with offer finalized: finalize closes the offer (status 3) without touching the malicious token, so it is not stuck"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 97,
+    "title": "Fix: the seller payout is booked, not transferred",
+    "text": "paySeller adds the 1000-token payout to owed[currency][seller] (and the 0 refund to the buyer's entry) instead of calling currency.transfer. The malicious token is never called during finalize, so its reverting transfer cannot stop the offer from closing. The seller can pull the payout later with withdraw(currency); for this token that withdrawal would revert, but it no longer holds the offer hostage."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Same attack: Bob offers a malicious ERC20",
+      "text": "run() calls makeOffer with the custom token for 1000 units, as before. Its transferFrom returns true, so the offer is stored."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 72,
+      "title": "The currency is still saved on the offer",
+      "text": "The fix does not restrict makeOffer: the offer's currency is the attacker token."
+    },
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "The seller accepts the offer",
+      "text": "Alice accepts and the offer status becomes 2 (accepted)."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Finalization is attempted",
+      "text": "The seller calls finalize, which runs paySeller."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 97,
+      "title": "Fix: the payout is booked, the token is not called",
+      "text": "paySeller credits 1000 tokens to the seller in owed instead of calling currency.transfer, so the token's reverting transfer never runs."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 88,
+      "occurrence": 2,
+      "title": "The offer is finalized",
+      "text": "finalize sets the status to 3. The accepted offer is closed instead of stuck."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "The grief fails",
+      "text": "finalized is true and the status is 3, not 2, so require(!finalized && stuck) reverts with offer finalized and the whole run is rolled back."
+    }
+  ]
+}

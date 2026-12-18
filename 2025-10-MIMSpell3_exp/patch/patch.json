@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Keep the solvency flag set when a custom cook action runs",
+  "summary": "In `cook()`, the fallback branch for unknown actions no longer replaces `status` with the struct `_additionalCookAction()` returns. It can only add `needsSolvencyCheck`, so a trailing no-op action 0 cannot clear the flag that `ACTION_BORROW` set, and the end-of-cook `_isSolvent` check runs.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://rekt.news/abracadabra-rekt3",
+    "note": "Third-party analyses (rekt.news, Halborn, Verichains, Hacken) name the cause: the attacker cooked actions [5, 0]; ACTION_BORROW (5) set needsSolvencyCheck, then action 0 fell through to the empty virtual _additionalCookAction(), whose zero-initialized CookStatus overwrote status, so the solvency check was skipped. Abracadabra published no code fix: it paused borrowing on the affected cauldrons and bought back the MIM. The upstream CauldronV4.sol (abracadabra-money-contracts) still has the same `status = returnStatus` line. The one-line code fix is ours. The two vulnerable masters (PrivilegedCheckpointCauldronV4 0x5e70f7… for cauldrons 1-2, PrivilegedCauldronV4 0xa9b386… for cauldrons 3-6) compile the same CauldronV4.sol, so the same patched file is etched over both."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x5e70f7acb8ec0231c00220d11c74dc2b23187103",
+      "chainId": 1,
+      "contractName": "PrivilegedCheckpointCauldronV4",
+      "files": [
+        "src/cauldrons/CauldronV4.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0xa9b386dcd598acf3ce53460631feefbba730cbf3",
+      "chainId": 1,
+      "contractName": "PrivilegedCauldronV4",
+      "files": [
+        "src/cauldrons/CauldronV4.sol"
+      ]
+    }
+  ],
+  "test": "test/MIMSpell3_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts in the restored solvency check on the first cook(): no MIM borrowed, the six cauldrons keep 1.79M MIM (replay: empty revert at the oracle read the recorded state lacks; on mainnet \"Cauldron: user insolvent\")"
+  },
+  "fix": {
+    "contract": "0x5e70f7acb8ec0231c00220d11c74dc2b23187103",
+    "file": "src/cauldrons/CauldronV4.sol",
+    "line": 528,
+    "title": "Fix: action 0 can no longer clear the solvency flag",
+    "text": "Action 0 is not a built-in action, so cook() hands it to `_additionalCookAction()`, which in this contract is empty and returns a zeroed `CookStatus`. The old code assigned that whole struct to `status`, wiping the `needsSolvencyCheck` flag the borrow had just set. The patched line only ORs in the returned flag, so it stays true."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Same attack: cook [ACTION_BORROW, action 0] on cauldron #1",
+      "text": "The exploit asks cauldron #1 to borrow its entire MIM balance to the exploit contract, followed by a no-op action 0, with no collateral posted. Same calldata as the vulnerable run."
+    },
+    {
+      "contract": "0x5e70f7acb8ec0231c00220d11c74dc2b23187103",
+      "file": "src/cauldrons/CauldronV4.sol",
+      "line": 491,
+      "title": "The borrow goes through and sets the flag",
+      "text": "`_borrow()` books the debt and moves the MIM shares to the exploit, exactly as before. Then `needsSolvencyCheck` is set to true."
+    },
+    {
+      "contract": "0x5e70f7acb8ec0231c00220d11c74dc2b23187103",
+      "file": "src/cauldrons/CauldronV4.sol",
+      "line": 528,
+      "title": "Fix: action 0 no longer resets the status",
+      "text": "Action 0 still reaches `_additionalCookAction()`, which returns an all-false `CookStatus`. The patched line keeps `needsSolvencyCheck` true instead of copying that struct over `status`."
+    },
+    {
+      "contract": "0x5e70f7acb8ec0231c00220d11c74dc2b23187103",
+      "file": "src/cauldrons/CauldronV4.sol",
+      "line": 539,
+      "title": "The solvency check runs, and the borrow is undone",
+      "text": "`needsSolvencyCheck` is still true, so cook() enters the end-of-cook check and refreshes the exchange rate. The recorded state only holds what the original attack touched, and that attack never read the oracle, so in this replay the oracle call reverts here (empty revert data). On mainnet the oracle answers and `_isSolvent()` on the next line returns false for debt with zero collateral: \"Cauldron: user insolvent\", as the Foundry test shows. Either way the borrow is rolled back and run() reverts: none of the six cauldrons loses MIM."
+    }
+  ]
+}

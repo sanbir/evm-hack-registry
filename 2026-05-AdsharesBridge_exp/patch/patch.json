@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Mint a wrap only when a second, different minter submits the same deposit",
+  "summary": "`wrapTo()` now records the first minter's submission of `(account, amount, from, txid)` and mints nothing; the wrap executes only when a different minter submits the identical deposit, and each native `txid` can mint once. `addMinter()` becomes owner-only, so one minter key can no longer mint alone or appoint its own second minter.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://cryptonews.net/news/security/32879917/",
+    "note": "Adshares published no post-mortem, statement or fix (as of the reports: cryptonews.net and Cryptopolitan; the attacker later returned 256 ETH, per PeckShield). The only analysis (Chris Dior, CD Security; DeFiLlama classifies it as a 'Bridge Verification Bypass') says the bridge-minter EOA signed three wrapTo() calls whose txids do not exist on the native chain. Whether its key was stolen or the relayer was fooled is not confirmed; either way one minter could mint alone. This patch is ours: write-up remediation items 2 and 3 in code, a 2-of-N minter quorum keyed on the deposit plus a one-mint-per-native-txid flag. addMinter() is overridden to onlyOwner because MinterRole lets any minter add minters, which would let a single key create its own second confirmer. At the fork block the token already had a second minter besides the compromised one (0xbef02c34..., MinterAdded at block 24,670,228, never removed; role bit read via Etherscan eth_getStorageAt) and the owner 0xb6fe3854... also counts as a minter, so the existing roles can run the quorum. New state is two mappings declared after all existing variables (slots 11 and 12; append-only layout); no constructor, immutable or ABI change (addMinter keeps its signature). It does not make key theft harmless: two minter keys, or the owner key plus one minter key, can still mint."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xcfcecfe2bd2fed07a9145222e8a7ad9cf1ccd22a",
+      "chainId": 1,
+      "contractName": "WrappedADS",
+      "files": ["WrappedADS.sol"]
+    }
+  ],
+  "test": "test/AdsharesBridge_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "All three wrapTo() calls are only recorded as first-minter submissions: 0 wADS minted, the beneficiary gets nothing and the minter's allowance is untouched"
+  },
+  "fix": {
+    "contract": "0xcfcecfe2bd2fed07a9145222e8a7ad9cf1ccd22a",
+    "file": "WrappedADS.sol",
+    "line": 993,
+    "title": "Fix: one minter's word only records the wrap",
+    "text": "No minter has submitted this `(account, amount, from, txid)` before, so the patched wrapTo() stores the compromised minter as its proposer and returns without minting. The wrap would execute only when a different minter submits the same deposit; a single stolen key cannot provide that second submission."
+  },
+  "story": [
+    {
+      "contract": "0xcfcecfe2bd2fed07a9145222e8a7ad9cf1ccd22a",
+      "file": "WrappedADS.sol",
+      "line": 987,
+      "title": "Same attack: the minter calls wrapTo() with fabricated deposit data",
+      "text": "The compromised minter calls wrapTo(beneficiary, 99,999.93 ADS, from, txid) with the same self-chosen `from` and `txid` as in the vulnerable run. `onlyMinter` still passes: the key is a real minter."
+    },
+    {
+      "contract": "0xcfcecfe2bd2fed07a9145222e8a7ad9cf1ccd22a",
+      "file": "WrappedADS.sol",
+      "line": 1124,
+      "title": "The checksum still passes",
+      "text": "_checksumCheck(from) is unchanged and still only a format check: the CRC-16 of 0x000300000025 is 0xab2b, the low 16 bits of `from`."
+    },
+    {
+      "contract": "0xcfcecfe2bd2fed07a9145222e8a7ad9cf1ccd22a",
+      "file": "WrappedADS.sol",
+      "line": 992,
+      "title": "New step: has another minter submitted this deposit?",
+      "text": "The txid has never minted, so the patched wrapTo() looks up the proposer of keccak256(account, amount, from, txid). Nobody has submitted this deposit before."
+    },
+    {
+      "contract": "0xcfcecfe2bd2fed07a9145222e8a7ad9cf1ccd22a",
+      "file": "WrappedADS.sol",
+      "line": 993,
+      "title": "Fix: the wrap is recorded, nothing is minted",
+      "text": "The compromised minter becomes the proposer and wrapTo() returns before `_mint`. A second, different minter would have to submit the same deposit for it to mint."
+    },
+    {
+      "contract": "0xcfcecfe2bd2fed07a9145222e8a7ad9cf1ccd22a",
+      "file": "WrappedADS.sol",
+      "line": 993,
+      "occurrence": 5,
+      "title": "The other two fake wraps end the same way",
+      "text": "The second (99,999.93 ADS) and third (999,999.94 ADS) calls carry new txids, so each is a new deposit with no second minter: each is only recorded. The beneficiary's wADS balance stays 0, totalSupply stays 28,186,477.41 ADS and the minter's allowance is unchanged."
+    }
+  ]
+}

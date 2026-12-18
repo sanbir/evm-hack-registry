@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop the sell-side recycle from moving XDK out of the live pair",
+  "summary": "`_recycleFromBlackHoleOnSell()` no longer calls `super._transfer(uniswapV2Pair, …)` twice and then `lpContract.sync()`. A sell can no longer shrink the pair's XDK reserve while its GPC stays put, so the attacker cannot push the price in favour of the XDK it holds.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/DefimonAlerts/status/2024163654631882916",
+    "note": "No XDK post-mortem, fix commit or patched redeploy was found; the only public analysis is the DefimonAlerts alert, which names the cause: the sell path moves XDK directly out of the Pancake pair and syncs it. The code fix is ours: delete the two transfers out of uniswapV2Pair, the rewardPoolBalance credit for the XDK the second transfer used to bring in, the success flag set and lpContract.sync(). The black-hole LP sits at DEAD_WALLET and cannot be redeemed, so the source's own 'correct' path (removeLiquidity of that LP) is not available; any XDK taken out of the pair without the matching GPC breaks x*y=k. Nothing else changes: the window and cap bookkeeping (thisRecycleBalance) stays, no storage layout or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x02739be625f7a1cb196f42dceee630c394dd9faa",
+      "chainId": 56,
+      "contractName": "XDK",
+      "files": ["contracts/XDK.sol"]
+    }
+  ],
+  "test": "test/XDKRecycle_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20InsufficientBalance",
+    "label": "Reverts with ERC20InsufficientBalance: the attack ends 4,909,391.16 GPC short of its 100,039,377.22 GPC flash-swap repayment; the XDK/GPC pair keeps its 14,838,228.20 GPC and no WBNB reaches the attacker"
+  },
+  "fix": {
+    "contract": "0x02739be625f7a1cb196f42dceee630c394dd9faa",
+    "file": "contracts/XDK.sol",
+    "line": 460,
+    "title": "Fix: the recycle no longer takes XDK out of the pair",
+    "text": "This is the first sell of the drain loop that gets past the window and cap checks. In the original code the next lines moved up to 10% of the sell amount (plus a share for the other LPs) out of the XDK/GPC pair and called sync(), so the pair's XDK reserve dropped while its GPC stayed. The patched function only logs the event with success = false: the pair keeps every XDK it holds and its reserves only change through swaps and liquidity adds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/XDKRecycle_exp.sol",
+      "line": 92,
+      "title": "Same attack: flash-borrow GPC",
+      "text": "attack() flash-swaps 99,789,278.78 GPC (99% of the WBNB/GPC pair's GPC) and runs everything else inside pancakeCall, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/XDKRecycle_exp.sol",
+      "line": 150,
+      "title": "Buy XDK in capped chunks (unchanged)",
+      "text": "After priming the stale recycle window, the borrowed GPC buys XDK out of the XDK/GPC pair in 10%-of-reserve chunks. Buys never reach the recycle code, so this part runs as before and loads the pair with the attacker's GPC."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/XDKRecycle_exp.sol",
+      "line": 179,
+      "title": "Sell XDK into the pair to trigger the recycle",
+      "text": "sellXdkIntoRecycleWindow() transfers XDK straight to the pair. XDK classifies that as a sell and calls _recycleFromBlackHoleOnSell(), the hook that used to delete pair XDK and sync()."
+    },
+    {
+      "contract": "0x02739be625f7a1cb196f42dceee630c394dd9faa",
+      "file": "contracts/XDK.sol",
+      "line": 460,
+      "title": "Fix: nothing leaves the pair",
+      "text": "The hook still computes the recycle amount and counts it against the window cap, but it no longer transfers XDK out of uniswapV2Pair or calls sync(). The pair's XDK reserve does not shrink, so its price does not move toward the attacker."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/XDKRecycle_exp.sol",
+      "line": 180,
+      "title": "skim() returns only the attacker's own XDK",
+      "text": "skim() now hands back just the XDK the attacker sent in, less XDK's 3% trade fee. Each round trip costs the attacker XDK instead of draining the pool."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/XDKRecycle_exp.sol",
+      "line": 130,
+      "title": "The flash swap cannot be repaid",
+      "text": "After selling its XDK back, the attacker holds 95,129,986.06 GPC but owes 100,039,377.22. The GPC transfer reverts with ERC20InsufficientBalance, which unwinds pancakeCall and the flash swap: the XDK/GPC pair keeps its 14,838,228.20 GPC and the attacker gets no WBNB."
+    }
+  ]
+}

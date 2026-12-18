@@ -1,0 +1,10 @@
+--- a/src/StakedUSDat.sol
++++ b/src/StakedUSDat.sol
+@@ -558,6 +558,7 @@
+     /// @inheritdoc IStakedUSDat
+     function burnQueuedShares(uint256 shares, uint256 strcAmount) external {
+         require(msg.sender == address(WITHDRAWAL_QUEUE), OperationNotAllowed());
++        require(strcAmount <= strcBalance - getUnvestedAmount(), InsufficientBalance());
+         strcBalance -= strcAmount;
+         _burn(address(WITHDRAWAL_QUEUE), shares);
+     }

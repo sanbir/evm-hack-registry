@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Close the position before sending the BNB, and send it with a 2300-gas transfer",
+  "summary": "`unstake()` now sets `isStaking = false` and zeroes `amount`/`lpAmount` before it pays out, and pays with `payable(msg.sender).transfer(bnbReceived)` instead of a full-gas `call`. The caller's `receive()` gets only the 2300-gas stipend, and even a re-entry would find the position already closed, so the same `lpAmount` can no longer be withdrawn twice from the shared LP balance.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://bscscan.com/address/0xf50e1682e4ec39d2b0a15a5e3fab8ceddf47577d#code",
+    "note": "After the incident WUKONG upgraded the staking proxy 0x07d3…f285 to StakingUpgradeableV11 (0xf50e…577d, verified on BscScan and an exact match on Sourcify). Its only code change against V10 is in unstake(): the four position-closing writes move above the payout and the raw `call{value: bnbReceived}(\"\")` + `require(success)` becomes `payable(msg.sender).transfer(bnbReceived)`. That hunk is applied verbatim to the verified V10 source (including V11's whitespace-only line and its commented-out alternative); the contract name stays StakingUpgradeableV10 so it compiles against the V10 build. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd828e972b7fc9ad4e6c29628a760386a94cfdeda",
+      "chainId": 56,
+      "contractName": "StakingUpgradeableV10",
+      "files": [
+        "src/StakingUpgradeableV10.sol"
+      ]
+    }
+  ],
+  "test": "test/WUKONGStaking_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the BNB payout is a 2300-gas transfer, the exploit's re-entering receive() runs out of gas, so unstake(), the flash swap and the whole attack revert; the pooled LP stays in the staking contract"
+  },
+  "fix": {
+    "contract": "0xd828e972b7fc9ad4e6c29628a760386a94cfdeda",
+    "file": "src/StakingUpgradeableV10.sol",
+    "line": 311,
+    "title": "Fix: the BNB leaves last, with only a 2300-gas stipend",
+    "text": "By this line the position is already closed (isStaking = false, lpAmount = 0) and the payout is `transfer`, which forwards only 2300 gas. The exploit's receive() runs out of gas before it can re-enter, so the transfer fails and unstake() reverts, taking the whole flash-loan attack with it. Even with more gas a re-entry would find hasStaked() false."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "Same attack: flash-loan 2 WBNB",
+      "text": "The exploit flash-loans 2 WBNB from the Pancake WBNB/BUSD pair exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Stake 2 BNB to open one position",
+      "text": "stake{value: 2 BNB}() is unchanged by the fix and opens the exploit's ~890.84 LP position."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "Call unstake()",
+      "text": "The exploit arms its re-entry flag and calls unstake() once."
+    },
+    {
+      "contract": "0xd828e972b7fc9ad4e6c29628a760386a94cfdeda",
+      "file": "src/StakingUpgradeableV10.sol",
+      "line": 281,
+      "title": "The exploit's own LP is removed, once",
+      "text": "removeLiquidityETH burns the exploit's 890.84 LP and the WUKONG half is sent to 0xdEaD, as before."
+    },
+    {
+      "contract": "0xd828e972b7fc9ad4e6c29628a760386a94cfdeda",
+      "file": "src/StakingUpgradeableV10.sol",
+      "line": 303,
+      "title": "Fix: the position is closed before any BNB moves",
+      "text": "isStaking = false and lpAmount = 0 are written now, not after the payout. From here hasStaked() is false for the exploit."
+    },
+    {
+      "contract": "0xd828e972b7fc9ad4e6c29628a760386a94cfdeda",
+      "file": "src/StakingUpgradeableV10.sol",
+      "line": 311,
+      "title": "Fix: the payout is a 2300-gas transfer",
+      "text": "payable(msg.sender).transfer sends the ~0.70 BNB from the exploit's own LP with only the 2300-gas stipend, instead of forwarding all remaining gas as the old call did."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "occurrence": 2,
+      "title": "receive() runs out of gas, the whole attack reverts",
+      "text": "The exploit's receive() starts its re-entry check with 2300 gas and runs out before it can call unstake() again. The failed transfer reverts unstake(), the flash swap and attack(): no BNB profit, and the 145,511 LP pooled for other stakers stays in the staking contract."
+    }
+  ]
+}

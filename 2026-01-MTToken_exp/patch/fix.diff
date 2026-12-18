@@ -1,0 +1,21 @@
+--- a/MetaverseToken.sol
++++ b/MetaverseToken.sol
+@@ -909,15 +909,15 @@
+         require(setType==0||balanceOf(from).sub(amount)>=BASE_RATIO.div(10000000), "balanceOf is too small");
+         if (transactFeeValue >= 100) {
+             realAmount = realAmount.sub(transactFeeValue);
+-            // uint256 surplus=0;
++            uint256 surplus=0;
+             for(uint256 i=0;i<ContractorsFee[setType].length;i++){
+                 if(ContractorsFee[setType][i]>0){
+                     uint256 value = transactFeeValue.mul(ContractorsFee[setType][i]).div(100);
+                     super._transfer(from, ContractorsAddress[setType][i], value);
+-                    // surplus=surplus.add(value);
++                    surplus=surplus.add(value);
+                 }
+             }
+-            // require(transactFeeValue>=surplus, "transactFeeValue < surplus");
++            require(transactFeeValue>=surplus, "transactFeeValue < surplus");
+             // if(transactFeeValue>surplus){
+             //     super._transfer(from, ContractorsAddress[setType][ContractorsAddress[setType].length-1], transactFeeValue.sub(surplus));
+             // }

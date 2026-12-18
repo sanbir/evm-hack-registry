@@ -1,0 +1,45 @@
+--- a/YamGovernorAlpha.sol
++++ b/YamGovernorAlpha.sol
+@@ -178,10 +178,10 @@
+     string public constant name = "YAM Governor Alpha";
+ 
+     /// @notice The number of votes in support of a proposal required in order for a quorum to be reached and for a vote to succeed
+-    function quorumVotes() public view returns (uint256) { return 200000 * 10**24; } // 4% of YAM
++    function quorumVotes() public view returns (uint256) { return SafeMath.div(SafeMath.mul(yam.initSupply(), 4), 100); } // 4% of YAM
+ 
+     /// @notice The number of votes required in order for a voter to become a proposer
+-    function proposalThreshold() public view returns (uint256) { return 50000 * 10**24; } // 1% of YAM
++    function proposalThreshold() public view returns (uint256) { return SafeMath.div(yam.initSupply(), 100); } // 1% of YAM
+ 
+     /// @notice The maximum number of actions that can be included in a proposal
+     function proposalMaxOperations() public pure returns (uint256) { return 10; } // 10 actions
+@@ -670,6 +670,7 @@
+ 
+ interface YAMInterface {
+     function getPriorVotes(address account, uint256 blockNumber) external view returns (uint256);
++    function initSupply() external view returns (uint256);
+     function getCurrentVotes(address account) external view returns (uint256);
+     function _acceptGov() external;
+ }
+--- a/UMAFarmingMar.sol
++++ b/UMAFarmingMar.sol
+@@ -1032,7 +1032,7 @@
+         public
+         onlyGovOrSubGov 
+     {
+-        target.call.value(0)(data);
++        revert("masterFallback: disabled, use _getTokenFromHere");
+     }
+ 
+     function _getTokenFromHere(address token)
+--- a/UMAFarmingFeb.sol
++++ b/UMAFarmingFeb.sol
+@@ -1031,7 +1031,7 @@
+         public
+         onlyGovOrSubGov 
+     {
+-        target.call.value(0)(data);
++        revert("masterFallback: disabled, use _getTokenFromHere");
+     }
+ 
+     function _getTokenFromHere(address token)

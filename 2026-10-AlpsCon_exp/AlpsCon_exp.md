@@ -127,6 +127,108 @@ sequenceDiagram
 4. **Pay only index growth accrued while the credits were locked on this contract.** Store `(amount, profitPerShare)` at credit creation. `gross - claimed` against a zero entry index is a full-history payout.
 5. **Separate the USDC custody from the claim math.** The real transaction also moved V7 and V8 USDC to the EOA from inside the V9 claim. A claim should transfer only this contract's computed net, from this contract's balance, and never pull sibling-hub balances to `msg.sender`.
 
+## Fix
+
+**Pay the profit index only on prior-hub credits the last checkpoint saw.** V9 now remembers, per
+user, how many prior-hub (V8 → V7 → V6 chain) locked credits its last profit checkpoint covered, in
+one new mapping appended after the last state variable. `_calculateUserEarningByShares` applies
+`profitPerShare` to the user's own V9 credits plus the smaller of the prior-hub balance it can see
+and that recorded amount; `_updateUserProfitCheckpoint` writes the record at both of its exits, and
+the owner's `_performAutomation` also checkpoints a user whose earnings by shares are zero. No other
+storage moves, the external interface is unchanged, and no constructor or immutable changes.
+
+```diff
+     mapping(address => mapping(address => mapping(address => uint256))) private allowances;
++    // FIX: prior-hub (V8 chain) locked credits covered by the user's last profit checkpoint
++    mapping(address => uint256) private checkpointedForeignLockedAmount;
+     uint public constant CONTRACT_VERSION = 9;
+ ...
+                 contributor.lastFeeCharged = block.timestamp;
+             }
+-
++            else _updateUserProfitCheckpoint(user); // FIX: automation also starts covering prior-hub credits
+         }
+ ...
+     function _calculateUserEarningByShares(address wallet) internal view returns (int256) {
+         Contributor storage user = contributors[wallet];
+-        uint256 userLockedAmount = _getUserLockedAmount(wallet);
++        uint256 userLockedAmount = _getUserEarningBase(wallet); // FIX: unseen prior-hub credits earn nothing
+         int256 gross = (int256(userLockedAmount) * stats.profitPerShare) / int256(INTEREST_DECIMAL_PRECISION);
+         int256 claimed = (int256(userLockedAmount) * user.entryProfitPerShare) / int256(INTEREST_DECIMAL_PRECISION);
+         return gross - claimed;
+ ...
+         if (currentEarningByShares == 0) {
+             contributor.entryProfitPerShare = stats.profitPerShare;
++            _checkpointForeignLockedAmount(user); // FIX
+             return;
+         }
+ ...
+         contributor.earningAmount += currentEarningByShares;
+         contributor.entryProfitPerShare = stats.profitPerShare;
++        _checkpointForeignLockedAmount(user); // FIX
+     }
+ ...
++    // FIX: prior-hub credits earn this hub's index only up to the amount the last checkpoint saw
++    function _getUserEarningBase(address user) internal view returns (uint256){
++        uint256 ownLocked = contributors[user].lockedAmount;
++        uint256 foreignLocked = _getUserLockedAmount(user) - ownLocked;
++        return ownLocked + Math.min(foreignLocked, checkpointedForeignLockedAmount[user]);
++    }
++
++    // FIX: record the prior-hub credits a checkpoint covers (zero once migrated)
++    function _checkpointForeignLockedAmount(address user) internal {
++        checkpointedForeignLockedAmount[user] = _getUserLockedAmount(user) - contributors[user].lockedAmount;
++    }
+```
+
+**Why it stops the exploit.** The attack locks 9,172,422 ALPS of fresh credits on V6, then claims
+on V9, which had never checkpointed the Hardhat account. On the original code V9 valued those
+credits at its whole `profitPerShare` (0.0361 USDC per credit against an entry index of 0), which is
+the 331,311 USDC that leaves V9 in the control test. With the fix the claim's checkpoint computes an
+earnings base of `0 + min(9,172,422, 0) = 0`, so nothing is credited; it records the 9,172,422
+credits and the current index, from which point they earn only future distributions. `claimAmount`
+is capped at the uncredited `earningAmount`, the call reverts with `AITradeHubNoProfitToClaimError()`,
+and the revert unwinds the V6 deposit and the flash loan: the attacker gains 0 USDC and V9 keeps its
+357,244 USDC. Credits bought on V9 itself, and prior-hub credits after a checkpoint, earn exactly as
+before.
+
+**Provenance.** Derived. No post-mortem, fix commit or patched redeploy was found; the only public
+analyses are the two X posts listed under References. The patch implements remediation items 2 and
+4 above in V9. It deliberately leaves out two things: the whitelist entry for the public Hardhat
+account (item 1) is an owner call (`removeAddressInWhiteList`), not a code change, and the V7 and
+V8 hubs carry the same `_calculateUserEarningByShares` formula. Those two hubs are where the
+22,519.75 USDC cascade of the real transaction came from; the PoC does not exercise them, and the
+functionality test shows V9 still reporting their inflated earnings view (2,315.95 USDC for a fresh
+92,000-credit V6 deposit) through `getV8Stats`. A V9 claim never pays that part (it is capped at
+V9's own credited `earningAmount`), but V7 and V8 need the same change. Unmigrated users' prior-hub credits earn V9 distributions from their
+first V9 checkpoint on, so a deployment would run the owner's `performAutomationByUser` over them
+before the next distribution.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/AITradeHub/AITradeHubContract.sol](patch/src/contracts/AITradeHub/AITradeHubContract.sol))
+is compiled with the on-chain contract's exact compiler settings (the original source reproduces the
+deployed bytecode), immutables carried over, and etched over V9 at the fork block
+([patch/runtime/](patch/runtime/0x9b210da482217afc24074e57f6f8337fe07f0124.hex)).
+[test/AlpsCon_patch.sol](test/AlpsCon_patch.sol) runs the PoC's own `AlpsConExploit` against both
+versions. Its `setUp` switches forge to Prague with the `setEvmVersion` cheatcode for the EIP-7702
+delegation; the original `testExploit()` needs `--evm-version prague` on the command line, because
+this folder's `foundry.toml` says `cancun`.
+
+```bash
+_shared/run_poc.sh 2026-10-AlpsCon_exp --match-path test/AlpsCon_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_overClaimsHistoricalIndex` (control, original code) | PASS: attacker gains 129,775.607409916739393535 USDC; V9 loses 331,311.005 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `AITradeHubNoProfitToClaimError()`; attacker gains 0, V9 keeps 357,244.04 USDC |
+| `test_patched_newCreditsEarnFutureDistributions` (V9 deposits still earn) | PASS: 92,000 credits locked by the owner's automation earn 920 USDC from a +0.01 USDC/credit distribution; the claim pays 855.646 USDC after the withdrawal and monthly fees |
+| `test_patched_checkpointedPriorHubCreditsEarn` (prior-hub credits still earn) | PASS: a fresh 92,000-credit V6 deposit gets none of V9's past index (original code: 3,323.07 USDC of it); after the owner's checkpoint the next +0.01 USDC/credit distribution adds exactly 920 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed V9. "Go to the fix" stops in `_getUserEarningBase`, where the fresh V6
+credits are left out of the earnings base and the claim finds nothing to pay.
+
 ## How to reproduce
 **This folder has an `anvil_state.json`**, so the offline harness replays the attack with no network. It loads the state onto a free local anvil port and rewrites the test's `http://127.0.0.1:8546` fork URL to that port:
 

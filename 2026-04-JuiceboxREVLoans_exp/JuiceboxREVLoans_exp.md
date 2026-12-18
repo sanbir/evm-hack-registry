@@ -360,6 +360,83 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Only accept a loan source whose terminal the directory lists for the revnet.** `borrowFrom()`
+now reverts with a new `REVLoans_InvalidTerminal` error unless
+`DIRECTORY.isTerminalOf(revnetId, source.terminal)`, before a loan id is generated or the source
+terminal is called. Nothing else changes: no storage layout change, no interface change. This is
+the check Juicebox added to `REVLoans` in revnet-core-v6
+([commit 3447c87](https://github.com/rev-net/revnet-core-v6/commit/3447c87c945e5ec3decb6528e1b9b10bdf03cca3)),
+applied verbatim to the deployed v5 source.
+
+```diff
+     error REVLoans_CollateralExceedsLoan(uint256 collateralToReturn, uint256 loanCollateral);
+     error REVLoans_InvalidPrepaidFeePercent(uint256 prepaidFeePercent, uint256 min, uint256 max);
++    error REVLoans_InvalidTerminal(address terminal, uint256 revnetId);
+     error REVLoans_NotEnoughCollateral();
+ ...  (in borrowFrom)
+         // A loan needs to have collateral.
+         if (collateralCount == 0) revert REVLoans_ZeroCollateralLoanIsInvalid();
++
++        // Make sure the source terminal is registered in the directory for this revnet.
++        if (!DIRECTORY.isTerminalOf(revnetId, IJBTerminal(address(source.terminal)))) {
++            revert REVLoans_InvalidTerminal(address(source.terminal), revnetId);
++        }
+ 
+         // Make sure the prepaid fee percent is between `MIN_PREPAID_FEE_PERCENT` and `MAX_PREPAID_FEE_PERCENT`. Meaning
+```
+
+**Why it stops the exploit.** The attack needs the attacker's `FakeLoanSourceTerminal` to be
+accepted as a loan source once, so that `_addTo()` books the phantom
+`totalBorrowedFrom[3][fake][fake]` (444,895,155,932,119,291,075,904,440,330 in the vulnerable
+run) that later inflates the surplus. The fake terminal is not one of revnet #3's terminals in
+`JBDirectory`, so that first `borrowFrom` now reverts with `REVLoans_InvalidTerminal`: no loan is
+opened, the fake source is never registered and nothing phantom is booked. The follow-up borrow
+against the genuine `JBMultiTerminal` still works, but its 65,301,882,816,341 collateral tokens
+are now valued against the honest surplus and pay out 1,192,969,090 wei (about 1.19 gwei)
+instead of 21.765 ETH. The attacker ends below its seed, having spent 0.0001 ETH on collateral.
+
+**Provenance.** The check comes from Juicebox's own revnet-core-v6 commit 3447c87 (9 March 2026),
+which fixes an audit finding (H-1, "Validate source terminal in borrowFrom() against
+DIRECTORY.isTerminalOf()"). In May 2026 revnet-core-v6 went further
+([commit 90a4c33](https://github.com/rev-net/revnet-core-v6/commit/90a4c33557)): loans no longer
+take a caller-supplied terminal at all and always use one terminal fixed at deployment. That is a
+redesign of the constructor and interface, so the patch uses the earlier, minimal check, which a
+deployed contract can take without other changes. No patched redeploy of the exploited v5
+`REVLoans` and no official post-mortem were found. BlockSec's
+[weekly roundup](https://blocksec.com/blog/weekly-web3-security-roundup-2026-04-26) recommends the
+same validation (remediation item 1 above). The patch takes only that check from the commit; the
+other remediation items (reconciling payouts, distrusting the source's decimals) are not needed to
+stop this exploit once only directory-listed terminals can be sources.
+
+**Verified with Foundry.** The patched source ([patch/src/src/REVLoans.sol](patch/src/src/REVLoans.sol))
+is compiled with the on-chain contract's exact compiler settings (it reproduces the on-chain
+bytecode before patching), immutables carried over, and etched over the live `REVLoans` at the
+fork block ([patch/runtime/](patch/runtime/0x1880d832aa283d05b8eab68877717e25fbd550bb.hex)).
+[test/JuiceboxREVLoans_patch.sol](test/JuiceboxREVLoans_patch.sol) runs the PoC's attack, with the
+PoC's own `FakeLoanSourceTerminal`, against both versions. It deploys the fake source with CREATE2
+and restores empty code on three accounts that `anvil_state.json` stores as a one-byte `0x00`
+contract (one is the buyback hook's unused pool address, which otherwise makes `pay()` revert).
+The original `testExploit` fails in `setUp()` for the same reason (`CreateCollision`), with or
+without the patch test.
+
+```bash
+_shared/run_poc.sh 2026-04-JuiceboxREVLoans_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsTreasury` (control, original code) | PASS: phantom `totalBorrowedFrom` 444,895,155,932,119,291,075,904,440,330; attacker profit 21.764969886576733610 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: fake-source `borrowFrom` reverts with `REVLoans_InvalidTerminal(fake, 3)`; nothing booked; the native borrow pays 1,192,969,090 wei; attacker ends at 0.999900001192969090 ETH of its 1 ETH seed; `JBMultiTerminal` 33.700655719 → 33.700755718 ETH |
+| `test_patched_honestBorrowStillWorks` (loans still work) | PASS: a 1 ETH buyer borrows 0.018510526608234769 ETH against 916.13 tokens through `JBMultiTerminal` and receives 0.017399895011740684 ETH after upfront fees, identical to the original contract |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `borrowFrom()`. "Go to the fix" stops on the `REVLoans_InvalidTerminal`
+revert; the walkthrough then follows the real-ETH borrow to its 1.19 gwei payout.
+
+---
+
 ## How to reproduce
 
 The PoC runs **offline** against a local anvil fork served from `anvil_state.json` (the test's `createSelectFork` points at `http://127.0.0.1:8545`; the trace labels the fork `"mainnet"` at block 24,917,718). No public RPC is contacted at test time.

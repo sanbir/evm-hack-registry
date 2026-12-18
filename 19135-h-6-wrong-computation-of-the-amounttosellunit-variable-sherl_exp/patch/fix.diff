@@ -1,0 +1,15 @@
+--- a/test/19135-h-6-wrong-computation-of-the-amounttosellunit-variable-sherl.sol
++++ b/test/19135-h-6-wrong-computation-of-the-amounttosellunit-variable-sherl.sol
+@@ -151,9 +151,9 @@
+                         amountToSellUnits = IERC20Upgradeable(collateral[i].token).balanceOf(USSD) * amountToBuyLeftUSD
+                             / collateralval;
+                     } else {
+-                        // @> VULN: the ratio is divided by 1e18 before scaling by balance, so it truncates to 0.
+-                        amountToSellUnits = IERC20Upgradeable(collateral[i].token).balanceOf(USSD)
+-                            * ((amountToBuyLeftUSD * 1e18 / collateralval) / 1e18) / 1e18;
++                        // FIX: both USD values are 18-decimal, so scale the balance by their ratio, multiply first.
++                        amountToSellUnits = IERC20Upgradeable(collateral[i].token).balanceOf(USSD) * amountToBuyLeftUSD
++                            / collateralval;
+                     }
+                     soldUnits = amountToSellUnits;
+                     IUSSD(USSD).UniV3SwapInput(collateral[i].pathsell, amountToSellUnits);

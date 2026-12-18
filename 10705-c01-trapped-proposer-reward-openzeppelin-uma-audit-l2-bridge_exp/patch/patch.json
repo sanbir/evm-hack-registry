@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove the creator's prepaid proposer-reward transfer",
+  "summary": "`createLongShortPair` no longer pulls `proposerReward` from the deployer into the new pair, as UMA did in PR 3523. The reward is taken once, by `expire()`, which approves exactly that amount to the oracle, so no collateral is left in the pair without a way out.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/UMAprotocol/protocol/pull/3523/commits/32d91ed24a23f6149e408c5f6323faee1e927358",
+    "note": "OpenZeppelin C01 recommended removing the duplicate transfer. UMA did that in PR 3523 (merged 2021-11-02): commit 32d91ed deletes the `if (params.proposerReward > 0) safeTransferFrom(msg.sender, address(lsp), ...)` block from LongShortPairCreator; commit 9bab1ff, the one the report cites, removes the now-stale 'caller must approve proposerReward' NatSpec line. The patch deletes the same block from the PoC's creator and leaves a one-line FIX comment in its place; layout, interface and the LongShortPair contract are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/10705-c01-trapped-proposer-reward-openzeppelin-uma-audit-l2-bridge.sol",
+      "patched": "patch/src/test/10705-c01-trapped-proposer-reward-openzeppelin-uma-audit-l2-bridge.sol"
+    }
+  ],
+  "test": "test/10705-c01-trapped-proposer-reward-openzeppelin-uma-audit-l2-bridge_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "prepaid stuck",
+    "label": "Reverts with prepaid stuck: the proposer is paid the one 100 reward and the pair ends at 0, nothing trapped"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 106,
+    "title": "Fix: the creator only deploys the pair",
+    "text": "createLongShortPair deploys the LongShortPair with proposerReward = 100 and returns. The prepaid safeTransferFrom that used to follow on this function's next lines is gone, so the deployer's 100 never moves into the pair. The reward is funded once, later, by expire()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "Same run: create the pair",
+      "text": "run() starts as before. The deployer holds 200 collateral and has approved the creator for 100, which the patched creator never uses."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 106,
+      "title": "Fix: deploy only, no prepaid transfer",
+      "text": "The pair is constructed with proposerReward = 100 and the function returns. No collateral is pulled into the pair: its balance is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "Expire the pair",
+      "text": "expire() pulls 100 from the caller and approves exactly 100 to the oracle, unchanged."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 59,
+      "title": "Oracle takes the whole 100",
+      "text": "requestPrice transfers 100 out of the pair. The pair's balance falls from 100 to 0: everything it received was forwarded."
+    },
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "Proposer claims the reward",
+      "text": "claim pays the proposer 100, the one reward that was funded."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Nothing is stuck: the run reverts",
+      "text": "The run requires 100 to be left in the pair. The pair holds 0, so require reverts with prepaid stuck and the whole run is rolled back."
+    }
+  ]
+}

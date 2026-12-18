@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pin a max buy to the epoch the buyer expects",
+  "summary": "With `max_buy = true`, `deposit()` now treats `value` (which the max-buy path otherwise ignores) as the epoch the caller expects and reverts with `Epoch changed` if it no longer matches `epoch`. A max buy signed for the last remainder of one epoch can no longer silently buy the whole next epoch.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2023-03-mute",
+    "note": "Code4rena H-01 (reporter 0xA5DF) recommends requiring the epoch number on a max buy and reverting if it differs from the current epoch; Mute confirmed the issue (code-423n4/2023-03-mute-findings#25) but no fix commit is public (the finding thread links none and the muteio/mute-switch-core repository is not publicly reachable). The patch implements the recommendation. To keep deposit()'s external interface, the expected epoch travels in the existing `value` argument, which the max-buy branch overwrote anyway; the report's suggested refactor (a separate max-buy function taking the epoch) would block the attack the same way. Storage layout and the normal-buy path are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/16038-h-01-bond-max-buyer-might-end-up-buying-the-max-buy-of-the-n.sol",
+      "patched": "patch/src/test/16038-h-01-bond-max-buyer-might-end-up-buying-the-max-buy-of-the-n.sol"
+    }
+  ],
+  "test": "test/16038-h-01-bond-max-buyer-might-end-up-buying-the-max-buy-of-the-n_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Epoch changed",
+    "label": "Reverts with \"Epoch changed\": the stale max buy does not buy the 100 wad of epoch 1"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 101,
+    "occurrence": 2,
+    "title": "Fix: the stale max buy is pinned to epoch 0 and reverts",
+    "text": "The victim's max buy still names epoch 0 (`value = 0`), the epoch it saw when it meant to buy the last 1 wad. The frontrunning purchase already rolled the bond to epoch 1, so `require(value == epoch)` fails with `Epoch changed` instead of reading epoch 1's full 100 wad `maxPurchaseAmount()`. The revert unwinds run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "Same attack: epoch 0 is 99% filled",
+      "text": "run() seeds 99 of the 100 wad of epoch 0 as already sold, exactly as in the vulnerable run. The victim intends a max buy of the 1 wad remainder."
+    },
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "The frontrunning max buy names epoch 0",
+      "text": "A concurrent `deposit(0, ..., true)` lands first. Its `value` of 0 is the current epoch."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 101,
+      "title": "Its epoch check passes",
+      "text": "`value == epoch` (0 == 0), so it buys the last 1 wad as intended and the bond rolls to epoch 1 with its full 100 wad."
+    },
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "The victim's max buy lands late",
+      "text": "The victim's `deposit(0, ..., true)` was meant for epoch 0 and still says so."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 101,
+      "occurrence": 2,
+      "title": "Fix: epoch mismatch, the buy reverts",
+      "text": "`epoch` is now 1, so `require(value == epoch)` reverts with `Epoch changed`. The victim buys nothing instead of 100 wad of the next epoch; the revert rolls back run()."
+    }
+  ]
+}

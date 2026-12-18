@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only let externally owned accounts claim the Blast Mode bonus",
+  "summary": "`claimBonus()` now requires `msg.sender == tx.origin`, so the claimer can no longer be a contract. A transaction can then make at most one claim, from the account that signed it, and a factory can no longer mint fresh CREATE clones that each take another 5% of the live `bonusPool` in the same transaction as the flash loan that opened Blast Mode.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or fixed redeploy of BlastFOMOVault was found: web searches for the vault, the BlastFOMO token and claimBonus return nothing beyond the ExVul and SlowMist alerts on X (not readable without login), and the vault is a community Flap vault with no public repository. The cause is the one the write-up names: the only double-claim gate is lastClaimedRound[msg.sender], and a contract address costs nothing to create, so one transaction can claim the round's bonus from ~100 identities. The fix is the in-contract part of the write-up's remediation item 1 (EOA-only claims), placed on the blank line after _syncHypeScore() so every other line number is unchanged; no storage, constructor, immutable or interface change. Limits: it does not make an EOA a person. One holder can still claim from many EOAs, but each claim needs its own signed transaction, so the pump that opens Blast Mode and the claims can no longer be one atomic, flash-loan-funded transaction, and other claimers can take their share in between. A complete fix (a stake or holding snapshot, or a signed claim ticket) changes the claim interface and the product design. On chains with EIP-7702 a delegated EOA calling the vault directly still passes the check, but as tx.origin it can claim only once per round itself."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xbfb18b2c1c1b6b099f0e2b1e962c03210f24900e",
+      "chainId": 56,
+      "contractName": "BlastFOMOVault",
+      "files": [
+        "src/BlastFOMOVault.sol"
+      ]
+    }
+  ],
+  "test": "test/BlastFOMOVault_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CREATE failed",
+    "label": "Reverts with \"CREATE failed\": every clone's claim is refused, the flash loan cannot be repaid, the vault keeps its 3.665 BNB"
+  },
+  "fix": {
+    "contract": "0xbfb18b2c1c1b6b099f0e2b1e962c03210f24900e",
+    "file": "src/BlastFOMOVault.sol",
+    "line": 322,
+    "title": "Fix: a contract caller cannot claim",
+    "text": "claimBonus() now requires msg.sender == tx.origin. The caller here is a 45-byte EIP-1167 clone the attack factory just created, while tx.origin is the attacker's EOA, so the claim reverts with \"EOA only\" before lastClaimedRound or bonusPool is touched. The factory ignores the failed call and tries the next clone, which is refused the same way."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Same attack: CREATE the historical factory",
+      "text": "attack() checks the owner and deploys the original attack initcode, exactly as in the vulnerable run. The factory flash-borrows 120 WBNB from ListaDAO Moolah and trades BlastFOMO on PancakeSwap to generate buy tax."
+    },
+    {
+      "contract": "0xbfb18b2c1c1b6b099f0e2b1e962c03210f24900e",
+      "file": "src/BlastFOMOVault.sol",
+      "line": 313,
+      "title": "The tax still opens Blast Mode",
+      "text": "The TaxProcessor forwards 4.66 BNB of tax into the vault: hype jumps from 542 to 1,007.7 (threshold 1,000), blastRound becomes 1 and bonusPool holds 6.55 BNB. The fix does not change revenue accounting."
+    },
+    {
+      "contract": "0xbfb18b2c1c1b6b099f0e2b1e962c03210f24900e",
+      "file": "src/BlastFOMOVault.sol",
+      "line": 320,
+      "occurrence": 2,
+      "title": "The first clone calls claimBonus",
+      "text": "The factory creates the claim implementation and its first EIP-1167 clone; the clone calls claimBonus(address(0)) as a brand-new msg.sender, as before."
+    },
+    {
+      "contract": "0xbfb18b2c1c1b6b099f0e2b1e962c03210f24900e",
+      "file": "src/BlastFOMOVault.sol",
+      "line": 322,
+      "title": "Fix: contract callers are refused",
+      "text": "require(msg.sender == tx.origin) fails: the clone is not the account that signed the transaction. Nothing is paid; all 100 clone claims fail this way, so the factory recovers none of the BNB it spent on tax."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "The attack unwinds",
+      "text": "Without the bonus BNB the factory cannot repay the 120 WBNB flash loan, so the whole factory deployment reverts and CREATE returns address(0). attack() reverts with \"CREATE failed\"; the vault keeps its 3.665 BNB and the attacker gets nothing."
+    }
+  ]
+}

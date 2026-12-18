@@ -80,6 +80,83 @@ Alice cannot complete the sale and cannot revoke it without another call into th
 
 Let the seller or the arbitrator revoke an accepted offer without calling the currency, and restrict `makeOffer` to a whitelist of token addresses.
 
+## Fix
+
+**Book offer payouts for withdrawal instead of transferring the currency at finalization.**
+`paySeller` credits the buyer refund and the seller payout to `owed[currency][payee]`, and a new
+`withdraw(currency)` pays them out. `finalize` no longer calls the offer currency at all. The
+existing state variables keep their slots (`owed` is appended after `offers`), and `paySeller`
+becomes `internal`, as it is `private` in Origin's contract.
+
+```diff
+-    function paySeller(uint256 listingID, uint256 offerID) public {
++    function paySeller(uint256 listingID, uint256 offerID) internal {
+         Listing storage listing = listings[listingID];
+         Offer storage offer = offers[listingID][offerID];
+         uint256 value = offer.value - offer.refund;
+-        if (offer.currency == address(0)) {
+-            require(payable(offer.buyer).send(offer.refund), "ETH refund failed");
+-            require(payable(listing.seller).send(value), "ETH send failed");
++        // FIX: book the payouts instead of sending them; closing the offer no longer calls the currency
++        owed[offer.currency][offer.buyer] += offer.refund;
++        owed[offer.currency][listing.seller] += value;
++    }
++
++    // FIX: payouts are pulled per currency. A token that reverts only blocks withdrawals of itself.
++    mapping(address => mapping(address => uint256)) public owed; // currency => payee => amount
++
++    function withdraw(address currency) external {
++        uint256 amount = owed[currency][msg.sender];
++        owed[currency][msg.sender] = 0;
++        if (currency == address(0)) {
++            (bool ok, ) = payable(msg.sender).call{value: amount}("");
++            require(ok, "ETH send failed");
+         } else {
+-            require(IERC20(offer.currency).transfer(offer.buyer, offer.refund), "Refund failed"); // @> VULN: finalization requires the untrusted currency transfer to succeed
+-            // FIX: let the seller or arbitrator revoke an accepted offer without calling currency, and whitelist currencies
+-            require(IERC20(offer.currency).transfer(listing.seller, value), "Transfer failed");
++            require(IERC20(currency).transfer(msg.sender, amount), "Transfer failed");
+         }
+     }
+```
+
+**Why it stops the exploit.** The grief works because closing the accepted offer requires the
+buyer-chosen token's `transfer` to succeed. With the fix, `finalize` only books 1000 tokens to the
+seller and 0 to the buyer and sets the status to 3, so the reverting `transfer` never runs. The
+same `Exploit.run()` now finds `finalized == true` and status 3 instead of 2, and its own
+`require(!finalized && stuck)` reverts with `offer finalized`. The malicious token can still make
+`withdraw` of that token revert, but that only affects the worthless token, not the offer.
+
+**Provenance.** Trail of Bits (TOB-Origin-003) recommended, short term, a way for the seller or
+arbitrator to close an accepted offer without calling the `_currency` contract, and long term a
+whitelist of currencies. Origin risk-accepted the finding: the report's fix log (Appendix D) says
+the token whitelist was to be enforced in the client layer, so no contract fix exists. The patch
+applies the short-term recommendation to the existing close path, using the pull-payment design
+the report's code-quality appendix also suggests. A whitelist is not used because in this model
+the `Exploit` deploys the `Marketplace`, so an owner-managed whitelist would be in the attacker's
+hands. The ETH branch is booked the same way, since a buyer contract that rejects ETH would block
+it in the same way.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/17097-remote-code-execution-through-arbitrary-erc20-implementation.sol](patch/src/test/17097-remote-code-execution-through-arbitrary-erc20-implementation.sol);
+[test/17097-remote-code-execution-through-arbitrary-erc20-implementation_patch.sol](test/17097-remote-code-execution-through-arbitrary-erc20-implementation_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_malicious_currency_bricks_finalize` (control, original code) | PASS: finalize fails, status stays 2, seller holds 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `offer finalized`; the same steps leave the offer at status 3 with 1000 tokens booked to the seller |
+| `test_patched_honestTokenOfferFinalizesAndPays` (ERC20 flow) | PASS: finalize sets status 3, seller withdraws 1000, escrow 0, a second withdraw pays nothing |
+| `test_patched_ethOfferFinalizesAndPays` (ETH flow) | PASS: finalize sets status 3, seller withdraws 5 ETH, escrow 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Marketplace`. "Go to the fix" stops on the line that books the
+seller's payout instead of calling the malicious token.
+
 ## How to reproduce
 
 ```bash

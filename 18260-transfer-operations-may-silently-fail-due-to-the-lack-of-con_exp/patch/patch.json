@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check that the token has code before the low-level transfer calls",
+  "summary": "`Transfers.safeTransfer` and `safeTransferFrom` now require `token.code.length > 0` before calling the token. A transfer to an address with no code reverts instead of returning success, so the swap that pays out into `0xBEEF` is rolled back together with the input transfer.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/Primitive.pdf",
+    "note": "Trail of Bits TOB-PTV-1 recommends a contract existence check before the low-level calls in Transfers.safeTransfer, TransferHelper.safeTransfer and TransferHelper.safeTransferFrom. The report's fix log (reviewed February 11, 2022) lists TOB-PTV-1 as Not Fixed, so there is no protocol fix commit to adopt. The patch adds the recommended check to both helpers of the PoC's Transfers library, one require each; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18260-transfer-operations-may-silently-fail-due-to-the-lack-of-con.sol",
+      "patched": "patch/src/test/18260-transfer-operations-may-silently-fail-due-to-the-lack-of-con.sol"
+    }
+  ],
+  "test": "test/18260-transfer-operations-may-silently-fail-due-to-the-lack-of-con_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Token has no code",
+    "label": "Reverts with Token has no code: the swap is rolled back, the 1000 input tokens never reach the pool"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 41,
+    "title": "Fix: the swap into a token with no code reverts",
+    "text": "pool.swap() first takes the 1000 input tokens with safeTransferFrom (the input token has code, so the new check passes). It then calls safeTransfer on 0xBEEF, which has no code: require(token.code.length > 0) fails with \"Token has no code\" instead of the call returning success. The revert unwinds the input transfer too, so the swapper is not charged for an output that never arrives."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 38,
+      "title": "Same attack: deploy the input token",
+      "text": "run() starts exactly as before and deploys the MockToken used as the input token."
+    },
+    {
+      "contract": "exploit",
+      "line": 39,
+      "title": "Deploy the pool",
+      "text": "The Pool is deployed with the patched Transfers library linked in."
+    },
+    {
+      "contract": "exploit",
+      "line": 40,
+      "title": "Mint 1000 input tokens",
+      "text": "The exploit mints itself 1000 input tokens to swap."
+    },
+    {
+      "contract": "exploit",
+      "line": 41,
+      "title": "Fix: the swap to 0xBEEF reverts",
+      "text": "swap(input, 0xBEEF, 1000) pulls the input, then the output transfer checks 0xBEEF for code. There is none, so it reverts with \"Token has no code\" and the input transfer is rolled back: the pool holds 0 input tokens and no Proof event is emitted."
+    }
+  ]
+}

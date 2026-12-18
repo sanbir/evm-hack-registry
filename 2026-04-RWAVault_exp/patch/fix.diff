@@ -1,0 +1,22 @@
+--- a/src/vault/RWAVault.sol
++++ b/src/vault/RWAVault.sol
+@@ -692,6 +692,9 @@
+         shares = Math.mulDiv(assets, info.shares, netValue, Math.Rounding.Ceil);
+ 
+         if (shares == 0) revert RWAErrors.ZeroAmount();
++
++        // ERC4626: a caller other than owner must hold and spend owner's share allowance
++        if (_msgSender() != owner) _spendAllowance(owner, _msgSender(), shares);
+ 
+         // Calculate proportional debt to deduct
+         // [H-01 FIX] Round down debt to favor user (less debt deducted)
+@@ -748,6 +751,9 @@
+ 
+         if (shares == 0) revert RWAErrors.ZeroAmount();
+ 
++        // ERC4626: a caller other than owner must hold and spend owner's share allowance
++        if (_msgSender() != owner) _spendAllowance(owner, _msgSender(), shares);
++
+         // Hybrid system: Calculate gross value using ERC4626 standard
+         uint256 grossValue = convertToAssets(shares);
+ 

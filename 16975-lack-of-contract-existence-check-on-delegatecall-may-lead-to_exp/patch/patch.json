@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check that the module has code before the delegatecall",
+  "summary": "`moduleCall` now requires `module.code.length > 0` before it delegates, the contract existence check Trail of Bits recommended. A registered address with no code (a wrong address, or a module that was destroyed) makes the call revert instead of returning `(true, \"\")`, so no false success is counted.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/YieldV2.pdf",
+    "note": "Trail of Bits (TOB-YP2-001) recommends a contract existence check before the delegatecall. The report's Detailed Fix Log marks the finding Partially fixed (vault-v2 commit e46a3ae): Yield documented that addModule must only be given contracts that cannot self-destruct, but did not add the check to moduleCall. The patch applies the recommendation: one require in moduleCall, after the registry check and before the delegatecall, so it also catches a module that loses its code after registration. It replaces a comment line, so no other line moves; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/16975-lack-of-contract-existence-check-on-delegatecall-may-lead-to.sol",
+      "patched": "patch/src/test/16975-lack-of-contract-existence-check-on-delegatecall-may-lead-to.sol"
+    }
+  ],
+  "test": "test/16975-lack-of-contract-existence-check-on-delegatecall-may-lead-to_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "nonexistent module was rejected",
+    "label": "Reverts with nonexistent module was rejected: moduleCall refuses the no-code module, so no successful module call is recorded"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 24,
+    "title": "Fix: the call into the no-code module now fails",
+    "text": "The run calls ladle.moduleCall(0xBEEF, \"\") as before. The patched moduleCall first checks module.code.length > 0 (line 10 of the Ladle, shown in \"View the fix\"); 0xBEEF has no code, so it reverts with \"module has no code\" before any delegatecall and successfulCalls stays 0. The Ladle is created during the run and has no source view here, so this step stops on the call that now returns ok = false."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 21,
+      "title": "Same run: a fresh Ladle",
+      "text": "run() starts exactly as before and deploys a new Ladle with an empty module registry."
+    },
+    {
+      "contract": "exploit",
+      "line": 23,
+      "title": "0xBEEF is registered as a module (unchanged)",
+      "text": "addModule still accepts the address: the patch checks for code when the module is called, not when it is registered, so a module that later loses its code is caught too."
+    },
+    {
+      "contract": "exploit",
+      "line": 24,
+      "title": "Fix: moduleCall refuses the no-code module",
+      "text": "moduleCall passes the registry check, then require(module.code.length > 0) fails: 0xBEEF has no runtime code. It reverts with \"module has no code\" instead of delegating and getting (true, \"\") back, so the low-level call returns ok = false."
+    },
+    {
+      "contract": "exploit",
+      "line": 25,
+      "title": "The proof now shows a failure",
+      "text": "Proof is emitted with success = false and calls = 0. The vulnerable run emitted success = true and calls = 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 26,
+      "title": "The false success never happens",
+      "text": "The run requires the no-code module call to have been reported as a success. It was rejected, so the require reverts with \"nonexistent module was rejected\" and the whole run is rolled back."
+    }
+  ]
+}

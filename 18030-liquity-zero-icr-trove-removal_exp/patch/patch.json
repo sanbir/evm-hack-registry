@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make reInsert revert on a zero ICR and always reinsert the trove",
+  "summary": "`SortedTroves.reInsert` replaces `if (_newICR > 0) { reinsert }` with `require(_newICR > 0, \"SortedTroves: ICR must be positive\")` followed by an unconditional reinsert, as Liquity did for TOB-LQT-013. A zero-ICR update now reverts instead of silently dropping the trove from the list, so TroveManager and SortedTroves cannot disagree about whether the trove exists.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/liquity/dev/commit/df289a9a239d04d3306fde4f9c42db0895f1b723",
+    "note": "Trail of Bits (TOB-LQT-013) recommended that no trove be (re-)inserted with ICR = 0. Liquity's commit df289a9 replaced the conditional reinsert in SortedTroves.reInsert with require(_newICR > 0, \"SortedTroves: ICR must be positive\") and an unconditional _insert; the report's Appendix G Fix Log marks the finding Fixed with that commit. The patch applies the same change to the PoC's reduced SortedTroves (same revert message, require placed after the removal as in the commit). Liquity later also switched the sorted list to the price-independent nominal ICR (NICR) and kept the same require; that larger refactor is out of scope for this reduced model."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18030-liquity-zero-icr-trove-removal.sol",
+      "patched": "patch/src/test/18030-liquity-zero-icr-trove-removal.sol"
+    }
+  ],
+  "test": "test/18030-liquity-zero-icr-trove-removal_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SortedTroves: ICR must be positive",
+    "label": "Reverts with SortedTroves: ICR must be positive: the trove is never dropped from the list, so its collateral stays reachable"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 38,
+    "title": "Fix: the zero-ICR reInsert reverts",
+    "text": "The exploit calls reInsert(trove, 0, ...) as before. The patched SortedTroves requires a positive ICR before it puts the node back, so the call reverts with SortedTroves: ICR must be positive. The removal it had just done is rolled back with it: the trove stays in the list and later collateral operations still find it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 36,
+      "title": "Same run: open a trove in the sorted list",
+      "text": "run() starts exactly as in the vulnerable run: SortedTroves records the trove (contains = true)."
+    },
+    {
+      "contract": "exploit",
+      "line": 37,
+      "title": "The manager records that the trove exists",
+      "text": "The model's TroveManager side now believes the trove exists, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 38,
+      "title": "reInsert is called with ICR = 0",
+      "text": "The same call as in the vulnerable run: the trove's ICR has dropped to zero and the list is asked to move it."
+    },
+    {
+      "contract": "exploit",
+      "line": 38,
+      "title": "Fix: the call reverts instead of dropping the trove",
+      "text": "reInsert now requires _newICR > 0 and reverts with SortedTroves: ICR must be positive. The whole run is rolled back: the trove is never left out of the list, addCollateral is never blocked, and confirmed stays false."
+    }
+  ]
+}

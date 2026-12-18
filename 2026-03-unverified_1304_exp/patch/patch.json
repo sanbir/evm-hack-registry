@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vulnerable contract is the old CheckoutPool at 0x13046f513802de93f3fc48f0cdb2cb7df22ec01a. The Playground bundle has no contractSources entry for it (the PoC was built when it was treated as unverified), so per docs/Patches.md §3 there is no Playground overlay. Its source is verified on Polygonscan (CheckoutPool, solc 0.8.20, optimizer 200, paris) and recompiles to the on-chain runtime byte for byte, so the patched runtime in patch/runtime/ is that source with the fix, compiled with the same settings (ENTRY_POINT immutable carried over), and is verified with Foundry only.",
+  "title": "Restrict the old CheckoutPool's swap() and bridge() to an owner-set operator",
+  "summary": "The old pool gets the operator gate the protocol added in its later CheckoutPool: an `operator` address (appended after the existing state), `setOperator()` (onlyOwner) and `onlyOperator` on `swap()` and `bridge()`. Both functions call a caller-chosen target with caller-chosen calldata from the pool's address; the pool is still an operator of CheckoutPaymaster, so anyone could make it call `activateAndCall(CheckoutPool, execute(...))`. With the gate, a stranger's `bridge()` reverts with `OnlyOperatorAllowed`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://polygonscan.com/address/0x1929347e025d4f5f8d6b2bd2261e2f4efcacd215#code",
+    "note": "The old pool's verified source (https://polygonscan.com/address/0x13046f513802de93f3fc48f0cdb2cb7df22ec01a#code) marks swap() and bridge() with `// TODO: Only allow to be executed by an operator.` The protocol's later CheckoutPool (0x1929...d215, the pool that was drained) implements exactly that: `address public operator`, `setOperator(address) onlyOwner`, `modifier onlyOperator` reverting `OnlyOperatorAllowed(msg.sender, operator)`, applied to swap() and bridge(). The patch ports that change to the old pool, with two deviations to keep it minimal and layout-safe: `operator` is appended after `_CHECKOUTS_` instead of being inserted after FORWARDER_FACTORY (the new contract's position would shift every later slot), and the error is declared in CheckoutPool.sol instead of the shared events/errors interface. The later contract also gates executeWithPaymaster/forwardFund and makes execute() onlyPaymaster; those are not needed to stop this attack and are left out. BlockSec's analysis (https://blocksec.com/blog/weekly-web3-security-incident-roundup-mar-16-mar-22-2026) names the missing operator restriction on the legacy bridge() as the root cause and also recommends removing stale contracts from CheckoutPaymaster's operator set; that is an operational step (setOperators([old pool], false)), not a code change, and is not modelled here. No Fun.xyz post-mortem or fix commit for the old pool was found."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x13046f513802de93f3fc48f0cdb2cb7df22ec01a",
+      "chainId": 137,
+      "contractName": "CheckoutPool",
+      "files": ["src/CheckoutPool.sol"]
+    }
+  ],
+  "test": "test/unverified_1304_patch.sol"
+}

@@ -85,6 +85,84 @@ Save `safe.getThreshold()` in `checkTransaction` and require the post-transactio
  }
 ```
 
+## Fix
+
+**Record the safe's owners before a signer transaction and reject any change after it.**
+`checkTransaction()` now stores `keccak256(abi.encode(safe.getOwners()))`, and
+`checkAfterExecution()` reverts `SignersCannotChangeOwners` when the owner list differs after the
+transaction. The existing threshold check stays as it was. Nothing else changes: the new
+`_existingOwnersHash` variable is appended after the gate's last state variable, and the
+interface and the `HatsSignerGateFixed` control contract are untouched. This is the fix Hats
+shipped in hats-zodiac ([commit 3ba11e0](https://github.com/Hats-Protocol/hats-zodiac/commit/3ba11e06e40aa1d9253371d5365e8c5f385420ea),
+part of [PR #5](https://github.com/Hats-Protocol/hats-zodiac/pull/5)).
+
+```diff
+     error InvalidSigners();
++    error SignersCannotChangeOwners(); // FIX
+ ...
+     mapping(address => bool) public wearsHat;
++    bytes32 internal _existingOwnersHash; // FIX: owners recorded by checkTransaction
+ ...
+         if (validSigCount < safe.getThreshold() || validSigCount < minThreshold) {
+             revert InvalidSigners();
+         }
++        // FIX: record the existing owners for the post-flight check
++        _existingOwnersHash = keccak256(abi.encode(safe.getOwners()));
+     }
+ 
+     function checkAfterExecution(bytes32, bool) external virtual {
+         if (msg.sender != address(safe)) revert NotCalledFromSafe();
+-        // @> VULN: compared to the post-tx signer count, so removeOwner can lower the threshold in this transaction
++        // FIX: the owner set is pinned below, so this count can no longer be lowered in the same transaction
+         if (safe.getThreshold() != _getCorrectThreshold()) {
+             revert SignersCannotChangeThreshold();
+         }
++        // FIX: prevent signers from changing the owners
++        if (keccak256(abi.encode(safe.getOwners())) != _existingOwnersHash) {
++            revert SignersCannotChangeOwners();
++        }
+     }
+```
+
+**Why it stops the exploit.** The attack lowers the threshold by removing an owner in the same
+transaction, so that `_getCorrectThreshold()` recounts 2 valid signers and accepts a threshold
+of 2. With the fix the threshold comparison still passes (2 equals 2), but the owner list after
+the call (A, B) no longer matches the A, B, C hash recorded by `checkTransaction`, so the
+removal reverts `SignersCannotChangeOwners`. The threshold stays 3, all three owners stay, and
+the two-signature transfer still reverts `InvalidSigners`: the attacker gets 0 and the safe
+keeps its 1,000 tokens.
+
+**Provenance.** The auditors recommended saving `safe.getThreshold()` in `checkTransaction()`
+and comparing against it afterwards; the PoC's `HatsSignerGateFixed` control and the
+Remediation section above show that variant. Hats did not adopt it. They fixed this finding
+together with issues 118 and 48 by forbidding signer transactions from changing the owners at
+all (commit 3ba11e0, "prevent signers from changing owners"), and kept the existing
+`getThreshold() != _getCorrectThreshold()` check, which already stops a bare threshold change.
+The patch applies only that change to the reduction's gate. As the auditor noted in the issue
+thread, signers who control their own signer hat could still change the valid-signer count;
+Hats answered that the safe is assumed to have no authority over its signer hats.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/10281-h-9-signers-can-bypass-checks-and-change-threshold-within-a.sol](patch/src/test/10281-h-9-signers-can-bypass-checks-and-change-threshold-within-a.sol);
+[test/10281-h-9-signers-can-bypass-checks-and-change-threshold-within-a_patch.sol](test/10281-h-9-signers-can-bypass-checks-and-change-threshold-within-a_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd evm-hack-registry/10281-h-9-signers-can-bypass-checks-and-change-threshold-within-a_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_lowers_threshold_and_pays_with_two_signatures` (control, original code) | PASS: threshold falls from 3 to 2, the attacker receives 1,000 tokens with 2 signatures |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `SignersCannotChangeOwners`; threshold 3, 3 owners, attacker balance 0 |
+| `test_patched_removalRejectedAndFundsStay` (attack steps, removal caught) | PASS: the removal reverts `SignersCannotChangeOwners`, the two-signature transfer reverts `InvalidSigners`, the safe keeps 1,000 |
+| `test_patched_honestTransactionsStillWork` (functionality) | PASS: two 3-of-3 transfers in a row pay the payee 1,000; threshold and owners unchanged |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed gate. "Go to the fix" stops on the `SignersCannotChangeOwners`
+revert in `checkAfterExecution`, right after the threshold check passed.
+
 ## How to reproduce
 
 ```bash

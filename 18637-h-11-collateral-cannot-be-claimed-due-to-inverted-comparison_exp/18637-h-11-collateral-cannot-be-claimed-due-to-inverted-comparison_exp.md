@@ -94,6 +94,55 @@ Flip the comparison so the revert fires only when the adjusted amount has alread
 
 That is the change in [gmx-synthetics PR 70](https://github.com/gmx-io/gmx-synthetics/pull/70). The control above is that one-line fix.
 
+## Fix
+
+**Revert the claim only when nothing remains to claim.** The guard in `MarketUtils.claimCollateral`
+is flipped from `>=` to `<=`, and the comment above it is updated. Nothing else changes: the
+storage layout, the interface, the subtraction, the `claimedAmount` write and the transfer are as
+before. This is the fix GMX shipped in
+[gmx-synthetics commit e5e13fe](https://github.com/gmx-io/gmx-synthetics/commit/e5e13fed04533525de7c4f88f6497049e428fd06).
+
+```diff
+         uint256 adjustedClaimableAmount = Precision.applyFactor(claimableAmount, claimableFactor);
+-        // @> VULN: inverted comparison. claimedAmount starts at 0, so any positive adjusted amount reverts and the collateral can never be paid out.
+-        if (adjustedClaimableAmount >= claimedAmount) {
++        // FIX: revert only when nothing remains to claim (adjusted <= claimed). A fresh credit (claimed 0) is paid out.
++        if (adjustedClaimableAmount <= claimedAmount) {
+             revert CollateralAlreadyClaimed(adjustedClaimableAmount, claimedAmount);
+         }
+```
+
+**Why it stops the exploit.** The harm is the trader's claim reverting while the market holds the
+1000 COLL credit. With the fix, the same claim computes adjusted 1000 and claimed 0; `1000 <= 0`
+is false, so `claimedAmount` is set to 1000 and the 1000 COLL is transferred to the trader. The
+run's own check that the claim reverted (`require(claimReverted, ...)`) then fails with
+`claim did not revert` and the run is rolled back. Repeating the run's steps on the same patched
+market, the trader receives 1000 COLL and the market keeps 0.
+
+**Provenance.** GMX's commit e5e13fe ("fix claiming of collateral", 21 March 2023) changes exactly
+this operator, as the Sherlock recommendation for issue 136 asks. The sponsor's reply on the issue
+links gmx-synthetics PR 70, but that URL now opens an unrelated 2024 pull request, so the commit
+is cited here. Current gmx-synthetics `MarketUtils.claimCollateral` still uses `<=`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18637-h-11-collateral-cannot-be-claimed-due-to-inverted-comparison.sol](patch/src/test/18637-h-11-collateral-cannot-be-claimed-due-to-inverted-comparison.sol);
+[test/18637-h-11-collateral-cannot-be-claimed-due-to-inverted-comparison_patch.sol](test/18637-h-11-collateral-cannot-be-claimed-due-to-inverted-comparison_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_inverted_comparison_locks_claimable_collateral` (control, original code) | PASS: claim reverts `CollateralAlreadyClaimed`; 1000 COLL stuck in the market, trader 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `claim did not revert`; the same credit and claim pay the trader 1000 COLL and leave the market at 0 |
+| `test_patched_claimPaysRemainderOnceThenReverts` (functionality) | PASS: factor 0.5e30 pays 500, raising it to 1e30 pays the other 500, then claims revert with `CollateralAlreadyClaimed(1000e18, 1000e18)`; a key with no credit reverts with `(0, 0)` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed market. "Go to the fix" stops on the flipped comparison, which now lets
+the trader's claim through.
+
 ## How to reproduce
 
 ```bash

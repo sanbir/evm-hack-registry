@@ -1,0 +1,17 @@
+--- a/yETH weighted stableswap pool.vy
++++ b/yETH weighted stableswap pool.vy
+@@ -1269,12 +1269,13 @@
+ 
+     for _ in range(255):
+         assert s > 0
+-        sp: uint256 = unsafe_div(unsafe_sub(l, unsafe_mul(s, r)), d) # D[m+1] = (l - s * r) / d
++        sp: uint256 = (l - s * r) / d # D[m+1] = (l - s * r) / d, checked: reverts unless l >= s * r
+         # update product term pi[m+1] = (D[m+1]/D[m])^n pi[m]
+         for i in range(MAX_NUM_ASSETS):
+             if i == _num_assets:
+                 break
+             r = unsafe_div(unsafe_mul(r, sp), s) # r * sp / s
++        assert r > 0 # dev: product term collapsed
+         delta: uint256 = 0
+         if sp >= s:
+             delta = unsafe_sub(sp, s)

@@ -1,0 +1,11 @@
+--- a/test/16980-yield-v2-witch-buy-payall-no-auction.sol
++++ b/test/16980-yield-v2-witch-buy-payall-no-auction.sol
+@@ -42,7 +42,7 @@
+         Vault storage vault = vaults[id];
+         require(vault.owner != address(0), "unknown vault");
+         uint256 excess = vault.collateralAmount - vault.debt;
+-        // FIX: require(activeAuction[id], "auction inactive");
++        require(activeAuction[id], "Vault not under auction");
+         vault.collateralAmount = vault.debt; // @> VULN: payAll liquidates collateral without an active auction.
+         collateral.transfer(msg.sender, excess);
+     }

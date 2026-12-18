@@ -1,0 +1,10 @@
+--- a/contracts/aave/protocol/tokenization/base/ScaledBalanceTokenBase.sol
++++ b/contracts/aave/protocol/tokenization/base/ScaledBalanceTokenBase.sol
+@@ -145,6 +145,7 @@
+     // half-up rayMul. Cap the scaled burn to avoid underflowing `_burn` on withdraw(max)
+     // / full liquidation. For floor-rounding callers (vToken repay) this is a no-op.
+     if (amountScaled > scaledBalance) {
++      require(amount <= scaledBalance.rayMul(index), Errors.NOT_ENOUGH_AVAILABLE_USER_BALANCE);
+       amountScaled = scaledBalance;
+     }
+     uint256 balanceIncrease = _balanceFromScaled(scaledBalance, index) -

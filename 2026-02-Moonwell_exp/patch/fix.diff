@@ -1,0 +1,43 @@
+--- a/src/core/Oracles/ChainlinkOracle.sol
++++ b/src/core/Oracles/ChainlinkOracle.sol
+@@ -79,7 +79,13 @@
+         if (prices[address(token)] != 0) {
+             price = prices[address(token)];
+         } else {
+-            price = getChainlinkPrice(getFeed(token.symbol()));
++            AggregatorV3Interface feed = getFeed(token.symbol());
++            price = getChainlinkPrice(feed);
++            // an ETH-quoted feed ("CBETH / ETH") is an exchange rate, not a USD
++            // price: convert it with the ETH/USD feed (cbETH/ETH x ETH/USD)
++            if (isQuotedInEth(feed)) {
++                price = price.mul(getChainlinkPrice(getFeed("WETH"))).div(1e18);
++            }
+         }
+ 
+         uint256 decimalDelta = uint256(18).sub(uint256(token.decimals()));
+@@ -112,6 +118,25 @@
+         }
+     }
+ 
++    /// @notice True if the feed's description names ETH as the quote asset
++    /// ("CBETH / ETH"); such a feed must be multiplied by ETH/USD
++    /// @param feed The Chainlink feed to check
++    function isQuotedInEth(
++        AggregatorV3Interface feed
++    ) internal view returns (bool) {
++        try feed.description() returns (string memory desc) {
++            bytes memory d = bytes(desc);
++            bytes memory quote = " / ETH";
++            if (d.length < quote.length) return false;
++            for (uint256 i = 0; i < quote.length; i++) {
++                if (d[d.length - quote.length + i] != quote[i]) return false;
++            }
++            return true;
++        } catch {
++            return false; // e.g. composite oracles have no description()
++        }
++    }
++
+     /// @notice Set the price of an asset overriding the value returned from Chainlink
+     /// @param mToken The mToken to set the price of
+     /// @param underlyingPriceMantissa The price scaled by mantissa of the asset

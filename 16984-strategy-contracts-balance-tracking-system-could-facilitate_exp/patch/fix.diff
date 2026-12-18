@@ -1,0 +1,11 @@
+--- a/test/16984-strategy-contracts-balance-tracking-system-could-facilitate.sol
++++ b/test/16984-strategy-contracts-balance-tracking-system-could-facilitate.sol
+@@ -19,7 +19,7 @@
+ 
+     constructor(RewardToken base_) { base = base_; }
+     function setRewardsToken(RewardToken token) external {
+-        // @> No check prevents the reward token from being the base token.
++        require(address(token) != address(base), "rewards token is base"); // FIX: no base alias
+         require(address(rewardsToken) == address(0), "already set");
+         rewardsToken = token;
+     }

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to settle a window in a block in which the pool's spot was moved by a swap",
+  "summary": "beforeSwap() records the block of every outside swap, and _close() (shared by accept and cancel) reverts with SpotMovedThisBlock when that block is the current one. The getSlot0 spot that decides where the escrowed ETH goes can then no longer be pushed by a swap and read back in the same transaction.",
+  "provenance": {
+    "type": "derived",
+    "note": "No official post-mortem, fix commit or redeployed KolanHook was found (web search for the incident, the project site kolan.c0llback.com, and the two secondary analyses cited by the write-up, which only describe the bug). The write-up's remediation asks that a same-transaction swap must not be able to flip backInPlace; this patch does that with a per-block guard: one appended storage variable (lastSwapBlock, slot 7 right after the _cuts mapping; the original contract never writes that slot, so it is 0 at the fork block), one new custom error, one line in beforeSwap and one check in _close. The hook's own buy-back swaps are not recorded, so several windows can still be settled in one block. No immutables, constructor, interface or existing storage change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x0136fecf49e0217bfd2d9551e8e7b05f174ba8ec",
+      "chainId": 1,
+      "contractName": "KolanHook",
+      "files": [
+        "src/KolanHook.sol"
+      ]
+    }
+  ],
+  "test": "test/KolanHook_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SpotMovedThisBlock()",
+    "label": "Reverts with SpotMovedThisBlock() at accept(10): no window is settled, the flash loan unwinds and the hook keeps its 2.309861 ETH escrow"
+  },
+  "fix": {
+    "contract": "0x0136fecf49e0217bfd2d9551e8e7b05f174ba8ec",
+    "file": "src/KolanHook.sol",
+    "line": 323,
+    "title": "Fix: accept() refuses to settle at a spot moved in this block",
+    "text": "_close() first compares lastSwapBlock with block.number. The attacker's 6.7 ETH swap ran a moment earlier in the same transaction, so beforeSwap() stamped this block and accept(10) reverts with SpotMovedThisBlock() before getSlot0 is read. No window is settled at the manipulated price and no escrowed ETH is moved into the pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "Same attack: the Balancer flash loan arrives",
+      "text": "receiveFlashLoan runs with 6.7 WETH borrowed at zero fee, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 224,
+      "title": "The 6.7 ETH swap moves the spot",
+      "text": "The exact-in ETH to KLN swap pushes the pool's getSlot0 price down to tick 92288, as before."
+    },
+    {
+      "contract": "0x0136fecf49e0217bfd2d9551e8e7b05f174ba8ec",
+      "file": "src/KolanHook.sol",
+      "line": 527,
+      "title": "The hook stamps the block of the swap",
+      "text": "beforeSwap() now records block.number in lastSwapBlock for every swap the hook itself did not start. The tax and the swap are otherwise unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 201,
+      "title": "accept(10) on the expired window",
+      "text": "The attacker calls accept(10) right after its swap, hoping to settle window 10 at the moved spot."
+    },
+    {
+      "contract": "0x0136fecf49e0217bfd2d9551e8e7b05f174ba8ec",
+      "file": "src/KolanHook.sol",
+      "line": 323,
+      "title": "Fix: the settlement reverts",
+      "text": "lastSwapBlock equals block.number, so _close() reverts with SpotMovedThisBlock() before reading the spot. The revert unwinds the swap and the flash loan; windows 10 and 42 stay open and the hook keeps its 2.309861 ETH escrow."
+    }
+  ]
+}

@@ -373,6 +373,83 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Stop burning LAXO out of the pair and syncing it on every sell.** The sell branch of
+`LAXOToken._transfer()` no longer moves up to 95% of the sale amount from the LAXO/USDT pair to
+`0xdead` and no longer calls `pair.sync()`. The seller's 5% fee, the fee swap to the
+dividend/marketing wallets and the transfer of the remaining 95% into the pair are unchanged, as
+are the storage layout, the immutables and the external interface (`MAX_SELL_BURN` stays, unused).
+
+```diff
+                 uint256 burnAmount = amount - sellFee;
+-                uint256 currentBurned = balanceOf[DEAD];
+-                if (currentBurned < MAX_SELL_BURN) {
+-                    uint256 maxCanBurn = MAX_SELL_BURN - currentBurned;
+-                    uint256 actualBurn = burnAmount > maxCanBurn ? maxCanBurn : burnAmount;
+-                    super._transfer(uniswapV2Pair, DEAD, actualBurn);
+-                    IUniswapV2Pair(uniswapV2Pair).sync();
+-                }
++                // FIX: no burn out of the pair's own LAXO and no sync() here. Burning pool
++                // reserves before the sale is priced let the seller sell into a curve it had
++                // just shrunk (k collapses, USDT side untouched).
+                 uint256 contractTokenBalance = balanceOf[address(this)];
+```
+
+**Why it stops the exploit.** The burn ran inside the transfer that delivers the seller's LAXO
+to the pair, before the pair prices the sale: the pair lost 41,072,653 LAXO with no USDT leaving,
+`sync()` made that the new reserve, and the same 41,072,653 LAXO that the transfer then delivered
+was sold into the shrunken curve for 487,495.18 USDT. With the fix the transfer only adds LAXO to
+the pair, so the dump is priced on the real reserves: it would pay 318,367.12 USDT against the
+350,175 USDT flash loan plus fee. The PoC's attack reverts at its own `amountOut check`; a copy of
+the attack that computes its numbers from live state instead reverts with "cannot repay the flash
+loan". Nothing is burned and the pair keeps all its USDT and LAXO. Every honest sale had the same
+flaw on a small scale: a 10,000 LAXO sale burned 9,500 LAXO from the pair first and paid the seller
+41.7976 USDT instead of 41.7934.
+
+**Provenance.** No project post-mortem, fix commit or fixed redeploy of `LAXOToken` was found.
+[CertiK's analysis](https://www.certik.com/blog/sof-laxo-incident-analysis) attributes the exploit
+to the "burn-before-sync" sell path and [Verichains](https://blog.verichains.io/p/laxo-token-exploit-amm-reserve-manipulation)
+to the position of the `sync()` call after the pool burn; neither gives a fix. The fix is ours: it
+removes the cause both name, as items 1 and 2 of the Remediation above suggest. It does not touch
+the hourly 0.0208% deflation burn (also taken from the pair and synced, but a fixed share of the
+pool at most once an hour, not sized by the seller) or the 99.99% cap. Two corrections to the
+sections above: the 99.99% cap does not leave the seller holding its LAXO. Of the capped 43,234,371
+LAXO, 2,161,718 go to the contract as the fee and 41,072,653 go into the pair; the final `swap()`
+sells exactly those 41,072,653 LAXO, which the pair already holds above its reserve. And the
+contract compiles to its deployed runtime with optimizer **200** runs (EVM shanghai), not 1 run.
+
+**Verified with Foundry.** `LAXOToken` is verified on BscScan, but this page's Playground has no
+source view for it, so the patch is checked in Foundry only. [build-runtime.py](patch/build-runtime.py)
+checks that the verified source recompiles (solc 0.8.20, optimizer 200 runs, shanghai) to the
+deployed runtime apart from the metadata hash and the four immutables, then compiles the patched
+[LAXOToken.sol](patch/src/contracts/LAXOToken.sol) into `patch/runtime/` with the immutables copied
+from the deployed code; [LAXO_Token_patch.sol](test/LAXO_Token_patch.sol) etches it over the token
+and runs the PoC's `AttackContract`. `anvil_state.json` holds a one-byte code at the test
+contract's first CREATE address and at the LAXO/WBNB pair address the attack creates, both empty at
+the fork block, which makes the deployments collide (the original `testExploit()` fails offline in
+`setUp()` for that reason); the patch test clears them in `setUp()`.
+
+```bash
+python3 patch/build-runtime.py                                                        # from the PoC folder
+_shared/run_poc.sh 2026-02-LAXO_Token_exp --match-path test/LAXO_Token_patch.sol -vv   # from the registry root
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: attacker profit 137,320.176743718966418330 USDT; pair USDT 420,327.57 → 156,423.97 |
+| `test_vulnerable_unpinnedAttackProfits` (control) | PASS: the attack without its pinned checks dumps for 487,495.18 USDT and keeps the same 137,320.18 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `amountOut check`; no USDT profit; pair USDT and LAXO unchanged; nothing burned |
+| `test_patched_unpinnedAttackCannotRepay` | PASS: reverts with "cannot repay the flash loan"; pair USDT and LAXO unchanged |
+| `test_patched_dumpPaysLessThanLoan` | PASS: the 41,072,653 LAXO dump would pay 318,367.12 USDT against 350,175 owed; the sell burned nothing and `k` did not shrink |
+| `test_patched_honestSellWorksWithoutPoolBurn` (functionality) | PASS: a 10,000 LAXO router sale pays 41.7934 USDT, burns nothing, the pair's LAXO grows by the 9,500 delivered and `k` does not shrink |
+| `test_vulnerable_honestSellBurnsPoolReserve` (control) | PASS: the same sale on the original code burns 9,500 LAXO from the pair and shrinks `k` |
+
+The Playground on this page has no Patched mode: its bundle has no source view for `LAXOToken`, so
+there is nothing to patch in the Source pane.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

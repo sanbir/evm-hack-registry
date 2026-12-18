@@ -81,6 +81,61 @@ sequenceDiagram
 2. If an auto-sell stays, quote it against a reserve floor or a TWAP, and do not burn the pair below the reserves the in-flight swap still needs.
 3. Do not run the hook before the pair has accounted the seller's input.
 
+## Fix
+
+**Stop calling the pool controller's sellToken from inside a taxed transfer.** `_transfer` still
+charges the 30% sell tax and still sends it to `_poolControl`. It only drops the
+`sellToken(amount)` call that ran in the middle of the seller's transfer (remediation item 1
+above). Storage layout, the external interface and the `controlburn` permission are unchanged.
+
+```diff
+         if (tax > 0) {
+             uint256 taxAmount = (amount * tax) / 100;
+             _basicTransfer(from, _poolControl, taxAmount);
+-            IPancakeFactory(_poolControl).sellToken(amount);
+             amount -= taxAmount;
+         }
+```
+
+**Why it stops the exploit.** The drain needs the controller to dump, `controlburn` the pair's
+TENDRIL (2x the sell, 78.1B) and `sync` while the seller's transfer is still in progress, so the
+untaxed 70% lands on a pair holding 6,678 wei of TENDRIL. With the call gone nothing is burned or
+synced mid-transfer. The same 39.05B sell is priced against the skewed but real reserves: the 70%
+(27.34B TENDRIL) returns 1,354,775 USDT instead of 4,421,023. The exploit then holds 27,884,113
+USDT, 2,757,289 short of the 30,641,402 USDT flash take, and the repayment reverts with
+`BEP20: transfer amount exceeds balance`. The whole lock unwinds and the pair keeps its
+555,670.54 USDT.
+
+**Provenance.** No official post-mortem, fix commit or patched redeploy of TENDRIL was found.
+Public analyses ([Cryptonomist](https://en.cryptonomist.ch/2026/11/06/sell-triggered-token-burn-tendril/);
+CertiK Alert as summarised by [Phemex](https://phemex.com/fr/news/article/tendril-sell-mechanism-flaw-leads-to-555k-in-losses-102479))
+name the cause: the sell hook calls `sellToken` with the full sell amount, and that burns the
+pair's TENDRIL and syncs the reserves before the rest of the sell arrives. The pool controller is
+unverified, so the patch goes in the verified token. The code change is ours. Moving the call
+after the seller's transfer is not an alternative: `sellToken` ends with the pair's `sync` (see the
+trace), which would then count the seller's input as reserve and leave the router's swap with no
+input. Capping `controlburn` would need a limit that nothing in the protocol defines.
+
+**Verified with Foundry.** The patched source ([patch/src/TENDRIL.sol](patch/src/TENDRIL.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live token at
+the fork block ([patch/runtime/](patch/runtime/0xb1afdfd850da168f2cc9f742e11cdda5273973d2.hex)).
+[test/TENDRIL_patch.sol](test/TENDRIL_patch.sol) runs the PoC's own `TENDRILExploit` against both
+versions:
+
+```bash
+_shared/run_poc.sh 2026-11-TENDRIL_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_pairDrained` (control, original code) | PASS: pair USDT 555,670.54 → 0.000000000000000002, exploit profit 308,959.37 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; pair keeps 555,670.54 USDT and its TENDRIL, exploit gets 0 |
+| `test_patched_honestSellStillWorks` (functionality) | PASS: a wallet transfer works; a 1B TENDRIL sell sends the 300M tax to the controller, the pair gets exactly 700M, nothing is burned, and the seller receives the constant-product price (698.55 USDT) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the taxed sell inside `_transfer`,
+which now goes straight from the tax to `amount -= taxAmount` with no `sellToken` call.
+
 ## How to reproduce
 
 Offline, from this folder:

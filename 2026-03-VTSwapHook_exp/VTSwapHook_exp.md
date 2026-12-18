@@ -210,6 +210,65 @@ flowchart TD
 4. **Move fee handling out of the curve input reduction entirely.** Charge the fee as an explicit LP accrual (e.g., mint LP tokens or track a fee reserve) so the curve always prices on the raw input. This eliminates the "reduced input vs full input" ambiguity that created the bug.
 5. **Independent review of the custom-curve accounting.** Because `beforeSwapReturnDelta = true` makes the hook the sole authority, the reserve-update logic should be unit-tested against the `BalanceDelta` it produces for every `(zeroForOne, exactInput)` combination, including the round-trip path used in this exploit.
 
+## Fix
+
+**Reject exact-output swaps the hook cannot price.** `_getUnspecifiedAmount()` now reverts
+unless `amountSpecified < 0`, so the hook only accepts exact-input swaps. One line is added;
+storage layout, the external interface and exact-input swaps in both directions are unchanged.
+
+```diff
+     function _getUnspecifiedAmount(
+         IPoolManager.SwapParams calldata params
+     ) internal override returns (uint256 unspecifiedAmount) {
++        if (params.amountSpecified >= 0) revert("Exact output not supported"); // quote and reserve update treat specifiedAmount as the input
+         uint256 specifiedAmount;
+         address vtSwapHookHelper = IProtocol(protocol).vtSwapHookHelper();
+         (specifiedAmount, unspecifiedAmount) = IVTSwapHookHelper(vtSwapHookHelper).doGetUnspecifiedAmount(
+```
+
+**Why it stops the exploit.** In Uniswap V4 a positive `amountSpecified` means exact output.
+The hook does not handle that case. Its helper prices `|amountSpecified|` as the amount sold, and
+the reserve update adds `specifiedAmount` to the incoming side. The PoC's second leg
+(`zeroForOne`, `amountSpecified = +1,719,220` ATH) asks for 1,719,220 ATH out. The helper logs
+`VT => T` with `amountAfterFee` 1,714,078 and returns 718,293. `BaseCustomCurve` then charges
+718,293 vATH for 1,719,220 ATH. The first leg had paid 747,173 ATH for 1,719,220 vATH, so the
+attacker is left with +1,000,927 vATH and +972,047 ATH in PoolManager deltas, and takes them.
+With the patch, the exact-input first leg runs as before and the exact-output second leg reverts
+with `Exact output not supported`. The PoolManager wraps the revert (`WrappedError(…, HookCallFailed)`),
+the whole `unlock` rolls back, and the hook keeps its 4,874,766 vATH and 2,134,781 ATH of claims.
+
+**Provenance.** Derived. No post-mortem, fix commit or patched redeploy was found: the only public
+source is the DefimonAlerts alert, and searches for the contract names and the vault found no code
+or analysis. The `VTSwapHookHelper` that does the pricing
+([`0xa341…a134`](https://arbiscan.io/address/0xa341e92b22b1a2c94b24163eae09aed34e8ea134)) is not
+verified on Arbiscan, so the patch goes in the verified hook and limits it to the one swap mode
+its pricing and bookkeeping implement. This corrects the root cause given above. Crediting the
+incoming reserve with the full pre-fee input is ordinary fee retention: the hook really receives
+the whole input as PoolManager claims. The exploitable step is the exact-output leg being priced
+as an exact-input sale (the fee is 0.3%; that leg paid out 1,719,220 ATH for 718,293 vATH).
+
+**Verified with Foundry.** The patched source
+([patch/src/src/market/VTSwapHook.sol](patch/src/src/market/VTSwapHook.sol)) is compiled with the
+on-chain contract's exact compiler settings (solc 0.8.26, via-IR), immutables carried over, and
+etched over the live hook at the fork block
+([patch/runtime/](patch/runtime/0xbf4b4a83708474528a93c123f817e7f2a0637a88.hex)).
+[test/VTSwapHook_patch.sol](test/VTSwapHook_patch.sol) runs the PoC's own `VTSwapHookExploit`
+against both versions:
+
+```bash
+_shared/run_poc.sh 2026-03-VTSwapHook_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_roundTripDrainsHook` (control, original code) | PASS: attacker gets 1,000,927.09 vATH + 972,047.05 ATH, all out of the hook's PoolManager claims |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `WrappedError(hook, beforeSwap, "Exact output not supported", HookCallFailed)`; hook claims, both reserves and the attacker's balances unchanged |
+| `test_patched_exactInputSwapsStillWork` (functionality) | PASS: 10,000 ATH → 27,138.28 vATH → 9,940.34 ATH, each leg equal to the hook's own quote and booked in the reserves; the round trip pays the fee |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed hook. "Go to the fix" jumps to the new check rejecting the
+exact-output swap; the first, exact-input swap still goes through.
+
 ## How to reproduce
 
 The PoC is designed to run fully **offline** against the committed fork state in [anvil_state.json](anvil_state.json) via the shared anvil harness — no RPC needed:

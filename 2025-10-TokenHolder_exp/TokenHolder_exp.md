@@ -365,6 +365,78 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Re-enable the router whitelist on the arbitrary swap call.** `buy()` and `sell()` again require
+`whitelistedDexes[inchRouter]` before `inchRouter.call(...)`. The same line was already in the
+source, commented out; the patch un-comments it in both functions, and that is the whole change.
+Storage layout and external interface are unchanged. This is the router check Lavarage turned back
+on in the implementation it deployed after the drain (see Provenance).
+
+```diff
+     function buy(bytes calldata buyingCode, IERC20 tokenCollateral, uint256 borrowAmount, TokenHolder tokenHolder, address inchRouter, address integratorFeeAddress, address whitelistedDex) external payable nonReentrant {
+         // Security checks
+         // require(whitelistedDexes[whitelistedDex], "DEX not whitelisted");
+         // require(whitelistedTokens[address(tokenCollateral)], "Token not whitelisted");
+-        // require(whitelistedDexes[inchRouter], "Router not whitelisted");
++        require(whitelistedDexes[inchRouter], "Router not whitelisted");
+ ...
+     function sell(uint256 loanId, bytes calldata sellingCode, TokenHolder tokenHolder, address inchRouter, address integratorFeeAddress, address whitelistedDex) external payable nonReentrant {
+         // Security checks
+         // require(whitelistedDexes[whitelistedDex], "DEX not whitelisted");
+-        // require(whitelistedDexes[inchRouter], "Router not whitelisted");
++        require(whitelistedDexes[inchRouter], "Router not whitelisted");
+```
+
+**Why it stops the exploit.** The drain only works because the router makes a call to an address
+the caller picks, while it holds `BORROWER_ROUTER_ROLE` on the vault. The attacker picks the vault
+itself and sends `privilegedLoan(WBNB, 20 ether)`. With the check in place, `inchRouter` must be a
+DEX the admin has whitelisted. The vault is not one (`isWhitelistedDex(0x2EeD3…)` is `false` at the
+fork block), so `sell()` reverts with `Router not whitelisted` before reading the fake loan. The
+vault keeps its 20.0286 WBNB and the attacker ends with 0. `buy()` makes the same kind of call, so it
+gets the same check; it was equally open to this attack.
+
+**Provenance.** After the drain Lavarage upgraded the `BorrowerOperations` proxy to a new
+`BorrowerOperationsV6` implementation,
+[`0x54eECd330D5dD08D43ABc22df416fe243977dc01`](https://sourcify.dev/server/v2/contract/56/0x54eECd330D5dD08D43ABc22df416fe243977dc01?fields=sources)
+(verified on Sourcify, 19 Oct 2025). Its `buy()` and `sell()` un-comment this same
+`require(whitelistedDexes[inchRouter], ...)` line. The new implementation also adds other checks:
+- an admin-set `approvedTokenHolder` slot, which `tokenHolder` must equal and `inchRouter` must not;
+- `borrower == msg.sender` in `sell()`;
+- an active-collateral check;
+- a `tx.origin == msg.sender` modifier.
+
+The patch adopts only the router-whitelist line, verbatim. It needs no new storage, and it is the
+check that keeps the router from calling the vault. The `approvedTokenHolder` checks depend on a new
+slot that is zero at the fork block, so etched over this state they would revert every call, honest
+or not. The fix described in the Verichains analysis
+([TokenHolder Hack Analysis](https://blog.verichains.io/p/tokenholder-hack-analysis)) is only that
+the disabled `require` checks should have been live; it names no specific change.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/BorrowerOperationsV6.sol](patch/src/src/BorrowerOperationsV6.sol)) is compiled with
+the on-chain contract's exact compiler settings (it reproduces the deployed bytecode) and etched
+over the implementation behind the proxy at the fork block
+([patch/runtime/](patch/runtime/0x8c7f34436c0037742aecf047e06fd4b27ad01117.hex)).
+[test/TokenHolder_patch.sol](test/TokenHolder_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-10-TokenHolder_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVault` (control, original code) | PASS: vault loses 20 WBNB, attacker keeps 19.2 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Router not whitelisted`; vault stays at 20.0286 WBNB, attacker 0 |
+| `test_patched_whitelistedRouterOpenAndClosePosition` (trading still works) | PASS: through an admin-whitelisted router, a user opens a 1 BNB + 1 WBNB position with `buy()` and closes it with `sell()`. The vault is repaid back to 20.0286 WBNB and the user receives 1.1586 WBNB |
+
+The functionality test sets three storage slots that the fork state did not capture, using their
+real values at block 63,856,734: the router's `admin`, the vault's `tokenHolded`, and the admin's
+`DEFAULT_ADMIN_ROLE` on the vault.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `sell()`. "Go to the fix" stops on the router check that now reverts.
+
 ## How to reproduce
 
 ```bash

@@ -138,6 +138,61 @@ function claimRewards(uint256[] memory tokenIds) public nonReentrant {
 
 The invariant to preserve is `lastETHBalance == address(this).balance` after every state-changing `claimRewards` return, so any single ETH inflow is credited to `totalRewards` exactly once. Accrual must not depend on whether a token happened to be claimed in the same call.
 
+## Fix
+
+**Advance the ETH-balance watermark whenever claimRewards() accrues.** `claimRewards()` now sets
+`lastETHBalance = address(this).balance` in the same block that adds
+`address(this).balance - lastETHBalance` to `totalRewards`. One line is added. The storage layout,
+the interface and the payout code stay as they were. The payout line
+`lastETHBalance = address(this).balance - claimable` now computes the same value, so it is left alone.
+
+```diff
+     function claimRewards(uint256[] memory tokenIds) public nonReentrant {
+         if (lastETHBalance < address(this).balance) {
+             totalRewards += (address(this).balance - lastETHBalance);
++            lastETHBalance = address(this).balance;
+         }
+```
+
+**Why it stops the exploit.** The attack relies on each `claimRewards([])` crediting the same
+26.96 ETH donation again, because the watermark only moved when a call paid out. With the fix, the
+first empty call credits the donation once and moves the watermark to the new balance. The other
+798 empty calls find `lastETHBalance == address(this).balance` and add nothing. The final
+`claimRewards([300])` then pays #300 its real share, about 0.042 ETH (the donation split over 639
+tokens, plus the share it had not yet claimed), not the 33.76 ETH pool. The exploit cannot wrap the
+26.98 WETH it owes Aave, `WETH.deposit{value: owed}()` fails, and the whole flash-loan transaction
+reverts. X7Pioneer keeps its 6.815330579819881509 ETH.
+
+**Provenance.** No X7 Finance post-mortem, fix commit or patched redeploy of X7Pioneer was found.
+The sources checked were the SlowMist alert linked below, which names reward inflation in
+`claimRewards()`, and news coverage from the day of the attack, which reports no fix. The patch is
+ours. It applies the intent of the Remediation section above: credit each inflow once, whether or
+not the call pays anything. The Remediation sketch's `lastETHBalance -= claimable` in the payout
+branch has the same effect as the existing line, so that line is left unchanged.
+
+**Verified with Foundry.** The patched source ([patch/src/X7Pioneer.sol](patch/src/X7Pioneer.sol))
+compiles with the on-chain contract's exact settings (solc 0.8.15) and reproduces the on-chain
+bytecode for the original source. It is etched over the live X7Pioneer at fork block 26,146,921
+([patch/runtime/](patch/runtime/0x70000299ee8910ccacd97b1bb560e34f49c9e4f7.hex)).
+[test/X7Finance_patch.sol](test/X7Finance_patch.sol) runs the PoC's own `X7Exploit` against both
+versions:
+
+```bash
+_shared/run_poc.sh 2026-10-X7Finance_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsRewardPool` (control, original code) | PASS: X7Pioneer 6.815330579819881509 → 0.021581365277773518 ETH; exploit keeps 6.780267629238261652 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts; X7Pioneer still holds 6.815330579819881509 ETH; `totalRewards`, `lastETHBalance` and `rewardsClaimed[300]` unchanged; exploit balance 0 |
+| `test_patched_emptyClaimsDoNotInflateRewards` (the core step without a flash loan) | PASS: after a 26.96 ETH donation and 799 empty claims, `totalRewards` has grown by the donation exactly once; #300 is paid 0.042407591332673992 ETH |
+| `test_patched_rewardsStillDistributed` (functionality) | PASS: new ETH is credited, a holder claims its exact `totalRewards / totalSupply()` share, a repeat claim pays nothing, and a later inflow is claimable again |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `claimRewards()`. "Go to the fix" jumps to the new watermark line on
+the first empty claim. The walkthrough then shows the next empty claims adding nothing and the flash
+loan failing to repay.
+
 ## How to reproduce
 
 ```bash

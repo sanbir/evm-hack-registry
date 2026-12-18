@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Compute the K check on 256-bit reserves with checked math",
+  "summary": "`swap()` now checks `balance0.mul(balance1) >= uint(_reserve0).mul(_reserve1)`, as Uniswap V2 does: the `uint112` reserves are widened to `uint256` before they are multiplied, and SafeMath reverts on any overflow. The real constant product (~2.68e42) is enforced instead of the value wrapped mod 2^112 (~3.76e33), so a swap that empties the pool fails with `K`.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/SlowMist_Team/status/2108427455572918626",
+    "note": "SlowMist's alert (and its Hacked database entry, https://hacked.slowmist.io/?c=ETH) names the cause: an integer overflow in the K-invariant check of EtherVistaPair.swap(), reached through a contract installed as the factory router. No EtherVista statement, fix commit or patched redeploy was found; the pair is not upgradeable. The code fix is ours: it restores Uniswap V2's widened, SafeMath-checked invariant (https://github.com/Uniswap/v2-core/blob/master/contracts/UniswapV2Pair.sol), without V2's 0.3% fee adjustment because EtherVista charges its fees outside the pair. One line changes; no storage, constructor or interface change. The router takeover via the routerSetter key (no timelock) is a separate operational issue and is not changed here."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xfdd05552f1377aa488afed744c8024358af02041",
+      "chainId": 1,
+      "contractName": "EtherVistaPair",
+      "files": ["EtherVistaPair.sol"]
+    }
+  ],
+  "test": "test/EtherVista_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "K",
+    "label": "Reverts with K: the first swap is refused, the pool keeps its 21.37 WETH and 125,302 VISTA"
+  },
+  "fix": {
+    "contract": "0xfdd05552f1377aa488afed744c8024358af02041",
+    "file": "EtherVistaPair.sol",
+    "line": 633,
+    "title": "Fix: the K check uses the real 256-bit reserve product",
+    "text": "uint(_reserve0).mul(_reserve1) widens the uint112 reserves before multiplying, so the right-hand side is the true product of ~21.37 WETH and ~125,302 VISTA (~2.68e42), not the value wrapped mod 2^112 (~3.76e33). After the router takes 21.3656 WETH out for 1 wei of VISTA, balance0 * balance1 is far below that product, so the check fails with K and the whole attack transaction is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/EtherVista_exp.sol",
+      "line": 105,
+      "title": "Same attack: seed 1 wei of VISTA",
+      "text": "The attacker router, already installed as the factory router in the unrecorded takeover step, sends 1 wei of VISTA to the pair exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/EtherVista_exp.sol",
+      "line": 108,
+      "title": "Same call: swap() for ~21.37 WETH",
+      "text": "The router asks the patched pair for 21.3656 WETH, almost the whole WETH reserve, against the 1-wei VISTA input."
+    },
+    {
+      "contract": "0xfdd05552f1377aa488afed744c8024358af02041",
+      "file": "EtherVistaPair.sol",
+      "line": 612,
+      "title": "The router gate still passes",
+      "text": "swap() still only checks msg.sender == factory.router(). The patch does not touch router management, so the attacker's contract gets through, as before."
+    },
+    {
+      "contract": "0xfdd05552f1377aa488afed744c8024358af02041",
+      "file": "EtherVistaPair.sol",
+      "line": 615,
+      "title": "The per-token bound still passes",
+      "text": "amount0Out < _reserve0 holds (the router leaves about 3e10 wei of WETH), so the WETH is optimistically transferred out. The constant-product check is the guard that has to stop this."
+    },
+    {
+      "contract": "0xfdd05552f1377aa488afed744c8024358af02041",
+      "file": "EtherVistaPair.sol",
+      "line": 633,
+      "title": "Fix: the K check reverts",
+      "text": "With the reserves widened to uint256, the required product is the real ~2.68e42. The pair now holds a few wei of WETH and 125,302 VISTA, a product many orders of magnitude smaller, so require(..., \"K\") fails. The revert undoes the WETH transfer and the attacker's call; nothing leaves the pool."
+    }
+  ]
+}

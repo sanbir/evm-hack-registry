@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Consume each signed approval in confidentialApprove so it cannot be replayed",
+  "summary": "`confidentialApprove` records every signed approval it accepts in a new `signatureLog` mapping and reverts with \"signature has already been used\" on a second use, as AZTEC did in commit e730bde0. The owner's old approval signature can no longer be resubmitted to undo a revocation.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AztecProtocol/aztec-v1/commit/e730bde00c4719f6295c0a25e7e83619ab8cff65",
+    "note": "AZTEC fixed the Trail of Bits finding by adding `mapping(bytes32 => bool) public signatureLog` and `require(signatureLog[signatureHash] != true, \"signature has already been used\")` to confidentialApprove (e730bde0); a later commit (a8291912) logs only non-empty signatures so the owner's direct call (empty signature, msg.sender = owner) can be repeated. The patch applies both, with one deviation: the shipped fix keys the log by keccak256(signature), and recoverSignature accepts both 65- and 96-byte encodings and any s, so the same approval re-encoded (its high-s twin, or padded to 96 bytes) has new bytes and passes the shipped log. test_shippedFix_malleatedReplayBypassesLog shows this against the PoC's src/ERC1724/base/ZkAssetBaseFixed.sol. The patch keys the log by the signed EIP-712 digest instead, which every encoding of the same approval shares."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/16739-aztec-confidentialapprove-replay-status.sol",
+      "patched": "patch/src/test/16739-aztec-confidentialapprove-replay-status.sol"
+    }
+  ],
+  "test": "test/16739-aztec-confidentialapprove-replay-status_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "signature has already been used",
+    "label": "Reverts on the replay with \"signature has already been used\": run() is rolled back and the spender is left without approval"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 280,
+    "occurrence": 9,
+    "title": "Fix: the replayed approval is rejected",
+    "text": "The replay carries the owner's original approval for (note, spender, true). Its EIP-712 digest was written to signatureLog when the approval was first used, so require(signatureLog[signatureHash] != true) fails with \"signature has already been used\" before the signature is even checked. The revert unwinds run(), and the revocation can no longer be undone."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 355,
+      "title": "Same attack: the owner's signed approval is relayed",
+      "text": "run() starts as before. The owner's valid signature for (note, spender, true) is submitted and the spender is approved."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 281,
+      "title": "The approval is consumed",
+      "text": "New in the patched contract: the approval's EIP-712 digest is recorded in signatureLog. That signed message can never be accepted again."
+    },
+    {
+      "contract": "exploit",
+      "line": 359,
+      "title": "The owner revokes",
+      "text": "The owner's signed revocation (note, spender, false) is a different message, so it passes the log and sets confidentialApproved to false."
+    },
+    {
+      "contract": "exploit",
+      "line": 365,
+      "title": "The attacker replays the old approval",
+      "text": "The attacker resubmits the owner's original approval signature, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 280,
+      "occurrence": 9,
+      "title": "Fix: the replay reverts",
+      "text": "The digest is already in signatureLog, so the call reverts with \"signature has already been used\". run() is rolled back; the spender ends up with no approval."
+    }
+  ]
+}

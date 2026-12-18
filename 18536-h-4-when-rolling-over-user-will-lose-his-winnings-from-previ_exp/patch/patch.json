@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Burn only the shares worth the original deposit when rolling a winning epoch",
+  "summary": "`mintRollovers` now burns `originalDepositValue`: the queued shares minus the winnings converted back into shares (`previewAmountInShares`). The deposit still rolls forward as `queue.assets - relayerFee`, and the shares that hold the winnings stay in the old epoch, where `withdraw` pays them.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Y2K-Finance/Earthquake/pull/125",
+    "note": "Y2K's fix for Sherlock 2023-03 issue #163 (commit 413b28a, finalised in commit 3732a70 after the judge flagged an underflow): mintRollovers computes originalDepositValue = shares - previewAmountInShares(epochId, entitledAmount - shares) and burns only that, so the winnings are not rolled but stay withdrawable. The patch adopts only that part of the PR (the queue rename to shares, the relayer-fee skip condition and the emission changes are other findings or absent from the synthetic) and adds previewAmountInShares at the end of the contract with the synthetic's plain floor arithmetic. The write-up's Remediation calls 'remint entitledShares - relayerFee' the direction of PR #125; the PR in fact took the other option it lists (burn only the deposit's fraction)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18536-h-4-when-rolling-over-user-will-lose-his-winnings-from-previ.sol",
+      "patched": "patch/src/test/18536-h-4-when-rolling-over-user-will-lose-his-winnings-from-previ.sol"
+    }
+  ],
+  "test": "test/18536-h-4-when-rolling-over-user-will-lose-his-winnings-from-previ_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "old epoch paid",
+    "label": "Reverts with old epoch paid: after the rollover the old epoch still pays the 500 ether winnings, so nothing is left stuck in the vault"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 142,
+    "title": "Fix: burn only the shares worth the 1,000 ether deposit",
+    "text": "The 500 ether of winnings are worth 333.33 ether of epoch-1 shares at claimTVL/finalTVL = 1.5, so originalDepositValue is 666.67 ether of shares. mintRollovers burns only those. The other 333.33 ether of shares stay with the depositor, and they are what holds the winnings.",
+    "occurrence": 2
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 270,
+      "title": "Same run: the depositor locks 1,000 ether in epoch 1",
+      "text": "run() starts as before. The depositor approves Carousel and deposits 1,000 ether, then enlists that amount for rollover."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 97,
+      "title": "Epoch 1 resolves as a win (unchanged)",
+      "text": "claimTVL is set to 1,500 ether after the 500 ether of winnings are pulled in. The 1,000 ether of shares are worth 1,500 ether."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 138,
+      "title": "Fix: the deposit's share of the position is computed",
+      "text": "The winnings (1,500 - 1,000 = 500 ether) are converted back into shares: 500 * 1,000 / 1,500 = 333.33 ether. originalDepositValue = 1,000 - 333.33 = 666.67 ether of shares, worth exactly the 1,000 ether deposit."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 142,
+      "title": "Fix: only those 666.67 shares are burned",
+      "text": "The vulnerable code burned all 1,000 shares here. Now 333.33 ether of epoch-1 shares stay with the depositor.",
+      "occurrence": 2
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 145,
+      "title": "The deposit rolls forward minus the fee (unchanged)",
+      "text": "assetsToMint is still queue.assets - relayerFee = 999 ether. The 1 ether fee goes to the relayer and the depositor withdraws 999 ether from epoch 2."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 212,
+      "title": "Epoch 1 still pays the winnings",
+      "text": "withdraw on epoch 1 finds the 333.33 ether of shares left by the fix and pays previewWithdraw: 499.999999999999999999 ether (rounded down by 1 wei). The vulnerable run paid 0 here."
+    },
+    {
+      "contract": "exploit",
+      "line": 277,
+      "occurrence": 18,
+      "title": "The lost-winnings outcome never happens",
+      "text": "oldEpochPayout is the 499.999999999999999999 ether of winnings, not 0. The run's check require(oldEpochPayout == 0) fails and reverts with old epoch paid (via-IR places the check on this value's load), so the whole run is rolled back and no winnings are stranded in the vault."
+    }
+  ]
+}

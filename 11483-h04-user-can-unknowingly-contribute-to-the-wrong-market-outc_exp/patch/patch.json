@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear the preemptive dispute crowdsourcer when the market disavows its crowdsourcers",
+  "summary": "`disavowCrowdsourcers` now also sets `preemptiveDisputeCrowdsourcer` to zero, as Augur did in PR #5564. After a fork resets the tentative outcome to the initial reporter, no stale outcome A crowdsourcer is left for `contributeToTentative` to route REP into; the next contribution creates a crowdsourcer for the hash the user passed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AugurProject/augur/pull/5564/commits/6ee5001d8cbf3ac23d286e49bbfd4f37c5ba02c2",
+    "note": "OpenZeppelin (Augur Core v2 components, H04) recommended resetting preemptiveDisputeCrowdsourcer in disavowCrowdsourcers. Augur shipped exactly that in PR #5564, commit 6ee5001 \"disavow the preemptive crowdsourcer correctly\" (one added line after clearCrowdsourcers()). The patch adds the same assignment to this reduction's Market.disavowCrowdsourcers, which has no clearCrowdsourcers() or REP-bond logic. It is placed right after require(forking) instead of after the participants reset: the function makes no external call, so the order of the two storage writes does not change the result, and with via-IR the optimizer attributes a trailing assignment's SSTORE to the preceding push() line, which would leave the Playground's fix marker on an unchanged line. Storage layout and interface are unchanged. The reduction's FixedMarket override, which already zeroes the slot for the PoC's control, is left as is."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/11483-h04-user-can-unknowingly-contribute-to-the-wrong-market-outc.sol",
+      "patched": "patch/src/test/11483-h04-user-can-unknowingly-contribute-to-the-wrong-market-outc.sol"
+    }
+  ],
+  "test": "test/11483-h04-user-can-unknowingly-contribute-to-the-wrong-market-outc_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stale",
+    "label": "Reverts with stale: disavow cleared the outcome A crowdsourcer, so no REP is routed to it and the user keeps its 2,000 REP"
+  },
+  "fix": {
+    "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+    "line": 75,
+    "title": "Fix: disavow clears the preemptive crowdsourcer",
+    "text": "disavowCrowdsourcers now sets preemptiveDisputeCrowdsourcer to zero before resetting participants to the initial reporter (outcome B). The outcome A crowdsourcer is no longer reachable through the overload path, so a contribution for B would create a B crowdsourcer instead of crediting A."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "Same run: outcome A and outcome B are different",
+      "text": "run() starts as before. hashA is the preemptive crowdsourcer's outcome, hashB the initial reporter's."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "Fork disavows the dispute chain",
+      "text": "The market's disavowCrowdsourcers is called, as in the vulnerable run. It will reset participants to the initial reporter, so outcome B becomes tentative again."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 75,
+      "title": "Fix: the preemptive crowdsourcer is cleared",
+      "text": "The new line sets preemptiveDisputeCrowdsourcer to zero, then participants is reset as before. The outcome A contract is no longer the market's preemptive crowdsourcer, so it cannot be credited for a contribution to outcome B."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "The stale outcome A crowdsourcer is gone",
+      "text": "The run requires the preemptive crowdsourcer to still be the outcome A contract. It is zero, so require(..., \"stale\") reverts and the whole run is rolled back: outcome A holds 0 REP and the user keeps its 2,000 REP."
+    }
+  ]
+}

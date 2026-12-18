@@ -1,0 +1,27 @@
+--- a/test/15976-h-03-interest-rates-are-incorrect-on-liquidation-code4rena-p.sol
++++ b/test/15976-h-03-interest-rates-are-incorrect-on-liquidation-code4rena-p.sol
+@@ -102,12 +102,8 @@
+     function burnDebtTokens(address payer, uint256 actualLiquidationAmount) external {
+         totalVariableDebt -= actualLiquidationAmount;
+ 
+-        // Transfers the debt asset being repaid to the xToken, where the liquidity is kept
+-        debtAsset.transferFrom(payer, xToken, actualLiquidationAmount); // @> VULN: transfer BEFORE rates - xToken bal already includes liquidityAdded
+-        // FIX: updateInterestRates first, then transferFrom
+-
+         // Update borrow & supply rate
+-        (uint256 liq,) = strategy.calculateInterestRates(
++        (uint256 liq,) = strategy.calculateInterestRates( // FIX: rates first - the xToken balance does not yet include liquidityAdded
+             InterestRateStrategy.CalcParams({
+                 liquidityAdded: actualLiquidationAmount,
+                 liquidityTaken: 0,
+@@ -118,6 +114,10 @@
+             })
+         );
+         lastLiquidityRate = liq;
++
++        // Transfers the debt asset being repaid to the xToken, where the liquidity is kept
++        debtAsset.transferFrom(payer, xToken, actualLiquidationAmount); // FIX: transfer AFTER rates, so liquidityAdded is counted once
++        // (ParaSpace fix fe9f940: updateInterestRates first, then safeTransferFrom)
+     }
+ 
+     /// @dev Correct order control.

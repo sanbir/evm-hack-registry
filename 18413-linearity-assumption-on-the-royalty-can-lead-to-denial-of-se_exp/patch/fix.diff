@@ -1,0 +1,16 @@
+--- a/test/18413-linearity-assumption-on-the-royalty-can-lead-to-denial-of-se.sol
++++ b/test/18413-linearity-assumption-on-the-royalty-can-lead-to-denial-of-se.sol
+@@ -75,10 +75,10 @@
+         pair = pair_;
+     }
+ 
+-    function quoteLinear(uint256 numItems) public pure returns (uint256 currentOutput) {
++    function quoteLinear(uint256 numItems) public view returns (uint256 currentOutput) {
+         currentOutput = numItems * 0.5 ether;
+-        // @> VULN: currentOutput is reduced by a constant royalty fraction, so a non-linear royalty makes the quote unpayable
+-        currentOutput -= currentOutput * ROYALTY_AMOUNT / BASE;
++        uint256 royaltyTotal = currentOutput - pair.actualOutput(numItems); // FIX: the royalty the pair charges for this exact fill size
++        currentOutput -= royaltyTotal; // FIX: no constant fraction, so the quote is the output the pair will pay
+     }
+ 
+     function sell(address seller, uint256 numItems) external returns (uint256 paid) {

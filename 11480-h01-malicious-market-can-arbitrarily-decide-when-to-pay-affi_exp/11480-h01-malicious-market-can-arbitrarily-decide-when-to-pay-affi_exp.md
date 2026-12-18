@@ -102,6 +102,81 @@ Do not let a market creator install an arbitrary validator. Augur's fix in commi
 
 That second change matches the comment already in `Affiliates`: a failed call should turn the extra check off, not the payout. The allowlist is what stops the creator from shipping a validator that reverts on purpose.
 
+## Fix
+
+**Only accept affiliate validators deployed from the known template.** `Affiliates` gets a
+`createAffiliateValidator()` that deploys the template validator and records it in a new
+`affiliateValidators` mapping (appended after the existing state), and
+`Market.setAffiliateValidator` now accepts only `address(0)` or a registered validator. Nothing
+else changes: the gas-capped `validateReference` call, the payout code and the other contracts
+are as before. This is the fix Augur shipped
+([commit 8e62ffe8](https://github.com/AugurProject/augur/commit/8e62ffe80226c385d01dcb0ffc9fc1d601dd7da6)).
+
+```diff
+         return _referrer;
+     }
++
++    // FIX: only validators deployed from the known template may be set on a market (Augur commit 8e62ffe8)
++    mapping(address => bool) public affiliateValidators;
++
++    function createAffiliateValidator() external returns (HonestValidator) {
++        HonestValidator _affiliateValidator = new HonestValidator();
++        affiliateValidators[address(_affiliateValidator)] = true;
++        return _affiliateValidator;
++    }
+ }
+ 
+ contract Market {
+ ...
+     function setAffiliateValidator(address _affiliateValidator) external {
+         require(msg.sender == feeSender, "fee sender");
++        require(_affiliateValidator == address(0) || affiliates.affiliateValidators(_affiliateValidator), "unknown affiliate validator"); // FIX
+         affiliateValidator = _affiliateValidator;
+     }
+```
+
+**Why it stops the exploit.** The attack depends on the creator choosing a validator whose
+`validateReference` reverts, which turns the referrer into `address(0)` and skips the payout.
+With the fix the market only takes validators that `Affiliates` deployed itself from the template,
+and the template never reverts on purpose. The exploit's `MaliciousValidator` is not registered,
+so `attackMarket.setAffiliateValidator(malicious)` reverts with `unknown affiliate validator` and
+the whole `run()` unwinds: no fee is recorded, the attack market keeps its 5,000 CASH and the
+creator receives 0 CASH instead of the 1,000 CASH skim. A creator who uses a template validator
+pays the affiliate fee in full: 200 CASH to the source trader and 800 CASH to the referrer.
+
+**Provenance.** OpenZeppelin's H01 recommended restricting markets to legitimate
+`AffiliateValidator` contracts. Augur's commit 8e62ffe8 added the `affiliateValidators` registry,
+filled by `Affiliates.createAffiliateValidator()`, and a check in `Market.initialize`. The patch
+adopts that allowlist with three adaptations to this reduction: the template is the PoC's
+`HonestValidator` (the PoC has no Ownable `AffiliateValidator`, so the ownership transfer is left
+out), the check sits in `setAffiliateValidator` because that is where this model sets the
+validator, and the `require` carries a reason string (Augur's has none). The same commit also
+replaced the 30,000-gas low-level call with a direct call to the now-trusted validator; that part
+is not needed once only template validators can be installed, and it is left out. Augur did not
+change the failure path to return the stored referrer, as the Remediation section above also
+suggests: with a trusted validator, a `false` answer still means "no referrer".
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/11480-h01-malicious-market-can-arbitrarily-decide-when-to-pay-affi.sol](patch/src/test/11480-h01-malicious-market-can-arbitrarily-decide-when-to-pay-affi.sol);
+[test/11480-h01-malicious-market-can-arbitrarily-decide-when-to-pay-affi_patch.sol](test/11480-h01-malicious-market-can-arbitrarily-decide-when-to-pay-affi_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 11480-h01-malicious-market-can-arbitrarily-decide-when-to-pay-affi_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_malicious_validator_skips_affiliate_payment_and_honest_pays` (control, original code) | PASS: attack market pays 0 to the source and 0 to the referrer; creator skims 1,000 CASH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `unknown affiliate validator`; creator receives 0 CASH, attack market keeps its 5,000 CASH, no fee recorded |
+| `test_patched_templateValidatorPaysAffiliates` (functionality) | PASS: a validator from `createAffiliateValidator()` is accepted; the trade pays 200 CASH to the source and 800 CASH to the referrer, creator keeps the fair 4,000 CASH |
+| `test_patched_noValidatorAllowed_arbitraryRefused` (functionality) | PASS: `address(0)` is still allowed and pays the 1,000 CASH affiliate fee; a validator deployed outside the registry is refused |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the `require` in
+`setAffiliateValidator` that refuses the attacker's validator.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,27 @@
+--- a/test/16976-use-of-delegatecall-in-a-payable-function-inside-a-loop-trai.sol
++++ b/test/16976-use-of-delegatecall-in-a-payable-function-inside-a-loop-trai.sol
+@@ -3,6 +3,7 @@
+ 
+ contract Ladle {
+     uint256 public credited;
++    uint256 private accounted; // FIX: the part of the ETH balance that has already been credited
+     function batch(bytes[] calldata calls) external payable returns (bytes[] memory results) {
+         results = new bytes[](calls.length);
+         for (uint256 i; i < calls.length; ++i) {
+@@ -12,8 +13,14 @@
+             results[i] = result;
+         }
+     }
+-    function credit() external payable { credited += msg.value; }
+-    function withdraw(address payable to) external { to.transfer(address(this).balance); }
++    function credit() external payable {
++        // FIX: credit the ETH that actually arrived, not msg.value. Every delegated call in a
++        // batch sees the same msg.value, but the ETH reaches the balance only once.
++        uint256 amount = address(this).balance - accounted;
++        accounted += amount;
++        credited += amount;
++    }
++    function withdraw(address payable to) external { accounted = 0; to.transfer(address(this).balance); } // FIX: the balance leaves, so reset the credited part
+ }
+ 
+ contract Exploit {

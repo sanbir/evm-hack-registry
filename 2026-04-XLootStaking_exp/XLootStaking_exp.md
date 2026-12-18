@@ -467,6 +467,62 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Reject an xLOOT id that appears twice in one redeem.** `_redeemable()` compares each id with
+the earlier entries of the same `xloots` array and reverts with `Duplicate xLoot` on a repeat, right
+after the existing `ownerOf` check. This is remediation item 1 above as a single added line: no
+storage layout change, no interface change, and `_redeemable()` / `claimableOf()` stay `view`.
+
+```diff
+                 uint256 id = xloots[i];
+                 IERC721 _xloot = IERC721($.xloot.token);
+                 require(_xloot.ownerOf(id) == account, "Invalid xLoot Owner");
++                for (uint256 k = 0; k < i; k++) require(xloots[k] != id, "Duplicate xLoot");
+                 if (
+                     $.xloot.nextRedeem[id] > 0 &&
+                     $.xloot.nextRedeem[id] < $.nextEpocId
+```
+
+**Why it stops the exploit.** The attack depends on one owned NFT being counted once per array
+entry while its `nextRedeem` cursor is still unchanged. With the fix the second entry of the
+attacker's list (id `128` again) reverts, so the 7 NFTs can add at most 7 epoch rewards to
+`claimable`. `claimableOf()` and `redeem()` share `_redeemable()`: in the replayed attack the
+attacker's preview call already reverts with `Duplicate xLoot`, the revert unwinds the Balancer
+flash-loan callback, and the staking pool keeps all 4.209191627062774020 ETH. Holders who list
+each NFT once are paid exactly as before, in any order.
+
+**Provenance.** No post-mortem with a fix and no fixed redeploy was found: the proxy's only
+`Upgraded` event (block 18,834,095) points at the vulnerable implementation `0xf3A3…3127`, which
+is still the active one. [DefimonAlerts](https://x.com/DefimonAlerts/status/2044709964091187660)
+names the cause; the code fix is ours. It accepts ids in any order (the attacker's own list, like a
+wallet's, is unsorted), so it does not require strictly increasing ids; advancing the cursor inside
+the loop (item 2) would make `_redeemable()` and `claimableOf()` state-changing.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/Staking.sol](patch/src/contracts/Staking.sol)) is compiled with the on-chain
+implementation's exact compiler settings and etched over the implementation the proxy delegates to
+([patch/runtime/](patch/runtime/0xf3a3648bb1da9d3aea107da77e6f5ba9cf313127.hex)).
+[test/XLootStaking_patch.sol](test/XLootStaking_patch.sol) runs the PoC's `XLootStakingAttack`
+against both versions (deployed with CREATE2, because the fork state already has code at the test's
+first CREATE address):
+
+```bash
+_shared/run_poc.sh 2026-04-XLootStaking_exp --match-path test/XLootStaking_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_duplicateIdsOverClaim` (control, original code) | PASS: attacker profit 4.109832973184461320 ETH, paid out of the staking pool (`epn` 0.005723348362381992 ETH) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Duplicate xLoot`; pool stays at 4.209191627062774020 ETH, attacker gains 0, no cursor moves |
+| `test_patched_distinctIdsRedeemOncePerId` (honest redeem) | PASS: the 7 distinct ids, unsorted, are paid 0.040063438536673944 ETH (7 × `epn`); a second redeem pays nothing; `[51, 51]` reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Staking`. "Go to the fix" stops on the duplicate check that reverts
+on the second copy of id `128`.
+
+---
+
 ## How to reproduce
 
 The PoC runs **offline** against a local anvil fork served from `anvil_state.json` (the test's

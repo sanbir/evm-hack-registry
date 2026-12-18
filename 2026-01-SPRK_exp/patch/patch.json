@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Mark the payer's Tobin share as claimed before reading the recipient's balance",
+  "summary": "transfer(), transferFrom() and mintSparkle() now write `_tobinsClaimed` for the first account right after realizing its balance, before `balanceOf` is read for the second account. When both are the same address, the second read finds no unclaimed share left, so a self-transfer only costs the 2% tax instead of minting the redistribution a second time.",
+  "provenance": {
+    "type": "derived",
+    "note": "Sparkle! (2019) has no owner, upgrade path or pause, and no post-mortem or fixed redeploy was found (TenArmor's alert is the only public report). The fix is the write-up's first fix class: update `_tobinsClaimed` before any second `balanceOf` read. Each change is one existing line moved up; for distinct accounts nothing changes (the second account's balance never depends on the first account's claim), so only the `from == to` case behaves differently. mintSparkle() has the same double read when the hardcoded creator mints, so it gets the same move. No storage, interface or line-count change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x286ae10228c274a9396a05a56b9e3b8f42d1ce14",
+      "chainId": 1,
+      "contractName": "Sparkle",
+      "files": ["Sparkle.sol"]
+    }
+  ],
+  "test": "test/SPRK_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No profit: the self-transfer loop shrinks the position (each hop pays the 2% tax), so selling returns less than the 5 ETH minted"
+  },
+  "fix": {
+    "contract": "0x286ae10228c274a9396a05a56b9e3b8f42d1ce14",
+    "file": "Sparkle.sol",
+    "line": 388,
+    "title": "Fix: the sender's Tobin share is marked claimed before the recipient's balance is read",
+    "text": "Line 387 realizes the sender's soft balance (hard balance plus unclaimed Tobin share) into `_balances`. The moved line 388 then sets `_tobinsClaimed[msg.sender]` to the current `_tobinsCollected`. When `to == msg.sender`, the `balanceOf(to)` on the next line sees zero unclaimed tax and returns the hard balance as it is, so the share is credited once, not twice."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 22,
+      "title": "Same attack: mint SPRK at the fixed price",
+      "text": "testExploit() mints with 5 ETH exactly as in the vulnerable run: about 48,993 SPRK at COST_PER_TOKEN = 1e14."
+    },
+    {
+      "contract": "exploit",
+      "line": 31,
+      "title": "Self-transfer of ~100/102 of the balance",
+      "text": "The loop still sends ~98% of its soft balance to itself, so value plus the 2% tax fits, followed by a zero-value self-transfer."
+    },
+    {
+      "contract": "0x286ae10228c274a9396a05a56b9e3b8f42d1ce14",
+      "file": "Sparkle.sol",
+      "line": 387,
+      "title": "The sender's balance is realized as before",
+      "text": "`_balances[msg.sender] = balanceOf(msg.sender) - value - tax` folds the unclaimed Tobin share into the hard balance, unchanged from the original code."
+    },
+    {
+      "contract": "0x286ae10228c274a9396a05a56b9e3b8f42d1ce14",
+      "file": "Sparkle.sol",
+      "line": 388,
+      "title": "Fix: the share is marked claimed at once",
+      "text": "`_tobinsClaimed[msg.sender] = _tobinsCollected` now runs before the recipient side. The share just realized can no longer be read again."
+    },
+    {
+      "contract": "0x286ae10228c274a9396a05a56b9e3b8f42d1ce14",
+      "file": "Sparkle.sol",
+      "line": 389,
+      "title": "The recipient read adds no second share",
+      "text": "With `to == msg.sender`, `balanceOf(to)` finds zero unclaimed tax and returns the hard balance, so the account ends at its old balance minus the 2% tax. 110 transfers later the position is down to about 28,151 SPRK instead of up to ~182,564."
+    },
+    {
+      "contract": "0x286ae10228c274a9396a05a56b9e3b8f42d1ce14",
+      "file": "Sparkle.sol",
+      "line": 469,
+      "title": "Selling returns less than was paid",
+      "text": "sellSparkle redeems the shrunken balance at the fixed price minus the 3% creator fee: about 2.73 ETH back for the 5 ETH minted, a loss of about 2.27 ETH. The reserve is not drained."
+    }
+  ]
+}

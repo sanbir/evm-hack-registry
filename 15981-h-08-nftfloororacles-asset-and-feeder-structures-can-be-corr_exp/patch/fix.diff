@@ -1,0 +1,63 @@
+--- a/test/15981-h-08-nftfloororacles-asset-and-feeder-structures-can-be-corr.sol
++++ b/test/15981-h-08-nftfloororacles-asset-and-feeder-structures-can-be-corr.sol
+@@ -12,7 +12,7 @@
+ contract NFTFloorOracle {
+     struct FeederRegistrar {
+         bool registered;
+-        uint8 index;
++        uint32 index; // FIX: was uint8, which wrapped past 255
+         bool paused;
+     }
+ 
+@@ -28,7 +28,7 @@
+         return assets[i];
+     }
+ 
+-    function indexOf(address a) external view returns (uint8) {
++    function indexOf(address a) external view returns (uint32) {
+         return assetFeederMap[a].index;
+     }
+ 
+@@ -40,7 +40,7 @@
+         require(!assetFeederMap[_asset].registered, "exists");
+         assetFeederMap[_asset].registered = true;
+         assets.push(_asset);
+-        assetFeederMap[_asset].index = uint8(assets.length - 1); // @> VULN: uint8 truncates once length > 255
++        assetFeederMap[_asset].index = uint32(assets.length - 1); // FIX: uint32 index, no wrap at 256
+         // FIX: use uint32 index (or uint256) and never truncate
+     }
+ 
+@@ -50,21 +50,21 @@
+ 
+     function _removeAsset(address _asset) internal {
+         require(assetFeederMap[_asset].registered, "missing");
+-        uint8 assetIndex = assetFeederMap[_asset].index;
++        uint32 assetIndex = assetFeederMap[_asset].index;
+         delete assets[assetIndex];
+         delete assetPriceMap[_asset];
+         delete assetFeederMap[_asset];
+     }
+ 
+     /// @dev Bulk-seed dummy assets without going through the vulnerable cast path's gas in run().
+-    ///      Uses the same push + uint8 index assignment as _addAsset.
++    ///      Uses the same push + uint32 index assignment as _addAsset.
+     function seedAssets(uint256 n) external {
+         for (uint256 i = 0; i < n; i++) {
+             address a = address(uint160(i + 1)); // 0x1 .. 0xn
+             require(!assetFeederMap[a].registered, "dup seed");
+             assetFeederMap[a].registered = true;
+             assets.push(a);
+-            assetFeederMap[a].index = uint8(assets.length - 1);
++            assetFeederMap[a].index = uint32(assets.length - 1);
+         }
+     }
+ }
+@@ -92,7 +92,7 @@
+         // Add asset #257 → truncated index 0.
+         oracle.addAsset(VICTIM_ASSET);
+         require(oracle.assetCount() == 257, "len");
+-        uint8 wrapped = oracle.indexOf(VICTIM_ASSET);
++        uint32 wrapped = oracle.indexOf(VICTIM_ASSET);
+         require(wrapped == 0, "should wrap to 0");
+         indexWrapped = true;
+ 

@@ -1,0 +1,36 @@
+--- a/contracts/vault/strategies/underwriter/UnderwriterVault.sol
++++ b/contracts/vault/strategies/underwriter/UnderwriterVault.sol
+@@ -685,7 +685,7 @@
+         quote.spread = l.truncate(quote.spread); // Round down to align with token
+         quote.pool = _getPoolAddress(l, args.strike, args.maturity);
+ 
+-        if (revertIfPoolNotDeployed && quote.pool == address(0)) revert Vault__OptionPoolNotListed();
++        if (revertIfPoolNotDeployed && !l.listedPools[quote.pool]) revert Vault__OptionPoolNotListed();
+ 
+         // This is to deal with the scenario where user request a quote for a pool not yet deployed
+         // Instead of calling `takerFee` on the pool, we call `_takerFeeLowLevel` directly on `POOL_DIAMOND`.
+@@ -1071,4 +1071,13 @@
+     function _revertIfSellIsDisabled(bool enableSell) internal pure {
+         if (!enableSell) revert Vault__SellDisabled();
+     }
++
++    event UpdatePoolListing(address indexed pool, bool listed);
++
++    /// @notice Lists or delists an option pool the vault may write collateral into. Only the registry owner.
++    function setPoolListed(address pool, bool listed) external {
++        _revertIfNotRegistryOwner(msg.sender);
++        UnderwriterVaultStorage.layout().listedPools[pool] = listed;
++        emit UpdatePoolListing(pool, listed);
++    }
+ }
+--- a/contracts/vault/strategies/underwriter/UnderwriterVaultStorage.sol
++++ b/contracts/vault/strategies/underwriter/UnderwriterVaultStorage.sol
+@@ -102,6 +102,8 @@
+         // Average premium for every strike and maturity
+         bool enableSell;
+         mapping(uint256 maturity => mapping(UD60x18 strike => UD60x18)) avgPremium;
++        // Option pools the registry owner has listed for this vault to write into
++        mapping(address pool => bool) listedPools;
+     }
+ 
+     function layout() internal pure returns (Layout storage l) {

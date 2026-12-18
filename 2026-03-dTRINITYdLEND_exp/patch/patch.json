@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "This PoC has no EVM Playground bundle or config (no public/poc-data/2026-03-dTRINITYdLEND.json), so there is no Patched mode to build. The patched FlashLoanLogic library is verified with Foundry only: patch/build-runtime.py compiles patch/src with the library's verified settings and the test etches the result.",
+  "title": "Book the whole flash-loan premium to the treasury instead of the liquidity index",
+  "summary": "`_handleFlashLoanRepayment()` no longer calls `cumulateToLiquidityIndex()`: the whole premium is added to `accruedToTreasury`. A borrower still pays the same 5 bps, but the premium can no longer be divided by a 1-wei aToken supply and multiply the reserve's liquidity index, so the 150-loan inflation loop leaves the cbBTC index at 1.0.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xc203e16f3cebc860f6cd3e71e1fb01e2a77ba141#code",
+    "note": "dTRINITY's post-incident upgrade. A new FlashLoanLogic library was deployed at 0xc203e16f3cebc860f6cd3e71e1fb01e2a77ba141 (block 25,112,310, tx 0x65394bd41c33928b0c7f73ecd179c53dd0b62423233db7883e83ff812dfcf90e) and linked into a new L2Pool implementation 0xeaa40d04b02726a130c3fd54da7aee7835974f1a (tx 0x408ed38463a1670447885f374c325982964887d61fb1724f67a98ceba5593737), which the pool proxy now points to. Diffing the verified sources of the old implementation 0xfda3a0effe2f3917aa60e0741c6788619ae19e84 and the new one shows FlashLoanLogic.sol changed only in _handleFlashLoanRepayment(); patch/src/... is that file, byte-identical to the verified fixed source. The same upgrade also added an admin-only clearReserveUserConfiguration() to Pool.sol for cleaning up the drained reserve; that is incident clean-up, not part of the fix, and is not included. patch/build-runtime.py checks that the patched runtime equals the deployed fixed library's code apart from the library's self-address and the CBOR metadata. No public post-mortem from dTRINITY describing the fix was found; Verichains' analysis (https://blog.verichains.io/p/deep-dive-into-the-dtribity-cbbtc) gives the root cause."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8d369c2f439de8475e095940b081e067859b7688",
+      "chainId": 1,
+      "contractName": "FlashLoanLogic",
+      "files": [
+        "contracts/dlend/core/protocol/libraries/logic/FlashLoanLogic.sol"
+      ],
+      "runtimeBuilder": "patch/build-runtime.py"
+    }
+  ],
+  "test": "test/dTRINITYdLEND_patch.sol"
+}

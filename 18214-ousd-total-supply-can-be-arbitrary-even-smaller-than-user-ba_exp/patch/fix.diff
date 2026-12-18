@@ -1,0 +1,29 @@
+--- a/test/18214-ousd-total-supply-can-be-arbitrary-even-smaller-than-user-ba.sol
++++ b/test/18214-ousd-total-supply-can-be-arbitrary-even-smaller-than-user-ba.sol
+@@ -5,16 +5,24 @@
+     mapping(address => uint256) public balanceOf;
+     mapping(address => bool) public nonRebasing;
+     uint256 public totalSupply;
++    uint256 public nonRebasingSupply; // FIX: total of the fixed (opted-out) balances, as in OUSD
+ 
+     function mint(address to, uint256 amount) external {
+         balanceOf[to] += amount;
+         totalSupply += amount;
++        if (nonRebasing[to]) nonRebasingSupply += amount; // FIX: minting to an opted-out account grows the fixed total
+     }
+ 
+-    function rebaseOptOut() external { nonRebasing[msg.sender] = true; }
++    function rebaseOptOut() external {
++        require(!nonRebasing[msg.sender], "Account has not opted in"); // FIX: count each balance once
++        nonRebasing[msg.sender] = true;
++        nonRebasingSupply += balanceOf[msg.sender]; // FIX: the opted-out balance is now fixed
++    }
+ 
+     function changeSupply(uint256 newSupply) external {
+-        // @> Supply changes without adjusting opted-out account balances.
++        // FIX: only the rebasing part (newSupply - nonRebasingSupply) can be rescaled, so the
++        // supply can never be set below the fixed balances of opted-out accounts.
++        require(newSupply >= nonRebasingSupply, "Supply below non-rebasing balances");
+         totalSupply = newSupply;
+     }
+ }

@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop withdraw() from paying out contributed principal",
+  "summary": "`withdraw()` now pays only accrued reward and reverts with `Principal funds rewards` when the amount would dip into `totalContributed`. Every contribution is already shared out to earlier contributors through `accRewardPerShare`, so it can no longer also be taken back as principal, and a flash-funded contribution cannot be recycled into the earlier address's capped reward.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/DefimonAlerts/status/2034532544239088053",
+    "note": "No post-mortem, fix commit or patched redeploy of Revamp was found; the only public analysis is the Defimon alert, which blames accRewardPerShare being updated before the contribution is added to the totals. We tried that change alone (update accRewardPerShare after the totals, dividing by the new total): the unchanged PoC still completes, repays the flash loan and takes 1.07 BNB out of Revamp, because principal stays withdrawable. The root cause is double counting: revamp() credits netValue to earlier contributors as reward AND to the contributor as withdrawable principal, while contributions are Revamp's only BNB income. The patch replaces the one principal bound in withdraw() with a check that no principal is paid; storage layout, interface and every other function are unchanged. Existing contributors also lose principal withdrawals, which the recorded totals (27.81 BNB contributed vs a 3.21 BNB balance) could not back anyway."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x46280c1a2e17cfc151f50a885363408368bb163a",
+      "chainId": 56,
+      "contractName": "Revamp",
+      "files": [
+        "Revamp.sol"
+      ]
+    }
+  ],
+  "test": "test/Revamp_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Principal funds rewards",
+    "label": "Reverts with \"Principal funds rewards\": the helper cannot take its 58.82 BNB back, nothing is drained and Revamp keeps its 3.2078 BNB"
+  },
+  "fix": {
+    "contract": "0x46280c1a2e17cfc151f50a885363408368bb163a",
+    "file": "Revamp.sol",
+    "line": 959,
+    "title": "Fix: withdraw() refuses to pay out principal",
+    "text": "The helper asks withdraw() for its whole 58.82 BNB contribution. It has no pending reward (its rewardDebt was set right after its own contribution), so all of it would come from principal. That principal has just been shared out to earlier contributors as reward, including the attacker's own first address, so the patched check reverts with \"Principal funds rewards\". The revert unwinds both contributions, the listing and the flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/Revamp_exp.sol",
+      "line": 134,
+      "title": "Same attack: flash-borrow WBNB",
+      "text": "attack() sizes the loan to listingFee + both contributions (63.83 WBNB) and takes the Pancake V3 flash loan, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/Revamp_exp.sol",
+      "line": 151,
+      "title": "List an attacker-controlled token",
+      "text": "The fake ERC-20 is listed for the 0.02 BNB fee. The patch does not touch listing."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/Revamp_exp.sol",
+      "line": 155,
+      "title": "First contribution: half of Revamp's balance",
+      "text": "The exploit contributes 1.6039 BNB net with the helper as referrer, so its 2x reward cap equals Revamp's whole 3.2078 BNB balance."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/Revamp_exp.sol",
+      "line": 159,
+      "title": "Huge second contribution from the helper",
+      "text": "The helper contributes 58.82 BNB net (2x everything contributed so far) with the exploit as referrer, then tries to withdraw it in the same call, as in the vulnerable run."
+    },
+    {
+      "contract": "0x46280c1a2e17cfc151f50a885363408368bb163a",
+      "file": "Revamp.sol",
+      "line": 918,
+      "occurrence": 6,
+      "title": "The helper's contribution is shared out as reward",
+      "text": "The helper's 58.82 BNB netValue raises accRewardPerShare by 2 BNB per contributed BNB, so the exploit's pending reward hits its 3.2078 BNB cap. Unchanged: from here this BNB belongs to earlier contributors."
+    },
+    {
+      "contract": "0x46280c1a2e17cfc151f50a885363408368bb163a",
+      "file": "Revamp.sol",
+      "line": 959,
+      "title": "Fix: the helper cannot take it back",
+      "text": "The helper calls withdraw(58.82 BNB) with no pending reward. The whole amount would be principal that was just paid out as reward, so the call reverts with \"Principal funds rewards\" and the whole attack rolls back. Revamp keeps its 3.2078 BNB."
+    }
+  ]
+}

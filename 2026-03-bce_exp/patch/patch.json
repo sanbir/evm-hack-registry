@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "BCE 0xcdb189d377ac1cf9d7b1d1a988f2025b99999999 is verified on BscScan and Sourcify (sources/BCE_cdb189/, solc 0.8.33, optimizer 200 runs, prague), but the Playground bundle has no contractSources entry for it (the page anchors the vulnerability on the exploit contract), and build-poc-patch.mjs cannot fetch it either (the Etherscan V2 key does not serve BSC and the source cache has no entry), so there is no source view to overlay. patch/build-runtime.py checks that the verified sources recompile to the deployed runtime in anvil_state.json (every byte before the CBOR metadata, with the uniswapV2Pair immutable and the linked Helper library address taken from the deployed code), compiles the patched copy with the same settings and writes patch/runtime/<bce>.hex, which the Foundry test etches over the token.",
+  "title": "Burn a sell's destruction share from the seller, not later from the pair",
+  "summary": "The sell branch of `_update` now burns `(value * per * 10) / 100` from the seller at the moment of the sell instead of adding it to `scheduledDestruction`, and the ordinary-transfer branch no longer burns `scheduledDestruction` out of the pair and `sync()`s it. Nobody can bank a burn against the LP and fire it after first pulling the pair's BCE down to that amount, so the reserve can no longer be collapsed to 10,000 wei.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blocksec.com/blog/weekly-web3-security-incident-roundup-mar-23-mar-29-2026",
+    "note": "BlockSec's incident roundup names the cause: a user-influenced `scheduledDestruction`, accumulated on sells but not taken from the seller, is later burned directly from the PancakeSwap pair and synced, so the attacker sizes a burn that settles against the LP's reserves; its lesson is that destruction must reflect the user's own cost and must not change the pool's balance through deferred settlement. No BCE post-mortem, fix commit or patched redeploy was found (searched news coverage, the defimon alert, BlockSec). The code fix is ours and implements exactly that lesson, as item 1 of the write-up's Remediation proposes: the destruction amount, computed with the unchanged formula, is burned from the seller in the sell branch, and the deferred pair burn is removed. Both halves are needed: with only the accumulation changed, an existing non-zero `scheduledDestruction` could still be fired at the pair (it is 0 at the fork block). The storage variable stays (layout and the `scheduledDestruction()` getter unchanged; it now stays 0). The separate once-a-day pool burn in the same branch is 1% of the pair's current reserve (`reserveBCE / 100`), which no caller can size; it is not this exploit's mechanism and is left as it is."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xcdb189d377ac1cf9d7b1d1a988f2025b99999999",
+      "chainId": 56,
+      "contractName": "BCE",
+      "files": ["src/BCE.sol"],
+      "verifiedSource": "https://bscscan.com/address/0xcdb189D377AC1cF9D7B1D1a988f2025B99999999#code",
+      "original": "sources/BCE_cdb189/src_BCE.sol",
+      "runtimeBuilder": "patch/build-runtime.py",
+      "compiler": "solc 0.8.33, optimizer 200 runs, evmVersion prague"
+    }
+  ],
+  "test": "test/bce_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "maxProfitWei": "0",
+    "label": "Reverts at the second flash swap: with no pending burn the swap would leave 10,000 wei of BCE and must be repaid with ~6.37e26 USDT; the pair keeps its 800,009.32 USDT"
+  }
+}

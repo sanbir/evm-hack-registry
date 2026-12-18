@@ -1,0 +1,23 @@
+--- a/contracts/Settings.sol
++++ b/contracts/Settings.sol
+@@ -14,7 +14,7 @@
+         __Ownable_init();
+     }
+ 
+-    function setContractAddress(SQContracts sq, address _address) public {
++    function setContractAddress(SQContracts sq, address _address) public onlyOwner {
+         contractAddresses[sq] = _address;
+     }
+ 
+@@ -22,7 +22,10 @@
+         return contractAddresses[sq];
+     }
+ 
+-    function setBatchAddress(SQContracts[] calldata _sq, address[] calldata _address) external {
++    function setBatchAddress(
++        SQContracts[] calldata _sq,
++        address[] calldata _address
++    ) external onlyOwner {
+         require(_sq.length == _address.length, 'ST001');
+         for (uint256 i = 0; i < _sq.length; i++) {
+             contractAddresses[_sq[i]] = _address[i];

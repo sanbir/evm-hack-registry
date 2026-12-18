@@ -80,6 +80,69 @@ The attacker receives 1,000.000000 USDC (1,000,000,000 base units). The signatur
 
 Prefix untyped messages with the message type and include every field in the top-level digest, as the review recommends, or verify legacy signatures as EIP-712 digests passed to `eth_sign`. `releaseTyped` is that control: the same signature bytes do not recover the initiator.
 
+## Fix
+
+**Sign the legacy release as a 52-byte message instead of a 32-byte hash.** `releaseDigest` now
+hashes `"\x19Ethereum Signed Message:\n52"` followed by the raw `encodedSwap` and `recipient`. The
+untyped request is unchanged (`"\n32"` over `encodedSwap`). `releaseBody` stays as an unused view,
+so the interface and storage layout do not change. This is the legacy release format in Meson's
+later contracts ([public copy of `MesonHelpers.sol`](https://github.com/InPlusLab/FSE24-SmartAxe/blob/55c49119a0d9584efe69d215274523c8b4877c81/DataSet/Meson/contract/utils/MesonHelpers.sol#L313-L319)).
+
+```diff
+     function releaseBody(uint256 encodedSwap, address recipient) public pure returns (bytes32 inner) {
+-        // @> VULN: untyped release body is keccak256(encodedSwap, recipient) with no message type, so a request word can collide with it
++        // Pre-fix 32-byte release body. FIXED: releaseDigest no longer signs this hash (kept as a view only)
+         inner = keccak256(abi.encodePacked(encodedSwap, recipient));
+-        // FIX: prefix REQUEST vs RELEASE and bind every field, or use the EIP-712 digest in releaseTyped.
++        // FIX: the release now signs the raw 52-byte message, see releaseDigest below.
+     }
+ 
+     function releaseDigest(uint256 encodedSwap, address recipient) public pure returns (bytes32 digest) {
+-        bytes32 inner = releaseBody(encodedSwap, recipient);
+-        digest = keccak256(abi.encodePacked(ETH_SIGN_HEADER, inner));
++        // FIX: eth_sign over the 52 bytes encodedSwap ‖ recipient under "\x19Ethereum Signed Message:\n52"
++        digest = keccak256(abi.encodePacked(bytes28(0x19457468657265756d205369676e6564204d6573736167653a0a3532), encodedSwap, recipient));
+     }
+```
+
+**Why it stops the exploit.** The attack relies on both messages being eth_sign over a 32-byte
+word, so that `swap1 = keccak256(swap2 ‖ attacker)` gives them the same digest. After the fix a
+release is a 52-byte message with its own length in the prefix, and a request is a 32-byte one, so
+no request can share a digest with any release. The collision still holds as a hash identity, but it
+no longer appears in the signed bytes. `checkRequest` still accepts the initiator's signature on
+swap1. `release(swap2, attacker, v, r, s)` recovers a different address and reverts with
+`Invalid signature`. The attacker gets 0 USDC, and in the funded-pool test the pool keeps its 1,000
+USDC and swap2 stays locked.
+
+**Provenance.** Trail of Bits (TOB-MES-1) recommended prefixing untyped messages with the message
+type (`REQUEST` / `RELEASE`) and putting every field in the top-level digest. Meson's later code does
+the second part and separates the two messages by length instead of by a type tag: the non-typed
+release digest is `keccak256(abi.encodePacked(ETH_SIGN_HEADER_52, encodedSwap, recipient))`, and the
+non-typed request keeps `ETH_SIGN_HEADER` (`"\n32"`). The link above is a public copy of that source
+in a research dataset, because Meson's own contract repository is no longer public and its Ethereum
+implementation is not verified on Etherscan. The patch inlines the `"\n52"` header as a `bytes28`
+literal, the same way the audited code wrote the `"\n32"` header. The Remediation section's
+EIP-712 alternative also works, but it is not what Meson shipped for the legacy path.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18099-hash-collisions-in-untyped-signatures-trailofbits-meson-prot.sol](patch/src/test/18099-hash-collisions-in-untyped-signatures-trailofbits-meson-prot.sol).
+[test/18099-hash-collisions-in-untyped-signatures-trailofbits-meson-prot_patch.sol](test/18099-hash-collisions-in-untyped-signatures-trailofbits-meson-prot_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_one_signature_releases_a_different_swap` (control, original code) | PASS: the swap1 request signature releases swap2, and the attacker receives 1,000 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: request and release digests differ. `run()` reverts with `Invalid signature`. With the pool funded and swap2 locked, the same release reverts too: the attacker has 0 USDC, the pool keeps 1,000 USDC and swap2 stays locked |
+| `test_patched_honestReleaseStillPays` (functionality) | PASS: the initiator signs the 52-byte release, and it pays the recipient 1,000 USDC. The same signature reverts for another recipient, and the swap1 request signature still verifies |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the new release digest in
+`releaseDigest`, just before the signature check reverts.
+
 ## How to reproduce
 
 ```bash

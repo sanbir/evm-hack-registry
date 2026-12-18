@@ -89,6 +89,78 @@ Protocol interest rates after liquidations are systematically wrong (liquidity r
 
 Transfer the debt asset **after** `updateInterestRates`, matching the non-liquidation repay path.
 
+## Fix
+
+**Update the interest rates before transferring the repayment into the xToken.** In
+`burnDebtTokens` the `transferFrom` of the repaid debt asset moves from before the rate
+calculation to after it (and after the rate is stored). Nothing else changes: the storage layout,
+the interface and the file's line count are as before. This is the fix ParaSpace shipped in
+[paraspace-core commit fe9f940](https://github.com/parallel-finance/paraspace-core/commit/fe9f94094a7979f7167a58121eb6c7c483bcbe1a)
+(PR #266, "Fix: c4 liquidation interest rate issue").
+
+```diff
+     function burnDebtTokens(address payer, uint256 actualLiquidationAmount) external {
+         totalVariableDebt -= actualLiquidationAmount;
+ 
+-        // Transfers the debt asset being repaid to the xToken, where the liquidity is kept
+-        debtAsset.transferFrom(payer, xToken, actualLiquidationAmount); // @> VULN: transfer BEFORE rates - xToken bal already includes liquidityAdded
+-        // FIX: updateInterestRates first, then transferFrom
+-
+         // Update borrow & supply rate
+-        (uint256 liq,) = strategy.calculateInterestRates(
++        (uint256 liq,) = strategy.calculateInterestRates( // FIX: rates first - the xToken balance does not yet include liquidityAdded
+             InterestRateStrategy.CalcParams({
+                 liquidityAdded: actualLiquidationAmount,
+                 liquidityTaken: 0,
+                 totalVariableDebt: totalVariableDebt,
+                 reserveFactor: RESERVE_FACTOR,
+                 reserve: address(debtAsset),
+                 xToken: xToken
+             })
+         );
+         lastLiquidityRate = liq;
++
++        // Transfers the debt asset being repaid to the xToken, where the liquidity is kept
++        debtAsset.transferFrom(payer, xToken, actualLiquidationAmount); // FIX: transfer AFTER rates, so liquidityAdded is counted once
++        // (ParaSpace fix fe9f940: updateInterestRates first, then safeTransferFrom)
+     }
+```
+
+**Why it stops the exploit.** `calculateInterestRates` computes available liquidity as
+`balanceOf(xToken) + liquidityAdded`. With the rates computed first, the xToken still holds 100
+when the 50 repaid is added, so available liquidity is 150, not 200. Against the 50 of remaining
+debt, usage is 0.25 instead of 0.2 and the liquidation stores a liquidity rate of 0.0225 ray
+(2.25e25) instead of the understated 0.018 ray (1.8e25). That is the same rate the control path
+computes, so the run's check that the liquidation rate is lower reverts with
+`buggy understates liquidity rate` and the whole run is rolled back. Repeating the same
+liquidation on the patched logic after the revert stores 2.25e25 and leaves the xToken at 150.
+
+**Provenance.** csanuragjain's Code4rena finding (H-03, issue #173) recommends transferring the
+debt asset after the interest-rate calculation. ParaSpace made exactly that change in
+`LiquidationLogic._burnDebtTokens`: the `safeTransferFrom` block moved from the start of the
+function to after `updateInterestRates`. In the PoC's reduced contract, `calculateInterestRates`
+plus the `lastLiquidityRate` write stand in for `updateInterestRates`, so the transfer moves below
+both.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/15976-h-03-interest-rates-are-incorrect-on-liquidation-code4rena-p.sol](patch/src/test/15976-h-03-interest-rates-are-incorrect-on-liquidation-code4rena-p.sol);
+[test/15976-h-03-interest-rates-are-incorrect-on-liquidation-code4rena-p_patch.sol](test/15976-h-03-interest-rates-are-incorrect-on-liquidation-code4rena-p_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: liquidation path stores 1.8e25, control path 2.25e25 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `buggy understates liquidity rate`; debt and xToken untouched; the same liquidation then stores 2.25e25 |
+| `test_patched_liquidationRepaysAndRatesMatchReserve` (functionality) | PASS: repayment reaches the xToken (100 → 150), debt 100 → 50, stored rate equals the strategy's rate for the post-liquidation reserve; a second liquidation clears the debt and the rate goes to 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed logic. "Go to the fix" stops on the rate calculation, which now runs
+before the repayment reaches the xToken.
+
 ## Sources
 
 - [AuditVault finding #15976](https://github.com/Auditware/AuditVault/blob/main/findings/15976-h-03-interest-rates-are-incorrect-on-liquidation-code4rena-p.md)

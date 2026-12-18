@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let the Well function decide what removeLiquidity pays out",
+  "summary": "removeLiquidity no longer hard-codes `lpAmountIn * reserves[i] / lpTokenSupply`; it calls the new `IWellFunction.calcLPTokenUnderlying`, as Beanstalk did in Basin. The quadratic Well function pays 1 token0 per LP token, which keeps its invariant and pays every LP the same whatever the exit order, so the first withdrawer can no longer take the honest LP's share.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/BeanstalkFarms/Basin/pull/57/commits/5271e9a454d1dd04848c3a7ce85f7d735a5858a0",
+    "note": "Well.removeLiquidity, the _calcLPTokenUnderlying helper and the IWellFunction.calcLPTokenUnderlying declaration follow Basin commit 5271e9a (the fix for this finding; Cyfrin recommended the same idea as `calcWithdrawFromLp`). The commit only shipped proportional implementations (ProportionalLPToken for ConstantProduct), so the finding's QuadraticWell has none: its calcLPTokenUnderlying is ours, derived from the curve s = b0 - (PRICE_BOUND - b1/2)^2 / PRECISION. That curve is linear in b0 and quadratic in b1, so paying l token0 for l LP (b1 unchanged) is the only payout that keeps the invariant and pays every LP token the same."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18433-removeliquidity-logic-is-not-correct-for-generalized-well-fu.sol",
+      "patched": "patch/src/test/18433-removeliquidity-logic-is-not-correct-for-generalized-well-fu.sol"
+    }
+  ],
+  "test": "test/18433-removeliquidity-logic-is-not-correct-for-generalized-well-fu_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "victim token1 out unexpected",
+    "label": "Reverts at the PoC's own harm check: each LP token now redeems 1 token0, so the first withdrawer gets no +0.5 TKN1 and the whole run rolls back"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 292,
+    "title": "Fix: the Well function computes the payout",
+    "text": "removeLiquidity now asks the Well function for the outputs via calcLPTokenUnderlying instead of splitting the reserves proportionally. The quadratic Well function returns [2.25, 0] for the first LP's 2.25e18 LP: 1 token0 per LP token, token1 reserve unchanged. The Well's invariant still holds after the withdrawal (reserves (0.75, 2) back exactly 0.75e18 LP), so nothing is taken from the LP who stays."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 370,
+      "title": "Same attack: honest LP adds [1,1]",
+      "text": "run() starts exactly as before. The honest LP deposits 1 token0 + 1 token1 and receives 0.75e18 LP; addLiquidity is unchanged and already used the Well function."
+    },
+    {
+      "contract": "exploit",
+      "line": 376,
+      "title": "First LP adds [2,1]",
+      "text": "The first-withdrawer LP deposits 2 token0 + 1 token1. Reserves become (3, 2), total LP 3e18; it holds 2.25e18 LP."
+    },
+    {
+      "contract": "exploit",
+      "line": 380,
+      "title": "First LP removes all its LP",
+      "text": "It burns its 2.25e18 LP, hoping for the proportional [2.25, 1.5] it got on the vulnerable Well."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 292,
+      "title": "Fix: the Well function computes the payout",
+      "text": "removeLiquidity calls calcLPTokenUnderlying on the quadratic Well function, which pays 1 token0 per LP token: [2.25, 0]. Reserves fall to (0.75, 2), which back exactly the honest LP's 0.75e18 LP, so the invariant holds."
+    },
+    {
+      "contract": "exploit",
+      "line": 385,
+      "title": "Honest LP exits: same payout as if it had gone first",
+      "text": "The honest LP burns its 0.75e18 LP and gets 0.75 token0, exactly what it would have received by exiting first. Exiting first gained the other LP nothing; it ends with no token1 at all instead of +0.5."
+    },
+    {
+      "contract": "exploit",
+      "line": 396,
+      "title": "The PoC's harm check fails: run() reverts",
+      "text": "The Exploit requires the honest LP to have recovered the buggy 0.5 token1. It did not, so require reverts with \"victim token1 out unexpected\" and every transfer of the run is rolled back."
+    }
+  ]
+}

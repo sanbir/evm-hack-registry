@@ -202,6 +202,64 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Size the quorum to 4% of current YAM supply and close the farms' `masterFallback` arbitrary call.** Two changes, and nothing else: no storage layout change, no new state, no constructor change, and every external function keeps its selector.
+
+1. In `YamGovernorAlpha`, `quorumVotes()` and `proposalThreshold()` return 4% and 1% of `yam.initSupply()`, as their comments say. Before, they returned the 2020 constants `200000 * 10**24` and `50000 * 10**24`. At the fork block `initSupply` is **6.0628 × 10^30** (the same internal vote units `getPriorVotes` returns), so those constants had drifted to **3.30%** and **0.82%**. The attacker's **201,664,062,636,824,099,514,174,674,941** votes are **3.33%**: just above the old quorum, below the restored one.
+2. On both UMA farms, `masterFallback()` always reverts. Tokens can leave a farm only through `_getTokenFromHere`, which sends them to the fixed `RESERVES` address.
+
+```diff
+-    function quorumVotes() public view returns (uint256) { return 200000 * 10**24; } // 4% of YAM
++    function quorumVotes() public view returns (uint256) { return SafeMath.div(SafeMath.mul(yam.initSupply(), 4), 100); } // 4% of YAM
+ 
+     /// @notice The number of votes required in order for a voter to become a proposer
+-    function proposalThreshold() public view returns (uint256) { return 50000 * 10**24; } // 1% of YAM
++    function proposalThreshold() public view returns (uint256) { return SafeMath.div(yam.initSupply(), 100); } // 1% of YAM
+ 
+ interface YAMInterface {
+     function getPriorVotes(address account, uint256 blockNumber) external view returns (uint256);
++    function initSupply() external view returns (uint256);
+     function getCurrentVotes(address account) external view returns (uint256);
+```
+
+```diff
+     function masterFallback(address target, bytes memory data)
+         public
+         onlyGovOrSubGov 
+     {
+-        target.call.value(0)(data);
++        revert("masterFallback: disabled, use _getTokenFromHere");
+     }
+```
+
+(The same `masterFallback` change is made in `UMAFarmingMar.sol` and `UMAFarmingFeb.sol`.)
+
+**Why it stops the exploit.** Proposal #45 passed because the attacker's self-delegated stake alone cleared the drifted constant quorum and nobody voted against it. With the patched governor the quorum is **242,513,356,115,360,594,081,863,788,536** votes. The attacker still clears the 1% threshold and can propose and vote, but `forVotes` stays below quorum, so `state()` returns **Defeated** (3). `queue` reverts with `GovernorAlpha::queue: proposal can only be queued if it is succeeded`. The governor stays Timelock admin, both farms keep `gov == Timelock`, and their **23.499 + 24.586 WETH** and **763.10 UMA** stay where they are.
+
+The quorum is the part that stops the loss. Fixing only the farms would not be enough: `_getTokenFromHere` sends to `YAMReserves2` (`0x97990B69…EA17`), whose `gov` at the fork block is also the Timelock, and its `oneTimeTransfers` / `migrateReserves` pay out to any address. A captured Timelock would route the WETH through the reserves. The `masterFallback` change is the third remediation item above. It also covers the case the EVM Playground replays, where the takeover has already happened (`gov` is staged to the attacker): every `masterFallback` call reverts and the attacker receives **0 WETH** and **0 UMA**.
+
+A fixed percentage still lets one holder of more than 4% pass a proposal alone when nobody votes against it. Dormancy itself is an operational risk; the governor's `guardian` can still `cancel`.
+
+**Provenance.** Derived. No Yam post-mortem, fix commit or redeploy was found; the incident is known from [Defimon's alerts](https://x.com/DefimonAlerts/status/2099355802909691999). The governor change applies the intent of its own comments, which root cause 1 above points to. `initSupply` is read at the time the proposal's state is checked, not at its start block; YAM has no historical supply checkpoint. The farm change is the third remediation item above, written as a revert so that the selector and line numbers stay the same.
+
+**Verified with Foundry.** Patched sources: [patch/src/YamGovernorAlpha.sol](patch/src/YamGovernorAlpha.sol), [patch/src/UMAFarmingMar.sol](patch/src/UMAFarmingMar.sol), [patch/src/UMAFarmingFeb.sol](patch/src/UMAFarmingFeb.sol). Each is compiled with the contract's exact on-chain settings (all three reproduce the deployed bytecode) and etched at the fork block from [patch/runtime/](patch/runtime/). [test/YamFinance_patch.sol](test/YamFinance_patch.sol) runs the same governance attack against both versions. It also stores YAM's `initSupply` (slot 12) at its real value for block 25,884,984, which the sparse fork state never captured.
+
+```bash
+_shared/run_poc.sh 2026-09-YamFinance_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_governanceTakeoverDrainsFarms` (control, original code) | PASS: quorum `2e29`, #45 Succeeded; attacker drains 48.085375043290366770 WETH and 763.101265318097645247 UMA |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: quorum 242513356115360594081863788536 > forVotes 201664062636824099514174674941; #45 Defeated, `queue` reverts; Timelock admin, farm `gov` and all balances unchanged |
+| `test_patched_capturedGovCanOnlySweepToReserves` (farm patch, takeover assumed) | PASS: `_settleExpired` still releases 23.499 + 24.586 WETH; every `masterFallback` reverts; `_getTokenFromHere` moves all 48.085 WETH to `RESERVES`; attacker gets nothing |
+| `test_patched_proposalReachingQuorumStillExecutes` (governance still works) | PASS: with a second voter's 1% (mocked prior votes) forVotes are 262292401665664248034640622075 ≥ quorum; the proposal Succeeds, queues and executes |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the drain against the fixed farms. The replay starts after the takeover, so it shows the second change: "Go to the fix" stops on `masterFallback`, where the `WETH.transfer` call now reverts. The quorum change is proven by the Foundry test.
+
+---
+
 ## How to reproduce
 
 Offline, from the committed `anvil_state.json` (anvil `--load-state`, no RPC). The harness forks Ethereum at block **25,884,984**:

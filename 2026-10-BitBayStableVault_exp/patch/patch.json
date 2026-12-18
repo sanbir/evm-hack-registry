@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove the uncapped liquidity == 0 withdraw branch and make reposition() revert instead of leaving liquidity at 0",
+  "summary": "`_withdraw` no longer has the `liquidity == 0` branch that paid the caller the vault's whole DAI and USDC balance; every withdrawal goes through the share-scaled path. `_reposition` now does `require(newLiquidity > 0)` instead of skipping the re-add, so a reposition can no longer pull the whole position out and leave it idle with `liquidity == 0`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/dzimbeck/BitBay-Solidity/commit/ed85cad2da9f8fa37510c6184c381c4ed65a342c",
+    "note": "BitBay's post-incident commit ed85cad (2026-10-19) rewrote StableVault.sol for the redeployed vault 0xadcC8a0076E20B72230278571d0B42ac3Fbc81b9. The patch adopts the two hunks of that commit that remove this exploit's mechanism, verbatim: deleting the liquidity == 0 fast-path in _withdraw, and replacing `if (newLiquidity > 0) { _modifyLiquidity(...); }` in _reposition with `require(newLiquidity > 0); _modifyLiquidity(...);`. The commit's other changes (a migration constructor, a new minPositionValue state variable and a 99%-in-position check after reposition, position-value checks in deposit() and reposition(), a liquidity-must-grow check in deposit(), ratio0 rounding tweaks, the FeeVault call reorder, slippage and timelock values) are hardening or migration and are left out; several need new initialized state or constructor code, which an etch over the deployed runtime cannot carry."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x048e88311ca84876aea086125825492e2af2e5a0",
+      "chainId": 137,
+      "contractName": "UsdcDaiV4Vault",
+      "files": ["StableVault.sol"]
+    }
+  ],
+  "test": "test/BitBayStableVault_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "reposition() reverts (newLiquidity is 0): the whole attack rolls back, the vault keeps its 14,838.47 DAI position"
+  },
+  "fix": {
+    "contract": "0x048e88311ca84876aea086125825492e2af2e5a0",
+    "file": "StableVault.sol",
+    "line": 841,
+    "title": "Fix: reposition refuses to leave the position empty",
+    "text": "The recomputed newLiquidity for the new range is 0, exactly as in the vulnerable run. The old code skipped the re-add and stored liquidity = 0 with the whole position sitting idle in the vault; the patched code reverts here instead. The revert unwinds reposition(), the attacker's deposit and the tick-pushing swap, so the vault never reaches the empty-position state. Even if it did, _withdraw no longer has a branch that pays out the whole balance: every withdrawal is scaled by shareAmount / totalShares."
+  },
+  "story": [
+    {
+      "contract": "0x048e88311ca84876aea086125825492e2af2e5a0",
+      "file": "StableVault.sol",
+      "line": 541,
+      "title": "Same attack: become a 1-wei shareholder",
+      "text": "deposit(1, deadline) pulls 1 wei of DAI and credits the attacker one share, as in the vulnerable run. The patch does not touch deposit()."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Push the pool tick out of range",
+      "text": "The attacker swaps DAI for USDC in the Uniswap v4 pool up to its price limit, moving the tick from 276324 to 276326 (= tickUpper). The vault's position is now out of range, which lets anyone call reposition()."
+    },
+    {
+      "contract": "0x048e88311ca84876aea086125825492e2af2e5a0",
+      "file": "StableVault.sol",
+      "line": 579,
+      "title": "reposition() is still callable by anyone",
+      "text": "The out-of-range gate and the 3-day timelock pass, as before. The patch keeps reposition() permissionless; it changes what _reposition may leave behind."
+    },
+    {
+      "contract": "0x048e88311ca84876aea086125825492e2af2e5a0",
+      "file": "StableVault.sol",
+      "line": 785,
+      "title": "_reposition pulls the whole position out",
+      "text": "All liquidity is removed from the old range; the ~14.8k DAI now sits in the vault while a new range is computed."
+    },
+    {
+      "contract": "0x048e88311ca84876aea086125825492e2af2e5a0",
+      "file": "StableVault.sol",
+      "line": 841,
+      "title": "Fix: newLiquidity is 0, so reposition reverts",
+      "text": "require(newLiquidity > 0) fails. In the vulnerable code this is where liquidity was set to 0 and the funds were left idle for withdraw(1) to sweep. Now the revert rolls back the whole attack transaction: no reposition, no withdrawal, the vault keeps its position."
+    }
+  ]
+}

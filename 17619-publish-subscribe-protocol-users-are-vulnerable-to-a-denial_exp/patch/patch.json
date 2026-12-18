@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Derive the subscription id with abi.encode instead of abi.encodePacked",
+  "summary": "`storeSubscription` and `publish` now hash the subscription fields with `abi.encode`, which length-prefixes `parameters` and `conditions`. Moving a byte from one field to the other then gives a different id, so Eve's shifted record no longer occupies Alice's slot and Alice's publish goes through.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/api3dao/airnode/pull/904",
+    "note": "Trail of Bits (API3 assessment, finding 1) recommended abi.encode instead of abi.encodePacked. API3 merged exactly that in api3dao/airnode PR #904 (commit dc07586, 'Use standard packing for subscription ID derivation', merged 2022-03-07), changing StorageUtils.storeSubscription and DapiServer's subscription id. The PoC's PspStorage computes the same id twice, in storeSubscription and in publish, so both get the one-word change; the helper views packedId/encodedId and the control path publishEncoded are left as they were."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/17619-publish-subscribe-protocol-users-are-vulnerable-to-a-denial.sol",
+      "patched": "patch/src/test/17619-publish-subscribe-protocol-users-are-vulnerable-to-a-denial.sol"
+    }
+  ],
+  "test": "test/17619-publish-subscribe-protocol-users-are-vulnerable-to-a-denial_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "publish succeeded",
+    "label": "Reverts with publish succeeded: Alice's publish opens her subscription, so the run's check that it was blocked fails and nothing stays stuck"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 112,
+    "title": "Fix: Eve's shifted bytes hash to their own id",
+    "text": "storeSubscription now hashes with abi.encode, which writes the length of parameters and of conditions before their bytes. Eve's 0x61 | 0x6263 is no longer the same input as Alice's 0x6162 | 0x63, so her record is stored under 0x9650448e…fe006 instead of the id Alice's publish will compute.",
+    "occurrence": 2
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 281,
+      "title": "Same run: mint the 1000 API3 fee to Alice",
+      "text": "run() starts as before. Alice is funded with the 1000 API3 she will escrow before publishing."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 90,
+      "title": "Alice's deposit is recorded as a pending fee (unchanged)",
+      "text": "pending(Alice) becomes 1000 API3 and the tokens sit in PspStorage until publish opens the subscription."
+    },
+    {
+      "contract": "exploit",
+      "line": 283,
+      "title": "Eve stores Alice's arguments with one byte shifted",
+      "text": "Eve calls storeSubscription with parameters 0x61 and conditions 0x6263 and Alice as the requester, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 112,
+      "title": "Fix: abi.encode gives Eve's layout its own id",
+      "text": "The two byte strings are length-prefixed, so the shifted layout hashes to 0x9650448e…fe006. Alice's honest layout would hash to 0xc0b0b90e…971d1. Eve's record no longer sits in Alice's slot.",
+      "occurrence": 2
+    },
+    {
+      "contract": "exploit",
+      "line": 284,
+      "title": "Alice publishes the parameters she paid for",
+      "text": "publish is called with 0x6162 and 0x63, the honest subscription."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 152,
+      "title": "The slot is free: publish goes through",
+      "text": "publish derives Alice's id with the same abi.encode, 0xc0b0b90e…971d1. Nothing is stored there, so the check passes, pending is cleared and active(Alice) is set."
+    },
+    {
+      "contract": "exploit",
+      "line": 285,
+      "title": "The denial of service is gone",
+      "text": "tryPublish returned true, so publishReverted is false. The run's own check require(publishReverted) then reverts with publish succeeded and the whole run is rolled back: no fee is left stuck behind a blocked publish."
+    }
+  ]
+}

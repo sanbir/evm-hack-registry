@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Floor every module swap at the Chainlink value of the tokens sold",
+  "summary": "`UniswapModuleWithChainlink.swapInput()` now raises the caller's `amountOutMinimum` (0 on every close path) to the Chainlink value of `amountIn` minus 2%. A close into a flash-crashed pool can no longer execute at the manipulated spot price: the Uniswap router reverts with `Too little received`, so no debt is repaid at a discount.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/vulnerability-analysis-deconstructing",
+    "note": "Sharwa suspended the protocol and published no fix. Verichains names the cause (a Uniswap V3 spot price used where a manipulation-resistant price is needed) and recommends Chainlink; Pashov's earlier review of Sharwa (C-01, https://github.com/pashov/audits/blob/master/team/md/SharwaFinance-security-review.md) reported the same spot-price issue with the same recommendation. The code change is ours: the Chainlink feed this module already reads for getPositionValue() becomes a floor on the executed swap. The 2% tolerance is our choice; an honest close of the same position at the fork block lands 0.01% above the Chainlink value. FacadeTradeRouter, which passes amountOutMinimum 0, has no source in the Playground bundle, so the floor is enforced in the WBTC->USDC swap module that every WBTC long close goes through (via MarginAccount.swap). The module's liquidate() swap is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x96fef070f845440c6df3dba28e72c2844470c9bd",
+      "chainId": 42161,
+      "contractName": "UniswapModuleWithChainlink",
+      "files": [
+        "contracts/modularSwapRouter/uniswap/UniswapModuleBase.sol",
+        "contracts/modularSwapRouter/uniswap/UniswapModuleWithChainlink.sol"
+      ]
+    }
+  ],
+  "test": "test/SharwaFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Too little received",
+    "label": "attackTx2 reverts with Too little received: the position is not closed, the 39,953 USDC debt stays, no WBTC profit"
+  },
+  "fix": {
+    "contract": "0x96fef070f845440c6df3dba28e72c2844470c9bd",
+    "file": "contracts/modularSwapRouter/uniswap/UniswapModuleBase.sol",
+    "line": 105,
+    "title": "Fix: the close swap must return at least the Chainlink value minus 2%",
+    "text": "swapInput() no longer forwards the caller's amountOutMinimum of 0. It asks _withOracleFloor() for the Chainlink value of the 0.36199999 WBTC being sold (39,908 USDC at $110,244) minus 2%, and sets amountOutMinimum to about 39,110 USDC. The crashed pool only offers about 25,666 USDC, so the router reverts with Too little received and the whole close, crash and flash loan unwind."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/SharwaFinance_exp.sol",
+      "line": 175,
+      "title": "Same attack: open the WBTC long",
+      "text": "attackTx1 runs as before: a Morpho USDC flash loan tops up the pool, increaseLongPosition borrows 39,953 USDC and buys 0.362 WBTC. Buying uses swapOutput, which the fix does not touch."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/SharwaFinance_exp.sol",
+      "line": 219,
+      "title": "Flash-crash the WBTC/USDC pool",
+      "text": "attackTx2 dumps 37 flash-loaned WBTC into the pool, as in the vulnerable run. The pool price of WBTC falls far below Chainlink's $110,244."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/SharwaFinance_exp.sol",
+      "line": 232,
+      "title": "Close the long into the crashed pool",
+      "text": "decreaseLongPosition sells 0.36199999 WBTC. FacadeTradeRouter still passes amountOutMinimum 0 down to the swap module."
+    },
+    {
+      "contract": "0x96fef070f845440c6df3dba28e72c2844470c9bd",
+      "file": "contracts/modularSwapRouter/uniswap/UniswapModuleBase.sol",
+      "line": 105,
+      "title": "Fix: the minimum output comes from the oracle",
+      "text": "swapInput() replaces the 0 with _withOracleFloor(amountIn, 0)."
+    },
+    {
+      "contract": "0x96fef070f845440c6df3dba28e72c2844470c9bd",
+      "file": "contracts/modularSwapRouter/uniswap/UniswapModuleWithChainlink.sol",
+      "line": 132,
+      "title": "Chainlink value of the WBTC, minus 2%",
+      "text": "getPositionValue() reads the WBTC/USD feed: 0.36199999 WBTC is worth 39,908 USDC, so the floor is about 39,110 USDC."
+    },
+    {
+      "contract": "0x96fef070f845440c6df3dba28e72c2844470c9bd",
+      "file": "contracts/modularSwapRouter/uniswap/UniswapModuleBase.sol",
+      "line": 106,
+      "title": "The router refuses the trade",
+      "text": "exactInput would return only about 25,666 USDC, below the floor, so it reverts with Too little received. The close, the crash and the flash loan all revert: the debt stays 39,953 USDC and the attacker keeps no WBTC."
+    }
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject a wrsETH/ETH multiplier that is not a plausible exchange rate",
+  "summary": "The wrsETH `ChainlinkCompositeOracle` now checks every multiplier feed before it multiplies it into the price: an LST/ETH exchange rate must lie in [0.5, 2], otherwise the read reverts with `CLCOracle: Multiplier out of bounds`. The wrsETH/ETH feed's 1,649,934.6 can no longer turn dust into six-figure collateral; the borrow that depends on it reverts.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://forum.moonwell.fi/t/wrseth-oracle-malfunction-11-4-25/2017",
+    "note": "Moonwell's post-mortem names the cause: wrsETH was priced as ETH/USD x the wrsETH/ETH feed, and that feed reported 1 wrsETH = 1,649,934.6 ETH. The response was operational, not a code change: caps zeroed, then MIP-X36 (https://github.com/moonwell-fi/moonwell-contracts-v2/blob/main/proposals/mips/mip-x36/x36.md) paused wrsETH mint/borrow and switched the market from the market-price wrsETH/ETH feed to Chainlink's wrsETH/ETH exchange-rate feed. The code fix is ours: the composite oracle treats its multipliers as exchange rates, so it now rejects any multiplier outside [0.5, 2] (the band from this write-up's Remediation item 2). Applied to both the 2-oracle path (used here) and the 3-oracle path. No storage (the contract has none), no constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x79c613b4f07080963c3b0ca58eb2745dd4c744a5",
+      "chainId": 8453,
+      "contractName": "ChainlinkCompositeOracle",
+      "files": [
+        "src/oracles/ChainlinkCompositeOracle.sol"
+      ]
+    }
+  ],
+  "test": "test/Moonwell_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CLCOracle: Multiplier out of bounds",
+    "label": "Reverts with CLCOracle: Multiplier out of bounds: the borrow is refused, no WETH profit, mwstETH keeps its wstETH"
+  },
+  "fix": {
+    "contract": "0x79c613b4f07080963c3b0ca58eb2745dd4c744a5",
+    "file": "src/oracles/ChainlinkCompositeOracle.sol",
+    "line": 235,
+    "title": "Fix: a 1.65-million multiplier is rejected, not priced",
+    "text": "getDerivedPrice() now passes the wrsETH/ETH multiplier to checkMultiplier() before multiplying. The feed reports 1,649,934.6 where an exchange rate sits close to 1, far above the 2.0 ceiling, so the price read reverts with CLCOracle: Multiplier out of bounds. Without a price the Comptroller cannot value the collateral and the borrow reverts, unwinding the mint and the flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/Moonwell_exp.sol",
+      "line": 174,
+      "title": "Same attack: flash-borrow dust wrsETH",
+      "text": "attack() flash-borrows 0.0000208 wrsETH (about $0.07) from the wstETH/wrsETH pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/Moonwell_exp.sol",
+      "line": 203,
+      "title": "Mint the dust as collateral",
+      "text": "The dust is minted into mwrsETH and the market is entered. Neither step reads a price, so both still succeed on the patched code."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/Moonwell_exp.sol",
+      "line": 210,
+      "title": "Ask to borrow 20.59 wstETH",
+      "text": "mwstETH.borrow() asks the Comptroller whether the account has enough collateral, which makes it price mwrsETH through ChainlinkOracle and the wrsETH composite oracle."
+    },
+    {
+      "contract": "0x79c613b4f07080963c3b0ca58eb2745dd4c744a5",
+      "file": "src/oracles/ChainlinkCompositeOracle.sol",
+      "line": 120,
+      "title": "The multiplier is checked before it is used",
+      "text": "getDerivedPrice() has read ETH/USD and the wrsETH/ETH multiplier as before. The multiplier is the broken 1,649,934.6, and it now goes through checkMultiplier() before anything is multiplied."
+    },
+    {
+      "contract": "0x79c613b4f07080963c3b0ca58eb2745dd4c744a5",
+      "file": "src/oracles/ChainlinkCompositeOracle.sol",
+      "line": 235,
+      "title": "Fix: out of bounds, the price read reverts",
+      "text": "1,649,934.6 is far outside the [0.5, 2] band an exchange rate must sit in, so the read reverts with CLCOracle: Multiplier out of bounds. The borrow, the mint and the flash loan all unwind; mwstETH keeps its 20.59 wstETH and the attacker ends with no WETH."
+    }
+  ]
+}

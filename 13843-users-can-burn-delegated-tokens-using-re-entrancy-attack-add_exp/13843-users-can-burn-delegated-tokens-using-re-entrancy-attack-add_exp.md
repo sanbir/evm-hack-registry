@@ -82,6 +82,63 @@ The victim balance drops by 100e18. Those tokens were delegated inside the burn 
 
 Do not update balances after an untrusted callback that can lock tokens. Call `tokensToSend` before the unlocked check so a delegation in the callback fails that check, or share a reentrancy lock between `burn` and `delegate` so the callback cannot delegate.
 
+## Fix
+
+**Notify the holder before checking the unlocked amount in burn.** `_burn` now calls
+`_callTokensToSend` first and reads the locked amount after it. Only the order of those two
+steps changes; storage layout, the external interface and the balance update are untouched.
+This is the fix SKALE shipped ([skale-manager#128, commit c30cafc](https://github.com/skalenetwork/skale-manager/pull/128/commits/c30cafc0b72dc79c20391d8fe72a2389eb85cdaf)).
+
+```diff
+         require(from != address(0), "ERC777: burn from the zero address");
+ 
++        _callTokensToSend(operator, from, address(0), amount, data, operatorData); // FIX: notify the holder first
++
+         uint256 locked = _getAndUpdateLockedAmount(from);
+         if (locked > 0) {
+             require(_balances[from] >= locked.add(amount), "Token should be unlocked for burning");
+         }
+ 
+-        _callTokensToSend(operator, from, address(0), amount, data, operatorData);
+-
+         // Update state variables
+         _totalSupply = _totalSupply.sub(amount);
+         this.writeBurnedBalance(from, amount);
+```
+
+**Why it stops the exploit.** The attack delegates the 100e18 inside `tokensToSend`, after the
+unlocked check has already read a lock of 0. With the fix the callback runs first, so the check
+reads a lock of 100e18 and requires a balance of 200e18 against the victim's 100e18. The burn
+reverts with `Token should be unlocked for burning`; the revert also undoes the delegation, so
+the victim keeps its 100e18 and nothing stays delegated. Burns of unlocked tokens still go
+through, and the holder is still notified.
+
+**Provenance.** ConsenSys Diligence recommended calling `_callTokensToSend` before the
+unlocked-amount check, and SKALE's commit does exactly that in `LockableERC777._burn`. The same
+commit also moves `nonReentrant` from `transfer`/`transferFrom`/`_send` onto the ERC777 hook
+calls; that part concerns the send path, not this burn, and is not adopted here. The PoC's
+`SkaleTokenGuarded` control contract (a shared lock on `burn` and `delegate`) is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/13843-users-can-burn-delegated-tokens-using-re-entrancy-attack-add.sol](patch/src/test/13843-users-can-burn-delegated-tokens-using-re-entrancy-attack-add.sol);
+[test/13843-users-can-burn-delegated-tokens-using-re-entrancy-attack-add_patch.sol](test/13843-users-can-burn-delegated-tokens-using-re-entrancy-attack-add_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 13843-users-can-burn-delegated-tokens-using-re-entrancy-attack-add_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_reentry_burns_100e18_of_delegated_tokens` (control, original code) | PASS: victim balance 100e18 → 0 while the delegation record stays 100e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` and a direct `burnAll()` revert with `Token should be unlocked for burning`; the victim keeps 100e18, delegated stays 0 |
+| `test_patched_burnsUnlockedTokensAndRespectsLock` (functionality) | PASS: an honest holder burns 40e18, then the 30e18 unlocked part with 30e18 delegated; burning 1 more wei reverts; `tokensToSend` still called on each burn |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the unlocked check, which now runs
+after the callback and reverts.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,35 @@
+--- a/test/18536-h-4-when-rolling-over-user-will-lose-his-winnings-from-previ.sol
++++ b/test/18536-h-4-when-rolling-over-user-will-lose-his-winnings-from-previ.sol
+@@ -135,13 +135,13 @@
+                         continue;
+                     }
+                     lastEntitledShares = entitledShares;
+-                    // @note we know shares were locked up to this point
++                    uint256 originalDepositValue = queue[index].assets - previewAmountInShares(queue[index].epochId, entitledShares - queue[index].assets); // FIX: shares worth the original deposit
+                     _burn(
+                         queue[index].receiver,
+                         queue[index].epochId,
+-                        queue[index].assets
++                        originalDepositValue // FIX: burn only those shares; the shares holding the winnings stay withdrawable
+                     );
+-                    // @> VULN: remints the original deposit minus fee, not entitledShares, so previous-epoch winnings are dropped
++                    // FIX: the original deposit (minus fee) rolls forward; withdraw on the old epoch still pays the winnings
+                     uint256 assetsToMint = queue[index].assets - relayerFee;
+                     lastAssetsToMint = assetsToMint;
+                     _mintShares(queue[index].receiver, _epochId, assetsToMint);
+@@ -222,6 +222,15 @@
+     function _mintShares(address to, uint256 id, uint256 amount) internal {
+         balanceOf[to][id] += amount;
+     }
++
++    /// FIX: converts an asset amount of a resolved epoch back into shares (inverse of previewWithdraw).
++    function previewAmountInShares(uint256 _id, uint256 _assets) public view returns (uint256 entitledShareAmount) {
++        if (claimTVL[_id] != 0) {
++            entitledShareAmount = _assets * finalTVL[_id] / claimTVL[_id];
++        } else {
++            entitledShareAmount = 0;
++        }
++    }
+ }
+ 
+ contract Depositor {

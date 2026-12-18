@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record the purchased slice each delegation takes and restore only that slice on reject",
+  "summary": "`initProposed` now stores how much of the delegation it took from `_purchased` (`min(purchased, amount)`) in a new `_purchasedTaken` mapping, and `purchasedProposedToPurchased` adds back `_purchasedTaken[delegationId]` instead of `delegation.amount`. Rejecting a 100e18 delegation that took only 40e18 from purchased restores 40e18, so the 60e18 that were unlocked stay unlocked.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/skalenetwork/skale-manager/pull/92",
+    "note": "ConsenSys Diligence recommends not changing the status of rejected tokens; SKALE fixed it as part of the redesign in skale-manager#92 (merged 2020-02-25). In the post-#92 code, TokenLaunchLocker.handleDelegationAdd caps the amount taken from the locked balance at fromLocked = min(amount, locked), stores it per delegation in _delegationAmount[delegationId], and handleDelegationRemoving subtracts only that stored amount. The redesign replaced TokenState's state machine entirely; this patch applies its per-delegation accounting to the audited TokenState model: one mapping appended after the last state variable, the slice recorded in initProposed and restored in purchasedProposedToPurchased. Layout of the existing variables and the external interface are unchanged; the _isPurchased flag is kept as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/13828-some-unlocked-tokens-can-become-locked-after-delegation-is-r.sol",
+      "patched": "patch/src/test/13828-some-unlocked-tokens-can-become-locked-after-delegation-is-r.sol"
+    }
+  ],
+  "test": "test/13828-some-unlocked-tokens-can-become-locked-after-delegation-is-r_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "full amount was not re-locked",
+    "label": "Reverts with full amount was not re-locked: purchased returns to 40e18, the 60e18 stay withdrawable and the transfer of them succeeds"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 134,
+    "title": "Fix: the reject adds back only the 40e18 purchased slice",
+    "text": "purchasedProposedToPurchased adds _purchasedTaken[delegationId] to _purchased, not delegation.amount. initProposed recorded 40e18 there, the purchased balance it actually consumed, so purchased goes from 0 back to 40e18 instead of 100e18. The 60e18 that were unlocked before the request are not added to the lock."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 266,
+      "title": "Same run: 100 tokens, 40 purchased",
+      "text": "run() starts as before. Balance is 100e18 and purchased is 40e18, so 60e18 is withdrawable before any delegation."
+    },
+    {
+      "contract": "exploit",
+      "line": 268,
+      "title": "The holder proposes a delegation of all 100",
+      "text": "propose records a PROPOSED delegation of 100e18 and calls initProposed. The request mixes the 40e18 purchased slice with the 60e18 free slice."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 112,
+      "title": "initProposed records the 40e18 it takes",
+      "text": "Purchased, 40e18, is not greater than the 100e18 delegation, so this branch runs. The flag is still set, but the new line stores _purchasedTaken = 40e18 before purchased is cleared to 0: the delegation now knows only 40e18 of it was purchased."
+    },
+    {
+      "contract": "exploit",
+      "line": 270,
+      "title": "The delegation is rejected",
+      "text": "reject loads the delegation and calls _cancel. The purchased flag is true, so the cancel takes purchasedProposedToPurchased, as before."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 134,
+      "title": "Fix: only the 40e18 purchased slice returns",
+      "text": "_purchased grows by _purchasedTaken[delegationId], 40e18, instead of the full 100e18. The delegation is COMPLETED, so purchased is back to 40e18 and the other 60e18 are unlocked again."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 77,
+      "title": "The transfer of the 60e18 goes through",
+      "text": "withdrawable is 100e18 - 40e18 = 60e18, so the transfer of N = 60e18 passes the lock check and moves the tokens to the sink."
+    },
+    {
+      "contract": "exploit",
+      "line": 283,
+      "title": "The re-lock never happened",
+      "text": "The run requires purchased to have grown to the full 100e18. It is 40e18, so require reverts with full amount was not re-locked and the whole run is rolled back: no tokens were re-locked."
+    }
+  ]
+}

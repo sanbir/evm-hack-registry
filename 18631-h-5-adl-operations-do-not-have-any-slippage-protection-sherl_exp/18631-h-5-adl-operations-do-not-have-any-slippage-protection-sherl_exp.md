@@ -116,6 +116,59 @@ The trader is force-closed for 4000 USDC when the close at the protocol's own im
 
 Give ADL its own impact cap, `MAX_POSITION_IMPACT_FACTOR_FOR_ADL`, the same shape as `MAX_POSITION_IMPACT_FACTOR_FOR_LIQUIDATIONS`, and do not deduct impact beyond that cap from the trader. Also store that capped payout as `minOutputAmount` and revert the ADL when the output is below it, instead of writing 0. The control above is that pair of checks: the 4000 USDC fill is refused, and the capped execution pays 10000 USDC.
 
+## Fix
+
+**Cap the price impact an ADL'd position pays and stop charging the excess.** In `executeAdl`
+the ADL'd long pays price impact only up to the cap, which is already in the 1800 execution
+price. The 6000 USDC `priceImpactDiff` is no longer taken out of its pnl. That one line is the
+whole change: `createAdlOrder`, the storage layout and the interface are as before.
+
+```diff
+         pnlAtCap = pnlAt(cappedPrice);
+-        priceImpactDiff = RAW_IMPACT - IMPACT_CAP;
++        priceImpactDiff = 0; // FIX: MAX_POSITION_IMPACT_FACTOR_FOR_ADL: an ADL pays impact only up to the cap (in cappedPrice), never the excess
+         adjustedPnl = pnlAtCap - priceImpactDiff;
+         outputAmount = adjustedPnl + position.collateral;
+```
+
+**Why it stops the exploit.** The harm is the forced close paying 4000 USDC: 8000 USDC of pnl at
+the capped price, minus the 6000 USDC diff, plus 2000 USDC of collateral. With the fix the order
+still has `acceptablePrice = 0` and `minOutputAmount = 0`, and the close is still priced at 1800,
+not the 2000 oracle. The trader still pays the 1000 USDC of capped impact. What changes is the
+output: 8000 + 2000 = 10000 USDC, the stated minimum, and the pool keeps 0 instead of 6000. The
+run's check that the trader received the short 4000 (`require(received == 4_000 ether)`) reverts
+with `received` and the whole run is rolled back.
+
+**Provenance.** The finding's recommendation is a `MAX_POSITION_IMPACT_FACTOR_FOR_ADL`, like
+`MAX_POSITION_IMPACT_FACTOR_FOR_LIQUIDATIONS`. The [Sherlock issue](https://github.com/sherlock-audit/2023-02-gmx-judging/issues/143)
+is labelled Sponsor Confirmed and Won't Fix, and the sponsor's only reply is that
+`MAX_POSITION_IMPACT_FACTOR` caps the impact. GMX shipped no fix for it: current gmx-synthetics
+still builds ADL orders with `acceptablePrice` 0 / `type(uint256).max` and `minOutputAmount` 0. A
+comment there says ADL orders should always execute and large impact could be refunded
+separately. The patch follows the recommendation inside the PoC's ADL decrease, with the ADL cap
+equal to the market's 1000 USDC cap. It does not store a `minOutputAmount`, the second part of the
+Remediation above. A floor makes the ADL return without closing anything, as the control's first
+step shows. GMX's comment wants ADL to always execute, and the cap already limits the payout.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18631-h-5-adl-operations-do-not-have-any-slippage-protection-sherl.sol](patch/src/test/18631-h-5-adl-operations-do-not-have-any-slippage-protection-sherl.sol);
+[test/18631-h-5-adl-operations-do-not-have-any-slippage-protection-sherl_patch.sol](test/18631-h-5-adl-operations-do-not-have-any-slippage-protection-sherl_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_adl_close_pays_below_stated_minimum` (control, original code) | PASS: stated minimum 10000 USDC, trader received 4000, pool retained 6000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `received`; the same ADL steps replayed pay 10000 USDC, pool retains 0, `priceImpactDiff` 0 |
+| `test_patched_adlClosesAtCappedImpact` (functionality) | PASS: position closed in one call at the capped price 1800 (pnl 8000), payout 10000; an order with a 10000 floor fills instead of being refused |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed ADL. "Go to the fix" stops on the line that no longer charges the
+6000 USDC excess.
+
 ## How to reproduce
 
 ```bash

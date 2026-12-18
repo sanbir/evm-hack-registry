@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Round the fee-time unitShares down, like settlement does",
+  "summary": "`IncentiveFee.calculateNewUnitShares()` now floors `currentSetAmount * naturalUnit / totalSupply` with `.div` instead of rounding it up with `.divCeil`. `actualizeFee()` can then never store a `unitShares` the set's own vault balance does not cover, so a zero-fee call cannot bump 4927 to 4928 and a redeem cannot pay out more base set than issuance charged.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/SlowMist_Team/status/2107382337654951943",
+    "note": "SlowMist's alert attributes the loss to a calculation issue in actualizeFee(); no Set Protocol post-mortem, fix commit or redeploy was found (Set Protocol v1 is deprecated, and the last change to rebalancing-v3/IncentiveFee.sol in SetProtocol/set-protocol-contracts is from April 2020, still using divCeil). The fix is ours: the root cause is the rounding direction, so the rate written at fee time is floored, matching RebalancingSettlement.calculateNextSetNewUnitShares (.div). A zero-fee-only early return (the write-up's Remediation 1) would leave the same ceil bump reachable with any small non-zero fee. One line changes; no storage, interface or other function changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x54e8371c1ec43e58fb53d4ef4ed463c17ba8a6be",
+      "chainId": 1,
+      "contractName": "RebalancingSetTokenV3",
+      "files": ["RebalancingSetTokenV3.sol"]
+    }
+  ],
+  "test": "test/SetProtocol_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No profit: unitShares stays 4927, the redeem returns exactly the base set issued, and only the flash amount of WETH comes back to repay the loan"
+  },
+  "fix": {
+    "contract": "0x54e8371c1ec43e58fb53d4ef4ed463c17ba8a6be",
+    "file": "RebalancingSetTokenV3.sol",
+    "line": 2503,
+    "title": "Fix: the fee-time unitShares is floored, not ceiled",
+    "text": "calculateNewUnitShares() now returns currentSetAmount * naturalUnit / totalSupply rounded down. The fee is 0, so supply and the vault balance are unchanged and the floored ratio is still 4927. actualizeFee() rewrites unitShares with the same value it already had."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "Same attack: flash-borrow ~25,044 ETH from Uniswap v4",
+      "text": "Inside the PoolManager.unlock callback the exploit takes 25,044.673458 native ETH as transient v4 debt and wraps it to WETH, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Issue the rebalancing set at unitShares 4927",
+      "text": "Core.issue(rSet, 37,872.408793) charges 186.597358123111 base set, 4927 base-set wei per naturalUnit, after the base set was issued from the borrowed WETH."
+    },
+    {
+      "contract": "0x54e8371c1ec43e58fb53d4ef4ed463c17ba8a6be",
+      "file": "RebalancingSetTokenV3.sol",
+      "line": 2503,
+      "title": "Fix: actualizeFee floors the new unitShares",
+      "text": "The fee is 0, so nothing is minted. The rate is recomputed with .div: the floored ratio is 4927, so unitShares stays 4927 instead of becoming 4928."
+    },
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "Redeem at the unchanged 4927",
+      "text": "Core.redeem(rSet, 37,872.408793) releases exactly the 186.597358123111 base set issuance charged. There is no extra base set to unwind."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Unwind: only the borrowed WETH comes back",
+      "text": "Redeeming the base set returns 25,044.673458 WETH, the flash amount and nothing more."
+    },
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "Repay the flash: nothing left over",
+      "text": "After settling the borrowed ETH back to the PoolManager the exploit holds no WETH surplus. The rebalancing set keeps all 0.037872408793660276 base set that backs its existing 7.650055051301 supply; in the vulnerable run all but 660276 wei of it was taken."
+    }
+  ]
+}

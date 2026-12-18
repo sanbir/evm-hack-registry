@@ -1,0 +1,99 @@
+--- a/test/18534-h-2-earlier-users-in-rollover-queue-can-grief-later-users-sh.sol
++++ b/test/18534-h-2-earlier-users-in-rollover-queue-can-grief-later-users-sh.sol
+@@ -2499,8 +2499,9 @@
+                     epochId: _epochId
+                 })
+             );
++            // index will allways be higher than 0
++            ownerToRollOverQueueIndex[_receiver] = rolloverQueue.length;
+         }
+-        ownerToRollOverQueueIndex[_receiver] = rolloverQueue.length;
+ 
+         emit RolloverQueued(_receiver, _assets, _epochId);
+     }
+@@ -2509,33 +2510,23 @@
+         @param _owner address that is delisting from rollover queue
+      */
+     function delistInRollover(address _owner) public {
+-        // check if user has already queued up a rollover
+-        if (ownerToRollOverQueueIndex[_owner] == 0) revert NoRolloverQueued();
++        // @note
++        // its not possible for users to delete the QueueItem from the array because
++        // during rollover, earlier users in rollover queue, can grief attack later users by deleting their queue item
++        // instead we just set the assets to 0 and the epochId to 0 as a flag to indicate that the user is no longer in the queue
++
++        // check if user is enlisted in rollover queue
++        if (!isEnlistedInRolloverQueue(_owner)) revert NoRolloverQueued();
+         // check if sender is approved by owner
+         if (
+             msg.sender != _owner &&
+             isApprovedForAll(_owner, msg.sender) == false
+         ) revert OwnerDidNotAuthorize(msg.sender, _owner);
+ 
+-        // swich the last item in the queue with the item to be removed
++        // set assets to 0 but keep the queue item
+         uint256 index = getRolloverIndex(_owner);
+-        uint256 length = rolloverQueue.length;
+-        if (index == length - 1) {
+-            // if only one item in queue
+-            rolloverQueue.pop();
+-            delete ownerToRollOverQueueIndex[_owner];
+-        } else {
+-            // overwrite the item to be removed with the last item in the queue
+-            rolloverQueue[index] = rolloverQueue[length - 1];
+-            // remove the last item in the queue
+-            rolloverQueue.pop();
+-            // update the index of prev last user ( mapping index is allways array index + 1)
+-            ownerToRollOverQueueIndex[rolloverQueue[index].receiver] =
+-                index +
+-                1;
+-            // remove receiver from index mapping
+-            delete ownerToRollOverQueueIndex[_owner];
+-        }
++        rolloverQueue[index].assets = 0;
++        rolloverQueue[index].epochId = 0;
+     }
+ 
+     /** @notice mints deposit in rollover queue
+@@ -2626,8 +2617,8 @@
+         uint256 executions = 0;
+ 
+         while ((index - prevIndex) < (_operations)) {
+-            // only roll over if last epoch is resolved
+-            if (epochResolved[queue[index].epochId]) {
++            // only roll over if last epoch is resolved and user rollover position is valid
++            if (epochResolved[queue[index].epochId] && queue[index].assets > 0) {
+                 uint256 entitledShares = previewWithdraw(
+                     queue[index].epochId,
+                     queue[index].assets
+@@ -2917,6 +2908,21 @@
+     {
+         balance = rolloverQueue[getRolloverIndex(_owner)].assets;
+         epochId = rolloverQueue[getRolloverIndex(_owner)].epochId;
++    }
++
++    /** @notice returns is user is enlisted in the rollover queue
++     * @param _owner address of the user
++     * @return bool is user enlisted in the rollover queue
++     */
++    function isEnlistedInRolloverQueue(address _owner)
++        public
++        view
++        returns (bool)
++    {
++        if (ownerToRollOverQueueIndex[_owner] == 0) {
++            return false;
++        }
++        return rolloverQueue[getRolloverIndex(_owner)].assets != 0;
+     }
+ 
+     /** @notice returns the total value locked in the deposit queue
+@@ -2986,7 +2992,7 @@
+         uint256 _epochId,
+         uint256 _assets
+     ) {
+-        if (ownerToRollOverQueueIndex[_receiver] != 0) {
++        if (isEnlistedInRolloverQueue(_receiver)) {
+             QueueItem memory item = rolloverQueue[getRolloverIndex(_receiver)];
+             if (
+                 item.epochId == _epochId &&

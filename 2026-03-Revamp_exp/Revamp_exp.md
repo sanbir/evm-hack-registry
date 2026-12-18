@@ -216,6 +216,67 @@ flowchart TD
 5. **Reconcile accounting against balance.** Add an invariant check in `withdraw`/`revamp` that the sum of all `totalContributed` plus accrued rewards never exceeds the contract's reserved native balance; revert if a payout would breach it.
 6. **Flash-loan hardening.** Since reward accrual is sensitive to a single contribution's size, consider limiting the per-transaction `netValue` growth of `accRewardPerShare` (e.g., TWAP-style smoothing) so a one-shot contribution cannot double the global share index.
 
+## Fix
+
+**Stop `withdraw()` from paying out contributed principal.** `withdraw()` now pays only accrued
+reward: the one principal bound (`fromPrincipal <= user.totalContributed`) becomes
+`fromPrincipal == 0`, so a withdrawal that would dip into `totalContributed` reverts with
+`Principal funds rewards`. `claim()` (reward only) works as before. Nothing else changes: no
+storage layout change, no interface change, no other function touched.
+
+```diff
+             fromReward = pending;
+             fromPrincipal = amount - pending;
+         }
+-        require(fromPrincipal <= user.totalContributed, "Exceeds bal");
++        require(fromPrincipal == 0, "Principal funds rewards"); // FIX: a contribution pays earlier contributors, so it cannot also be withdrawn
+ 
+         uint256 feePart = 0;
+         if (fromReward > 0) {
+```
+
+**Why it stops the exploit.** `revamp()` counts each contribution's `netValue` twice: it raises
+`accRewardPerShare` so earlier contributors can claim it as reward, and it adds it to the
+contributor's `totalContributed`, which `withdraw()` paid back as principal. Contributions are
+Revamp's only BNB income, so that reward was paid out of BNB someone else could still withdraw.
+The attack leans on exactly that: the helper's 58.82 BNB contribution lifts the first address's
+reward to its 3.2078 BNB cap, and the helper then takes the 58.82 BNB straight back. With the fix
+the helper's `withdraw(58.82 BNB)` has no pending reward, so the whole amount would be principal
+and the call reverts with `Principal funds rewards`. The revert unwinds both contributions, the
+listing and the flash loan: Revamp keeps its 3.2078 BNB and the attacker gets nothing.
+
+**Provenance.** Derived; no post-mortem, fix commit or patched redeploy of Revamp was found. The
+only public analysis, the [Defimon alert](https://x.com/DefimonAlerts/status/2034532544239088053),
+blames `accRewardPerShare` being updated before the contribution is added to the totals. We
+built that change alone (update `accRewardPerShare` after the totals, dividing by the new total)
+and ran the unchanged PoC against it: the attack still completes, repays the flash loan and takes
+1.07 BNB out of Revamp, because principal stays withdrawable. The patch therefore removes the
+double counting itself. It also ends principal withdrawals for existing contributors; at the
+fork block Revamp recorded 27.81 BNB of contributed principal against a 3.21 BNB balance, so
+those withdrawals were not backed anyway. The Remediation items above (token-quality gates,
+self-referral limits, balance reconciliation) are not needed to stop this attack and are left out.
+
+**Verified with Foundry.** The patched source ([patch/src/Revamp.sol](patch/src/Revamp.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `Revamp`
+at the fork block ([patch/runtime/](patch/runtime/0x46280c1a2e17cfc151f50a885363408368bb163a.hex)).
+[test/Revamp_patch.sol](test/Revamp_patch.sol) runs the PoC's `RevampExploit` against both
+versions (deployed with CREATE2, since the fork state already has code at the test contract's
+first CREATE address):
+
+```bash
+_shared/run_poc.sh 2026-03-Revamp_exp --match-path test/Revamp_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsRevamp` (control, original code) | PASS: Revamp 3.207830444822227643 → 0.000000000000000001 BNB, attacker profit 2.989830366765223040 BNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `Principal funds rewards`; Revamp keeps 3.207830444822227643 BNB, `totalNativeContributed` unchanged, no profit |
+| `test_patched_laterContributionPaysEarlierContributor` (scheme still works) | PASS: a token is listed, Alice contributes 1 BNB, Bob 5 BNB; Alice claims her 0.155949487437344946 BNB reward (minus the claim fee); Bob's principal withdrawal reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `withdraw()`. "Go to the fix" stops on the helper's principal
+withdrawal that now reverts.
+
 ## How to reproduce
 
 The PoC runs fully **offline** via the shared anvil harness from the committed `anvil_state.json` (no RPC needed). The fork is BNB Smart Chain at block **87,423,340**. From the registry root, run:

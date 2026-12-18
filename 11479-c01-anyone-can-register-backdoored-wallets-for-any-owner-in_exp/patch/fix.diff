@@ -1,0 +1,11 @@
+--- a/test/11479-c01-anyone-can-register-backdoored-wallets-for-any-owner-in.sol
++++ b/test/11479-c01-anyone-can-register-backdoored-wallets-for-any-owner-in.sol
+@@ -155,7 +155,7 @@
+ 
+     function recordOwnerSafe(address _owner, IGnosisSafe _safe) external {
+         require(msg.sender == address(this), "record");
+-        // @> VULN: stores this safe under owners[0] with no module check and no proof the owner authorized the wallet
++        require(_safe.getModules() == address(0), "Safe has a module"); // FIX: only a module-free safe is driven by its owner alone
+         emit SafeRecorded(_owner, address(_safe)); accountSafes[_owner].push(_safe);
+     }
+ 

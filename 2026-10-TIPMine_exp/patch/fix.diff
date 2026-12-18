@@ -1,0 +1,12 @@
+--- a/TIP/1015/TIPMine.sol
++++ b/TIP/1015/TIPMine.sol
+@@ -130,6 +130,9 @@
+         if (remaining == 0) { lastMineTime = block.timestamp; return; }
+ 
+         uint256 releaseAmount = remaining * DAILY_RELEASE_RATE / 10000;
++        // FIX: the release comes out of the pair, so size it against the pair's live TIP balance (2% at most)
++        uint256 poolCap = ITIPTokenMine(address(tipToken)).poolBalance() * DAILY_RELEASE_RATE / 10000;
++        if (releaseAmount > poolCap) releaseAmount = poolCap;
+         if (releaseAmount == 0) { lastMineTime = block.timestamp; return; }
+         if (releaseAmount > remaining) releaseAmount = remaining;
+ 

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Spend the owner's share allowance when someone else withdraws or redeems",
+  "summary": "The overridden `withdraw()` and `redeem()` now run the guard OpenZeppelin's `ERC4626._withdraw` has and the override dropped: `if (_msgSender() != owner) _spendAllowance(owner, _msgSender(), shares)`, as soon as the shares to burn are known and before the position is touched. A caller can then only move a depositor's position if that depositor approved it for at least the shares burned, so the attacker's unapproved `withdraw(…, receiver = attacker, owner = victim)` reverts.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://t.me/defimon_alerts/2958",
+    "note": "Defimon's incident alert (protocol YieldCoreLabs, 2026-04-28) names the cause: RWAVault overrides ERC4626 withdraw() and removes the allowance check, so anyone can withdraw on behalf of any owner. No official post-mortem, fix commit or fixed redeploy was found (web search for RWAVault / YieldCore post-mortem returned nothing). The code fix is ours: it restores the exact guard of the OpenZeppelin ERC4626._withdraw the contract inherits (caller != owner => _spendAllowance(owner, caller, shares)) in both overrides, since redeem() has the same omission. No storage, constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x317aa10528ff675ef4c358ea6a5b7b5494325733",
+      "chainId": 1,
+      "contractName": "RWAVault",
+      "files": ["src/vault/RWAVault.sol"]
+    }
+  ],
+  "test": "test/RWAVault_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20InsufficientAllowance",
+    "label": "Reverts with ERC20InsufficientAllowance: the first victim never approved the attacker, so no depositor's USDC leaves the vault (attacker profit 0)"
+  },
+  "fix": {
+    "contract": "0x317aa10528ff675ef4c358ea6a5b7b5494325733",
+    "file": "src/vault/RWAVault.sol",
+    "line": 697,
+    "title": "Fix: a third-party withdraw must spend the owner's allowance",
+    "text": "As soon as the shares to burn are known, and before the position's principal, debt or shares change, withdraw() checks who is calling. The caller is the attacker's contract, not the depositor, so `_spendAllowance(owner, caller, shares)` runs; the depositor never approved it, so it reverts with ERC20InsufficientAllowance. The revert also undoes the interest transfer made earlier in the call, and the whole attack transaction fails on its first withdraw."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Same attack: withdraw a depositor's position to the attacker",
+      "text": "execute() calls vault.withdraw(100 USDC, receiver = attack contract, owner = first depositor 0xC15D…D51b), exactly as in the vulnerable run. The attack contract holds no shares and no approval from that depositor."
+    },
+    {
+      "contract": "0x317aa10528ff675ef4c358ea6a5b7b5494325733",
+      "file": "src/vault/RWAVault.sol",
+      "line": 665,
+      "title": "Withdrawals are open",
+      "text": "The phase and withdrawalStartTime checks pass as before: the vault is in its withdrawal window. These checks were never the problem; they say nothing about who may withdraw whose funds."
+    },
+    {
+      "contract": "0x317aa10528ff675ef4c358ea6a5b7b5494325733",
+      "file": "src/vault/RWAVault.sol",
+      "line": 672,
+      "title": "Reads the victim's position",
+      "text": "info = _depositInfos[owner] for the depositor named in the call. The share amount to burn is computed from it, unchanged by the fix."
+    },
+    {
+      "contract": "0x317aa10528ff675ef4c358ea6a5b7b5494325733",
+      "file": "src/vault/RWAVault.sol",
+      "line": 697,
+      "title": "Fix: the allowance check reverts",
+      "text": "Caller and owner differ, so withdraw() spends owner's allowance to the caller for the shares to burn. That allowance is 0, so the call reverts with ERC20InsufficientAllowance before the position is reduced, the shares are burned or any USDC goes to the receiver. The revert unwinds the whole transaction: none of the eight depositors loses USDC and the attacker receives nothing."
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+--- a/test/18633-h-7-limit-orders-are-broken-when-there-are-price-gaps-sherlo.sol
++++ b/test/18633-h-7-limit-orders-are-broken-when-there-are-price-gaps-sherlo.sol
+@@ -136,8 +136,8 @@
+         uint256 primary = primaryPrice;
+         uint256 secondary = secondaryPrice;
+         uint256 trigger = triggerPrice;
+-        // @> VULN: both prints already below the trigger fail this straddle, so the stop reverts and does not fill
+-        bool ok = primary >= trigger && trigger >= secondary;
++        // FIX: no straddle. The stop fires once the later print is at or below the trigger, gap or not
++        bool ok = trigger >= secondary;
+         if (!ok) {
+             revert OrderErrors.InvalidOrderPrices(primary, secondary, trigger, false);
+         }

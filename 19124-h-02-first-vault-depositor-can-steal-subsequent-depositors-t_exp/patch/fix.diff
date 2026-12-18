@@ -1,0 +1,27 @@
+--- a/test/19124-h-02-first-vault-depositor-can-steal-subsequent-depositors-t.sol
++++ b/test/19124-h-02-first-vault-depositor-can-steal-subsequent-depositors-t.sol
+@@ -96,10 +96,13 @@
+         uint256 _pool = token.balanceOf(address(this));
+         uint256 shares;
+         if (totalSupply() == 0) {
+-            shares = _amount;
++            require(_amount > MINIMUM_LIQUIDITY, "INSUFFICIENT_FIRST_DEPOSIT"); // FIX: must cover the locked shares
++            shares = _amount - MINIMUM_LIQUIDITY; // FIX: the first depositor pays for the locked shares
++            _mint(address(0), MINIMUM_LIQUIDITY); // FIX: permanently lock the first MINIMUM_LIQUIDITY shares
+         } else {
+             shares = (_amount * totalSupply()) / _pool; // @> shares = (_amount * totalSupply()) / _pool;
+         }
++        require(shares != 0, "INSUFFICIENT_SHARES_MINTED"); // FIX: a deposit must mint shares
+         token.transferFrom(msg.sender, address(this), _amount);
+         _mint(msg.sender, shares);
+         return shares;
+@@ -112,6 +115,9 @@
+         token.transfer(msg.sender, _amount);
+         return _amount;
+     }
++
++    // FIX: UniswapV2's MINIMUM_LIQUIDITY, minted to address(0) on the first deposit.
++    uint256 public constant MINIMUM_LIQUIDITY = 1000;
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────────────────

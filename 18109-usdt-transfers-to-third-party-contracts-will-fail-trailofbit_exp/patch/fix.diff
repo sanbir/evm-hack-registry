@@ -1,0 +1,33 @@
+--- a/test/18109-usdt-transfers-to-third-party-contracts-will-fail-trailofbit.sol
++++ b/test/18109-usdt-transfers-to-third-party-contracts-will-fail-trailofbit.sol
+@@ -11,7 +11,7 @@
+     pull N to the beneficiary. */
+ 
+ interface IERC20Minimal {
+-    function increaseAllowance(address spender, uint256 addedValue) external returns (bool);
++    function approve(address spender, uint256 amount) external returns (bool); // FIX: increaseAllowance is not ERC-20
+     function balanceOf(address account) external view returns (uint256);
+     function allowance(address owner, address spender) external view returns (uint256);
+ }
+@@ -112,8 +112,8 @@
+         external
+         returns (bool)
+     {
+-        bool pulled = IERC20Pull(token).transferFrom(msg.sender, beneficiary, amount);
+-        require(pulled, "pull");
++        (bool ok, bytes memory ret) = token.call(abi.encodeCall(IERC20Pull.transferFrom, (msg.sender, beneficiary, amount))); // MODEL: a USDT-aware wallet
++        require(ok && (ret.length == 0 || abi.decode(ret, (bool))), "pull"); // MODEL: accepts USDT's empty return data
+         return true;
+     }
+ }
+@@ -121,8 +121,8 @@
+ contract MesonRelease {
+     function releaseToContract(address token, address contractAddr, address beneficiary, uint256 amount) external {
+         uint256 adjustedAmount = amount;
+-        // @> VULN: increaseAllowance is not ERC-20. USDT does not implement it and returns no bool, so this reverts and the transfer to the contract never commits.
+-        IERC20Minimal(token).increaseAllowance(contractAddr, adjustedAmount);
++        (bool ok, bytes memory ret) = token.call(abi.encodeCall(IERC20Minimal.approve, (contractAddr, adjustedAmount))); // FIX: ERC-20 approve, not increaseAllowance
++        require(ok && (ret.length == 0 || abi.decode(ret, (bool))), "approve failed"); // FIX: accept USDT's empty return data
+         ITransferWithBeneficiary(contractAddr).transferWithBeneficiary(token, adjustedAmount, beneficiary, 1);
+     }
+ }

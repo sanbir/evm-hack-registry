@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Round a given-out swap amount up when scaling it",
+  "summary": "In GIVEN_OUT swaps the pool now upscales the requested amount out with `mulUp` instead of `mulDown` (in `BaseGeneralPool._swapGivenOut` and the BPT branch of `ComposableStablePool._swapWithBpt`), so the amount in is always quoted for at least what leaves the pool and rate-scaled rounding can no longer make a swap cheaper.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://medium.com/balancer-protocol/nov-3-exploit-post-mortem-51dcbeb6b020",
+    "note": "Balancer's post-mortem names the cause: in exact-out swaps the amount out is scaled by decimals and rate and rounded down by _upscale before the amount in is computed. Balancer V2 pools are immutable; the response was pausing / recovery mode, not a code change. The code fix is ours: round that one upscale in the pool's favor, as the _upscale comment itself says a token-out amount should be."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xdacf5fa19b1f720111609043ac67a9818262850c",
+      "chainId": 1,
+      "contractName": "ComposableStablePool",
+      "files": [
+        "contracts/ComposableStablePool.sol",
+        "@balancer-labs/v2-pool-utils/contracts/BaseGeneralPool.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0x93d199263632a4ef4bb438f1feb99e57b4b5f0bd",
+      "chainId": 1,
+      "contractName": "ComposableStablePool",
+      "files": [
+        "contracts/ComposableStablePool.sol",
+        "@balancer-labs/v2-pool-utils/contracts/BaseGeneralPool.sol"
+      ]
+    }
+  ],
+  "test": "test/BalancerV2_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BAL#001",
+    "label": "Both batchSwaps revert with BAL#001: the pools keep all 4,922 WETH + 6,852 osToken and 4,271 wstETH + 1,977 WETH; nothing reaches the beneficiary"
+  },
+  "fix": {
+    "contract": "0xdacf5fa19b1f720111609043ac67a9818262850c",
+    "file": "@balancer-labs/v2-pool-utils/contracts/BaseGeneralPool.sol",
+    "line": 77,
+    "occurrence": 4,
+    "title": "Fix: the 17-wei trick amount is scaled up to 18, not down to 17",
+    "text": "The attacker asks for 17 wei of osToken out of the 18 left. On the original code _upscale rounded 17 x 1.0581 = 17.99 down to 17, so the pool quoted the swap as if almost 6% less osToken were leaving: 625,492 wei of WETH. mulUp scales it to 18, and the quote for taking the real amount out of a 19-unit scaled balance is 1,071,109 wei. The rounding now favors the pool, and the step that was supposed to tilt the invariant toward the attacker costs more than it returns."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/BalancerV2_exp.sol",
+      "line": 417,
+      "title": "Same attack: one batchSwap of precomputed steps",
+      "text": "attack() submits exactly the same GIVEN_OUT batchSwap as before. Its steps were simulated by the attacker's Helper, which still assumes the pool rounds every scaled amount out down."
+    },
+    {
+      "contract": "0xdacf5fa19b1f720111609043ac67a9818262850c",
+      "file": "contracts/ComposableStablePool.sol",
+      "line": 323,
+      "title": "Phase 1: BPT exits now round the amount out up",
+      "text": "The first steps swap BPT for WETH and osToken to drain both balances toward 67,000 wei. In _swapWithBpt a GIVEN_OUT amount is now upscaled with mulUp, so every exit is quoted for at least the amount that really leaves. The drain itself still executes; it was never where the value leaked."
+    },
+    {
+      "contract": "0xdacf5fa19b1f720111609043ac67a9818262850c",
+      "file": "@balancer-labs/v2-pool-utils/contracts/BaseGeneralPool.sol",
+      "line": 77,
+      "title": "Phase 2 starts: 66,982 wei of osToken out",
+      "text": "The first token-to-token swap takes osToken down to 18 wei. The amount out is now scaled with mulUp here too, so the attacker pays 315,795 wei of WETH instead of 307,353."
+    },
+    {
+      "contract": "0xdacf5fa19b1f720111609043ac67a9818262850c",
+      "file": "@balancer-labs/v2-pool-utils/contracts/BaseGeneralPool.sol",
+      "line": 77,
+      "occurrence": 4,
+      "title": "Fix: the trick amount no longer rounds away",
+      "text": "The 17-wei trick swap is the one that leaked value: 17 x 1.0581 = 17.99 used to round down to 17. mulUp scales it to 18, so the pool charges 1,071,109 wei of WETH for it instead of 625,492."
+    },
+    {
+      "contract": "0xdacf5fa19b1f720111609043ac67a9818262850c",
+      "file": "@balancer-labs/v2-pool-utils/contracts/BaseGeneralPool.sol",
+      "line": 77,
+      "occurrence": 7,
+      "title": "The return leg no longer refills osToken",
+      "text": "The next step takes 891,000 wei of WETH out and pays in osToken. With only 1 wei of osToken left and priced honestly, the pool asks for just 10 osToken, so its osToken balance becomes 11 wei, not the 5,183 the attacker's simulation expected."
+    },
+    {
+      "contract": "0xdacf5fa19b1f720111609043ac67a9818262850c",
+      "file": "contracts/StableMath.sol",
+      "line": 185,
+      "occurrence": 7,
+      "title": "The precomputed plan breaks: BAL#001",
+      "text": "The following step asks for 5,165 wei of osToken out of a balance of 11. The subtraction underflows (BAL#001, SUB_OVERFLOW) and the whole batchSwap reverts: the osETH/wETH pool keeps its 4,922.36 WETH and 6,851.58 osToken. The same happens on the wstETH/wETH pool, and withdraw() finds an empty internal balance."
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add the pool's slice of the borrowing fees to the pool value",
+  "summary": "`getPoolValue` now applies the pool factor `FLOAT_PRECISION - borrowingFeeReceiverFactor` to the total borrowing fees instead of the receiver factor. With 1,000 of fees and a 30% receiver factor it adds 700, not 300, so the pool is valued at 10,700 and a full withdrawal pays the LP 10,700 instead of 10,300.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/gmx-io/gmx-synthetics/commit/6519d256ee20db74cef5fe2a795a18d26e1bd7dc",
+    "note": "GMX commit 6519d25 (\"fix calculation of borrowing fees in pool value\", authored 2023-03-24) replaces the receiver factor in MarketUtils.getPoolValue with borrowingFeePoolFactor = Precision.FLOAT_PRECISION - BORROWING_FEE_RECEIVER_FACTOR and adds applyFactor(totalBorrowingFees, borrowingFeePoolFactor); current gmx-synthetics main still has that form. The Sherlock recommendation (totalBorrowingFees - applyFactor(totalBorrowingFees, receiverFactor)) gives the same 700 here; the patch uses the shipped form. The finding's 'PR 84' link now resolves to an unrelated 2024 PR in gmx-io/gmx-synthetics. The patch edits the two lines of the PoC's getPoolValue in place; layout and interface are unchanged, and the PoC's MarketFixed control is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18640-h-14-pool-value-calculation-uses-wrong-portion-of-the-borrow.sol",
+      "patched": "patch/src/test/18640-h-14-pool-value-calculation-uses-wrong-portion-of-the-borrow.sol"
+    }
+  ],
+  "test": "test/18640-h-14-pool-value-calculation-uses-wrong-portion-of-the-borrow_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy value",
+    "label": "Reverts with buggy value: the pool is valued at the fair 10,700, so the 10,300 underpaid withdrawal never happens"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 106,
+    "title": "Fix: the pool's 700 slice of the fees is added",
+    "text": "getPoolValue applies the pool factor, 1 - 30% = 70%, to the 1,000 of borrowing fees: applyFactor(1000, 70%) = 700. The pool value is 10,000 + 700 = 10,700, the fair value. The receiver's 300 is no longer counted as pool value."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "Same run: the pool is seeded",
+      "text": "10,000 of collateral and 1,000 of collected borrowing fees, as before. The LP owns every share."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 72,
+      "title": "11,000 USD sits in the market (unchanged)",
+      "text": "10,000 collateral plus the 1,000 of borrowing fees. The receiver is owed 30 percent of the fees, 300."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "The LP withdraws every share",
+      "text": "The payout is poolValue times shares over supply, so it equals the pool value."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 106,
+      "title": "Fix: the pool's slice is added",
+      "text": "applyFactor(1000, FLOAT_PRECISION - 30%) = 700. The pool value is 10,700, not 10,300."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 94,
+      "title": "10,700 USD goes to the LP",
+      "text": "The full withdrawal pays the fair 10,700. Only the receiver's 300 stays in the market."
+    },
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "The 10,300 underpayment never appears",
+      "text": "The run requires the recorded pool value to be the buggy 10,300. It is 10,700, so require reverts with buggy value and the whole run is rolled back."
+    }
+  ]
+}

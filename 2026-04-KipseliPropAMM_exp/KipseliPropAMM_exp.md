@@ -406,6 +406,74 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Only pay out USDC, the one token the PropAMM's `amountOut` is denominated in.** `swap()` now
+starts with `require(tokenOut == QUOTE_TOKEN, "unsupported tokenOut")`, where `QUOTE_TOKEN` is a
+new constant holding Base USDC. Nothing else changes: no storage, no new immutable, no interface
+change, and `quote()` is left as it is (it is a view and moves no funds).
+
+```diff
+     address immutable propAMM;
+     Signer immutable signer;
+- 
++    address constant QUOTE_TOKEN = 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913; // USDC: the only output the PropAMM prices
+     constructor(address _propAMM) {
+ ...
+     function swap(address tokenIn, uint amountIn, address tokenOut, uint minOutAmount, address recipient) external returns(uint amountOut) {
++        require(tokenOut == QUOTE_TOKEN, "unsupported tokenOut"); // FIX: amountOut is a USDC amount, so only pay out USDC
+         IERC20(tokenIn).safeTransferFrom(msg.sender, address(this), amountIn);
+         IERC20(tokenIn).forceApprove(propAMM, amountIn);
+```
+
+**Why it stops the exploit.** The PropAMM's `amountOut` is a USDC amount (6 decimals). Sold
+honestly for USDC through the patched wrapper, the same 0.04 WETH returns exactly `92,610,395`,
+that is 92.610395 USDC, from the same wallet. The attack asks for that number in cbBTC (8
+decimals, about $75,600 per coin), a ~756x overpayment. The patched `swap()` rejects any output
+token other than USDC before it pulls WETH or calls the PropAMM, so the WETH -> cbBTC call reverts
+with `unsupported tokenOut`, the whole attack unwinds, and the market-maker wallet keeps its
+2.01896899 cbBTC.
+
+**Provenance.** BlockSec's analysis
+([weekly roundup, 2026-04-26](https://blocksec.com/blog/weekly-web3-security-roundup-2026-04-26))
+puts the root cause in the unverified Kipseli router and quoter behind this wrapper: the quoter
+prices every route in USDC and accepts unsupported routes, and the router transfers that
+USDC-scaled quote as `tokenOut` without checking that `tokenOut` is its `QUOTE_TOKEN`. Its
+recommended fix is exactly that check (or converting the quote into `tokenOut` units with an
+oracle). The router and quoter have no verified source, so the patch puts the check in the
+verified `PropAMMWrapper`, the whitelisted caller through which anyone could reach the router; no
+public fix commit or redeploy was found, so this placement is ours, and the router itself is not
+patched. One correction to the sections above: the engine's integer is a 6-decimal **USDC**
+amount, not an 8-decimal USD value (92.61 USD in 8 decimals would be `9,261,039,500`), so the
+overpayment factor is about 756x, not ~75,600x.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/PropAMMWrapper.sol](patch/src/src/PropAMMWrapper.sol)) is compiled with the
+on-chain contract's exact compiler settings, immutables carried over, and etched over the live
+wrapper at the fork block
+([patch/runtime/](patch/runtime/0xd35c6717cca1e04696b694dcb1643ac3620d2152.hex)).
+[test/KipseliPropAMM_patch.sol](test/KipseliPropAMM_patch.sol) runs the same `KipseliAttack`
+against both versions (deployed with CREATE2: the fork state already has code at the plain
+CREATE address, which is also why the original `testExploit` currently fails with
+`CreateCollision`). The functionality test restores one slot the sparse fork dump lacks, the
+wallet's real USDC allowance to its settlement contract at block 45,008,654.
+
+```bash
+_shared/run_poc.sh 2026-04-KipseliPropAMM_exp --match-path test/KipseliPropAMM_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_payoutInCbBTCUnits` (control, original code) | PASS: quote `92,654,870`; 0.92610395 cbBTC received, holder loses 0.92610395 cbBTC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `unsupported tokenOut`; holder keeps 2.01896899 cbBTC, attacker stays at 0.00045757 cbBTC and keeps its 0.04 ETH |
+| `test_patched_wethToUsdcSwapStillWorks` (USDC route still works) | PASS: 0.04 WETH quoted at 92.654870 USDC, swapped for 92.610395 USDC paid from the PropAMM wallet |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed wrapper. "Go to the fix" stops on the new check in `swap()`, where
+the cbBTC payout is refused.
+
+---
+
 ## How to reproduce
 
 This PoC runs **offline** via the shared harness; the Base fork state is served from the local

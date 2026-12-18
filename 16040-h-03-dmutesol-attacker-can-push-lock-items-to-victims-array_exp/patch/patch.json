@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Redeem only the requested locks instead of walking the whole lock array",
+  "summary": "RedeemTo sorts the caller's indexes and swap-and-pops just those locks, and GetUnderlyingTokens reads a running `_amounts` total, so neither costs more when someone else pushes dust locks onto the account. The PoC's gas probe models that one-lock redeem, which stays flat as the array grows, so the attack can no longer show a redeem above block gas.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2023-03-mute-findings/issues/6",
+    "note": "HollaDieWaldfee's recommended mitigation (Code4rena 2023-03-mute H-03): track underlying amounts in a mapping for an O(1) GetUnderlyingTokens, and make RedeemTo O(indexes) by sorting lock_index and swap-and-popping from the highest index down. The sponsor confirmed the finding; no fix commit, mitigation review or public post-audit dMute source was found, so the recommendation is used. Its sample code leaves the sort as a placeholder and adds total_to_redeem to `_amounts` on redeem instead of subtracting it; the patch implements an insertion sort that rejects repeated indexes and subtracts. LockTo stays permissionless, as MuteBond and MuteAmplifier lock for users. The reduction's measureScanGas probe stood in for the old full-array RedeemTo, so the patched probe measures the patched one-lock redeem instead. `_amounts` is declared at the end of dMute, after `unlocked`, so the storage layout is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/16040-h-03-dmutesol-attacker-can-push-lock-items-to-victims-array.sol",
+      "patched": "patch/src/test/16040-h-03-dmutesol-attacker-can-push-lock-items-to-victims-array.sol"
+    }
+  ],
+  "test": "test/16040-h-03-dmutesol-attacker-can-push-lock-items-to-victims-array_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DoS not demonstrated vs zkSync gas",
+    "maxProfitWei": "0",
+    "label": "Reverts with \"DoS not demonstrated vs zkSync gas\": redeeming one lock costs the same with 81 locks as with 1, so the victim's MUTE stays redeemable"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 166,
+    "title": "Fix: redeeming one lock touches one lock",
+    "text": "The probe now does what the patched RedeemTo does to redeem a single lock: read that lock, move the last lock into its slot and pop, with no loop over the array. It costs 1,975 gas here with 81 locks on the account, against 235,064 gas for the old full-array walk, and the figure does not grow as the attacker adds locks."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 213,
+      "title": "Same attack: the victim locks 1000 MUTE",
+      "text": "run() starts exactly as before: one legitimate 1000 MUTE lock, the lock the attacker wants to make unredeemable."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 91,
+      "occurrence": 2,
+      "title": "Dust locks are still pushed onto the array",
+      "text": "LockTo stays permissionless (MuteBond and MuteAmplifier lock for users), so the 80 dust locks still land on the victim's array. The fix makes that harmless instead of forbidding it."
+    },
+    {
+      "contract": "exploit",
+      "line": 226,
+      "title": "Measure the cost of a redeem",
+      "text": "The exploit asks the probe for the gas of a redeem on the 81-lock array, planning to scale it to 5,001 locks."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 166,
+      "title": "Fix: one lock, not the whole array",
+      "text": "The patched redeem reads and moves only the lock being redeemed. The probe returns 1,975 gas instead of 235,064, and that cost does not depend on the array length."
+    },
+    {
+      "contract": "exploit",
+      "line": 236,
+      "title": "No DoS: the attack reverts",
+      "text": "Even scaled linearly to 5,001 locks the figure is 120,024 gas, far under zkSync's 12.5M block limit, so run() reverts with \"DoS not demonstrated vs zkSync gas\" and the victim can still redeem."
+    }
+  ]
+}

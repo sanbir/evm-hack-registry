@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restrict the Settings registry setters to the owner",
+  "summary": "`setContractAddress()` and `setBatchAddress()` get the `onlyOwner` modifier the contract already inherits from `OwnableUpgradeable`. Only the Settings owner can rebind `StakingManager` / `RewardsDistributor`, so the attacker's helper can no longer make itself the role that `Staking` trusts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/subquery/network-contracts/commit/2bb43d5a1dfe1a10db647499baeae2bcdffecd88",
+    "note": "SubQuery's incident report (https://subquery.network/blog/subquery-network-security-incident-report) names the missing onlyOwner on the Settings setters as the root cause and says the patched Settings implementation adds onlyOwner to setContractAddress() and setBatchAddress(). The fix commit 'Fix owneronly for settings (#453)' does exactly that in contracts/Settings.sol, and the later verified Settings implementation 0x9ddb88d712fe6aa5260a53eb42cdc0f0b6f7a6fa carries the same code. The patch adopts only those two modifiers, with the commit's formatting of setBatchAddress(); the same commit also adds a wallet blacklist (a new mapping and setters, plus checks in other contracts) used to freeze the attacker, which does not address this bug and is left out. storageOverrides: the Settings proxy's OwnableUpgradeable _owner slot (0x33), which the vulnerable run never reads and the fork dump therefore lacks, set to its real value at block 44,590,468 (0xdd93add934dcc40b54f3d701c5666cff1c9fd0df), read with `cast storage 0x1d1e8C85A2C99575fCb95903C9aD9Ae2aDEA54fc 0x33 --block 44590468` against two public Base RPCs (mainnet.base.org, base.drpc.org), which returned the same value."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf282737992da4217bf5f8b6ae621181e84d7d3b9",
+      "chainId": 8453,
+      "contractName": "Settings",
+      "files": [
+        "contracts/Settings.sol"
+      ]
+    }
+  ],
+  "storageOverrides": {
+    "0x1d1e8c85a2c99575fcb95903c9ad9ae2adea54fc": {
+      "0x0000000000000000000000000000000000000000000000000000000000000033": "0x000000000000000000000000dd93add934dcc40b54f3d701c5666cff1c9fd0df"
+    }
+  },
+  "test": "test/SubQuerySettings_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Ownable: caller is not the owner",
+    "label": "Reverts with \"Ownable: caller is not the owner\": the roles stay put and the Staking proxy keeps its 218.29M SQT"
+  },
+  "fix": {
+    "contract": "0xf282737992da4217bf5f8b6ae621181e84d7d3b9",
+    "file": "contracts/Settings.sol",
+    "line": 25,
+    "title": "Fix: setBatchAddress() is now onlyOwner",
+    "text": "The patched setBatchAddress() (lines 25-28) carries the onlyOwner modifier, and setContractAddress() gets the same guard. The caller here is the attacker's helper contract, not the Settings owner (0xdd93…d0df), so the modifier reverts with \"Ownable: caller is not the owner\" before any registry entry is written. StakingManager and RewardsDistributor keep their real addresses, and the revert unwinds the whole attack."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/SubQuerySettings_exp.sol",
+      "line": 136,
+      "title": "Same attack: size the prize",
+      "text": "attack() reads the Staking proxy's SQT balance (218.29M SQT) and the current StakingManager / RewardsDistributor entries, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/SubQuerySettings_exp.sol",
+      "line": 149,
+      "title": "Try to hijack the role registry",
+      "text": "The helper calls setBatchAddress([StakingManager, RewardsDistributor], [self, self]) on the Settings proxy, which delegatecalls the patched implementation."
+    },
+    {
+      "contract": "0xf282737992da4217bf5f8b6ae621181e84d7d3b9",
+      "file": "contracts/Settings.sol",
+      "line": 25,
+      "title": "Fix: the setter is guarded",
+      "text": "The Settings proxy delegatecalls the patched setBatchAddress(). Before the loop that writes contractAddresses runs, the new onlyOwner modifier checks the caller."
+    },
+    {
+      "contract": "0xf282737992da4217bf5f8b6ae621181e84d7d3b9",
+      "file": "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol",
+      "line": 56,
+      "title": "The owner check reverts",
+      "text": "_checkOwner() compares owner() (0xdd93…d0df) with msg.sender (the helper) and reverts with \"Ownable: caller is not the owner\". No registry slot changes, so unbondCommission() and withdrawARequest() are never reached and the Staking proxy keeps all 218.29M SQT."
+    }
+  ]
+}

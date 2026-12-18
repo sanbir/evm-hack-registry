@@ -91,6 +91,70 @@ An attacker can invalidate recovery auctions without maintaining a recovered acc
 
 Escrow the recovery collateral and require it to remain above the recovery threshold for a delay (the report recommends at least five minutes) before setting `auctionValidityTime` and cancelling auctions. Re-check the account at release and prevent same-transaction withdrawal.
 
+## Fix
+
+**Only let an EOA cancel an auction with setAuctionValidityTime().** The function now starts
+with `require(tx.origin == msg.sender, "CALLER_NOT_EOA")`, so it must be the top-level call of
+its transaction. This is the fix ParaSpace shipped after the audit
+([paraspace-core PR #290, commit 62408f6](https://github.com/parallel-finance/paraspace-core/commit/62408f6ff46e116b7947894d9607e54127816dec)).
+The health check, the storage layout and the interface are unchanged; the old comment line
+describing the audit's recommendation is removed.
+
+```diff
+     function setAuctionValidityTime() external {
++        require(tx.origin == msg.sender, "CALLER_NOT_EOA"); // FIX: no contract (so no flash-loan callback) can call
+         UserConfig storage cfg = userConfig[msg.sender];
+         uint256 erc721HealthFactor = healthFactor(msg.sender);
+         require(
+             erc721HealthFactor > AUCTION_RECOVERY_HEALTH_FACTOR,
+             "ERC721 health factor not above threshold"
+         );
+         cfg.auctionValidityTime = block.timestamp; // @> VULN: instantaneous collateral is enough to cancel
+-        // FIX: hold the collateral for a delay (at least five minutes) before cancelling auctions.
+         cfg.auctionActive = false;
+     }
+```
+
+**Why it stops the exploit.** The attack only works if the cancellation runs while the
+borrowed 1,000 WETH is supplied, which means inside the flash-loan callback. There
+`msg.sender` is the `Exploit` contract and `tx.origin` is the attacker EOA, so the call
+reverts with `CALLER_NOT_EOA` before the health check. The revert unwinds the supply and the
+flash loan: the auction stays active, the position keeps 100 WETH collateral against 100 WETH
+debt (health factor 100), and the lender keeps its 1,000 WETH. A flash loan cannot outlive
+its transaction, so an EOA's top-level call can only pass the health check with collateral
+it really holds.
+
+**Provenance.** The Code4rena issue has no sponsor reply. The warden recommended holding the
+recovery collateral for at least five minutes before cancelling auctions; ParaSpace instead
+added the EOA check to `PoolParameters.setAuctionValidityTime()` in commit 62408f6 (same commit:
+an EOA check when an auction starts and a higher `MAX_AUCTION_HEALTH_FACTOR`, both unrelated to
+this bug and left out). The patch uses ParaSpace's line, with its `Errors.CALLER_NOT_EOA`
+constant written as a string. Two caveats: contract accounts (smart wallets) can no longer use
+the recovery path, and ParaSpace removed the EOA checks again in
+[PR #418](https://github.com/parallel-finance/paraspace-core/commit/f78e50c03bb37973a49ebbfaf951b430211919a4)
+(2023-09). Since EIP-7702 an EOA that delegates to code can satisfy `tx.origin == msg.sender`
+while running that code, so the warden's escrow-and-delay design is the more robust fix today.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/15980-h-07-user-can-pass-auction-recovery-health-check-easily-with.sol](patch/src/test/15980-h-07-user-can-pass-auction-recovery-health-check-easily-with.sol);
+[test/15980-h-07-user-can-pass-auction-recovery-health-check-easily-with_patch.sol](test/15980-h-07-user-can-pass-auction-recovery-health-check-easily-with_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: auction cancelled; collateral back at 100 WETH, debt 100 WETH (health factor 100) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `CALLER_NOT_EOA`; auction still active, `auctionValidityTime` 0, health factor 100, lender keeps 1,000 WETH |
+| `test_patched_eoaRecoveryStillCancelsAuction` (recovery still works) | PASS: an EOA at health factor 100 is still refused; after a real 100 WETH top-up (health factor 200) it cancels its auction |
+| `test_patched_contractCallerRejected` (the fix's trade-off) | PASS: a contract caller at health factor 200 is refused with `CALLER_NOT_EOA` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the EOA check that reverts inside
+the flash-loan callback.
+
 ## How to reproduce
 
 ```text

@@ -1,0 +1,26 @@
+--- a/src/StakingUpgradeableV10.sol
++++ b/src/StakingUpgradeableV10.sol
+@@ -298,16 +298,18 @@
+                 IERC20(address(stakingToken)).transfer(address(0xdEaD), tokenReceived);
+             }
+         }
+-        // 返回BNB给用户
+-        // payable(msg.sender).transfer(bnbReceived);
+-        (bool success,) = payable(msg.sender).call{value: bnbReceived}("");
+-        require(success, "Failed to transfer BNB");
+-
++   
+         // 更新质押状态
+         stakeInfoList[index].isStaking = false;
+         stakeInfoList[index].startTime = 0;
+         stakeInfoList[index].amount = 0;
+         stakeInfoList[index].lpAmount = 0;
++
++        // 返回BNB给用户
++        // (bool success,) = payable(msg.sender).call{value: bnbReceived,gas: 30000}("");
++        // require(success, "Failed to transfer BNB");
++        payable(msg.sender).transfer(bnbReceived);
++
+         emit Unstake(msg.sender, bnbReceived, stakeInfoList[index].lpAmount);
+     }
+ 

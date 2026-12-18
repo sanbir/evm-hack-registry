@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let a long stop fire once the later print is at or below the trigger, gap or not",
+  "summary": "`executeStop()` drops the `primary >= trigger` half of the straddle and keeps `trigger >= secondary`. A gap that is already through the stop (1700 then 1600, trigger 1900) now fills at the trigger and pays the trader 1500 instead of reverting and leaving the long open.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2023-02-gmx-judging/issues/140",
+    "note": "IllIllI's recommendation: do not revert when both prints are worse than the trigger, and execute at the trigger. The sponsor's linked fix (gmx-synthetics commit ec586b87) only removed the straddle for limit orders; its StopLossDecrease arm kept the straddle, so it does not fix this path. GMX later (commit 2c61e0ff81, 'fix order pricing', May 2023) replaced the stop-loss straddle with a one-sided check (long: oracle price <= trigger) but executes at the oracle price, not the trigger, citing gaming risk. The patch uses the same one-sided check and keeps the report's fill-at-trigger price, which is what this PoC's control (LimitBookFixed) measures against. One line changes; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18633-h-7-limit-orders-are-broken-when-there-are-price-gaps-sherlo.sol",
+      "patched": "patch/src/test/18633-h-7-limit-orders-are-broken-when-there-are-price-gaps-sherlo.sol"
+    }
+  ],
+  "test": "test/18633-h-7-limit-orders-are-broken-when-there-are-price-gaps-sherlo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "gap filled",
+    "label": "Reverts with gap filled: the gapped stop now fills at 1900, so the run's assertion that it reverts fails and nothing stays stuck"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 140,
+    "title": "Fix: the stop only needs the later print at or below the trigger",
+    "text": "ok is now trigger >= secondary. The later print 1600 is below 1900, so the check passes even though the earlier print 1700 was already through the stop. The old straddle also demanded 1700 >= 1900, which a gap can never satisfy."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 215,
+      "title": "Same run: open a long with a stop at 1900",
+      "text": "Entry 2000, size 10000 USDC, collateral 2000 USDC, order at block 100, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 217,
+      "title": "The oracle gaps through the stop",
+      "text": "Primary 1700 at block 101, secondary 1600 at block 102. Both prints are already below 1900."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 140,
+      "title": "Fix: the gap passes the one-sided check",
+      "text": "trigger >= secondary is 1900 >= 1600, true. The patched check no longer asks for 1700 >= 1900."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 113,
+      "title": "The stop fills at the trigger",
+      "text": "_fill(1900) records executionPrice 1900. The pnl is -500 on the 10000 long, so the payout is 2000 - 500 = 1500, and the position is closed: sizeUsd and collateral go to 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 119,
+      "title": "The trader is paid 1500",
+      "text": "The book transfers 2000 - 500 = 1500 USDC to the trader. Only the 500 stop loss stays in the book."
+    },
+    {
+      "contract": "exploit",
+      "line": 219,
+      "title": "The run's 'stop must revert' check fails",
+      "text": "The run expects executeStop to revert. It filled, so the try branch reverts with gap filled and the whole run is rolled back: no collateral is stuck behind an open long."
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Skip a collateral that is either pool token with && instead of ||",
+  "summary": "The DAI skip in `SellUSSDBuyCollateral` becomes `token != token0 && token != token1`. DAI is `token1` of the USSD/DAI pool, so its `pathbuy` no longer runs and the 1000 DAI slice stays in the treasury; only COLL is bought.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2023-05-USSD-judging/issues/193",
+    "note": "Sherlock 2023-05 H-2 recommends replacing || with &&. USSD's own fix (commit 58d1fe0, https://github.com/USSDofficial/ussd-contracts/commit/58d1fe09d64dffa301fe1359f9d1ea2be58dad20) replaced the condition with `collateral[i].pathbuy.length > 0`, which relies on DAI being configured with an empty pathbuy. In this PoC DAI has a non-empty DAI->DAI pathbuy (that is how the harm is made visible), so the shipped check would not skip it here; the recommendation removes the wrong condition itself and holds in this model. Two lines change (the condition and its comment); layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19131-h-2-ussdrebalancersolsellussdbuycollateral-the-check-of-whet.sol",
+      "patched": "patch/src/test/19131-h-2-ussdrebalancersolsellussdbuycollateral-the-check-of-whet.sol"
+    }
+  ],
+  "test": "test/19131-h-2-ussdrebalancersolsellussdbuycollateral-the-check-of-whet_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "sold off",
+    "label": "Reverts with sold off: the DAI path sells 0 DAI, the sink gets nothing and the treasury keeps its 1000 DAI slice"
+  },
+  "fix": {
+    "contract": "0x1c20a708395314830eadc30a4e9ab366ef982892",
+    "line": 248,
+    "title": "Fix: the AND check skips DAI",
+    "text": "DAI is token1 of the USSD/DAI pool, so token != token1 is false and the && condition is false. DAI's pathbuy is not called and its 1000 DAI slice stays in the treasury. COLL is neither pool token, so it still passes and is bought with the other 1000 DAI."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 293,
+      "title": "Same run: the peg-up sell",
+      "text": "run() starts as before. The treasury holds 2000 USSD; SellUSSDBuyCollateral sells it for DAI and splits the DAI across underweight collaterals."
+    },
+    {
+      "contract": "0x1c20a708395314830eadc30a4e9ab366ef982892",
+      "line": 203,
+      "title": "Sell 2000 USSD for DAI (unchanged)",
+      "text": "The USSD to DAI leg runs as before and daibought becomes 2000 DAI."
+    },
+    {
+      "contract": "0x1c20a708395314830eadc30a4e9ab366ef982892",
+      "line": 235,
+      "title": "Two underweight collaterals, 1000 DAI each",
+      "text": "DAI and COLL are both under the flutter target, so portions is 2 and daibought/portions is 1000 DAI."
+    },
+    {
+      "contract": "0x1c20a708395314830eadc30a4e9ab366ef982892",
+      "line": 248,
+      "title": "Fix: DAI is skipped",
+      "text": "For DAI, token != token1 is false, so the && condition is false and DAI's pathbuy is never called. No DAI goes to the sink."
+    },
+    {
+      "contract": "0x5c7e4deaa3668511b562af77bf5be1b7f8b48f90",
+      "line": 157,
+      "title": "COLL is still bought",
+      "text": "COLL is neither pool token, so it passes the check and 1000 DAI buys 1000 COLL. The treasury ends with 1000 DAI and 1000 COLL."
+    },
+    {
+      "contract": "exploit",
+      "line": 298,
+      "title": "Nothing was sold off",
+      "text": "wronglySold is 0, not 1000e18. require(sold == 1000e18) reverts with sold off and the run is rolled back: the sink holds 0 DAI."
+    }
+  ]
+}

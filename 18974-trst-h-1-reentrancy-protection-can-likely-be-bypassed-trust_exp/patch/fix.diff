@@ -1,0 +1,38 @@
+--- a/test/18974-trst-h-1-reentrancy-protection-can-likely-be-bypassed-trust.sol
++++ b/test/18974-trst-h-1-reentrancy-protection-can-likely-be-bypassed-trust.sol
+@@ -186,10 +186,10 @@
+     }
+ 
+     function _execute(bytes calldata payload) internal virtual returns (bytes memory) {
+-        _nonReentrantBefore(msg.sender);
++        bool isReentrantCall = _nonReentrantBefore(msg.sender);
+         _verifyPermissions(msg.sender, payload);
+         bytes memory result = _executePayload(payload);
+-        _nonReentrantAfter();
++        if (!isReentrantCall) _nonReentrantAfter(); // FIX: a reentrant call leaves the guard set
+         return result;
+     }
+ 
+@@ -236,8 +236,9 @@
+      * the status is `_ENTERED` in order to revert the call unless the caller has the REENTRANCY permission
+      * Used in the beginning of the `nonReentrant` modifier, before the method execution starts.
+      */
+-    function _nonReentrantBefore(address from) internal virtual {
+-        if (_reentrancyStatus) {
++    function _nonReentrantBefore(address from) internal virtual returns (bool isReentrantCall) {
++        isReentrantCall = _reentrancyStatus; // FIX: report whether the guard was already on
++        if (isReentrantCall) {
+             // CHECK the caller has REENTRANCY permission
+             _requirePermissions(from, Profile(_target).getPermissionsFor(from), _PERMISSION_REENTRANCY);
+         } else {
+@@ -252,9 +253,8 @@
+     function _nonReentrantAfter() internal virtual {
+         // By storing the original value once again, a refund is triggered (see
+         // https://eips.ethereum.org/EIPS/eip-2200)
+-        // @> VULN: always writes false, so a permitted reentry clears the guard while the outer execute is still running
++        // Only the outermost execute reaches this line now (see _execute), so clearing the guard here is safe
+         _reentrancyStatus = false;
+-        // FIX: write back the status from before this call. Do not force false.
+     }
+ }
+ 

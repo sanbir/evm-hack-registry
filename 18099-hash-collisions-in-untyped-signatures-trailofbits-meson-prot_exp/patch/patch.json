@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Sign the legacy release as a 52-byte message instead of a 32-byte hash",
+  "summary": "`releaseDigest` now hashes `\"\\x19Ethereum Signed Message:\\n52\"` followed by the raw `encodedSwap` and `recipient`, as Meson shipped after TOB-MES-1. A release is a 52-byte message and a request stays a 32-byte one, so a request signature on swap1 can no longer pass as the release of swap2.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/InPlusLab/FSE24-SmartAxe/blob/55c49119a0d9584efe69d215274523c8b4877c81/DataSet/Meson/contract/utils/MesonHelpers.sol#L313-L319",
+    "note": "Meson's later contract code (here a public copy of Meson's MesonHelpers.sol/MesonConfig.sol in the FSE'24 SmartAxe dataset; Meson's own repository is no longer public and the Ethereum implementation is unverified) builds the non-typed release digest as keccak256(abi.encodePacked(ETH_SIGN_HEADER_52, encodedSwap, recipient)) with ETH_SIGN_HEADER_52 = \"\\x19Ethereum Signed Message:\\n52\", while the non-typed request keeps ETH_SIGN_HEADER (\"\\n32\") over encodedSwap. Trail of Bits recommended a REQUEST/RELEASE type prefix plus all fields in the top-level digest; Meson's change gets injectivity from the message length instead (32 vs 52 bytes) and binds every field directly. The patch applies that change to releaseDigest with the header inlined as a bytes28 literal, as the audited code did for the \\n32 header. releaseBody stays as an unused view so the interface does not change; layout is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18099-hash-collisions-in-untyped-signatures-trailofbits-meson-prot.sol",
+      "patched": "patch/src/test/18099-hash-collisions-in-untyped-signatures-trailofbits-meson-prot.sol"
+    }
+  ],
+  "test": "test/18099-hash-collisions-in-untyped-signatures-trailofbits-meson-prot_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Invalid signature",
+    "label": "Reverts with Invalid signature: the swap1 request signature is not a release of swap2, the attacker gets 0 USDC"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 115,
+    "occurrence": 3,
+    "title": "Fix: the release digest covers the raw 52-byte message",
+    "text": "releaseDigest hashes \"\\x19Ethereum Signed Message:\\n52\" ‖ swap2 ‖ attacker. The request the initiator signed was \"\\x19Ethereum Signed Message:\\n32\" ‖ swap1. Even though swap1 still equals keccak256(swap2 ‖ attacker), the two eth_sign digests are now different, so the request signature recovers some other address and the release check fails."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "Same attack: the pool is funded with 1,000 USDC",
+      "text": "run() starts exactly as before. fund mints the 1,000.000000 USDC that swap2's release would move."
+    },
+    {
+      "contract": "exploit",
+      "line": 197,
+      "title": "Swap2 is locked for the initiator",
+      "text": "swap2 is the non-typed ETH to BSC USDC swap: amount 1,000 USDC, fee 0, token index 1 on both sides."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 132,
+      "title": "The request path is unchanged: swap1's signature is still a valid request",
+      "text": "checkRequest recovers the initiator over \"\\x19Ethereum Signed Message:\\n32\" ‖ swap1 (61,063.167274 USDC in, net 461.499071 USDC, out-token 9). The fix does not touch requests."
+    },
+    {
+      "contract": "exploit",
+      "line": 200,
+      "title": "The attacker submits that signature as swap2's release",
+      "text": "release is called with swap2, the attacker as recipient and the same (v, r, s)."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 115,
+      "occurrence": 3,
+      "title": "Fix: the release is a 52-byte message, not a 32-byte hash",
+      "text": "The digest is now keccak256(\"\\x19Ethereum Signed Message:\\n52\" ‖ swap2 ‖ attacker). The collision swap1 = keccak256(swap2 ‖ attacker) no longer appears anywhere in the signed bytes."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 143,
+      "occurrence": 9,
+      "title": "ecrecover does not return the initiator: Invalid signature",
+      "text": "The request signature recovers an unrelated address over the release digest, so the check reverts. The whole run is rolled back: the attacker holds 0 USDC and swap2 stays locked."
+    }
+  ]
+}

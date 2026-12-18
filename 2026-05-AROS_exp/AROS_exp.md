@@ -416,6 +416,97 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Let only the claim flow move AROS out of the pair while trading is restricted.** In
+`_beforeTokenTransfer`, the phase-1 rule R1 (no AROS leaves `lpPair`: no buys, no liquidity
+removal) is now checked before the VIP whitelist, and only the internal `_inClaim` flag can bypass
+it. The whitelist still exempts transfers from R2 and from the sell fee. No storage, interface or
+other function changes. This is the R1 part of the v2 implementation AROS deployed after the
+incident ([`0x54b51e…`](https://bscscan.com/address/0x54b51e0bf84d53bfa7053d2546a3edc182a86bb7#code)).
+
+```diff
+         if (!tradingRestricted) return;
+         if (from == address(0) || to == address(0)) return;
+ 
+-        // VIP whitelist: any party whitelisted -> full bypass.
+-        if (_inClaim || isWhitelisted[from] || isWhitelisted[to]) return;
+-
+-        // (R1) Block buy / remove-liquidity at the source.
++        // (R1) Block buy / remove-liquidity at the source. Only the claim flow
++        // may move AROS out of lpPair; a whitelisted `to` no longer bypasses R1.
+         if (from == lpPair) {
+-            revert("AROS: buy/remove disabled");
++            if (!_inClaim) {
++                revert("AROS: buy/remove disabled");
++            }
++            return;
+         }
+ 
++        // VIP whitelist: bypasses R2 only.
++        if (_inClaim || isWhitelisted[from] || isWhitelisted[to]) return;
++
+         // (R2) Block parallel pools by refusing AROS into unknown contracts.
+         if (to != lpPair && to.code.length > 0) {
+             revert("AROS: contract recipient blocked");
+```
+
+**Why it stops the exploit.** At the fork block `tradingRestricted` is `true`, so buying AROS from
+the pair should be impossible. The attacker's corner buy (`swapTokensForExactTokens`, 621.9M AROS
+out of the pool's 622.8M) names the AROS fee recipient `0xECbF62…2Eed` as the swap's `to`, and
+`isWhitelisted[0xECbF62…2Eed]` is `true` at block 101,353,584, so the old whitelist-first check let
+the transfer out of `lpPair` skip R1. That buy is what leaves the pool with ~910K AROS against
+~206.7M USDT for the two claims to finish off. With the fix the pair's AROS transfer reverts with
+`AROS: buy/remove disabled`, the pair turns that into `Pancake: TRANSFER_FAILED`, and the whole
+flash-loan stack unwinds: the pool keeps its 301,279.55 USDT and 622,846,716.50 AROS and the
+attacker gains nothing. Signed claims still pay out of `lpPair`, and anyone can still sell AROS
+into the pool. With R1 holding, a leaked signer key can only claim AROS within the per-tx and
+daily drain caps and sell it, which is the loss those caps were designed to bound.
+
+**Provenance.** No post-mortem was published. The proxy's implementation slot shows the upgrade
+from the exploited logic `0xd948…5c68` to `0x54b51e…6bb7` at block 101,429,562, about 76k blocks
+after the attack. That version marks this change as the "v2 fix" (its comment, translated from
+Chinese: a whitelisted `to` can no longer bypass R1, so an attacker cannot set a swap's `to` to a
+whitelisted address to get around the buy restriction). The same upgrade also removed the
+`IUniswapV2Pair(lpPair).sync()` calls after claims and let the owner replace `lpPair` while
+restricted. AROS then repointed `lpPair` from the PancakeSwap pair to a plain reserve address
+(`0x075f5b…F38f`, no code). Those two parts depend on that operational `setLPPair` call; removing
+`sync()` while `lpPair` is still the pair would desynchronise its reserves, so the patch adopts only
+the R1 change (same logic, English comments). Rotating the leaked `claimSigner` key is an owner
+action, not a code change. Two corrections to the sections above: the exploited implementation
+`0xd948…5c68` still calls `sync()` after every claim. The "v2: removed `sync()`" comment quoted in
+*The vulnerable code* §3 comes from the post-incident v2 implementation, not from the code that
+was attacked. The root-cause section also leaves out that the corner buy itself was only possible
+because a whitelisted swap recipient bypassed the trading restriction.
+
+**Verified with Foundry.** The Playground has no Patched mode for this page: its bundle has no
+source view for the AROS implementation (verified on BscScan), so the patch is checked in Foundry
+only. [patch/build-runtime.py](patch/build-runtime.py) recompiles the verified input
+([patch/verified/AROS.standard-input.json](patch/verified/AROS.standard-input.json); solc 0.8.31,
+200 runs, paris), checks it reproduces the deployed runtime, and compiles the patched source
+([patch/src/contracts/AROS.sol](patch/src/contracts/AROS.sol)) into
+[patch/runtime/](patch/runtime/0xd948279f89bd3198d9e81f4bf3a44ea558225c68.hex).
+[test/AROS_patch.sol](test/AROS_patch.sol) etches it over the implementation and runs the same
+attack contract against both versions:
+
+```bash
+_shared/run_poc.sh 2026-05-AROS_exp --match-path test/AROS_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_lpUsdtDrained` (control, original code) | PASS: attacker +295,314.043814755023404189 USDT; pool USDT 301,279.55 → 0.000002841360035403 |
+| `test_vulnerable_whitelistedRecipientCanBuy` (control, original code) | PASS: a 1,000 USDT buy delivered to the whitelisted fee recipient goes through R1 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Pancake: TRANSFER_FAILED` (from `AROS: buy/remove disabled`); pool keeps 301,279.55 USDT and 622,846,716.50 AROS, attacker USDT unchanged |
+| `test_patched_whitelistedRecipientCannotBuy` | PASS: the same 1,000 USDT buy now reverts |
+| `test_patched_claimAndSellStillWork` (functionality) | PASS: the signed principal claim pays 199,269.16 AROS out of `lpPair`; selling it back returns 91.34 USDT |
+
+The original `test/AROS_exp.sol` currently fails in `setUp()` with `CreateCollision` (the fork
+state already has code at its first CREATE address); the patch test deploys the same attack
+contract with CREATE2.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has unrelated

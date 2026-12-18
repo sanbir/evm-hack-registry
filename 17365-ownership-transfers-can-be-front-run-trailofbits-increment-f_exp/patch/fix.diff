@@ -1,0 +1,19 @@
+--- a/test/17365-ownership-transfers-can-be-front-run-trailofbits-increment-f.sol
++++ b/test/17365-ownership-transfers-can-be-front-run-trailofbits-increment-f.sol
+@@ -37,12 +37,14 @@
+ 
+     constructor(Token ua_) {
+         ua = ua_;
++        perp = msg.sender; // FIX: the deployer holds perp from construction
++        emit PerpOwnerTransferred(address(0), msg.sender);
+     }
+ 
+     function transferPerpOwner(address recipient) external virtual {
+         if (recipient == address(0)) revert PerpOwnable_TransferZeroAddress();
+-        // @> VULN: the first caller sets perp. No role and no accept step.
+-        if (perp != address(0)) revert PerpOwnable_OwnershipAlreadyClaimed();
++        // FIX: onlyPerp. Only the current perp (the deployer) can hand perp on.
++        if (msg.sender != perp) revert PerpOwnable_NotPerp();
+         perp = recipient;
+         emit PerpOwnerTransferred(msg.sender, recipient);
+     }

@@ -95,6 +95,67 @@ The trader who set a stop at 1900 is not exited. The position remains a 10000 US
 
 If both the primary and the secondary price are already worse than the trigger, do not revert. Fill at the trigger price, which is what the control does for this long stop (`gappedWorse` when both prints are below 1900, then `_fill(trigger)`). Do not execute at the gapped print: that would pay 0 instead of 1500.
 
+## Fix
+
+**Let a long stop fire once the later print is at or below the trigger, gap or not.**
+`executeStop()` drops the `primary >= trigger` half of the straddle and keeps
+`trigger >= secondary`. It still fills at the trigger. That is the only change: no storage
+layout change, no interface change, and the revert still uses `InvalidOrderPrices`.
+
+```diff
+         uint256 primary = primaryPrice;
+         uint256 secondary = secondaryPrice;
+         uint256 trigger = triggerPrice;
+-        // @> VULN: both prints already below the trigger fail this straddle, so the stop reverts and does not fill
+-        bool ok = primary >= trigger && trigger >= secondary;
++        // FIX: no straddle. The stop fires once the later print is at or below the trigger, gap or not
++        bool ok = trigger >= secondary;
+         if (!ok) {
+             revert OrderErrors.InvalidOrderPrices(primary, secondary, trigger, false);
+         }
+```
+
+**Why it stops the exploit.** The straddle needs the earlier print to still be at or above the
+stop (`1700 >= 1900`), and a gap never gives that. The patched check only asks whether the later
+print has reached the stop: `1900 >= 1600` is true, so the gapped stop fills at 1900. The long is
+closed, the trader is paid 1500 USDC, and only the 500 USDC stop loss stays in the book. The PoC's
+`run()` requires the stop to revert, so on the patched book it reverts with `gap filled`. A stop
+whose later print is still above the trigger (1950 then 1920, or 1850 then 1950) still reverts.
+
+**Provenance.** This follows the report's recommendation: do not revert when both prints are worse
+than the trigger, and fill at the trigger. The sponsor's linked fix,
+[gmx-synthetics commit ec586b87](https://github.com/gmx-io/gmx-synthetics/commit/ec586b87cd677d6e0426000fb746613537027160),
+removed the straddle only for limit orders. Its `StopLossDecrease` arm kept the straddle, so it
+does not fix this path. Later, GMX's
+[commit 2c61e0ff81](https://github.com/gmx-io/gmx-synthetics/commit/2c61e0ff81834f5b2bbaad1e1cb3652d25c2a26f) ("fix order pricing")
+replaced the stop-loss straddle with the same one-sided check (long: oracle price at or below the
+trigger). That version fills at the oracle price, not the trigger, and its comments say
+fill-at-trigger risks gaming. The patch keeps the report's fill-at-trigger price because this PoC's
+harm and its control (`LimitBookFixed`) are measured against it. The patched check accepts every
+case the control accepts, plus one more: an earlier print below the trigger and a later print
+exactly at it.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18633-h-7-limit-orders-are-broken-when-there-are-price-gaps-sherlo.sol](patch/src/test/18633-h-7-limit-orders-are-broken-when-there-are-price-gaps-sherlo.sol);
+[test/18633-h-7-limit-orders-are-broken-when-there-are-price-gaps-sherlo_patch.sol](test/18633-h-7-limit-orders-are-broken-when-there-are-price-gaps-sherlo_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 18633-h-7-limit-orders-are-broken-when-there-are-price-gaps-sherlo_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_gap_reverts_stop_and_trader_is_stuck` (control, original code) | PASS: `InvalidOrderPrices(1700, 1600, 1900, false)`; long still 10000 open, trader paid 0, book holds 2000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `gap filled`; the same gap on the patched book fills at 1900, pays the trader 1500, closes the long, book keeps 500 |
+| `test_patched_straddleStillFills` (functionality) | PASS: 1950 then 1850 still fills at 1900 and pays 1500 |
+| `test_patched_stopNotReachedStillReverts` (functionality) | PASS: later print above 1900 (1950/1920 and 1850/1950) still reverts; long stays open, collateral untouched |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed check. "Go to the fix" stops on the one-sided check that the gap now
+passes.
+
 ## How to reproduce
 
 ```bash

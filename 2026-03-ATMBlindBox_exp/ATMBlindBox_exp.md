@@ -211,6 +211,78 @@ flowchart TD
 4. **Add a per-bet and per-block loss budget.** Cap aggregate payouts from the `dEaD` pool per block so that even a compromised RNG cannot drain the pool faster than it is refilled.
 5. **Restrict `settle` timing.** Disallow settling a bet more than 256 blocks after `targetBlock`, so the expired-`BLOCKHASH` branch is unreachable by design (defense in depth on top of fix #1).
 
+## Fix
+
+**Settle a bet whose blockhash expired as a loss instead of re-rolling it.** `_trySettle()` no
+longer builds `keccak256(block.prevrandao, betId, block.timestamp)` when `blockhash(bet.blockNum + 2)`
+returns 0. The hash stays 0 and the bet settles as a loss. Nothing else changes: no storage,
+interface, immutable or constructor change, and the line numbers stay the same.
+
+```diff
+         bytes32 hash = cachedBlockHash[targetBlock];
+         if (hash == bytes32(0)) {
+             hash = blockhash(targetBlock);
+-            if (hash == bytes32(0)) {
+-                // BLOCKHASH expired — use fallback
+-                hash = keccak256(abi.encodePacked(block.prevrandao, betId, block.timestamp));
+-            }
++            // FIX: if BLOCKHASH expired, hash stays 0. No fallback seed from
++            // caller-readable inputs (prevrandao, betId, timestamp): the bet settles
++            // below as a loss, so leaving a bet open past the 256-block window
++            // can never re-roll its outcome.
+             cachedBlockHash[targetBlock] = hash;
+         }
+ 
+         // Determine result
+         uint256 resultDigit = uint256(hash) % 16; // 0-15
+         uint256 resultParity = _isOdd(resultDigit) ? 1 : 0;
+-        bool won = (resultParity == bet.oddDigit);
++        bool won = hash != bytes32(0) && (resultParity == bet.oddDigit); // FIX: expired seed = loss
+```
+
+**Why it stops the exploit.** The attack leaves its bet open until `blockhash(N+2)` has expired,
+then calls `settle` in a block where the fallback seed comes out even. With the fix there is no
+fallback seed: an expired bet always loses, so waiting gains nothing. Settling inside the 256-block
+window still uses `blockhash(N+2)`, which nobody knows when the bet is placed, and anyone can settle
+an open bet, so a losing result cannot be swapped for another one later. On the same fork state the
+300,000 ATM bet now settles as a loss: the attacker receives 0 ATM (585,000 ATM before the fix) and
+the `dEaD` pool loses nothing.
+
+**Provenance.** No fixed `BlindBox` redeploy or ATM post-mortem was found. Defimon's analysis
+([alert 2808](https://t.me/s/defimon_alerts/2808), [follow-up 2809](https://t.me/s/defimon_alerts/2809))
+names the cause: the attacker left losing bets unsettled until the blockhash expired, then settled
+them in a block of its choosing because the fallback seed is computable in advance. The code change
+is ours. It is remediation item 1 above, taking its "settle as a loss" option. A refund on expiry
+was rejected: a bettor who sees that `blockhash(N+2)` loses could wait 256 blocks and take the
+refund, keeping a free option. The cost is that a bet nobody settles within about 256 blocks
+(roughly 13 minutes on BSC) is forfeited. Any later bet's entry tries to settle the oldest open bet,
+and anyone can call `settle`/`batchSettle`.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/BlindBoxV2.sol](patch/src/contracts/BlindBoxV2.sol))
+is compiled with the on-chain contract's exact compiler settings (`atmToken` immutable carried over)
+and etched over the live `BlindBox` at the fork block
+([patch/runtime/](patch/runtime/0x1f8336aef584795e282fece8de356babd7734c59.hex)).
+[test/ATMBlindBox_patch.sol](test/ATMBlindBox_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2026-03-ATMBlindBox_exp --match-path test/ATMBlindBox_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_expiredBetPaysOut` (control, original code) | PASS: attacker receives 585,000 ATM, the `dEaD` pool loses 585,000 ATM |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: bet #5136 settles as a loss; attacker receives 0 ATM, `dEaD` loses 0, no fallback seed cached; the sweep reverts with `E(6)` (zero transfer) |
+| `test_patched_playgroundExploitReverts` (the Playground's `settleAndWithdraw`, patched code) | PASS: reverts with `E(6)`, `dEaD` pool unchanged |
+| `test_patched_settlesFromBlockhashInWindow` (game still works) | PASS: settled from `blockhash(N+2)` inside the window, the even bettor gets 1,950 ATM for 1,000, the odd bettor gets nothing |
+
+The PoC's own `testExploit()` fails offline with `CreateCollision` (the committed fork state already
+has code at the test contract's first CREATE address). It fails the same way without the patch test;
+the patch test deploys its helper with CREATE2 to avoid this.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_trySettle()`. "Go to the fix" stops on the `won` line, which is
+false because the blockhash has expired. The sweep then has 0 ATM to send, and the attack reverts.
+
 ## How to reproduce
 
 The PoC runs **fully offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed:

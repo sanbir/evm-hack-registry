@@ -1,0 +1,21 @@
+--- a/test/18099-hash-collisions-in-untyped-signatures-trailofbits-meson-prot.sol
++++ b/test/18099-hash-collisions-in-untyped-signatures-trailofbits-meson-prot.sol
+@@ -105,14 +105,14 @@
+     }
+ 
+     function releaseBody(uint256 encodedSwap, address recipient) public pure returns (bytes32 inner) {
+-        // @> VULN: untyped release body is keccak256(encodedSwap, recipient) with no message type, so a request word can collide with it
++        // Pre-fix 32-byte release body. FIXED: releaseDigest no longer signs this hash (kept as a view only)
+         inner = keccak256(abi.encodePacked(encodedSwap, recipient));
+-        // FIX: prefix REQUEST vs RELEASE and bind every field, or use the EIP-712 digest in releaseTyped.
++        // FIX: the release now signs the raw 52-byte message, see releaseDigest below.
+     }
+ 
+     function releaseDigest(uint256 encodedSwap, address recipient) public pure returns (bytes32 digest) {
+-        bytes32 inner = releaseBody(encodedSwap, recipient);
+-        digest = keccak256(abi.encodePacked(ETH_SIGN_HEADER, inner));
++        // FIX: eth_sign over the 52 bytes encodedSwap ‖ recipient under "\x19Ethereum Signed Message:\n52"
++        digest = keccak256(abi.encodePacked(bytes28(0x19457468657265756d205369676e6564204d6573736167653a0a3532), encodedSwap, recipient));
+     }
+ 
+     /// @dev The signature the initiator actually produced: a request for swap1.

@@ -83,6 +83,73 @@ A routine 1000000 USDC withdrawal pulls 100000000 USDC out of Compound. Deposito
 
 Store the underlying token's decimals on `ProtocolInfoS` and scale the withdrawal into that unit before `calcShares`. When the vault currency is USDC and the underlying is USDC, the scale is the identity and the provider is asked for 1000000 USDC.
 
+## Fix
+
+**Scale the withdrawal by the underlying token's decimals, not the LP token's.** `ProtocolInfoS`
+gains an `underlyingScale` field (10**underlying decimals), the Controller fills it in from the
+underlying token's `decimals()`, and `withdrawFromProtocol` converts the vault-currency amount with
+it instead of the LP token's `uScale`. The new field is appended to the end of the struct. The
+Controller constructor's signature, the providers and the vault's interface do not change.
+
+```diff
+         uint256 uScale; // uScale of protocol LP Token
++        uint256 underlyingScale; // FIX: uScale of the protocol's underlying token eg 10**USDC decimals
+     }
+```
+
+```diff
+     constructor(address lp, address provider, address underlying_, uint256 lpScale) {
+-        info = ProtocolInfoS({LPToken: lp, provider: provider, underlying: underlying_, uScale: lpScale});
++        info = ProtocolInfoS({LPToken: lp, provider: provider, underlying: underlying_, uScale: lpScale, underlyingScale: 10 ** IERC20Metadata(underlying_).decimals()}); // FIX: also store 10**underlying decimals
+     }
+```
+
+```diff
+         IController.ProtocolInfoS memory protocol = controller.getProtocolInfo(vaultNumber, _protocolNum);
+ 
+-        // @> VULN: protocol.uScale is 10**cUSDC decimals; calcShares expects USDC decimals, so 1e12 becomes 1e14.
+-        _amount = (_amount * protocol.uScale) / uScale;
+-        // FIX: _amount = (_amount * underlyingScale) / uScale, with underlyingScale = 10**USDC decimals.
++        // FIX: convert vault currency into the provider's underlying decimals, which is what calcShares expects.
++        _amount = (_amount * protocol.underlyingScale) / uScale;
++        // (was protocol.uScale, the LP token's 10**8 for cUSDC, which turned 1e12 USDC into 1e14.)
+         uint256 shares = IProvider(protocol.provider).calcShares(_amount, protocol.LPToken);
+```
+
+**Why it stops the exploit.** The bug is the step that multiplies a USDC amount by cUSDC's `1e8`.
+With the fix the conversion is `1e12 * 1e6 / 1e6`, so the 1000000 USDC request reaches
+`calcShares` as `1e12` underlying units. `calcShares` returns `1e12` cUSDC shares, the vault
+receives 1000000 USDC and 199000000 USDC of cUSDC stays in Compound. The exploit's `run()` checks
+for the 100x `1e14` scaled amount, so it now reverts with `scaled` and nothing moves.
+
+**Provenance.** This is the auditor's recommendation in
+[Sherlock issue 132](https://github.com/sherlock-audit/2023-01-derby-judging/issues/132): add the
+underlying token's decimals to `ProtocolInfoS`, populate it and use it for the conversion. Derby
+confirmed the finding and linked fix PR `derbyfinance/derby-yield-optimiser#221`, and the reporter
+reviewed it as "Looks ok". That repository is no longer public, so the shipped diff could not be
+checked. The patch follows the recommendation instead. In this reduction the PoC's `Controller`
+sets the new field in its constructor, so the `Exploit` that deploys it is unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/12293-h-11-vaults-withdrawfromprotocol-incorrectly-scales-amount-t.sol](patch/src/test/12293-h-11-vaults-withdrawfromprotocol-incorrectly-scales-amount-t.sol).
+[test/12293-h-11-vaults-withdrawfromprotocol-incorrectly-scales-amount-t_patch.sol](test/12293-h-11-vaults-withdrawfromprotocol-incorrectly-scales-amount-t_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 12293-h-11-vaults-withdrawfromprotocol-incorrectly-scales-amount-t_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_withdraw_pulls_one_hundred_times_the_request` (control, original code) | PASS: a 1e12 request pulls 1e14 USDC, cUSDC left 1e14, position short 99000000 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `scaled` and the position is untouched. The same `withdrawFromProtocol(0, 1e12)` scales to 1e12, receives 1000000 USDC and leaves 199000000 USDC of cUSDC |
+| `test_patched_withdrawReturnsRequestedUnderlying` (functionality) | PASS: an 18-decimal underlying behind an 8-decimal cToken returns exactly 1000 DAI, and USDC at a 2.0 exchange rate burns 5e11 cUSDC for exactly 1000000 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the scale line, where the request
+stays `1e12`.
+
 ## How to reproduce
 
 ```bash

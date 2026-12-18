@@ -1,0 +1,23 @@
+--- a/test/13826-tokens-are-unlocked-only-when-delegation-ends-addressed-cons.sol
++++ b/test/13826-tokens-are-unlocked-only-when-delegation-ends-addressed-cons.sol
+@@ -43,14 +43,16 @@
+ 
+     function delegatePurchased(address holder, uint256 amount) external {
+         totalDelegated[holder] += amount;
+-        // @> VULN: no 90-day check; unlock only if delegated >= every purchased token, so 600 of 1000 stays locked
++        // FIX: no unlock decision here any more; claim() re-checks the 90-day half-delegation rule each time
+         emit Checked(totalDelegated[holder], purchased[holder]);
+-        if (totalDelegated[holder] >= purchased[holder]) {
+-            unlocked[holder] = purchased[holder];
+-        }
+     }
+ 
+     function claim(address holder) external returns (uint256 amount) {
++        if (block.timestamp >= 90 days && totalDelegated[holder] * 2 >= purchased[holder]) { // FIX: legal unlock rule
++            unlocked[holder] = purchased[holder];
++            purchased[holder] = 0; // FIX: the lock is deleted once unlocked
++            totalDelegated[holder] = 0;
++        }
+         amount = unlocked[holder];
+         require(amount > 0, "locked");
+         unlocked[holder] = 0;

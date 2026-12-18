@@ -208,6 +208,101 @@ flowchart TD
 4. **Cap approvals to what is needed.** Replace `forceApprove(..., swap.amount)` with `swap.amount == type(uint256).max` rejection and approve only the exact balance being swapped, then `approve(0)` after the call. This limits blast radius even if (1) is missed.
 5. **Re-check swap consistency inside the strategy.** `swapRewardTokens` knows the expected reward tokens (from `_adapterManager().getBaseTokens`); assert each `swap.fromToken` is in that set and each `swap.toToken` is a permitted base token before approving.
 
+## Fix
+
+**Sign every SwapInfo field, not only the swap calldata.** `_validateAuthorization()` now hashes
+each swap as a full EIP-712 `SwapInfo` struct (`fromToken`, `toToken`, `amount`, `aggregator`,
+`keccak256(data)`) and commits `vaultSwaps` and `compoundSwaps` as two separate arrays; the
+`VAULTAUTH_TYPEHASH` string is updated to match. This is remediation item 1 above. Only constants,
+one internal pure helper appended after `version()` and the hashing in `_validateAuthorization()`
+change: no storage layout, constructor or interface change.
+
+```diff
+-  bytes32 public constant VAULTAUTH_TYPEHASH = keccak256("VaultAuth(bytes32 nonce,uint256 deadline,uint256 amount,bytes[] data)");
++  bytes32 public constant VAULTAUTH_TYPEHASH = keccak256("VaultAuth(bytes32 nonce,uint256 deadline,uint256 amount,SwapInfo[] vaultSwaps,SwapInfo[] compoundSwaps)SwapInfo(address fromToken,address toToken,uint256 amount,address aggregator,bytes data)");
+ ...
+       if (nonceUsed[auth.nonce]) {
+           revert NonceAlreadyUsed(auth.nonce);
+       }
+-      
+-      bytes memory dataArray;
++      bytes memory vaultSwapHashes;
++      bytes memory compoundSwapHashes;
+       for (uint256 i = 0; i < auth.vaultSwaps.length; ++i) {
+-          dataArray = abi.encodePacked(dataArray, keccak256(auth.vaultSwaps[i].data));
++          vaultSwapHashes = abi.encodePacked(vaultSwapHashes, _hashSwap(auth.vaultSwaps[i]));
+       }
+       for (uint256 i = 0; i < auth.compoundSwaps.length; ++i) {
+-          dataArray = abi.encodePacked(dataArray, keccak256(auth.compoundSwaps[i].data));
++          compoundSwapHashes = abi.encodePacked(compoundSwapHashes, _hashSwap(auth.compoundSwaps[i]));
+       }
+ ...
+               auth.amount,
+-              keccak256(dataArray)
++              keccak256(vaultSwapHashes), keccak256(compoundSwapHashes)
+           )
+       );
+ ...
++  bytes32 private constant SWAPINFO_TYPEHASH = keccak256("SwapInfo(address fromToken,address toToken,uint256 amount,address aggregator,bytes data)");
++
++  // Every field that decides what a swap does is signed, not only its calldata.
++  function _hashSwap(SwapInfo calldata swap) internal pure returns (bytes32) {
++      return keccak256(abi.encode(SWAPINFO_TYPEHASH, swap.fromToken, swap.toToken, swap.amount, swap.aggregator, keccak256(swap.data)));
++  }
+```
+
+**Why it stops the exploit.** The attack keeps a signature that covers only the hash of the
+`fakeSwap()` calldata and swaps in its own `fromToken` (the strategy's gauge token),
+`aggregator`/`toToken` (the attack contract) and `amount = type(uint256).max`. With the fix those
+fields are part of the digest, so the reused signature recovers an address the strategy factory
+does not know and `compound()` reverts with `InvalidAuthorization("Invalid signature")` before
+`swapRewardTokens()` runs: no `forceApprove`, no callback, no `transferFrom`. The three strategies
+keep their 3.531384449443560255 g(yb-tBTC), 6.935949844931976727 g(yb-cbBTC) and
+6.274444990265641148 g(yb-WBTC), and the attacker receives nothing. Signing the two lists
+separately also stops a signed swap from being moved between the vault-side list (executed from
+the vault) and the compound list (executed from the strategy). The fix closes the incident's
+path, reusing a keeper signature with altered fields; it does not protect against a compromised
+keeper key, which can still sign any swap plan (an aggregator allowlist, remediation item 3, would
+narrow that).
+
+**Provenance.** Giddy published no post-mortem we could find. BlockSec's incident analysis
+([weekly roundup, 2026-04-26](https://blocksec.com/blog/weekly-web3-security-roundup-2026-04-26))
+names the root cause and recommends putting `aggregator`, `fromToken`, `toToken` and `amount` into
+the signed hash; [Verichains](https://blog.verichains.io/p/when-signing-is-not-secure) describes the
+same flaw. The code is ours. After the incident Giddy upgraded the vault beacon
+(`0x8f9e5658df0eeea5cd7493d0d78d04559b72a47d`) to implementation
+[`0xd8173ca708e568be1ab8d492ef70b070c4d06711`](https://etherscan.io/address/0xd8173ca708e568be1ab8d492ef70b070c4d06711#code),
+but its verified source only adds an owner-only `emergencyWithdrawal()`; `_validateAuthorization()`
+and `VAULTAUTH_TYPEHASH` are unchanged, and the strategy implementation was not upgraded, so there is
+no shipped code fix to adopt.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/giddyVaultV3/vaults/GiddyVaultV3.sol](patch/src/contracts/giddyVaultV3/vaults/GiddyVaultV3.sol))
+is compiled with the on-chain implementation's exact compiler settings and etched over the shared
+`GiddyVaultV3` implementation that all three vault proxies delegate to
+([patch/runtime/](patch/runtime/0x5f0ad32c00641d1d2bb628ff341e0d4bb4494318.hex)).
+[test/giddyvaultv3_compound_auth_patch.sol](test/giddyvaultv3_compound_auth_patch.sol) runs the PoC's
+own `AttackHelper` with the same forged swaps and the same signing formula against both versions:
+
+```bash
+_shared/run_poc.sh 2026-04-giddyvaultv3_compound_auth_exp --match-path test/giddyvaultv3_compound_auth_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsStrategies` (control, original code) | PASS: attacker receives 3.531384449443560254 g(yb-tBTC), 6.935949844931976725 g(yb-cbBTC), 6.274444990265641146 g(yb-WBTC); the tBTC strategy is emptied |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: all three `run()` calls revert with `InvalidAuthorization("Invalid signature")`; no approval, attacker balances 0, strategy balances unchanged |
+| `test_patched_keeperSignatureCannotBeRetargeted` | PASS: a keeper signature made under the patched scheme for its own token, router and amount is rejected once the attacker's fields are swapped in; the nonce is not consumed |
+| `test_patched_fullySignedCompoundStillWorks` (functionality) | PASS: a `compound()` signed over the full plan, sent by any caller, claims rewards, processes its (zero-amount) swap list and records yield; the nonce is consumed and a replay reverts with `NonceAlreadyUsed` |
+
+The PoC's own `testExploit` currently fails before the attack with `CreateCollision` when deploying
+`AttackHelper` (the fork state already has code at that CREATE address), with or without the patch
+test; the patch test deploys the same helper with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" jumps to the line where the forged compound
+swap is now hashed field by field, just before the signature check rejects it.
+
 ## How to reproduce
 
 The PoC runs fully **OFFLINE** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed. The fork is Ethereum mainnet at block **24,942,491** (chain id 1). Run, from the registry root:

@@ -85,6 +85,59 @@ flowchart TD
 
 Do not call the ERC1155 receiver from the queue mint. Mint the shares and pop the item even when the receiver cannot accept ERC1155 tokens. A later transfer can enforce the receiver check.
 
+## Fix
+
+**Drop the ERC1155 receiver callback from the queue mint.** `Carousel._mint` still checks the
+receiver is not the zero address and credits the shares, but no longer calls
+`_doSafeTransferAcceptanceCheck`. That is the only change: the queue, its FILO order, the storage
+layout and the interface are as before. This is the fix Y2K shipped
+([Earthquake PR #124](https://github.com/Y2K-Finance/Earthquake/pull/124)).
+
+```diff
+     function _mint(address to, uint256 amount) internal virtual {
+         require(to != address(0), "ERC1155: mint to the zero address");
+         shares[to] += amount;
+-        _doSafeTransferAcceptanceCheck(to, amount);
++        // FIX: no acceptance check on mint, so a reverting receiver cannot block the queue (Y2K PR #124)
+     }
+```
+
+**Why it stops the exploit.** The freeze needs the relayer's mint of the tail item to call the
+attacker's `onERC1155Received`, whose revert unwinds the whole `mintDepositInQueue`. With the fix
+the mint never calls the receiver. The attacker is credited its 1e18 shares, the item is popped,
+the loop reaches the user and mints 100e18, and the queue length goes from 2 to 0. The user then
+withdraws 100e18 and only the attacker's 1e18 is left in the vault. The run's own check that the
+queue call reverted (`require(queueReverted)`) fails with `queue did not revert`, so the run is
+rolled back.
+
+**Provenance.** The Sherlock finding recommends overriding `_mint` to remove the safeMint
+behaviour. Y2K agreed and merged PR #124 (merge commit `fe9ae7b`). It adds
+`src/v2/CustomERC1155/ERC1155.sol`, a copy of OpenZeppelin's ERC1155 whose `_mint` has the
+`_doSafeTransferAcceptanceCheck` call commented out ("remove _doSafeTransferAcceptanceCheck to
+prevent reverting in queue"). The Sherlock fix review approved it. The patch makes the same
+one-line removal in this PoC's `Carousel._mint`. The rest of PR #124 (deployment scripts, factory
+and controller changes) has nothing to do with this finding and is left out. The trade-off is the
+one the protocol accepted: a contract receiver that cannot handle ERC1155 still gets its shares.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18537-h-5-adversary-can-break-deposit-queue-and-cause-loss-of-fund.sol](patch/src/test/18537-h-5-adversary-can-break-deposit-queue-and-cause-loss-of-fund.sol);
+[test/18537-h-5-adversary-can-break-deposit-queue-and-cause-loss-of-fund_patch.sol](test/18537-h-5-adversary-can-break-deposit-queue-and-cause-loss-of-fund_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_reverting_receiver_sticks_100e18_in_the_queue` (control, original code) | PASS: mint reverts, queue stays at 2, user has 0 shares, 100e18 stuck in the vault |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `queue did not revert`; replaying its steps, the queue clears, the user is minted 100e18 and withdraws 100e18, the vault keeps only the attacker's 1e18 |
+| `test_patched_queueMintsFiloAndPaysOut` (functionality) | PASS: one operation mints only the tail, an oversized batch is capped, an empty queue reverts with `empty`, all three depositors withdraw 10/20/30e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops where `_mint` credits the attacker's shares
+and returns without calling its hook.
+
 ## How to reproduce
 
 ```bash

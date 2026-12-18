@@ -1,0 +1,66 @@
+--- a/contracts/AITradeHub/AITradeHubContract.sol
++++ b/contracts/AITradeHub/AITradeHubContract.sol
+@@ -77,6 +77,8 @@
+     mapping(address => Contributor) private contributors;
+     // Structure: tokenAddress => owner => spender => amount
+     mapping(address => mapping(address => mapping(address => uint256))) private allowances;
++    // FIX: prior-hub (V8 chain) locked credits covered by the user's last profit checkpoint
++    mapping(address => uint256) private checkpointedForeignLockedAmount;
+     uint public constant CONTRACT_VERSION = 9;
+ 
+     struct InitConfig {
+@@ -178,7 +180,7 @@
+                 //reset monthly fee
+                 contributor.lastFeeCharged = block.timestamp;
+             }
+-
++            else _updateUserProfitCheckpoint(user); // FIX: automation also starts covering prior-hub credits
+         }
+         _convertPendingToLocked(user);
+     }
+@@ -604,7 +606,7 @@
+ 
+     function _calculateUserEarningByShares(address wallet) internal view returns (int256) {
+         Contributor storage user = contributors[wallet];
+-        uint256 userLockedAmount = _getUserLockedAmount(wallet);
++        uint256 userLockedAmount = _getUserEarningBase(wallet); // FIX: unseen prior-hub credits earn nothing
+         int256 gross = (int256(userLockedAmount) * stats.profitPerShare) / int256(INTEREST_DECIMAL_PRECISION);
+         int256 claimed = (int256(userLockedAmount) * user.entryProfitPerShare) / int256(INTEREST_DECIMAL_PRECISION);
+         return gross - claimed;
+@@ -668,6 +670,7 @@
+         int256 currentEarningByShares = _calculateUserEarningByShares(user);
+         if (currentEarningByShares == 0) {
+             contributor.entryProfitPerShare = stats.profitPerShare;
++            _checkpointForeignLockedAmount(user); // FIX
+             return;
+         }
+         int256 newEarnings = _getUserEarningsAmount(user);
+@@ -685,6 +688,7 @@
+ 
+         contributor.earningAmount += currentEarningByShares;
+         contributor.entryProfitPerShare = stats.profitPerShare;
++        _checkpointForeignLockedAmount(user); // FIX
+     }
+ 
+     function _addPendingAmount(address wallet, uint256 amount) internal {
+@@ -788,8 +792,20 @@
+             ) = getV8Stats(user);
+ 
+         return contributor.lockedAmount + user_locked_amount;
++    }
++
++    // FIX: prior-hub credits earn this hub's index only up to the amount the last checkpoint saw
++    function _getUserEarningBase(address user) internal view returns (uint256){
++        uint256 ownLocked = contributors[user].lockedAmount;
++        uint256 foreignLocked = _getUserLockedAmount(user) - ownLocked;
++        return ownLocked + Math.min(foreignLocked, checkpointedForeignLockedAmount[user]);
+     }
+ 
++    // FIX: record the prior-hub credits a checkpoint covers (zero once migrated)
++    function _checkpointForeignLockedAmount(address user) internal {
++        checkpointedForeignLockedAmount[user] = _getUserLockedAmount(user) - contributors[user].lockedAmount;
++    }
++
+     function _getUserEarningsAmount(address user) internal view returns (int256){
+         int256 user_earnings_without_shares = _getUserEarningsAmountWithoutShare(user);
+         return _calculateUserEarningByShares(user) + user_earnings_without_shares;

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let the bond buyer set a minimum payout and revert below it",
+  "summary": "`MuteBond.deposit` takes a `min_payout` argument and reverts with `Bond payout below minimum` when the realised payout is lower. A buyer passes the quote it saw, so purchases that land first and lower `bondPrice()` can no longer fill it at a worse price; the unguarded three-argument entry point the attack used no longer exists.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2023-03-mute",
+    "note": "Code4rena 2023-03-mute H-02 (issue #24, duplicate #9) recommends a min payout parameter on deposit that reverts when the actual payout is lower; the sponsor (mattt21) confirmed the issue. No fix commit, mitigation review or fixed redeploy was found (the findings repository threads hold only judge/sponsor labels, and no public Mute repository with a later MuteBond was found), so the patch implements the recommendation. The check sits after the max_buy branch so it bounds the payout on both paths. The ~5% epochStart adjustment is the sponsor's intended demand mechanism and stays unchanged. Because the patched bond's deposit takes four arguments, the patched Exploit reaches the old deposit(uint256,address,bool) selector through a one-function interface (IMuteBondV1), so it still sends the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/16039-h-02-attacker-can-front-run-bond-buyer-and-make-them-buy-it.sol",
+      "patched": "patch/src/test/16039-h-02-attacker-can-front-run-bond-buyer-and-make-them-buy-it.sol"
+    }
+  ],
+  "test": "test/16039-h-02-attacker-can-front-run-bond-buyer-and-make-them-buy-it_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts at the first front-run purchase: nothing is bonded, epochStart never moves and the victim is never filled below its quote"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 390,
+    "title": "Fix: deposit without a minimum payout no longer exists",
+    "text": "The exploit sends the same `deposit(value, depositor, false)` call as before, but the patched MuteBond only has `deposit(value, depositor, max_buy, min_payout)`. No function matches the old selector and there is no fallback, so the first front-run purchase reverts with empty data and `run()` reverts with it. A victim who passes its 2,000 MUTE quote (or 1,980 with 1% slippage) as `min_payout` would see its deposit revert with \"Bond payout below minimum\" after the twenty front-run buys, instead of settling at 1,358.5 MUTE."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 381,
+      "title": "Same attack: one epoch elapses",
+      "text": "run() starts exactly as before: the bond is whitelisted and funded, and the clock moves 7 days so the price reaches its maximum."
+    },
+    {
+      "contract": "exploit",
+      "line": 383,
+      "title": "Victim quotes 2,000 MUTE for 10 LP",
+      "text": "bondPrice() is 200, so a 10-LP purchase would pay 2,000 MUTE. With the fix, this quote is what an honest buyer passes as min_payout."
+    },
+    {
+      "contract": "exploit",
+      "line": 388,
+      "title": "Attacker sizes the minimum front-run purchase",
+      "text": "As in the vulnerable run, the 0.01-MUTE minimum payout is met with about 1e14 LP per purchase."
+    },
+    {
+      "contract": "exploit",
+      "line": 390,
+      "title": "Fix: the front-run purchase reverts",
+      "text": "The exploit calls the old three-argument deposit. The patched bond requires a min_payout and has no entry point without one, so the call reverts, run() reverts with it, and epochStart never moves: the victim's 2,000 MUTE quote stands."
+    }
+  ]
+}

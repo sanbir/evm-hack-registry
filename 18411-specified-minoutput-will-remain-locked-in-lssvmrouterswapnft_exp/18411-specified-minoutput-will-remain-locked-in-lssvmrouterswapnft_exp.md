@@ -165,6 +165,65 @@ require(outputAmount >= minOutput, "outputAmount too low");
 This way the `outputAmount` return value correctly reflects the excess ETH actually
 transferred to the caller, and nothing is stranded.
 
+## Fix
+
+**Buy from the full budget and check minOutput against the actual refund.**
+`swapNFTsForSpecificNFTsThroughETH` passes the full `outputAmount` to `_swapETHForSpecificNFTs`
+instead of `outputAmount - minOutput`, drops the `+ minOutput` on the return value, and then
+requires the refunded amount to be at least `minOutput`. `_swapETHForSpecificNFTs` itself is
+unchanged (three explanatory comments in it are updated to match). No storage, constructor or
+interface change.
+
+```diff
+         // Swap ETH for specific NFTs
+-        // cost <= inputValue = outputAmount - minOutput, so outputAmount' = (outputAmount - minOutput - cost) + minOutput >= minOutput
++        // FIX: buy from the full budget, so the refund returns every unspent wei, then check the floor on that refund
+         outputAmount = _swapETHForSpecificNFTs(
+-            trade.tokenToNFTTrades, outputAmount - minOutput, ethRecipient, nftRecipient // @> VULN: minOutput is subtracted from the ETH->NFT input; the refund below is computed from this ALREADY-REDUCED amount, so the minOutput excess is never refunded and stays locked in the router forever. FIX: pass minOutput through to the refund calc: _swapETHForSpecificNFTs(trade.tokenToNFTTrades, outputAmount, ...) and validate the surplus >= minOutput.
+-        ) + minOutput;
++            trade.tokenToNFTTrades, outputAmount, ethRecipient, nftRecipient // FIX: full outputAmount; minOutput is no longer withheld from the refund
++        );
++        require(outputAmount >= minOutput, "outputAmount too low"); // FIX: aggregate slippage check on the ETH actually refunded
+     }
+```
+
+**Why it stops the exploit.** The loss came from computing the refund on `1.9 − 0.79 = 1.11` WETH,
+so the 0.79 slice was neither spent nor refunded. With the fix the refund is computed on the full
+1.9 WETH budget: after the 0.9 WETH purchase Alice gets the whole 1.0 WETH surplus back, the
+router ends with 0, and `minOutput` is only a check (`1.0 >= 0.79`). A floor above the real
+surplus now reverts the swap instead of silently under-refunding. In the PoC, `run()` reverts on
+its own harm assertion with `minOutput not locked in router`.
+
+**Provenance.** Cyfrin's recommendation from the
+[Sudoswap review](https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2023-06-01-Sudoswap.md):
+pass `minOutput` through to the refund calculation and validate it. Sudoswap acknowledged the
+finding and shipped no fix (the router was to be deprecated in favour of `VeryFastRouter`;
+`LSSVMRouter.sol` on `lssvm2` main still has `outputAmount - minOutput`). The patch implements the
+recommendation's intent in its smallest form: the refund uses the full budget and the caller
+checks the refunded amount against `minOutput`, the same aggregate check `_swapNFTsForToken`
+already performs. The same pattern in `swapNFTsForAnyNFTsThroughETH` (and the ERC20 variants)
+is not part of this PoC.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18411-specified-minoutput-will-remain-locked-in-lssvmrouterswapnft.sol](patch/src/test/18411-specified-minoutput-will-remain-locked-in-lssvmrouterswapnft.sol);
+[test/18411-specified-minoutput-will-remain-locked-in-lssvmrouterswapnft_patch.sol](test/18411-specified-minoutput-will-remain-locked-in-lssvmrouterswapnft_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: router frozen 0.79 WETH, Alice refunded 0.21 instead of 1.0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `minOutput not locked in router`; router holds 0, Alice keeps her 1 WETH and NFT #1 |
+| `test_patched_minOutputRefundedInFull` (same swap, minOutput 0.79) | PASS: NFT #4 received, refund 1.0 WETH, return value 1.0, router 0 |
+| `test_patched_minOutputAboveSurplusReverts` (floor still protects) | PASS: minOutput 1.0 WETH + 1 wei reverts with `outputAmount too low`, nothing moves |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the call that now passes the full
+1.9 WETH budget into the buy-and-refund step.
+
 ## How to reproduce
 
 ```bash

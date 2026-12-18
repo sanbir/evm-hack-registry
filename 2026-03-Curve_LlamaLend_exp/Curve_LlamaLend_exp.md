@@ -296,6 +296,78 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Let `DolaSavings.stake()` credit only the caller, so nobody can donate stake to sDOLA.**
+`stake(amount, recipient)` now requires `recipient == msg.sender`. This is remediation item 4
+above, and nothing more: one line changes, no storage layout change, no interface change (the
+`recipient` parameter stays; the zero-address check is subsumed because `msg.sender` is never zero).
+
+```diff
+     function stake(uint amount, address recipient) external updateIndex(recipient) {
+-        require(recipient != address(0), "Zero address");
++        require(recipient == msg.sender, "Only self");
+         balanceOf[recipient] += amount;
+         totalSupply += amount;
+         dola.transferFrom(msg.sender, address(this), amount);
+```
+
+**Why it stops the exploit.** `sDOLA.totalAssets()` is `savings.balanceOf(sDOLA)`, so
+`DolaSavings.stake(x, sDOLA)` raised sDOLA's share price with no shares minted, and the market's
+oracle multiplies its pool price by `sDOLA.convertToAssets(1e18)` read live. The donation, not the
+big AMM swap, is what made the borrowers liquidatable: replaying the attack up to the sweep on the
+original code, the 16,000,000 crvUSD swap plus the redeem leave `users_to_liquidate()` empty with
+the share price at 1.189; adding the 190,777 DOLA stake for sDOLA lifts it to 1.353 and 27
+positions become liquidatable. With the fix that stake reverts with `Only self`, the whole
+transaction unwinds, the sDOLA market keeps its 30 loans and the attacker ends with 0 DOLA.
+sDOLA's own `deposit()` and `buyDBR()` stake for themselves and work as before.
+
+**Provenance.** The [LlamaRisk post-mortem](https://www.llamarisk.com/research/llamalend-sdola-long2-post-mortem)
+names four factors: permissionless LLAMMA swaps, most of the sDOLA supply sitting in the AMM, a
+manipulable `convertToAssets()` because `DolaSavings.stake(amount, recipient)` lets anyone stake on
+behalf of sDOLA, and an oracle (`CryptoFromPoolVaultWAgg`, whose own docstring says it is only
+suitable for vaults that cannot be affected by a donation attack) that reads the vault rate with no
+smoothing. The response was operational: the market's oracle cannot be changed, so the market was
+deprecated and borrowers are being reimbursed. Curve's code answer for new markets is an
+EMA-dampened ERC4626 oracle ([curvefi/curve-stablecoin#220](https://github.com/curvefi/curve-stablecoin/pull/220),
+reporting `min(spot, EMA)` of the share price). It cannot be patched in here: the deployed oracle is
+Vyper 0.3.10 with no storage for an EMA and has no source view in this PoC. This code fix is ours.
+It removes the post-mortem's donation factor at its source. It is safe for honest users: across every
+DolaSavings `Stake` event from deployment to block ~25.85M (Etherscan logs), the only stakes where
+the caller credited someone else are this attack (block 24,566,937) and a copycat at block 24,567,962,
+both crediting sDOLA. One correction to the walkthrough above: the 16M crvUSD swap moves the borrowers into soft
+liquidation (crvUSD in their bands) but does not by itself make them liquidatable; it is the share
+price increase from the donation that lowers their health below zero, as the post-mortem also states.
+
+**Verified with Foundry.** The patched source ([patch/src/src/DolaSavings.sol](patch/src/src/DolaSavings.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `DolaSavings` at the fork block
+([patch/runtime/](patch/runtime/0xe5f24791e273cb96a1f8e5b67bc2397f0ad9b8b4.hex)).
+[test/Curve_LlamaLend_patch.sol](test/Curve_LlamaLend_patch.sol) runs the PoC's `AttackContract`
+against both versions:
+
+```bash
+_shared/run_poc.sh 2026-03-Curve_LlamaLend_exp --match-path test/Curve_LlamaLend_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_massLiquidation` (control, original code) | PASS: sDOLA-market loans 30 → 4 (27 liquidated, 1 opened by the attacker); attacker keeps 227,325.44 DOLA + 6.94 WETH |
+| `test_vulnerable_donationMakesPositionsLiquidatable` (control, original code) | PASS: without the stake for sDOLA, share price 1.189 and 0 liquidatable positions; with it, 1.353 and 27 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Only self`; 30 loans before and after, share price 1.189 unchanged, attacker 0 DOLA |
+| `test_patched_swapAloneLiquidatesNobody` (attack without the donation, patched code) | PASS: 0 liquidatable positions |
+| `test_patched_stakeAndSDolaStillWork` (functionality) | PASS: stake/unstake for yourself works; staking for someone else reverts; sDOLA deposit of 1,000 DOLA mints 841.01 shares and redeems for 999.999999999999999998 DOLA |
+
+The PoC's own `testExploit` fails in this offline harness before and after the patch:
+`anvil_state.json` already has code at the test's first `CREATE` address (`CreateCollision` in
+`setUp()`), so the patch test deploys `AttackContract` with `CREATE2`.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `DolaSavings`. "Go to the fix" jumps to the `stake()` call for sDOLA
+that now reverts with `Only self`.
+
+---
+
 ## How to reproduce
 
 ```bash

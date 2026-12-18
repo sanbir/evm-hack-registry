@@ -1,0 +1,11 @@
+--- a/RebalancingSetTokenV3.sol
++++ b/RebalancingSetTokenV3.sol
+@@ -2500,7 +2500,7 @@
+             address(this)
+         );
+ 
+-        return currentSetAmount.mul(naturalUnit).divCeil(totalSupply());
++        return currentSetAmount.mul(naturalUnit).div(totalSupply()); // FIX: round down, never above the vault balance
+     }
+ }
+ 

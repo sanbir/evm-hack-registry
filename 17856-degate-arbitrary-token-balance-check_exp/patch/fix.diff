@@ -1,0 +1,11 @@
+--- a/test/17856-degate-arbitrary-token-balance-check.sol
++++ b/test/17856-degate-arbitrary-token-balance-check.sol
+@@ -22,7 +22,7 @@
+         if (checkBalance[token]) {
+             require(physicalBalance - beforeBalance == amount, "balance check");
+         }
+-        creditedBalance += amount;
++        creditedBalance += physicalBalance - beforeBalance; // FIX: credit what arrived, for every token
+     }
+ 
+     function withdraw(uint256 amount) external {

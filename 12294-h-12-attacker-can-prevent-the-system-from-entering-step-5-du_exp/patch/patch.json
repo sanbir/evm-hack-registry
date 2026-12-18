@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mark each chain as pushed for the current rebalance and reject a second push",
+  "summary": "`XChainController` keeps a per-vault, per-chain sent mark (`vaultStage[..].amountsPushed`). `pushVaultAmounts` requires the mark to be clear and sets it, and `receiveAllocationsFromGameGuard` clears the marks when a new rebalance starts. A chain's deposit can then increment `fundsReceived` only once, so the count cannot pass `activeVaults` and step 5 can still be entered.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2023-01-derby-judging/issues/98",
+    "note": "Sherlock 2023-01 Derby H-12 (issue 98, duplicate of 31) recommends a cache mark per chain of each vault, checked at the beginning of pushVaultAmounts and set at its end. The sponsor confirmed and linked a fix PR (derbyfinance/derby-yield-optimiser#228), but that repository is not public, so the shipped code could not be checked. The patch implements the recommendation: the mark is a mapping appended to the vaultStages struct (stored inside a mapping, so no other slot moves), it is set right after the check (before the xProvider calls) instead of at the end, which is equivalent because a rejected push reverts as a whole, and it is cleared at the start of each rebalance (receiveAllocationsFromGameGuard, where the model already resets underlyingReceived) so the next rebalance can push every chain again."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/12294-h-12-attacker-can-prevent-the-system-from-entering-step-5-du.sol",
+      "patched": "patch/src/test/12294-h-12-attacker-can-prevent-the-system-from-entering-step-5-du.sol"
+    }
+  ],
+  "test": "test/12294-h-12-attacker-can-prevent-the-system-from-entering-step-5-du_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "xChainController: chain already pushed",
+    "label": "Reverts with xChainController: chain already pushed: the extra push of chain 2 is rejected, fundsReceived stays 3 and step 5 stays open"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 206,
+    "occurrence": 44,
+    "title": "Fix: the second push of chain 2 is rejected",
+    "text": "pushVaultAmounts first checks the chain's sent mark for this rebalance. The keeper's push already set it for chain 2, so the attacker's extra push reverts with \"xChainController: chain already pushed\" before sendXChainAmount can increment fundsReceived a fourth time. The count stays 3, equal to activeVaults, so sendFundsToVault (step 5) can still move the 12,000 USDC."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 389,
+      "title": "Same attack: the controller is funded with the 12,000 USDC deposit",
+      "text": "run() starts exactly as before. Step 5 is supposed to forward this balance to the chain 2 vault."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 207,
+      "occurrence": 4,
+      "title": "The keeper's push marks chain 2 as sent",
+      "text": "The mark was clear, so the check passes and pushVaultAmounts sets amountsPushed for chain 2. Chains 1 and 3 get their own marks on their pushes."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 264,
+      "title": "Chain 2's 12,000 USDC deposit counts once",
+      "text": "The deposit is at least the 1,000 USDC minimum, so fundsReceived increments, as before. This line is unchanged; what changes is that it can no longer run twice for the same chain."
+    },
+    {
+      "contract": "exploit",
+      "line": 391,
+      "title": "The rebalance is ready for step 5",
+      "text": "After chain 3's 8,000 USDC deposit and chain 1's withdrawal answer, fundsReceived is 3 and activeVaults is 3."
+    },
+    {
+      "contract": "exploit",
+      "line": 394,
+      "title": "The attacker pushes chain 2 again",
+      "text": "pushVaultAmounts is still permissionless. In the vulnerable run this call made fundsReceived 4."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 206,
+      "occurrence": 44,
+      "title": "Fix: the repeat push reverts",
+      "text": "Chain 2's sent mark is already set, so require fails with \"xChainController: chain already pushed\". fundsReceived is never incremented a fourth time; the revert rolls back the whole run, and on the same state step 5 delivers the 12,000 USDC to the chain 2 vault (test_patched_exploitBlocked)."
+    }
+  ]
+}

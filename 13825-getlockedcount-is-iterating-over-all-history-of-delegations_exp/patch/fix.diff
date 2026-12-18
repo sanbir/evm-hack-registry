@@ -1,0 +1,19 @@
+--- a/test/13825-getlockedcount-is-iterating-over-all-history-of-delegations.sol
++++ b/test/13825-getlockedcount-is-iterating-over-all-history-of-delegations.sol
+@@ -39,14 +39,8 @@
+     }
+ 
+     function getLockedCount(address holder) external view returns (uint256 amount) {
+-        uint256[] memory ids = byHolder[holder];
+-        for (uint256 i = 0; i < ids.length; ++i) {
+-            // @> VULN: every historical delegation is loaded; the list is unbounded and this runs on transfer
+-            Delegation memory d = delegations[ids[i]];
+-            if (d.locked) {
+-                amount += d.amount;
+-            }
+-        }
++        // FIX: O(1) read of the total delegate() keeps up to date; no walk over the delegation history
++        amount = lockedTotal[holder];
+     }
+ 
+     function getLockedCountBounded(address holder) external view returns (uint256) {

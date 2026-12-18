@@ -144,6 +144,90 @@ sequenceDiagram
 3. **Harden the non-minter `reposition` gate.** Being out of range by a single tick is cheaply attacker-induced in a deep stable pool; require a minimum out-of-range distance, a TWAP/price-staleness check, or restrict `reposition` to the minter/keeper.
 4. **Separate "no position yet" from "position just emptied."** The empty-position fast-path appears designed for the pre-first-deposit state; it should not be reachable immediately after a `reposition` that just pulled real funds out of the pool.
 
+## Fix
+
+**Remove the uncapped `liquidity == 0` withdraw branch and make `reposition()` revert instead of
+leaving `liquidity` at 0.** `_withdraw` loses the fast-path that paid the caller the vault's whole
+DAI and USDC balance, so every withdrawal goes through the path that removes
+`liquidity * shareAmount / totalShares`. `_reposition` now requires `newLiquidity > 0` instead of
+skipping the re-add, so it can no longer pull the whole position out of the pool and leave it idle.
+Nothing else changes: same storage layout, same external interface. Both hunks are taken verbatim
+from the fix BitBay shipped with its redeployed vault
+([commit ed85cad](https://github.com/dzimbeck/BitBay-Solidity/commit/ed85cad2da9f8fa37510c6184c381c4ed65a342c)).
+
+```diff
+     function _withdraw(uint256 shareAmount, address recipient, bool addDust) internal {
+-        if (liquidity == 0) {
+-            uint256 daiBal = DAI.balanceOf(address(this));
+-            uint256 usdcBal = USDC.balanceOf(address(this));
+-            if (daiBal > 0) DAI.transfer(recipient, daiBal);
+-            if (usdcBal > 0) USDC.transfer(recipient, usdcBal);
+-            emit Withdrawn(recipient, shareAmount, daiBal, usdcBal);
+-            return;
+-        }
+         if((DAI.balanceOf(address(this)) > 0 || USDC.balanceOf(address(this)) > 0) && addDust) {
+             _deposit();
+         } else {
+```
+
+In `_reposition()`, after `newLiquidity` is computed for the new range:
+
+```diff
+         } else {
+             newLiquidity = LiquidityAmounts.getLiquidityForAmount1(s.sqrtPriceLower, s.sqrtPriceX96, amount1);
+         }
+-        if (newLiquidity > 0) {
+-            _modifyLiquidity(s.newTickLower, s.newTickUpper, int128(newLiquidity));
+-        }
++        require(newLiquidity > 0);
++        _modifyLiquidity(s.newTickLower, s.newTickUpper, int128(newLiquidity));
+         tickLower = s.newTickLower;
+         tickUpper = s.newTickUpper;
+         liquidity = newLiquidity;
+```
+
+**Why it stops the exploit.** The attack needs two things: a `reposition()` that leaves the whole
+position idle with `liquidity == 0`, and a `withdraw(1)` that then pays out the whole idle balance.
+With the patch, the attacker's `reposition()` still computes `newLiquidity == 0` for the new range,
+but now reverts at `require(newLiquidity > 0)`. The revert rolls back the whole attack transaction,
+including the 1-wei deposit and the tick-pushing swap: the vault keeps its live position
+(liquidity 98,869,777,365,041,977,456, range 276323-276326 unchanged) and its idle 8.39 DAI, and the
+attacker ends with exactly its 110,000 DAI of working capital. Even if the vault did reach
+`liquidity == 0`, `withdraw` could no longer pay out more than the caller's share: the only
+remaining path is the share-scaled one, which removes nothing when there is no liquidity.
+
+**Provenance.** After the exploit BitBay redeployed the vault (`0xadcC8a0076E20B72230278571d0B42ac3Fbc81b9`,
+per the repository's `Addresses.txt`) from `solidity/treasury/StableVault.sol` as changed in commit
+ed85cad. The patch takes the two hunks of that commit that remove this exploit's mechanism. The
+commit's other changes are left out as hardening or migration: a migration constructor, a new
+`minPositionValue` variable with a check that 99% of capital is back in the position after a
+reposition, position-value checks in `deposit()` and `reposition()`, a check that a deposit must
+increase `liquidity`, `ratio0` rounding tweaks, moving the fee-vault share update, and new slippage and
+timelock values. Several of them need new initialized state or constructor code, which cannot be
+etched over the deployed runtime. Note that BitBay deleted the empty-position branch rather than
+scaling it by `shareAmount / totalShares` as item 1 of the Remediation above suggests.
+
+**Verified with Foundry.** The patched source ([patch/src/StableVault.sol](patch/src/StableVault.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.30, the bytecode match is
+reproduced), immutables carried over, and etched over the live vault at the fork block
+([patch/runtime/](patch/runtime/0x048e88311ca84876aea086125825492e2af2e5a0.hex)).
+[test/BitBayStableVault_patch.sol](test/BitBayStableVault_patch.sol) runs the PoC's `BitBayExploiter`
+against both versions (the PoC forks Polygon over a live RPC):
+
+```bash
+_shared/run_poc.sh 2026-10-BitBayStableVault_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_wholeVaultDrained` (control, original code) | PASS: `liquidity` 0 after `reposition()`, vault DAI 0, attacker nets 14,824.576943690080233925 DAI |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts (empty revert data); vault liquidity, range, DAI and USDC unchanged; attacker keeps 110,000 DAI, no share minted |
+| `test_patched_depositAndWithdrawStillWork` (vault still works) | PASS: a 1,000 DAI deposit adds liquidity; withdrawing all 1,000 shares returns 637.04 DAI + 363.570355 USDC (1,000.61 in value) and removes only that slice of the position |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the `require(newLiquidity > 0)` in
+`_reposition` that now reverts.
+
 ## How to reproduce
 
 Live-RPC fork (no committed anvil state).

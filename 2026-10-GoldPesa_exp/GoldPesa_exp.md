@@ -148,6 +148,84 @@ sequenceDiagram
 4. **Keep the hourly trigger, but not on an arbitrary swapper's lock.** A keeper call that enters through the hook's own callback cannot smuggle a foreign mint into the same unlock.
 5. **Re-mint only from tokens the hook measured as the burn output**, stored before any other PositionManager action, not from `balanceOf` after a shared `TAKE_PAIR`.
 
+## Fix
+
+**Refuse to rebalance while the PositionManager has an open GPX/USDC delta in the unlock.**
+Before `reBalance()` burns the protocol position, it reads the PositionManager's GPX and USDC
+deltas in the current PoolManager unlock (`exttload` on the slot v4-core's
+`TransientStateLibrary.currencyDelta` reads) and reverts with `PositionManagerDeltaNotSettled()`
+if either is non-zero. That is one custom error, one guard and one internal view helper. Storage
+layout, immutables, the constructor and the external interface do not change. This is Remediation
+item 2 above.
+
+```diff
+     error InvalidPositionId();
++    /// @dev Reverts when the PositionManager has an open GPX/USDC delta in the current unlock.
++    error PositionManagerDeltaNotSettled();
+     ...
+             key.currency1,
+             address(this)
+         );
++
++        // The burn runs inside the swapper's unlock and TAKE_PAIR pays out the PositionManager's NET delta:
++        // refuse to burn while any other PositionManager GPX/USDC delta is open in this unlock
++        if (positionManagerDelta(key.currency0) != 0 || positionManagerDelta(key.currency1) != 0) {
++            revert PositionManagerDeltaNotSettled();
++        }
+ 
+         isRebalancing = true;
+         positionManager.modifyLiquiditiesWithoutUnlock(
+     ...
++    /// @dev The PositionManager's open delta for `currency` in the current PoolManager unlock
++    ///      (the transient slot v4-core's TransientStateLibrary.currencyDelta reads).
++    function positionManagerDelta(Currency currency) internal view returns (int256) {
++        bytes32 slot = keccak256(abi.encode(address(positionManager), Currency.unwrap(currency)));
++        return int256(uint256(poolManager.exttload(slot)));
++    }
+```
+
+**Why it stops the exploit.** The theft depends on the hook's `TAKE_PAIR` netting its burn credit
+against the attacker's unsettled WETH/USDC mint, which is still open on the PositionManager in the
+same unlock. With the guard, the second 5,500 USDC buy still reaches `beforeSwap` and
+`checkRebalance` still says rebalance. But the PositionManager's USDC delta is the attacker's open
+debt, so `reBalance()` reverts before it burns anything. The PoolManager wraps the hook's revert
+(`WrappedError(GPXHooks, beforeSwap, PositionManagerDeltaNotSettled(), HookCallFailed())`) and the
+whole transaction unwinds, Morpho flash loan included. The PoolManager keeps its 24,963,632.341560
+USDC, the protocol position is not burned and the attacker ends with 0 USDC. An honest swap opens
+its own unlock with no PositionManager delta, so it passes the guard. The rebalance then re-mints
+with the full 148,868.602189 USDC of the burned position, not the 33,868.6 the attack left the hook.
+
+**Provenance.** No GoldPesa post-mortem, fix commit or redeployed hook was found. GPXHooks is not
+upgradeable, and news coverage reports no statement from the team. The
+SlowMist analysis (listed under References), as press reports
+summarize it, attributes the loss to `reBalance()` not validating the shared PositionManager's
+currency deltas. The patch adds exactly that check (a derived fix, not a shipped one). It reverts
+instead of silently skipping the rebalance, so a contaminated unlock fails loudly and the next
+clean swap rebalances.
+
+**Verified with Foundry.** The patched source ([patch/src/src/gpx/GPXHooks.sol](patch/src/src/gpx/GPXHooks.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.30, via-IR, 200 runs; the
+original verified source reproduces the deployed bytecode), immutables carried over, and etched over
+the live GPXHooks at the fork block
+([patch/runtime/](patch/runtime/0x4519e2b040ff1b64fa03abe2aef0bc99d7cceaa8.hex)).
+[test/GoldPesa_patch.sol](test/GoldPesa_patch.sol) runs the PoC's `GoldPesaExploiter` against both
+versions. The offline anvil replay below passes; it also runs the original
+[test/GoldPesa_exp.sol](test/GoldPesa_exp.sol) (`[PASS] testExploit()`, 114,999.999186 USDC stolen).
+
+```bash
+_shared/run_poc.sh 2026-10-GoldPesa_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitStealsUSDC` (control, original code) | PASS: 114,999.999186 USDC taken via the attacker's own burn; net 114,428.509331 USDC; the PoolManager loses 114,536.134217 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `WrappedError(…, PositionManagerDeltaNotSettled(), HookCallFailed())`; PoolManager USDC unchanged (24,963,632.341560), attacker 0 USDC, protocol position and `lastRebalance` unchanged |
+| `test_patched_honestSwapsStillRebalance` (functionality) | PASS: two honest 5,500 USDC buys in their own unlocks; the second rebalances, re-deposits 148,868.602189 USDC into new position 3,106,205 and moves the floor up one tick |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed hook. "Go to the fix" jumps to the delta check in `reBalance()`, where
+the second GPX buy's rebalance reverts.
+
 ## How to reproduce
 
 **The authoritative reproduction is the online Base fork** that produced [output.txt](output.txt), not the offline anvil replay. An `anvil_state.json` is present, but it does **not** currently reproduce the exploit: its snapshot lacks the warmed contract bytecode for USDC, Morpho, the Uniswap v4 PoolManager/PositionManager, and GPXHooks (`cast code` returns `0x` for them), so `_shared/run_poc.sh` reverts early regardless of the bug. Reproduce it online instead:

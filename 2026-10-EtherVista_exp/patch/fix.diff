@@ -1,0 +1,11 @@
+--- a/EtherVistaPair.sol
++++ b/EtherVistaPair.sol
+@@ -630,7 +630,7 @@
+         uint amount1In = balance1 > _reserve1 - amount1Out ? balance1 - (_reserve1 - amount1Out) : 0;
+         require(amount0In > 0 || amount1In > 0, 'EtherVista: INSUFFICIENT_INPUT_AMOUNT');
+         { 
+-        require(balance0 * balance1 >= reserve0 * reserve1, "K");
++        require(balance0.mul(balance1) >= uint(_reserve0).mul(_reserve1), "K");
+         }
+ 
+         _update(balance0, balance1, _reserve0, _reserve1);

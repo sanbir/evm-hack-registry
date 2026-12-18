@@ -1,0 +1,11 @@
+--- a/test/18631-h-5-adl-operations-do-not-have-any-slippage-protection-sherl.sol
++++ b/test/18631-h-5-adl-operations-do-not-have-any-slippage-protection-sherl.sol
+@@ -195,7 +195,7 @@
+         priceAccepted = true;
+ 
+         pnlAtCap = pnlAt(cappedPrice);
+-        priceImpactDiff = RAW_IMPACT - IMPACT_CAP;
++        priceImpactDiff = 0; // FIX: MAX_POSITION_IMPACT_FACTOR_FOR_ADL: an ADL pays impact only up to the cap (in cappedPrice), never the excess
+         adjustedPnl = pnlAtCap - priceImpactDiff;
+         outputAmount = adjustedPnl + position.collateral;
+ 

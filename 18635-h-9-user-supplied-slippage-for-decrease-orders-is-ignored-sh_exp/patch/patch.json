@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check the decrease output against the order's minOutputAmount before paying the trader",
+  "summary": "`executeDecrease` now requires the swap output to be at least `order.minOutputAmount` before it transfers it, on both the profit-to-collateral and the collateral-to-pnl path, as GMX added to `DecreaseOrderUtils`. A sandwiched fill of 248.74 against the trader's 900 floor reverts `InsufficientOutputAmount` instead of being paid out.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/gmx-io/gmx-synthetics/commit/b6ce3c39537d210cc41fb4ca0d8ac571f7e165e0",
+    "note": "The Sherlock sponsor answered 'Fix in gmx-synthetics pull 108'; that pull number now points to an unrelated 2025 config PR, so the fix was traced through the history of contracts/order/DecreaseOrderUtils.sol: commit b6ce3c3 ('add slippage validation for decrease orders', 2023-04-04) adds _validateOutputAmount, which reverts InsufficientOutputAmount when the decrease output is below order.minOutputAmount, before transferOut. The internal collateral swaps keep minOutputAmount 0 (follow-up 6ec3252 even sets the swap-path swap back to 0 and relies on the post-swap check). GMX values the output in USD with the oracle because a decrease can pay two tokens; this synthetic has no oracle and one output token per order, so the check compares the raw output to the order's floor, which is what that floor means here. Storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18635-h-9-user-supplied-slippage-for-decrease-orders-is-ignored-sh.sol",
+      "patched": "patch/src/test/18635-h-9-user-supplied-slippage-for-decrease-orders-is-ignored-sh.sol"
+    }
+  ],
+  "test": "test/18635-h-9-user-supplied-slippage-for-decrease-orders-is-ignored-sh_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InsufficientOutputAmount",
+    "label": "Reverts with InsufficientOutputAmount: the 248.74 USDC fill is below the 900 floor, the trader is not paid a short fill and the searcher keeps no WETH"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 142,
+    "title": "Fix: the output is checked against the trader's 900 floor",
+    "text": "The profit swap still returns 248.74 USDC from the sandwiched pool. Before paying it, executeDecrease now requires paid >= order.minOutputAmount. 248.74 is below 900, so the call reverts InsufficientOutputAmount and the whole run, the searcher's front-run included, is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 235,
+      "title": "Same attack: the trader's floor is 900",
+      "text": "run() starts exactly as before. Both decrease orders carry minOutputAmount 900, and the untouched 99,000/99,000 pool quotes 990 for 1,000 tokens."
+    },
+    {
+      "contract": "exploit",
+      "line": 239,
+      "title": "The searcher dumps 99,000 WETH",
+      "text": "The front-run sells the token the decrease is about to sell. The profit pool's USDC reserve falls from 99,000 to 49,500."
+    },
+    {
+      "contract": "exploit",
+      "line": 247,
+      "title": "The keeper fills the profit decrease",
+      "text": "executeDecrease receives the order with minOutputAmount 900, as in the vulnerable run."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 157,
+      "title": "The swap itself is unchanged",
+      "text": "swapProfitToCollateralToken still passes 0 into the pool, as GMX's internal swap does after the fix. The sandwiched pool returns 248.74 USDC."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 142,
+      "title": "Fix: 248.74 is below 900, so the decrease reverts",
+      "text": "require(paid >= order.minOutputAmount) fails before any USDC goes to the trader. The revert unwinds the decrease and the searcher's dump: the trader is not paid a short fill, the handler keeps its 1,000 WETH and the searcher keeps no profit."
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+--- a/test/16739-aztec-confidentialapprove-replay-status.sol
++++ b/test/16739-aztec-confidentialapprove-replay-status.sol
+@@ -228,8 +228,8 @@
+ 
+ // ----------------------------- ZkAssetBase (REAL AUDITED SOURCE) ------------
+ // Verbatim from AztecProtocol/aztec-v1 packages/protocol/contracts/ERC1724/base
+-// /ZkAssetBase.sol at the snapshot immediately before fix commit e730bde0. The
+-// vulnerable `confidentialApprove` / `validateSignature` are unmodified.
++// /ZkAssetBase.sol at the snapshot immediately before fix commit e730bde0.
++// PATCHED: `confidentialApprove` consumes each signed approval (signatureLog).
+ contract ZkAssetBase is IZkAsset, IAZTEC, LibEIP712, MetaDataUtils {
+     using NoteUtils for bytes;
+     using SafeMath for uint256;
+@@ -249,6 +249,7 @@
+     mapping(bytes32 => mapping(address => bool)) public confidentialApproved;
+     mapping(bytes32 => uint256) public metaDataTimeLog;
+     mapping(bytes32 => uint256) public noteAccess;
++    mapping(bytes32 => bool) public signatureLog; // FIX: signed approvals already consumed
+ 
+     constructor(
+         address _aceAddress, address _linkedTokenAddress, uint256 _scalingFactor, bool _canAdjustSupply
+@@ -272,9 +273,16 @@
+         require(status == 1, "only unspent notes can be approved");
+         bytes32 _hashStruct = keccak256(abi.encode(
+                 NOTE_SIGNATURE_TYPEHASH, _noteHash, _spender, _spenderApproval));
++        // FIX: a signed approval can be used once. Keyed by the signed EIP-712 digest,
++        // not the signature bytes, so a re-encoded or malleated signature is also caught.
++        if (_signature.length != 0) {
++            bytes32 signatureHash = hashEIP712Message(_hashStruct);
++            require(signatureLog[signatureHash] != true, "signature has already been used");
++            signatureLog[signatureHash] = true;
++        }
+ 
+         validateSignature(_hashStruct, _noteHash, _signature);
+-        confidentialApproved[_noteHash][_spender] = _spenderApproval; // @> VULN: no signatureLog — this signed struct can be replayed after the owner revokes.
++        confidentialApproved[_noteHash][_spender] = _spenderApproval;
+     }
+ 
+     function validateSignature(

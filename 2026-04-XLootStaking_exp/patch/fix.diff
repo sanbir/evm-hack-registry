@@ -1,0 +1,10 @@
+--- a/contracts/Staking.sol
++++ b/contracts/Staking.sol
+@@ -395,6 +395,7 @@
+                 uint256 id = xloots[i];
+                 IERC721 _xloot = IERC721($.xloot.token);
+                 require(_xloot.ownerOf(id) == account, "Invalid xLoot Owner");
++                for (uint256 k = 0; k < i; k++) require(xloots[k] != id, "Duplicate xLoot");
+                 if (
+                     $.xloot.nextRedeem[id] > 0 &&
+                     $.xloot.nextRedeem[id] < $.nextEpocId

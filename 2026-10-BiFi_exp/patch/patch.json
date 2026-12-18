@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accrue the idle gap once per block: clear the stored gap after the first interest update",
+  "summary": "`setEXR()`, which commits every interest update, now also moves `actionDepositEXR`/`actionBorrowEXR` up to the new global index and sets `inactiveActionDelta` to 0. The block's first action still accrues the whole idle gap at the totals in force before it; later actions in the same block accrue from that index with a gap of 0, so moving utilization inside the block can no longer reprice 264,060 blocks of interest.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://sigintzero.com/blog/bifi-165k-idle-market-interest-accrual",
+    "note": "BiFi has published no post-mortem and no fixed contract (searched the web, the DefimonAlerts thread https://x.com/DefimonAlerts/status/2111725425554571750 and the SigIntZero analysis linked here, which recommends making accrual run once per block at the pre-action rate, Compound-style). The patch implements that recommendation in the verified UsdtHandlerDataStorage: it only writes three existing state variables in setEXR(), so storage layout and interface are unchanged. The handler logic 0x47be3d… that calls setEXR() has no verified source in the Playground bundle, so the fix lives in the data storage, the contract that owns the gap and the frozen rate."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xfdc7d058bede981ea865fb64d06382a2206a1c42",
+      "chainId": 1,
+      "contractName": "UsdtHandlerDataStorage",
+      "files": ["UsdtHandlerDataStorage.sol"]
+    }
+  ],
+  "test": "test/BiFi_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "10000000000",
+    "label": "No profit: the attack runs to the end but the market loses only 6 micro-USDT of unified-to-6-decimal rounding dust (0.000000002 WETH), not 165,575 USDT"
+  },
+  "fix": {
+    "contract": "0xfdc7d058bede981ea865fb64d06382a2206a1c42",
+    "file": "UsdtHandlerDataStorage.sol",
+    "line": 397,
+    "occurrence": 1,
+    "title": "Fix: the idle gap is consumed by the first interest update",
+    "text": "The first deposit's interest update has just accrued the 264,060-block gap into the global EXR, at the deposit and borrow totals from before the attack. setEXR() now copies that index into actionDepositEXR/actionBorrowEXR and sets inactiveActionDelta to 0. Every later call in this block computes (rate × 0 + 1) × actionEXR, the same index, whatever utilization the attacker creates."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/BiFi_exp.sol",
+      "line": 120,
+      "title": "Same attack: flash-borrow 40.5M USDT from Morpho",
+      "text": "attack() takes the same 40,499,999.999997 USDT flash loan (fee 0) from Morpho Blue as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/BiFi_exp.sol",
+      "line": 160,
+      "title": "The first deposit is still the block's first action",
+      "text": "The first of the five deposit tranches touches a market idle for ~36.7 days. _checkFirstAction() runs exactly as before."
+    },
+    {
+      "contract": "0xfdc7d058bede981ea865fb64d06382a2206a1c42",
+      "file": "UsdtHandlerDataStorage.sol",
+      "line": 355,
+      "title": "The 264,060-block gap is stored, as before",
+      "text": "setBlocks() writes inactiveActionDelta = 264,060 and syncActionEXR() freezes the index. This part is unchanged."
+    },
+    {
+      "contract": "0x29ecabde2c57b6d4183f915ebca1a25804a60db1",
+      "file": "interestModel.sol",
+      "line": 417,
+      "occurrence": 1,
+      "title": "The gap is accrued once, at the pre-attack totals",
+      "text": "getInterestAmount reads delta = 264,060 and prices it with SIR/BIR from the totals before the exploiter's deposit is added. The global index moves by the market's real idle-period interest; the exploiter has no deposit yet, so it is credited nothing."
+    },
+    {
+      "contract": "0xfdc7d058bede981ea865fb64d06382a2206a1c42",
+      "file": "UsdtHandlerDataStorage.sol",
+      "line": 397,
+      "occurrence": 1,
+      "title": "Fix: setEXR() clears the gap",
+      "text": "Committing that update moves the action EXR to the accrued index and sets inactiveActionDelta to 0."
+    },
+    {
+      "contract": "0x29ecabde2c57b6d4183f915ebca1a25804a60db1",
+      "file": "interestModel.sol",
+      "line": 417,
+      "occurrence": 6,
+      "title": "The next call in the block reads a gap of 0",
+      "text": "On the second tranche the model reads delta = 0, so the new global index equals the accrued one. The twenty borrows that follow raise utilization, but there is no gap left to multiply."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/BiFi_exp.sol",
+      "line": 135,
+      "title": "Outcome: only rounding dust to swap",
+      "text": "After two cycles and the flash-loan repayment the exploiter holds 6 micro-USDT of unified-to-6-decimal rounding dust instead of 165,575 USDT. It swaps to 0.000000002 WETH; the USDT market keeps its funds."
+    }
+  ]
+}

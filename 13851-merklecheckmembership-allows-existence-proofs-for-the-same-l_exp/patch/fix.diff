@@ -1,0 +1,11 @@
+--- a/test/13851-merklecheckmembership-allows-existence-proofs-for-the-same-l.sol
++++ b/test/13851-merklecheckmembership-allows-existence-proofs-for-the-same-l.sol
+@@ -75,7 +75,7 @@
+         bytes32 proofElement;
+         bytes32 computedHash = leaf;
+         uint256 j = index;
+-        // Quoted loop: no bound index < 2**(proof.length/32).
++        require(index < 2**(membershipProof.length/32), "Index does not match the length of the proof"); // FIX: index must fit the proof height
+         for (uint256 i = 32; i <= membershipProof.length; i += 32) {
+             assembly {
+                 proofElement := mload(add(membershipProof, i))

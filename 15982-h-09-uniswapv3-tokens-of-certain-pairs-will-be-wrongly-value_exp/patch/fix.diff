@@ -1,0 +1,17 @@
+--- a/test/15982-h-09-uniswapv3-tokens-of-certain-pairs-will-be-wrongly-value.sol
++++ b/test/15982-h-09-uniswapv3-tokens-of-certain-pairs-will-be-wrongly-value.sol
+@@ -69,11 +69,11 @@
+         PositionData memory positionData
+     ) public pure returns (uint256) {
+         if (oracleData.token1Decimal == oracleData.token0Decimal) {
+-            // multiply by 10^18 then divide by 10^9 to preserve price in wei
++            // multiply by 10^36 then divide by 10^18 (sqrt of the 10^36) to preserve price in wei
+             oracleData.sqrtPriceX96 = uint160(
+                 (SqrtLib.sqrt(
+-                    ((oracleData.token0Price * (10 ** 18)) / (oracleData.token1Price)) // @> VULN: truncates to 0 when token1Price > token0Price*1e18
+-                ) * 2 ** 96) / 1e9
++                    ((oracleData.token0Price * (1E36)) / (oracleData.token1Price)) // FIX: 1e18 more precision before the division
++                ) * 2 ** 96) / 1E18 // FIX: sqrt(1e36) = 1e18 scale removed after the 2**96 shift
+             );
+             // FIX: multiply by 2**96 (or scale) BEFORE the division that can zero
+         }

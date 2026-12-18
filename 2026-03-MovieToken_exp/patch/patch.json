@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop counting sold MT a second time as pending pool burn",
+  "summary": "On a taxed sell, `MT._transfer` still sends the 90% net to the pair but no longer adds the same amount to `pendingBurnAmount`. The public daily extraction (`distributeDailyRewards` → `extractFromPoolForLpMining` → `_executePendingBurn`) then has nothing to burn out of the pair, so a large sell can no longer be turned into a burn of the pool's own MT.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.certik.com/blog/movie-token-incident-analysis",
+    "note": "CertiK's analysis names the cause: the sell logic double-counts, sending the net tokens to the pair and adding the same amount to pendingBurnAmount, which distributeDailyRewards later burns from the pair (it also notes the mis-indented pendingBurnAmount line suggests it was not intended). No fix commit, patched redeploy or project post-mortem was found (searched CertiK, BlockSec/KuCoin, Crypto Times, crowdfundinsider coverage), so the code change is ours: delete the double-counting write and its PendingBurnRecorded event. No storage layout change (pendingBurnAmount stays), no interface change; the event declaration stays, unused."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb32979f3a5b426a4a6ae920f2b391d885abf4c18",
+      "chainId": 56,
+      "contractName": "MT",
+      "files": ["contracts/core/MT.sol"]
+    }
+  ],
+  "test": "test/MovieToken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "PancakeLibrary: INSUFFICIENT_INPUT_AMOUNT",
+    "label": "Reverts in the final sell: nothing was burned from the pool, the pair keeps its 384.27 WBNB and the Moolah flash is never left unpaid"
+  },
+  "fix": {
+    "contract": "0xb32979f3a5b426a4a6ae920f2b391d885abf4c18",
+    "file": "contracts/core/MT.sol",
+    "line": 717,
+    "occurrence": 1,
+    "title": "Fix: the flash repayment is a sell, counted once",
+    "text": "pancakeCall pushes all of the attacker's MT into the pair. MT treats it as a sell: 10% tax to the contract, 90% net to the pair on this line. The two lines above used to add that same net amount to pendingBurnAmount as well; they are gone, so pendingBurnAmount stays 0 and the pair's new MT is only pair inventory, not a debt to be burned later."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "Same attack: flash-borrow WBNB from Moolah",
+      "text": "attack() takes the same Moolah flash of 358,681.54 WBNB as in the vulnerable run. The rest runs inside onMoolahFlashLoan."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "The buy-restriction bypass still works",
+      "text": "_buyToRouter buys 10M MT with to = PancakeRouter and removeLiquidity flushes it to the attacker. The fix does not touch the buy restriction; the attacker still ends up holding millions of MT."
+    },
+    {
+      "contract": "exploit",
+      "line": 170,
+      "title": "Pair flash: borrow 397.33 WBNB, repay with MT",
+      "text": "pair.swap(0, 397.33 WBNB, this, data) calls pancakeCall, which transfers all MT into the pair as the repayment, exactly as before."
+    },
+    {
+      "contract": "0xb32979f3a5b426a4a6ae920f2b391d885abf4c18",
+      "file": "contracts/core/MT.sol",
+      "line": 717,
+      "occurrence": 1,
+      "title": "Fix: the sold MT is counted once",
+      "text": "The repayment is taxed as a sell and the 90% net goes to the pair. Nothing is added to pendingBurnAmount any more, so it stays at 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "The attacker calls the public daily distribution",
+      "text": "LP_MINING.distributeDailyRewards() is still permissionless and still calls extractFromPoolForLpMining on MT."
+    },
+    {
+      "contract": "0xb32979f3a5b426a4a6ae920f2b391d885abf4c18",
+      "file": "contracts/core/MT.sol",
+      "line": 294,
+      "title": "No pending burn: the pool keeps its MT",
+      "text": "_executePendingBurn returns at once because pendingBurnAmount is 0. Only the routine 1% extraction (67,565 MT) goes to LP mining; the pair still holds 6.69M MT against 1,201 WBNB, far above the 21,000 MT floor, so deflation (and the 10% sell tax) stays on."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "The dump fails and the whole attack unwinds",
+      "text": "The final sell of 10M MT is now a taxed sell; the fee processing it triggers syncs the pair, and the router's swap reverts with INSUFFICIENT_INPUT_AMOUNT. It could not pay anyway: the attacker is 816.88 WBNB down and even a best-case sale of all its MT fetches 688.31 WBNB, less than the flash loan needs back."
+    }
+  ]
+}

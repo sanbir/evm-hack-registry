@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the Merkle index to fit the height of the proof",
+  "summary": "`checkMembership` now requires `index < 2**(proof.length/32)`, the check OmiseGo added to `Merkle.checkMembership`. A 16-word proof only addresses indices 0 to 65535, so the deposit proof is rejected at index 65536 and the second exit cannot be made.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/omgnetwork/plasma-contracts/pull/547",
+    "note": "ConsenSys Diligence recommended index < 2**(proof.length/32). OmiseGo shipped exactly that require in Merkle.checkMembership (plasma-contracts PR #547, merge commit 73f526d), with the message 'Index does not match the length of the proof'; PR #533 separately bounded transaction indices in PosLib. The patch adds the #547 require to this PoC's checkMembership on the line of the old placeholder comment, after the local declarations and before the hash loop (line numbers stay stable; the order relative to the pure declarations does not matter). Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/13851-merklecheckmembership-allows-existence-proofs-for-the-same-l.sol",
+      "patched": "patch/src/test/13851-merklecheckmembership-allows-existence-proofs-for-the-same-l.sol"
+    }
+  ],
+  "test": "test/13851-merklecheckmembership-allows-existence-proofs-for-the-same-l_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Index does not match the length of the proof",
+    "label": "Reverts with Index does not match the length of the proof: the first exit is rolled back too, the pool keeps both 1 ETH deposits"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 78,
+    "occurrence": 17,
+    "title": "Fix: index 65536 does not fit a 16-word proof",
+    "text": "The proof is 512 bytes, 16 words, so it can address indices below 2**16 = 65536. The require fails for index 65536 and checkMembership reverts instead of hashing the same siblings as index 0. The revert unwinds run(), including the first 1 ETH exit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "Same attack: the deposit proof is checked at index 0",
+      "text": "run() starts as before, with the real position of the deposit leaf in the 16-level tree."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 78,
+      "title": "The new bound passes for index 0",
+      "text": "0 < 2**16, so the walk runs and index 0 matches the committed root, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "The first exit pays the 1 ETH deposit",
+      "text": "processExit checks the proof again (the bound passes) and records output id 0 as exited."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 99,
+      "title": "paid increases by 1 ETH",
+      "text": "This is the legitimate exit. The pool still holds the other depositor's 1 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "The same proof is checked at index 65536",
+      "text": "The attacker tries the index whose low 16 bits equal those of index 0.",
+      "occurrence": 2
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 78,
+      "occurrence": 17,
+      "title": "Fix: index 65536 is out of range and reverts",
+      "text": "65536 is not below 2**16, so checkMembership reverts with Index does not match the length of the proof. The whole run is rolled back: the first exit too, so the pool keeps both 1 ETH deposits and the attacker gets nothing."
+    }
+  ]
+}

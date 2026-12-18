@@ -351,6 +351,80 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Floor every module swap at the Chainlink value of the tokens sold.** `swapInput()` of the WBTC→USDC
+`UniswapModuleWithChainlink` (`0x96fef070…`) no longer forwards the caller's `amountOutMinimum`, which both long-close
+paths set to `0`. It raises it to the Chainlink value of `amountIn` (the same `getPositionValue()` the protocol
+already uses to value collateral) minus 2%. This is remediation items 1 and 5 above. `getPositionValue()` becomes
+`public` so the module can call it internally; nothing else changes (no storage, no new state, same external
+interface).
+
+```diff
+         ISwapRouter.ExactInputParams memory params = _prepareInputParams(amountIn);
+-        params.amountOutMinimum = amountOutMinimum;
++        params.amountOutMinimum = _withOracleFloor(amountIn, amountOutMinimum);
+         amountOut = swapRouter.exactInput(params);
+ 
+         ERC20(tokenOutContract).transfer(marginAccount, amountOut);
+@@
++    function _withOracleFloor(uint256 /*amountIn*/, uint256 amountOutMinimum) internal virtual returns (uint256) {
++        return amountOutMinimum;
++    }
+```
+
+```diff
+-    function getPositionValue(uint256 amountIn) external override returns (uint amountOut) {
++    function getPositionValue(uint256 amountIn) public override returns (uint amountOut) {
+@@
++    uint256 private constant MAX_SWAP_SLIPPAGE_BPS = 200; // 2%
++
++    function _withOracleFloor(uint256 amountIn, uint256 amountOutMinimum) internal override returns (uint256) {
++        uint256 oracleFloor = getPositionValue(amountIn) * (10000 - MAX_SWAP_SLIPPAGE_BPS) / 10000;
++        return amountOutMinimum > oracleFloor ? amountOutMinimum : oracleFloor;
++    }
+```
+
+**Why it stops the exploit.** The attack profits by making the close-time swap sell the position's 0.36199999
+WBTC into a pool the attacker has just crashed, so the debt is repaid with 25,666 USDC instead of about 40,000. With
+the fix, the swap must return at least the Chainlink value of that WBTC (39,908 USDC at $110,244.41) minus 2%, about
+39,110 USDC. The crashed pool offers about 25,666, so the Uniswap router reverts with `Too little received`, and the
+close, the 37 WBTC dump and the Morpho flash loan all revert with it. The position keeps its 0.362 WBTC, the debt
+stays at 39,953 USDC and the attacker ends with 0 WBTC instead of 0.09359054. An honest close at the market price
+clears the floor (it repaid 39,913 USDC against a Chainlink value of 39,908).
+
+**Provenance.** Sharwa suspended the protocol and did not publish a fix. Verichains' analysis
+([blog.verichains.io](https://blog.verichains.io/p/vulnerability-analysis-deconstructing)) names the cause, a Uniswap
+spot price used where a manipulation-resistant price is needed, and recommends Chainlink feeds. Pashov's earlier review
+of Sharwa reported the same spot-price issue with the same recommendation
+([C-01](https://github.com/pashov/audits/blob/master/team/md/SharwaFinance-security-review.md)). The code change is
+ours: it puts the Chainlink feed this module already reads on the executed swap. The 2% tolerance is our choice. The
+call that passes `amountOutMinimum: 0` sits in `FacadeTradeRouter`, but every WBTC→USDC swap of a margin account (every
+WBTC long close, through `MarginAccount.swap`) goes through this module, and it is the contract on this path that holds the
+price feed. The module's `liquidate()` swap is left as it was.
+
+**Verified with Foundry.** The patched sources
+([patch/src/contracts/modularSwapRouter/uniswap/](patch/src/contracts/modularSwapRouter/uniswap/UniswapModuleWithChainlink.sol))
+are compiled with the on-chain contract's exact compiler settings and etched over the live module at the fork block
+([patch/runtime/](patch/runtime/0x96fef070f845440c6df3dba28e72c2844470c9bd.hex)).
+[test/SharwaFinance_patch.sol](test/SharwaFinance_patch.sol) runs the PoC's own `AttackContract` against both
+versions:
+
+```bash
+_shared/run_poc.sh 2025-10-SharwaFinance_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_closeLeavesBadDebt` (control, original code) | PASS: close repays 25,665.887020 of 39,953.190410 USDC, 14,287.303390 USDC of debt left, attacker keeps 0.09359054 WBTC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attackTx2` reverts with `Too little received`; debt stays 39,953.190410 USDC, position keeps 0.362 WBTC, attacker 0 WBTC, pool USDC unchanged |
+| `test_patched_honestCloseRepaysMarketValue` (closing still works) | PASS: the same 0.362 WBTC long closed without a crash repays 39,913.250365 USDC (Chainlink value 39,908.474452), 39.94 USDC of debt left |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against
+the fixed module. "Go to the fix" jumps to the line in `swapInput()` that now takes its minimum output from the oracle.
+
+---
+
 ## How to reproduce
 
 ```bash

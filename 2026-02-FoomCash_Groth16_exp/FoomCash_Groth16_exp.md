@@ -295,6 +295,76 @@ flowchart TB
 
 ---
 
+## Fix
+
+**Ship the verifying key from a Phase 2 contribution, so delta is no longer equal to gamma.**
+The four `delta` constants of `WithdrawG16Verifier` become `delta' = d·G2`. That is what one
+snarkjs Phase 2 contribution (`snarkjs zkey contribute`) does to the key: it multiplies `delta`
+by the contributor's secret `d`. `alpha`, `beta`, `gamma`, `IC[]` and all of the verifier code
+stay the same. `FoomLottery` is not changed, and the bytecode keeps its size (2,071 bytes).
+
+```diff
+     uint256 constant gammay2 = 8495653923123431417604973247489272438418190587263600148770280649306958101930;
+-    uint256 constant deltax1 = 11559732032986387107991004021392285783925812861821192530917403151452391805634;
+-    uint256 constant deltax2 = 10857046999023057135944570762232829481370756359578518086990519993285655852781;
+-    uint256 constant deltay1 = 4082367875863433681332203403145435568316851327593401208105741076214120093531;
+-    uint256 constant deltay2 = 8495653923123431417604973247489272438418190587263600148770280649306958101930;
++    uint256 constant deltax1 = 17725874801250023986436610069467375685443177767393687646833973282596570391894;
++    uint256 constant deltax2 = 6214041736275661201760469581643983342568563170821080772141244013919467104628;
++    uint256 constant deltay1 = 15287637745897123572194808525584225343362200579233180370459769918343878684336;
++    uint256 constant deltay2 = 21864831154915324483803652086583778192010069879332965694709175990775307665096;
+```
+
+**Why it stops the exploit.** The forged proof only works because `C` is paired with the same
+point as `vk_x`: with `C = -vk_x`, `e(vk_x, gamma)·e(C, delta)` becomes `e(0, gamma) = 1`. With
+`delta' = d·G2` the two factors give `e(vk_x, G2)^(1-d)`, which is not 1 for `d != 1`, so the
+witness-free proof `A = alpha`, `B = beta`, `C = -vk_x` fails. The attacker's collect() #1, replayed
+byte for byte, reverts with `Invalid withdraw proof`. The replayed attack transaction still deploys
+its contract, but its constructor ignores the failed `collect()` calls. The attacker gets 0 FOOM
+instead of 19,695,576,757,802.19, and the pool keeps all 19,695,576,810,020.24 FOOM. Honest users
+are not affected: a real winner's proof from mainnet, converted to the contributed key, verifies and
+collects the same 972,800,000 FOOM reward the original transaction paid.
+
+**Provenance.** FoomCash's post-mortem (posted on X on 1 March 2026, quoted in
+[rekt.news](https://rekt.news/the-unfinished-proof)) gives the cause: the Phase 2
+trusted-setup step was never run, so `delta == gamma ==` the G2 generator. The project's public
+repository shows the same: the `gen_withdraw` target of the
+[makefile](https://github.com/Terrestrials/foomlottery/blob/V2/makefile) runs `snarkjs groth16 setup`
+and then exports the verifier directly, with no `snarkjs zkey contribute` in between. FoomCash did
+not redeploy a fixed verifier (the repository has no commit after October 2025), so the code fix
+is ours: the verifier one Phase 2 contribution produces. For the demo,
+`d = keccak256("crypto.training/FoomCash/withdraw-phase2-contribution") mod r`, and `d·G2` was
+computed with `@noble/curves` (bn254). Because this `d` is public, the patched key is a model of the
+fix and must not be deployed. A real fix runs a Phase 2 ceremony whose secret is destroyed,
+then checks before deployment that `delta != gamma` (Remediation items 1 and 2).
+
+**Verified with Foundry.** The patched source ([patch/src/src/Withdraw.sol](patch/src/src/Withdraw.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live verifier
+at the fork block ([patch/runtime/](patch/runtime/0xc043865fb4d542e2bc5ed5ed9a2f0939965671a6.hex)).
+[test/FoomCash_Groth16_patch.sol](test/FoomCash_Groth16_patch.sol) runs the same attack against both
+versions. Its functionality tests use a real winner's `collect()` from mainnet
+(tx `0xba6bef13…6a86c`, block 22,845,990). They convert that proof to the contributed key with
+`C' = C / d`, which is the proof a prover holding the contributed proving key would produce, since
+`e(C/d, d·delta) = e(C, delta)`.
+
+```bash
+_shared/run_poc.sh 2026-02-FoomCash_Groth16_exp --match-path test/FoomCash_Groth16_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_forgedProofsDrainPool` (control, original code) | PASS: attacker gets 19,695,576,757,802.19 FOOM, pool left with 52,218.04; both an honest and a forged proof verify, and the rebuilt forged proof matches the attack's collect() #1 byte for byte |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: collect() #1 reverts with `Invalid withdraw proof`; the 30-call attack transaction drains nothing (attacker 0 FOOM, pool keeps 19,695,576,810,020.24 FOOM) |
+| `test_patched_verifierAcceptsHonestProofOnly` (functionality) | PASS: the honest proof (contributed key) verifies; the forged proof, the old-key proof and the honest proof with a different recipient are rejected |
+| `test_patched_honestWinnerCanCollect` (functionality) | PASS: the winner's note, with its nullifier cleared and `roots[root]` set to its mainnet value (24), collects 962,800,000 FOOM plus a 10,000,000 FOOM relayer fee, as on mainnet; a second collect reverts `Incorrect nullifier` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+attacker's 30 `collect()` calls against the fixed verifier. "Go to the fix" opens `verifyProof`'s
+pairing check (via-IR maps the whole assembly block to one line), which now returns false, and
+each `collect()` reverts with `Invalid withdraw proof`.
+
+---
+
 ## How to reproduce
 
 ```bash

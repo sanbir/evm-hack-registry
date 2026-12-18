@@ -1,0 +1,11 @@
+--- a/src/DolaSavings.sol
++++ b/src/DolaSavings.sol
+@@ -133,7 +133,7 @@
+      * @param recipient The address of the recipient.
+      */
+     function stake(uint amount, address recipient) external updateIndex(recipient) {
+-        require(recipient != address(0), "Zero address");
++        require(recipient == msg.sender, "Only self");
+         balanceOf[recipient] += amount;
+         totalSupply += amount;
+         dola.transferFrom(msg.sender, address(this), amount);

@@ -174,6 +174,90 @@ flowchart TD
 5. **Add an invariant check before burning from the pair.** Require `scheduledDestruction <= reserveBCE * MAX_BURN_BPS / 10_000` and revert otherwise; this would have blocked the 174,166-BCE burn that collapsed the reserves in this incident.
 6. **Reconsider placing deflation logic inside `_update` at all.** Moving fee/burn accounting to explicit `buy`/`sell` entry points (called only by the router) removes the entire class of "ordinary transfer triggers LP mutation" bugs.
 
+## Fix
+
+**Burn a sell's destruction share from the seller, not later from the pair.** In the sell branch
+of `_update` the destruction amount, `(value * per * 10) / 100` with the unchanged formula, is now
+burned from the seller's own tokens at the moment of the sell instead of being added to
+`scheduledDestruction`; the ordinary-transfer branch no longer burns `scheduledDestruction` out of
+the pair and calls `sync()`. The storage layout and the interface are unchanged:
+`scheduledDestruction` and its getter stay, and the value now stays 0. The once-a-day burn of 1% of
+the pair's current reserve is left as it is.
+
+```diff
+                 uint256 per = reserveBCE / 2100000 ether;
+                 per = per >= 10 ? 10 : per;
+-                scheduledDestruction += (value * per * 10) / 100;
++                uint256 destruction = (value * per * 10) / 100; // burned from the seller, never from the pair
++                super._update(from, address(0), destruction);
++                value -= destruction;
+             }
+         } else {
+             if (lastBuyTime[to] == 0) lastBuyTime[to] = block.timestamp;
+ ...
+                     IUniswapV2Pair(_uniswapV2Pair).sync();
+                     lastBurnPool++;
+                 }
+-                if (scheduledDestruction > 0) {
+-                    super._update(_uniswapV2Pair, address(0), scheduledDestruction);
+-                    IUniswapV2Pair(_uniswapV2Pair).sync();
+-                    scheduledDestruction = 0;
+-                }
+                 if (value == 0.3 ether) {
+```
+
+**Why it stops the exploit.** The attack banks a burn and fires it once the pair can no longer
+absorb it. Its router sell adds 174,166.65 BCE to `scheduledDestruction`, the second flash swap then
+takes out everything except that amount plus 10,000 wei, and the next ordinary transfer (the
+helper's `sweep()` of the borrowed BCE to the attack contract) burns the 174,166.65 BCE from the pair
+and syncs it to a 10,000-wei BCE reserve, into which the remaining BCE is sold for almost all the
+USDT. With the fix the sell burns its share from the attack contract instead and nothing is pending
+against the pair. The second flash swap, sized as `reserveBCE - scheduledDestruction() - dust`, now
+asks for 3,667,499.88 BCE and leaves the pair 10,000 wei of BCE that no later burn will make up for,
+so its repayment comes to about 6.37e26 USDT; the helper's USDT transfer reverts with
+`BEP20: transfer amount exceeds balance` and the whole transaction unwinds. The pair keeps its
+800,009.32 USDT and 7,920,105.38 BCE, and the attacker gets nothing.
+
+**Provenance.** No BCE post-mortem, fix commit or patched redeploy was found. BlockSec's
+[incident roundup](https://blocksec.com/blog/weekly-web3-security-incident-roundup-mar-23-mar-29-2026)
+names the cause: a user-influenced `scheduledDestruction`, built up on sells and not taken from the
+seller, is later burned directly from the PancakeSwap pair. Its lesson is that destruction must
+reflect the user's own cost and must not change the pool's balance through deferred settlement. The
+code fix is ours and implements that lesson, in the spirit of item 1 of the Remediation above. Both
+halves are needed: changing only the accumulation would still let an existing non-zero
+`scheduledDestruction` be fired at the pair (it happens to be 0 at the fork block). The fix makes a
+sell more expensive for the seller (at the fork's reserves `per` is 3, so 30% of the post-fee amount
+is burned), which is what the formula charged the pair before. A correction to the sections above:
+the zero-value `transfer(address(1), 0)` is not what fires the burn in this run. The burn happens
+inside the helper's `sweep()` transfer just before it ([output.txt](output.txt) lines 2486-2497), so
+the zero-value transfer finds `scheduledDestruction` already 0.
+
+**Verified with Foundry.** BCE is verified on BscScan and Sourcify, but this page's Playground has
+no source view for it, so the patch is checked in Foundry only.
+[build-runtime.py](patch/build-runtime.py) checks that the verified sources recompile (solc 0.8.33,
+optimizer 200 runs, prague) to the deployed runtime apart from the metadata hash, with the
+`uniswapV2Pair` immutable and the linked `Helper` library taken from the deployed code. It then
+compiles the patched [BCE.sol](patch/src/src/BCE.sol) into `patch/runtime/`, and
+[bce_patch.sol](test/bce_patch.sol) etches it over the token and runs the PoC's own `BCEExploit`.
+`anvil_state.json` stores a one-byte code on five empty accounts, two of which are CREATE targets of
+the attack, so the original `testExploit()` fails offline with `CreateCollision`; the patch test
+clears them in `setUp()` (the Playground bundle has them empty).
+
+```bash
+python3 patch/build-runtime.py                                                  # from the PoC folder
+_shared/run_poc.sh 2026-03-bce_exp --match-path test/bce_patch.sol -vv          # from the registry root
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_pairDrained` (control, original code) | PASS: pair USDT 800,009.32 → 0.000000000000259506; attacker profit 680,007.925542290431611320 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; pair keeps 800,009.32 USDT and 7,920,105.38 BCE, reserves unchanged; attacker profit 0 |
+| `test_patched_buySellTransferWork` (functionality) | PASS: after the 30-minute launch window a buyer gets 9,369.82 BCE for 1,000 USDT; selling 4,684.91 BCE pays 231.81 USDT, burns 983.83 BCE from the seller (`per` = 3), the pair's BCE reserve grows by exactly the amount after fee and burn, `scheduledDestruction` stays 0, and a later 10-BCE transfer leaves the pair's reserves untouched |
+| `test_vulnerable_sellSchedulesPairBurn` (control) | PASS: the same sell on the original code schedules 983.83 BCE, and the next ordinary transfer burns exactly that from the pair's reserve |
+
+The Playground on this page has no Patched mode: its bundle has no source view for BCE, so there is
+nothing to patch in the Source pane.
+
 ## How to reproduce
 The PoC runs fully offline via the shared anvil harness from the committed `anvil_state.json` — no RPC needed:
 

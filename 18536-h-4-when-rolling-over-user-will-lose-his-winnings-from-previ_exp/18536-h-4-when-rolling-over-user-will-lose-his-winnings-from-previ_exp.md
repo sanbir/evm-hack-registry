@@ -134,6 +134,86 @@ Remint the entitled payout, not the raw queued deposit. Subtract the relayer fee
 
 That is the direction of [Y2K-Finance/Earthquake#125](https://github.com/Y2K-Finance/Earthquake/pull/125). If winnings should not roll, burn only the fraction of shares that corresponds to `queue.assets` after the win, and leave the rest withdrawable. Do not burn the full claim and then mint the pre-win amount.
 
+## Fix
+
+**Burn only the shares worth the original deposit when rolling a winning epoch.** `mintRollovers`
+computes `originalDepositValue`, the queued shares minus the winnings converted back into shares,
+and burns only that. The deposit still rolls forward as `queue.assets - relayerFee`. A view helper,
+`previewAmountInShares` (the inverse of `previewWithdraw`), is added at the end of the contract.
+Nothing else changes: same storage layout, same existing functions. This is the fix Y2K shipped
+([Y2K-Finance/Earthquake#125](https://github.com/Y2K-Finance/Earthquake/pull/125)).
+
+```diff
+                     lastEntitledShares = entitledShares;
+-                    // @note we know shares were locked up to this point
++                    uint256 originalDepositValue = queue[index].assets - previewAmountInShares(queue[index].epochId, entitledShares - queue[index].assets); // FIX: shares worth the original deposit
+                     _burn(
+                         queue[index].receiver,
+                         queue[index].epochId,
+-                        queue[index].assets
++                        originalDepositValue // FIX: burn only those shares; the shares holding the winnings stay withdrawable
+                     );
+-                    // @> VULN: remints the original deposit minus fee, not entitledShares, so previous-epoch winnings are dropped
++                    // FIX: the original deposit (minus fee) rolls forward; withdraw on the old epoch still pays the winnings
+                     uint256 assetsToMint = queue[index].assets - relayerFee;
+ ...
+     function _mintShares(address to, uint256 id, uint256 amount) internal {
+         balanceOf[to][id] += amount;
+     }
++
++    /// FIX: converts an asset amount of a resolved epoch back into shares (inverse of previewWithdraw).
++    function previewAmountInShares(uint256 _id, uint256 _assets) public view returns (uint256 entitledShareAmount) {
++        if (claimTVL[_id] != 0) {
++            entitledShareAmount = _assets * finalTVL[_id] / claimTVL[_id];
++        } else {
++            entitledShareAmount = 0;
++        }
++    }
+ }
+```
+
+**Why it stops the exploit.** The harm came from burning all 1,000 epoch-1 shares while reminting
+only the 1,000 ether deposit. With the fix, the 500 ether of winnings convert to
+`500 * 1,000 / 1,500` = 333.33 ether of shares, so only 666.67 ether of shares (worth exactly the
+1,000 ether deposit) are burned. The depositor still gets 999 ether from epoch 2, and the 333.33
+ether of shares left in epoch 1 now withdraw for 499.999999999999999999 ether (1 wei lost to
+rounding down). The run's check that the old epoch pays 0 (`require(oldEpochPayout == 0)`) reverts
+with `old epoch paid`, and the whole run is rolled back. Replaying the same sequence on the patched
+`Carousel`, the depositor receives 1,499 ether in total and at most 1 wei stays in the vault, not 500 ether.
+
+**Provenance.** Y2K's fix for Sherlock issue #163: commit
+[413b28a](https://github.com/Y2K-Finance/Earthquake/commit/413b28ac36efbbd439fab670686d349664b977f0)
+introduced `originalDepositValue`, and commit
+[3732a70](https://github.com/Y2K-Finance/Earthquake/pull/125/commits/3732a7075348e87da612166dd060bfd8dd742ecb)
+gave it its final form (`shares - previewAmountInShares(epochId, entitledAmount - shares)`) after
+the Sherlock judge flagged an underflow in the first version. The patch adopts only that part. The
+rest of the PR (renaming the queue's `assets` to `shares`, a different relayer-fee skip condition,
+emission-token changes) belongs to other findings or to code the synthetic leaves out. The helper
+uses the synthetic's plain floor arithmetic in place of `mulDivDown`. The Remediation section above
+calls "remint `entitledShares - relayerFee`" the direction of PR #125. That is the other option the
+recommendation lists. The PR does not roll the winnings: it burns only the deposit's share of the
+position and leaves the winnings withdrawable in the old epoch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18536-h-4-when-rolling-over-user-will-lose-his-winnings-from-previ.sol](patch/src/test/18536-h-4-when-rolling-over-user-will-lose-his-winnings-from-previ.sol);
+[test/18536-h-4-when-rolling-over-user-will-lose-his-winnings-from-previ_patch.sol](test/18536-h-4-when-rolling-over-user-will-lose-his-winnings-from-previ_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_user_loses_previous_epoch_winnings` (control, original code) | PASS: depositor receives 999 ether, old epoch pays 0, 500 ether stuck in the vault |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `old epoch paid`; replayed, epoch 2 pays 999 ether, epoch 1 pays 499.999999999999999999 ether, vault keeps 1 wei |
+| `test_patched_largeWinRolloverPaysEverything` (functionality) | PASS: a 3x win (claim 3,000 on 1,000) rolls 999 ether and leaves the 2,000 ether winnings withdrawable, no underflow |
+| `test_patched_withdrawAndNonWinningUnchanged` (functionality) | PASS: plain withdraw still pays 1,500 ether; a non-winning epoch is neither burned nor rolled |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `Carousel`. "Go to the fix" stops on the burn that now takes only the
+shares worth the deposit.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/18536-h-4-when-rolling-over-user-will-lose-his-winnings-from-previ.md

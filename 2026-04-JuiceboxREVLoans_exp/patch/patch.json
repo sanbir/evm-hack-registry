@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only accept a loan source whose terminal the directory lists for the revnet",
+  "summary": "`borrowFrom()` now reverts with `REVLoans_InvalidTerminal` unless `DIRECTORY.isTerminalOf(revnetId, source.terminal)`. An attacker-deployed terminal can no longer be registered as a loan source, so no phantom `totalBorrowedFrom` entry is booked and the borrowable surplus stays honest.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/rev-net/revnet-core-v6/commit/3447c87c945e5ec3decb6528e1b9b10bdf03cca3",
+    "note": "Juicebox's own fix for this bug (audit finding H-1, 'Validate source terminal in borrowFrom() against DIRECTORY.isTerminalOf()'), committed to revnet-core-v6 on 9 Mar 2026, before the April 2026 exploit of the still-deployed v5 REVLoans. The patch applies the REVLoans part of that commit verbatim to the verified v5 source (the new custom error and the check after the zero-collateral check); revnet-core-v6 later (commit 90a4c33, May 2026) replaced the caller-supplied terminal with one fixed at deployment, a constructor/interface redesign that cannot be etched, so the earlier minimal check is used. No post-mortem or patched v5 redeploy was found; BlockSec's analysis recommends the same validation."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1880d832aa283d05b8eab68877717e25fbd550bb",
+      "chainId": 1,
+      "contractName": "REVLoans",
+      "files": ["src/REVLoans.sol"]
+    }
+  ],
+  "test": "test/JuiceboxREVLoans_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "REVLoans_InvalidTerminal",
+    "label": "Reverts with REVLoans_InvalidTerminal: the fake source is never registered, nothing phantom is booked, and the follow-up native borrow can only draw the collateral's honest value"
+  },
+  "fix": {
+    "contract": "0x1880d832aa283d05b8eab68877717e25fbd550bb",
+    "file": "src/REVLoans.sol",
+    "line": 507,
+    "title": "Fix: an unregistered terminal cannot become a loan source",
+    "text": "borrowFrom() asks the JBDirectory whether source.terminal is one of revnet #3's terminals. The attacker's FakeLoanSourceTerminal is not, so the call reverts with REVLoans_InvalidTerminal before a loan id is generated, before the fake terminal is asked for its decimals, and before _addTo() could register it or book totalBorrowedFrom."
+  },
+  "story": [
+    {
+      "contract": "0x1880d832aa283d05b8eab68877717e25fbd550bb",
+      "file": "src/REVLoans.sol",
+      "line": 484,
+      "title": "Same attack: borrow against a self-deployed fake source",
+      "text": "The attacker calls borrowFrom(revnetId=3, source={token: fake, terminal: fake}, ...) with the same sliver of revnet-#3 collateral as in the vulnerable run. The revnet-owner and non-zero-collateral checks pass as before."
+    },
+    {
+      "contract": "0x1880d832aa283d05b8eab68877717e25fbd550bb",
+      "file": "src/REVLoans.sol",
+      "line": 506,
+      "title": "New check: is this terminal one of the revnet's terminals?",
+      "text": "REVLoans asks DIRECTORY.isTerminalOf(3, fake). The directory only lists the terminals the revnet itself configured, such as the genuine JBMultiTerminal, so the answer is false."
+    },
+    {
+      "contract": "0x1880d832aa283d05b8eab68877717e25fbd550bb",
+      "file": "src/REVLoans.sol",
+      "line": 507,
+      "title": "Fix: the fake source is rejected",
+      "text": "borrowFrom() reverts with REVLoans_InvalidTerminal. The fake terminal is never registered in _loanSourcesOf and totalBorrowedFrom[3][fake][fake] stays 0, so there is no phantom borrow to inflate the surplus."
+    },
+    {
+      "contract": "0x1880d832aa283d05b8eab68877717e25fbd550bb",
+      "file": "src/REVLoans.sol",
+      "line": 484,
+      "occurrence": 4,
+      "title": "The real-ETH borrow still runs",
+      "text": "The attacker's next call borrows against the genuine native-ETH source {0x...EEEe, JBMultiTerminal} with the same 6.5e-5 revnet-#3 tokens. JBMultiTerminal is one of revnet #3's terminals, so the new check passes, as it does for every honest borrower."
+    },
+    {
+      "contract": "0x1880d832aa283d05b8eab68877717e25fbd550bb",
+      "file": "src/REVLoans.sol",
+      "line": 319,
+      "title": "The borrowed total is honest now",
+      "text": "_totalBorrowedFrom only sums real loan sources. Without the phantom 36-decimal entry, the surplus the cash-out formula sees is the revnet's genuine one, so the tiny collateral is worth only a tiny share of it."
+    },
+    {
+      "contract": "0x1880d832aa283d05b8eab68877717e25fbd550bb",
+      "file": "src/REVLoans.sol",
+      "line": 851,
+      "title": "Outcome: about 1.19 gwei instead of 21.76 ETH",
+      "text": "After the upfront fees the attacker receives 1,192,969,090 wei (~0.0000000012 ETH) for its collateral, against the 0.0001 ETH it paid for the tokens. The revnet's ~24.37 ETH surplus stays in JBMultiTerminal."
+    }
+  ]
+}

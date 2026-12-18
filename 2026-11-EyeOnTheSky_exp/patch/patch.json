@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Burn in reflection units and shrink _rTotal with _tTotal",
+  "summary": "`_burn()` now treats its argument as token units: it converts it to reflection units at the current rate (`rValue = _value * _getRate()`), checks and debits that from the burner's `_rOwned` and from `_rTotal`, and debits `_value` from `_tTotal` (and from `_tOwned` for an excluded burner). Both supplies shrink together, so the rate and the pair's `balanceOf` no longer move when someone else burns.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://bscscan.com/tx/0xd5a678978cfece2a1a6d31696d2e92af4be6a0e57e29f12000d138296a8679fd",
+    "note": "No EyeOnTheSky post-mortem, fix commit or fixed redeploy was found (web searches for the project name, the token address and the transaction returned nothing about this incident). The code change is ours: the fix the registry write-up describes, implemented the way the token's own deliver() and _reflectFee() already handle reflection amounts (tAmount * currentRate taken off both _rOwned and _rTotal), plus the _tOwned debit an excluded holder needs. It is the same change as the registry's patch for the identical _burn() in the SHEEP CoinToken. No storage layout, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x6b9fb752ac6b37c20e975b2f5ffb38806be16a7e",
+      "chainId": 56,
+      "contractName": "Token",
+      "files": [
+        "Token.sol"
+      ]
+    }
+  ],
+  "test": "test/EyeOnTheSky_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pancake: INSUFFICIENT_INPUT_AMOUNT",
+    "label": "Reverts: the reflection-sized burn fails its balance check, so the pair's token balance never collapses; the final swap reverts with 'Pancake: INSUFFICIENT_INPUT_AMOUNT' and the pair keeps its 124.70 WBNB"
+  },
+  "fix": {
+    "contract": "0x6b9fb752ac6b37c20e975b2f5ffb38806be16a7e",
+    "file": "Token.sol",
+    "line": 660,
+    "title": "Fix: the burn is checked in token units",
+    "text": "_burn() converts the 692849680681943412647198 the holder passes into reflection units at the current rate and compares that with the holder's reflection balance, which is worth only 66462928506961545 token units. The require fails and the burn reverts. Nothing is subtracted from _tTotal, the rate does not change, and the pair's balanceOf stays at its real value."
+  },
+  "story": [
+    {
+      "contract": "0x6b9fb752ac6b37c20e975b2f5ffb38806be16a7e",
+      "file": "Token.sol",
+      "line": 645,
+      "title": "Same attack: the holder burns the reflection-sized amount",
+      "text": "The holder calls burn(692849680681943412647198) exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x6b9fb752ac6b37c20e975b2f5ffb38806be16a7e",
+      "file": "Token.sol",
+      "line": 659,
+      "title": "The amount is converted to reflection units",
+      "text": "rValue = _value * _getRate(): the argument is now read as token units, the unit totalSupply() and the Transfer event use."
+    },
+    {
+      "contract": "0x6b9fb752ac6b37c20e975b2f5ffb38806be16a7e",
+      "file": "Token.sol",
+      "line": 660,
+      "title": "Fix: the balance check fails",
+      "text": "The holder's reflection balance is worth 66462928506961545 token units, far less than the 692849680681943412647198 it asked to burn, so require(rValue <= _rOwned[_who]) reverts. This first call of the attack fails: _tTotal and the rate are untouched and the pair's reported balance stays at its real 681556431511614227095644."
+    },
+    {
+      "contract": "0x8835e92544313abdbd80d3fcd09239c7ddfc4b36",
+      "file": "PancakePair.sol",
+      "line": 492,
+      "title": "sync stores the real balance",
+      "text": "sync() runs as before, but the pair's balanceOf was never collapsed to 1. The token reserve stays at the pair's real balance; there is no gap to create later."
+    },
+    {
+      "contract": "0x6b9fb752ac6b37c20e975b2f5ffb38806be16a7e",
+      "file": "Token.sol",
+      "line": 662,
+      "title": "The 3-unit burn is now an honest burn",
+      "text": "sync() runs as before, but the pair's balanceOf was never collapsed to 1. The token reserve stays at the pair's real balance, 681556431511614227095644; there is no gap to create later."
+    },
+    {
+      "contract": "0x8835e92544313abdbd80d3fcd09239c7ddfc4b36",
+      "file": "PancakePair.sol",
+      "line": 471,
+      "title": "swap finds no input and reverts",
+      "text": "swap(0, 124702548070145220571, ...) sends the WBNB optimistically, then sees that the pair's token balance equals its reserve: amount0In is 0. require fails with 'Pancake: INSUFFICIENT_INPUT_AMOUNT', the transfer is rolled back and the pair keeps its 124.70 WBNB."
+    }
+  ]
+}

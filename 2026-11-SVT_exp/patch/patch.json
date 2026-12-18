@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop taxed sells from burning the pair's SVT and syncing it",
+  "summary": "The sell branch of `_takeFeeAndBurn` no longer calls `_burnFromPool`, so a sell costs the seller the 3% fee and nothing else. The token never lowers the pair's SVT balance and calls `sync()` any more, so the SVT reserve can only fall through a swap that pays WBNB in.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem or fixed redeploy of SVT was found: the public reports of the 27 Nov 2026 incident (about $56.7K lost) give no exploit vector, and no new SVT contract is verified. The patch removes the root cause the write-up and the verified source show: the sell-side `_burnFromPool(received)` call, which burns SVT out of the pair and syncs. `_burnFromPool` is kept but no longer reached: its only other caller, `_processPoolBurn`, burns `pendingPoolBurn`, which only the removed branch increased and which is 0 at the fork block (storage slot 7). Burning the seller's tokens instead was rejected: the burn amount equals the sold amount (capped at 3% of the pair), so it would take almost the whole sale. No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8346de321d8a9984d047dbef7110a133f631a074",
+      "chainId": 56,
+      "contractName": "SVTv2",
+      "files": ["svtv2.sol"]
+    }
+  ],
+  "test": "test/SVT_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "transferFrom reverted",
+    "label": "Reverts with \"transferFrom reverted\": the dump returns 108.845 WBNB of the 112.499 borrowed, so Moolah cannot pull its repayment. The pool keeps its 103.17 WBNB."
+  },
+  "fix": {
+    "contract": "0x8346de321d8a9984d047dbef7110a133f631a074",
+    "file": "svtv2.sol",
+    "line": 213,
+    "occurrence": 5,
+    "title": "Fix: the sell ends after the 3% fee",
+    "text": "This is the first sell of the burn loop. `_takeFeeAndBurn` takes the 3% fee and returns: the branch that called `_burnFromPool(received)` is gone. The pair's SVT balance is not burned and `sync()` is not called, so the SVT reserve stays where the stock purchase left it and the WBNB price of SVT does not move."
+  },
+  "story": [
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 68,
+      "title": "Same attack: borrow 112.499 WBNB",
+      "text": "run() takes the same fee-free Moolah flash loan as in the vulnerable run. The callback buys 1 SVT of seed and mints the dust LP ticket as before."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 109,
+      "title": "The stock purchase still goes through",
+      "text": "112.377 WBNB buys SVT with the router as recipient, and the 600-wei LP burn sweeps it here. The fix does not touch this path: buying is not the harm, and the pool is paid for every token."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 129,
+      "title": "Sell a slice into the pair",
+      "text": "The loop pushes 3.1% of the pair's SVT balance in, exactly as before. On the original token this sell burned about 3% of the pair's SVT and synced."
+    },
+    {
+      "contract": "0x8346de321d8a9984d047dbef7110a133f631a074",
+      "file": "svtv2.sol",
+      "line": 213,
+      "occurrence": 5,
+      "title": "Fix: only the fee is taken",
+      "text": "_takeFeeAndBurn returns right after the 3% fee. No SVT leaves the pair and there is no sync(). skim() sends the pushed tokens to the router, so each round now costs the 3% fee and moves no reserve. The stock runs out after 36 rounds instead of 185."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 142,
+      "title": "The dump meets an unchanged pool",
+      "text": "37,929 SVT are sold into a pair that still holds about 36,000 SVT, not 100. They fetch 108.845 WBNB, less than the 112.377 WBNB they cost."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 82,
+      "title": "The flash loan cannot be repaid",
+      "text": "The callback approves 112.499 WBNB but holds only 108.845. Moolah's pull fails with \"transferFrom reverted\" and the whole transaction unwinds: the pool keeps its 103.17 WBNB and 75,085 SVT."
+    }
+  ]
+}

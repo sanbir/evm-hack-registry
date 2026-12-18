@@ -1,0 +1,38 @@
+--- a/src/gpx/GPXHooks.sol
++++ b/src/gpx/GPXHooks.sol
+@@ -110,6 +110,8 @@
+     error DonationsNotAllowed();
+     /// @dev Reverts when the positionId is invalid based on pool or tick configuration.
+     error InvalidPositionId();
++    /// @dev Reverts when the PositionManager has an open GPX/USDC delta in the current unlock.
++    error PositionManagerDeltaNotSettled();
+ 
+     // =======================
+     // ======= EVENTS ========
+@@ -902,6 +904,12 @@
+             key.currency1,
+             address(this)
+         );
++
++        // The burn runs inside the swapper's unlock and TAKE_PAIR pays out the PositionManager's NET delta:
++        // refuse to burn while any other PositionManager GPX/USDC delta is open in this unlock
++        if (positionManagerDelta(key.currency0) != 0 || positionManagerDelta(key.currency1) != 0) {
++            revert PositionManagerDeltaNotSettled();
++        }
+ 
+         isRebalancing = true;
+         positionManager.modifyLiquiditiesWithoutUnlock(
+@@ -1025,6 +1033,13 @@
+         );
+     }
+ 
++    /// @dev The PositionManager's open delta for `currency` in the current PoolManager unlock
++    ///      (the transient slot v4-core's TransientStateLibrary.currencyDelta reads).
++    function positionManagerDelta(Currency currency) internal view returns (int256) {
++        bytes32 slot = keccak256(abi.encode(address(positionManager), Currency.unwrap(currency)));
++        return int256(uint256(poolManager.exttload(slot)));
++    }
++
+     // ============================
+     // ======= ETH GUARD ==========
+     // ============================

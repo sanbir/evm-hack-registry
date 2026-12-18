@@ -382,6 +382,105 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Check the pool's spot price against its 10-minute TWAP before every swap quote.**
+`getQuoteForUSDC()` and `getQuoteForWETH()`, the two QuoterV2 helpers every vault swap
+(`swapToWETH`, `swapToUsdc`, `_swapExactInput`) derives its `amountOutMinimum` from, now first call
+a new internal `_checkTwap()`. It reads the pool's 10-minute time-weighted tick with `observe()` and
+reverts if the spot tick is more than `slippageBps` (50 = 0.5% = 50 ticks) away from it. One
+constant, one internal view function and a two-function pool interface are added. Storage layout,
+constructor/`initialize` and the external interface are unchanged.
+
+```diff
+     function getQuoteForUSDC(uint24 _fee, uint256 _amountIn) public returns (uint256) {
++        _checkTwap(_fee); // FIX: refuse to quote at a spot price moved away from the pool's TWAP
+         IQuoterV2.QuoteExactInputSingleParams memory quoteParams = IQuoterV2.QuoteExactInputSingleParams({
+             tokenIn: token0, tokenOut: WETH, fee: _fee, amountIn: _amountIn, sqrtPriceLimitX96: 0
+         });
+@@
+     function getQuoteForWETH(uint24 _fee, uint256 _amountIn) public returns (uint256) {
++        _checkTwap(_fee); // FIX: refuse to quote at a spot price moved away from the pool's TWAP
+         IQuoterV2.QuoteExactInputSingleParams memory quoteParams = IQuoterV2.QuoteExactInputSingleParams({
+             tokenIn: WETH, tokenOut: token0, fee: _fee, amountIn: _amountIn, sqrtPriceLimitX96: 0
+         });
+@@
++    // FIX: window of the pool's own price oracle, used as the reference price for every swap quote
++    // (10 minutes: the USDC/WETH 0.01% pool's 76-slot observation ring holds under 30 minutes of history)
++    uint32 private constant TWAP_PERIOD = 600;
++
++    function _checkTwap(uint24 _fee) internal view {
++        address pool = PoolAddress.computeAddress(
++            IPeripheryImmutableState(address(quoterV2)).factory(), PoolAddress.getPoolKey(token0, WETH, _fee)
++        );
++        (, int24 spotTick,,,,,) = IUniswapV3PoolTwap(pool).slot0();
++        uint32[] memory secondsAgos = new uint32[](2);
++        secondsAgos[0] = TWAP_PERIOD;
++        (int56[] memory tickCumulatives,) = IUniswapV3PoolTwap(pool).observe(secondsAgos);
++        int56 twapTick = (tickCumulatives[1] - tickCumulatives[0]) / int56(uint56(TWAP_PERIOD));
++        int56 deviation = int56(spotTick) - twapTick;
++        if (deviation < 0) deviation = -deviation;
++        require(deviation <= int56(uint56(slippageBps)), "Price deviates from TWAP");
++    }
+ }
++
++interface IUniswapV3PoolTwap {
++    function slot0() external view returns (uint160, int24, uint16, uint16, uint16, uint8, bool);
++    function observe(uint32[] calldata secondsAgos) external view returns (int56[] memory, uint160[] memory);
++}
+```
+
+**Why it stops the exploit.** The attack only works because the vault's "minimum out" is quoted
+from the pool the attacker has just crashed. With the fix, the quote first compares that pool's spot
+tick with its 10-minute TWAP. After the 13,980,773 USDC dump the spot tick is 71,048, while the TWAP
+(194,420) still reflects the honest ~3,600 USDC/WETH price, because the dump happened inside the
+current transaction and is not in the average. The gap is 123,372 ticks against an allowed 50, so
+`swapToWETH(100,000 USDC)` reverts with `Price deviates from TWAP` before any minimum is derived.
+The Morpho flash loan unwinds, the vault keeps its 100,000 USDC and the attacker gets nothing (the
+vulnerable run left it ~27.12 WETH). An honest call, with spot within 0.5% of the TWAP, quotes and
+swaps at the market rate as before. `swapToWETH()` stays public: anyone can still trigger a swap,
+but only at a price within `slippageBps` of the TWAP (plus the quote's own `slippageBps`). Making it
+operator-only (Remediation item 1) would be further hardening on top of this fix.
+
+**Provenance.** Verichains' post-mortem
+(https://blog.verichains.io/p/the-drlvaultv3-exploit-a-slippage) names the cause: the vault computes
+`amountOutMinimum` on-chain from a quote of the same pool in the same transaction, so the slippage
+baseline moves with the manipulated price. It recommends taking the minimum from the caller
+(computed off-chain) or from a trusted oracle / TWAP. No fix commit or patched redeploy was found.
+The code fix is ours: a spot-vs-TWAP bound (Remediation items 2 and 4) using the pool's own
+`observe()` oracle, with the vault's existing `slippageBps` as the tolerance. The window is 10
+minutes, not the more usual 30: at the fork block the pool's 76-slot observation ring covers only
+about 29.6 minutes, so a 30-minute `observe()` reverts `OLD` even for honest calls. The pool address
+is derived with the already-imported `PoolAddress` library from QuoterV2's immutable `factory()`.
+`swapAllToWETH()` (owner-only, `amountOutMinimum: 0`) is not changed: it takes no quote and this
+exploit does not use it. The vulnerable code never calls `observe()`, so the sparse fork state lacks
+most of the pool's observation slots. The patched Playground run and the test set the 12 ring slots
+the patched run reads (15 in the test, for the honest calls) to their real values at block
+23,769,386, read from an Ethereum archive node.
+
+**Verified with Foundry.** The patched source ([patch/src/src/DRLVaultV3.sol](patch/src/src/DRLVaultV3.sol))
+is compiled with the on-chain contract's exact compiler settings (0.8.24, via-IR) and etched over the
+`DRLVaultV3` implementation the victim clone delegatecalls into
+([patch/runtime/](patch/runtime/0x8aa6b0e10bd6dbaf5159967f92f2e740afe2b4c3.hex)).
+[test/DRLVaultV3_patch.sol](test/DRLVaultV3_patch.sol) runs the same attack contract against both
+versions:
+
+```bash
+_shared/run_poc.sh 2025-11-DRLVaultV3_exp --match-path test/DRLVaultV3_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_vaultDrained` (control, original code) | PASS: vault 100,000 USDC → 0 USDC + 0.000120518513556060 WETH; attacker keeps 27.121940162683838208 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Price deviates from TWAP`; vault keeps 100,000 USDC, attacker 0 WETH |
+| `test_patched_swapAtHonestPriceStillWorks` (functionality) | PASS: at the honest price 1 WETH quotes 3,598.906018 USDC, and `swapToWETH(10,000 USDC)` swaps for 2.775457338100008577 WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" jumps to the `require` in `_checkTwap()` that
+rejects the crashed spot tick.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

@@ -1,0 +1,52 @@
+--- a/ESTToken.sol
++++ b/ESTToken.sol
+@@ -415,26 +415,8 @@
+         require(!_blackList[from], "The address is blacklisted");
+         require(!_blackList[to], "The address is blacklisted");
+ 
+-        // 执行上一笔卖出的延迟销毁（只在非买入时触发，避免sync破坏K值）
+-        if (_pendingSellBurn > 0 && !ammPairs[from] && uniswapV2Pair != address(0) && _tTotal > minSupply) {
+-            uint256 burnAmount = _pendingSellBurn;
+-            _pendingSellBurn = 0;
+-            uint256 pairBalance = _tOwned[uniswapV2Pair];
+-            uint256 maxBurn = pairBalance / 10; // 最多销毁pair余额的50%，保证交易深度
+-            if (burnAmount > maxBurn) {
+-                burnAmount = maxBurn;
+-            }
+-            // 确保销毁后总量不低于下限
+-            if (_tTotal.sub(burnAmount) < minSupply) {
+-                burnAmount = _tTotal.sub(minSupply);
+-            }
+-            if (burnAmount > 0) {
+-                _tOwned[uniswapV2Pair] = _tOwned[uniswapV2Pair].sub(burnAmount);
+-                _tTotal = _tTotal.sub(burnAmount);
+-                emit Transfer(uniswapV2Pair, address(0), burnAmount);
+-                IUniswapV2Pair(uniswapV2Pair).sync();
+-            }
+-        }
++        // Fix: no deferred "sell burn" out of the pair. Burning EST straight from the pair's balance
++        // and then calling sync() deleted reserve without paying anything out (x*y=k broken).
+ 
+         bool isAddLdx;
+         if (to == uniswapV2Pair) {
+@@ -461,8 +443,6 @@
+             takeFee = false;
+         }
+ 
+-        bool isSell = ammPairs[to] && !isAddLdx;
+-
+         if (!_isExcludedFromFee[from] && !_isExcludedFromFee[to]) {
+             if (!swapsEnabled) {
+                 require(!ammPairs[from], 'no start'); // 只禁止买入
+@@ -504,11 +484,6 @@
+ 
+             emit Transfer(from, to, transferAmount);
+             emit Transfer(from, feeWallet, feeAmount);
+-
+-            // 非白名单卖出：记录待销毁数量（扣税后进入pair的部分）
+-            if (isSell) {
+-                _pendingSellBurn += transferAmount;
+-            }
+         } else {
+             _tOwned[from] = _tOwned[from].sub(amount);
+             _tOwned[to] = _tOwned[to].add(amount);

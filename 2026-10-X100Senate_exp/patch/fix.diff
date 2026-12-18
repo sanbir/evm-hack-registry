@@ -1,0 +1,27 @@
+--- a/project/contracts/Senate.sol
++++ b/project/contracts/Senate.sol
+@@ -38,6 +38,7 @@
+     uint256 public constant LIST_CAP = 4 * MAX_SENATE;
+     uint256 public constant MIN_VOTING_PERIOD = 1 days;
+     uint256 public constant MAX_VOTING_PERIOD = 30 days;
++    uint256 public constant EXECUTION_DELAY = 1 days;
+ 
+     uint256 public constant MAX_DESCRIPTION_LENGTH = 255;
+ 
+@@ -94,6 +95,7 @@
+     error InvalidSenateSize(uint256 size, uint256 min, uint256 max);
+     error InvalidVotingPeriod(uint256 period, uint256 min, uint256 max);
+     error SameValue(uint256 value);
++    error ExecutionTooEarly(uint256 id, uint256 executableAt);
+ 
+     modifier onlySenate() {
+         require(_msgSender() == address(this), NotSenate(_msgSender()));
+@@ -165,6 +167,8 @@
+ 
+     function execute(uint256 id) external {
+         Proposal storage proposal = _requireOpen(id);
++        uint256 executableAt = proposal.createdAt + EXECUTION_DELAY;
++        require(block.timestamp >= executableAt, ExecutionTooEarly(id, executableAt));
+ 
+         uint256 size = senateSize;
+         (uint256 support, address[] memory seats) = _tally(id);

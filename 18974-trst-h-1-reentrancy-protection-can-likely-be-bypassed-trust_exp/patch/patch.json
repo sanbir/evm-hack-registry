@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear the reentrancy guard only when the outermost execute ends",
+  "summary": "`_nonReentrantBefore` now returns whether the guard was already on, and `_execute` calls `_nonReentrantAfter()` only when it was not. A permitted reentry by the integration leaves the guard set, so the controller's second `execute` inside the same pull needs `REENTRANCY` and reverts; only the one capped 400 TOK pull is paid.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/lukso-network/lsp-smart-contracts/commit/585ba7103121d17a11e4ebc061ebf401f8cdbac7",
+    "note": "Trust Security recommended restoring the pre-call value in _nonReentrantAfter. LUKSO applied a different fix (PR #576, commit 585ba71, confirmed in Trust's mitigation review): _nonReentrantBefore returns isReentrantCall and _execute / _executeRelayCall skip _nonReentrantAfter when it is true, so the guard stays on until the first call to the KeyManager returns. The PoC's KeyManager has only execute and no setData special case, so the patch applies the same two changes to its _nonReentrantBefore and _execute; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18974-trst-h-1-reentrancy-protection-can-likely-be-bypassed-trust.sol",
+      "patched": "patch/src/test/18974-trst-h-1-reentrancy-protection-can-likely-be-bypassed-trust.sol"
+    }
+  ],
+  "test": "test/18974-trst-h-1-reentrancy-protection-can-likely-be-bypassed-trust_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "double pull failed",
+    "label": "Reverts with double pull failed: the reentrant pull is rejected, only the capped 400 TOK pull is paid and the run is rolled back"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 192,
+    "occurrence": 1,
+    "title": "Fix: the permitted reentry leaves the guard on",
+    "text": "The integration's setReceipt call entered while the guard was already on, so isReentrantCall is true and _execute skips _nonReentrantAfter(). _reentrancyStatus stays true while the outer pull is still running. Only the outermost execute clears it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 313,
+      "title": "Same attack: the controller starts the one 400 TOK pull",
+      "text": "run() checks the setup as before (1,000 TOK in the profile, spent 0, CALL for the controller, REENTRANCY for the integration) and poke sends the pull through the KeyManager."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 245,
+      "title": "The guard turns on for the outer execute",
+      "text": "_reentrancyStatus was false, so this is the outermost call: isReentrantCall is false and the guard is set to true."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 146,
+      "title": "The integration writes its receipt through the KeyManager",
+      "text": "The allowance module checked the cap (0 + 400 <= 400) and called the integration before paying. The integration holds REENTRANCY, so its setReceipt execute is allowed, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 192,
+      "occurrence": 1,
+      "title": "Fix: the permitted reentry leaves the guard on",
+      "text": "setReceipt was a reentrant call, so _nonReentrantAfter() is skipped. In the vulnerable run this is where the guard was cleared."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 230,
+      "occurrence": 1,
+      "title": "The controller's second execute is rejected",
+      "text": "The integration calls reenter() and the controller sends a second pull. The guard is still on, so _nonReentrantBefore checks the REENTRANCY bit. The controller has only CALL, so _requirePermissions reverts with NotAuthorised(\"REENTRANCY\")."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 150,
+      "title": "The reentry is caught and counted as blocked",
+      "text": "The integration's try/catch records reentryBlocked = 1. The outer pull then finishes: spent becomes 400 TOK and the profile pays 400 TOK once."
+    },
+    {
+      "contract": "exploit",
+      "line": 303,
+      "title": "One pull, not two: the run reverts",
+      "text": "The controller holds 400 TOK, not 800, so run()'s own check reverts with double pull failed and the whole transaction is rolled back. The profile keeps all 1,000 TOK."
+    }
+  ]
+}

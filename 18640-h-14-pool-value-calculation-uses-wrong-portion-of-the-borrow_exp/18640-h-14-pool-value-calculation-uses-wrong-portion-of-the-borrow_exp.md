@@ -89,6 +89,61 @@ The LP who redeems the whole supply receives 10,300 USD. The accounting that use
 
 Add the complement of the receiver factor, `totalBorrowingFees - applyFactor(totalBorrowingFees, borrowingFeeReceiverFactor)`, which is the change in gmx-synthetics pull request 84. With these inputs the added term is 700 and the withdrawal is 10,700.
 
+## Fix
+
+**Add the pool's slice of the borrowing fees to the pool value.** `getPoolValue` applies the
+pool factor, `Precision.FLOAT_PRECISION - borrowingFeeReceiverFactor`, to the total borrowing
+fees instead of the receiver factor. Only these two lines change: the storage layout, the
+interface and the PoC's `MarketFixed` control are as before. This is the form GMX shipped in
+gmx-synthetics commit
+[6519d25](https://github.com/gmx-io/gmx-synthetics/commit/6519d256ee20db74cef5fe2a795a18d26e1bd7dc).
+
+```diff
+         uint256 value = longTokenUsd + shortTokenUsd;
+         uint256 totalBorrowingFees = borrowingFeesLong;
+         totalBorrowingFees += borrowingFeesShort;
+-        uint256 borrowingFeeReceiverFactor_ = borrowingFeeReceiverFactor;
+-        value += Precision.applyFactor(totalBorrowingFees, borrowingFeeReceiverFactor_); // @> VULN: fee-receiver slice added as pool value
++        uint256 borrowingFeePoolFactor_ = Precision.FLOAT_PRECISION - borrowingFeeReceiverFactor; // FIX: the pool's factor
++        value += Precision.applyFactor(totalBorrowingFees, borrowingFeePoolFactor_); // FIX: only the pool's slice is added
+         return value;
+     }
+```
+
+**Why it stops the exploit.** The harm is the withdrawal priced with the receiver's 300 instead
+of the pool's 700. With the fix, `applyFactor(1000, 70%)` is 700, the pool value is 10,700 and a
+full withdrawal pays the LP 10,700, leaving only the receiver's 300 in the market. The run's
+check that it recorded the buggy 10,300 (`require(market.poolValue() == 10_300e18, "buggy value")`)
+reverts with `buggy value` and the whole run is rolled back: no 10,300 underpayment happens.
+
+**Provenance.** GMX's commit 6519d25 ("fix calculation of borrowing fees in pool value",
+authored 2023-03-24) sets `borrowingFeePoolFactor = Precision.FLOAT_PRECISION -
+dataStore.getUint(Keys.BORROWING_FEE_RECEIVER_FACTOR)` and adds
+`Precision.applyFactor(totalBorrowingFees, borrowingFeePoolFactor)`; current gmx-synthetics
+`MarketUtils.getPoolValue` still has that form. The judging report's recommendation
+(`totalBorrowingFees - applyFactor(totalBorrowingFees, receiverFactor)`) gives the same 700 with
+these inputs; the patch uses the shipped form. The "pull request 84" link cited above and in the
+sponsor's reply now resolves to an unrelated 2024 pull request in gmx-io/gmx-synthetics; the
+commit above is where the change is.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18640-h-14-pool-value-calculation-uses-wrong-portion-of-the-borrow.sol](patch/src/test/18640-h-14-pool-value-calculation-uses-wrong-portion-of-the-borrow.sol);
+[test/18640-h-14-pool-value-calculation-uses-wrong-portion-of-the-borrow_patch.sol](test/18640-h-14-pool-value-calculation-uses-wrong-portion-of-the-borrow_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_withdrawal_uses_receiver_slice` (control, original code) | PASS: pool value 10,300, fair 10,700, LP paid 10,300, short 400 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `buggy value`; nothing paid; the same seeded state is valued at 10,700, the LP is paid 10,700 and 300 remains |
+| `test_patched_poolValueAndPartialWithdrawal` (functionality) | PASS: pool value 11,000 at a 0% receiver factor, 10,000 at 100%, 10,750 at 25%; an LP with half the supply is paid 5,350 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed market. "Go to the fix" stops on the line that now adds the pool's 700.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,19 @@
+--- a/contracts/Arbitrator.sol
++++ b/contracts/Arbitrator.sol
+@@ -214,6 +214,7 @@
+     ) external payable nonReentrant onlyRelayer {
+         // Set `claiming` to 1 and check it in `receiveMessage`
+         assembly {
++            tstore(finalizeMessageHash.slot, 0) // FIX: no hash may carry over from an earlier claim
+             tstore(claiming.slot, 1)
+         }
+         // Call the claim interface of source chain message service
+@@ -226,6 +227,8 @@
+         bytes32 _finalizeMessageHash;
+         assembly {
+             _finalizeMessageHash := tload(finalizeMessageHash.slot)
++            tstore(finalizeMessageHash.slot, 0) // FIX: consume the hash, it authenticates this claim only
++            tstore(claiming.slot, 0)
+         }
+         require(
+             _finalizeMessageHash == keccak256(abi.encode(_sourceChainL1Gateway, _receiveValue, _receiveCallData)),

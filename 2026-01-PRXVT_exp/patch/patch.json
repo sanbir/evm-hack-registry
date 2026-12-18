@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Settle rewards for both sides of every stPRXVT transfer",
+  "summary": "`PRXVTStaking` now overrides OpenZeppelin's `_update` so that a transfer between two accounts first runs the `updateReward` bookkeeping for the sender and the receiver. A receiver's `userRewardPerTokenPaid` is set to the current `rewardPerToken()` before the stPRXVT arrives, so `earned()` no longer counts transferred shares as if they had been staked since `rewardPerToken` was 0.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/CertiKAlert/status/2006685174587605315",
+    "note": "CertiK's incident analysis names the cause: claimReward() runs updateReward(), whose earned() pays on the wallet's current stPRXVT balance against a checkpoint that a plain transfer never set. No PRXVT post-mortem, fix commit or patched redeploy was found (searched the web, DeFiHackLabs' entry, CertiK's alert thread). The code fix is ours: it is the write-up's remediation item 1 (settle both parties in _update), restricted to transfers (from and to both non-zero) because stake() and withdraw() already settle msg.sender before they mint or burn, and skipping the second settlement on a self-transfer so a boosted account's stored rewards are not multiplied twice. Same storage layout (no new state), no constructor or immutable change, same external interface."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xdac30a5e2612206e2756836ed6764ec5817e6fff",
+      "chainId": 8453,
+      "contractName": "PRXVTStaking",
+      "files": ["src/PRXVTStaking.sol"]
+    }
+  ],
+  "test": "test/PRXVT_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No profit: every fresh helper's earned() is 0, nothing is claimed, the attacker only gets its 400,000 stPRXVT principal back"
+  },
+  "fix": {
+    "contract": "0xdac30a5e2612206e2756836ed6764ec5817e6fff",
+    "file": "src/PRXVTStaking.sol",
+    "line": 510,
+    "title": "Fix: the receiver is checkpointed before the shares arrive",
+    "text": "The transfer to the fresh helper now goes through the overridden _update(), which settles the sender and then the receiver: userRewardPerTokenPaid[helper] is set to the current rewardPerToken() while its balance is still 0. When the 400,000 stPRXVT land, earned(helper) = 400,000 x (rewardPerToken - rewardPerToken) = 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/PRXVT_exp.sol",
+      "line": 201,
+      "title": "Same attack: deploy a fresh helper via CREATE2",
+      "text": "attack() deploys a brand-new Attack2 helper with no staking history, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/PRXVT_exp.sol",
+      "line": 208,
+      "title": "Move the whole stPRXVT balance to it",
+      "text": "Attack1 transfers its 400,000 stPRXVT to the helper. This is a plain ERC20 transfer, which the patched contract now intercepts."
+    },
+    {
+      "contract": "0xdac30a5e2612206e2756836ed6764ec5817e6fff",
+      "file": "src/PRXVTStaking.sol",
+      "line": 510,
+      "title": "Fix: the helper is settled before it receives the shares",
+      "text": "_update() settles the sender, then the receiver: the helper's checkpoint becomes the current rewardPerToken() while it still holds nothing, so it is credited 0."
+    },
+    {
+      "contract": "0xdac30a5e2612206e2756836ed6764ec5817e6fff",
+      "file": "src/PRXVTStaking.sol",
+      "line": 153,
+      "occurrence": 19,
+      "title": "earned(helper) is now 0",
+      "text": "Attack2.execute() asks earned() for itself. With the checkpoint equal to rewardPerToken(), the balance term is 400,000 x 0, so the helper skips claimReward() and only hands the stPRXVT back."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/PRXVT_exp.sol",
+      "line": 232,
+      "title": "Withdraw: only the principal comes back",
+      "text": "The loop runs until gas runs low and claims nothing. withdraw() finds no PRXVT to forward and returns only the 400,000 stPRXVT the attacker staked; the reward reserve is untouched."
+    }
+  ]
+}

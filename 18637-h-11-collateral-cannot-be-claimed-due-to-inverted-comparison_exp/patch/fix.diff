@@ -1,0 +1,13 @@
+--- a/test/18637-h-11-collateral-cannot-be-claimed-due-to-inverted-comparison.sol
++++ b/test/18637-h-11-collateral-cannot-be-claimed-due-to-inverted-comparison.sol
+@@ -145,8 +145,8 @@
+         uint256 claimedAmount = dataStore.getUint(Keys.claimedCollateralAmountKey(market, token, timeKey, account));
+ 
+         uint256 adjustedClaimableAmount = Precision.applyFactor(claimableAmount, claimableFactor);
+-        // @> VULN: inverted comparison. claimedAmount starts at 0, so any positive adjusted amount reverts and the collateral can never be paid out.
+-        if (adjustedClaimableAmount >= claimedAmount) {
++        // FIX: revert only when nothing remains to claim (adjusted <= claimed). A fresh credit (claimed 0) is paid out.
++        if (adjustedClaimableAmount <= claimedAmount) {
+             revert CollateralAlreadyClaimed(adjustedClaimableAmount, claimedAmount);
+         }
+ 

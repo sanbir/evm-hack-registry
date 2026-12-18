@@ -1,0 +1,25 @@
+--- a/src/BCE.sol
++++ b/src/BCE.sol
+@@ -249,7 +249,9 @@
+ 
+                 uint256 per = reserveBCE / 2100000 ether;
+                 per = per >= 10 ? 10 : per;
+-                scheduledDestruction += (value * per * 10) / 100;
++                uint256 destruction = (value * per * 10) / 100; // burned from the seller, never from the pair
++                super._update(from, address(0), destruction);
++                value -= destruction;
+             }
+         } else {
+             if (lastBuyTime[to] == 0) lastBuyTime[to] = block.timestamp;
+@@ -260,11 +262,6 @@
+                     IUniswapV2Pair(_uniswapV2Pair).sync();
+                     lastBurnPool++;
+                 }
+-                if (scheduledDestruction > 0) {
+-                    super._update(_uniswapV2Pair, address(0), scheduledDestruction);
+-                    IUniswapV2Pair(_uniswapV2Pair).sync();
+-                    scheduledDestruction = 0;
+-                }
+                 if (value == 0.3 ether) {
+                     require(reserveBCE > 0, 'no liquidity');
+                     require((balanceOf(from) * reserveUSDT) / reserveBCE >= 200 ether, 'lt 200u');

@@ -1,0 +1,55 @@
+--- a/src/CheckoutPool.sol
++++ b/src/CheckoutPool.sol
+@@ -59,6 +59,11 @@
+     mapping(address depositAddress => CheckoutState checkout)
+         internal _CHECKOUTS_;
+ 
++    /// @dev Appended after the existing state variables (storage layout unchanged).
++    address public operator;
++
++    error OnlyOperatorAllowed(address caller, address operator);
++
+     modifier allowedSwapTarget(address target) {
+         if (!(_ALLOW_ALL_ || _ALLOWED_SWAP_TARGETS_[target])) {
+             revert SwapTargetNotAllowed(target);
+@@ -69,6 +74,13 @@
+     modifier allowedBridgeTarget(address target) {
+         if (!(_ALLOW_ALL_ || _ALLOWED_BRIDGE_TARGETS_[target])) {
+             revert BridgeTargetNotAllowed(target);
++        }
++        _;
++    }
++
++    modifier onlyOperator() {
++        if (msg.sender != operator) {
++            revert OnlyOperatorAllowed(msg.sender, operator);
+         }
+         _;
+     }
+@@ -98,6 +110,10 @@
+         Create2ForwarderFactory fowarderFactory
+     ) external onlyOwner {
+         FORWARDER_FACTORY = fowarderFactory;
++    }
++
++    function setOperator(address newOperator) external onlyOwner {
++        operator = newOperator;
+     }
+ 
+     // TODO: Support a timelock on this function.
+@@ -186,6 +202,7 @@
+         external
+         notExpired(_CHECKOUTS_[depositAddress].params.expiration)
+         allowedSwapTarget(swapParams.target)
++        onlyOperator
+     {
+         // Read checkout state from storage.
+         CheckoutState storage checkout = _getCheckout(depositAddress);
+@@ -254,6 +271,7 @@
+         external
+         notExpired(_CHECKOUTS_[depositAddress].params.expiration)
+         allowedBridgeTarget(bridgeParams.target)
++        onlyOperator
+     {
+         // Read checkout state from storage.
+         // Note: Read the whole thing into memory since we use it later.

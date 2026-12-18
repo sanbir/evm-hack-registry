@@ -73,3 +73,59 @@ sequenceDiagram
     Note over Pair: reported balance jumps with no transfer
     Holder->>Pair: swap out the WBNB
 ```
+
+## Fix
+
+**Burn in reflection units and shrink `_rTotal` with `_tTotal`.** `_burn()` now reads its argument
+as token units, the unit `totalSupply()` and the `Transfer` event already use. It converts the
+amount to reflection units at the current rate (`rValue = _value * _getRate()`), checks and debits
+that from the burner's `_rOwned` and from `_rTotal`, and debits `_value` from `_tTotal` (and from
+`_tOwned` when the burner is an excluded account). Nothing else changes: no storage layout,
+interface or constructor change.
+
+```diff
+ 	function _burn(address _who, uint256 _value) internal {
+-		require(_value <= _rOwned[_who]);
+-		_rOwned[_who] = _rOwned[_who].sub(_value);
++		uint256 rValue = _value.mul(_getRate());
++		require(rValue <= _rOwned[_who]);
++		_rOwned[_who] = _rOwned[_who].sub(rValue);
++		if (_isExcluded[_who]) _tOwned[_who] = _tOwned[_who].sub(_value);
++		_rTotal = _rTotal.sub(rValue);
+ 		_tTotal = _tTotal.sub(_value);
+ 		emit Transfer(_who, address(0), _value);
+ 	}
+```
+
+**Why it stops the exploit.** The attack needs the first burn to cut `_tTotal` by
+692849680681943412647198 without touching `_rTotal`, which collapses the pair's reported balance to 1.
+With the fix the same argument is checked in token units: the holder's balance is worth
+66462928506961545 units, so `require(rValue <= _rOwned[_who])` reverts and neither supply moves.
+`sync` then stores the pair's real balance, 681556431511614227095644, as the reserve. `burn(3)` is
+now an ordinary 3-unit burn that takes reflection units off `_rTotal` too, so the rate and the
+pair's `balanceOf` stay put. The final `swap` sees no tokens paid in and reverts with
+`Pancake: INSUFFICIENT_INPUT_AMOUNT`; the pair keeps all 124.702548070145220572 WBNB.
+
+**Provenance.** No EyeOnTheSky post-mortem, fix commit or fixed redeploy was found. The code change
+is ours: the one-unit-system burn described above, written the way the token's own `deliver()` and
+`_reflectFee()` already handle reflection amounts (`tAmount * currentRate` taken off both
+`_rOwned` and `_rTotal`), plus the `_tOwned` debit an excluded holder needs so its balance drops too.
+
+**Verified with Foundry.** The patched source ([patch/src/Token.sol](patch/src/Token.sol)) is compiled
+with the on-chain contract's exact compiler settings (solc 0.8.2, optimizer off) and etched over the
+live token at the fork block ([patch/runtime/](patch/runtime/0x6b9fb752ac6b37c20e975b2f5ffb38806be16a7e.hex)).
+[test/EyeOnTheSky_patch.sol](test/EyeOnTheSky_patch.sol) runs the receipt's calls against both versions:
+
+```bash
+_shared/run_poc.sh 2026-11-EyeOnTheSky_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_burnsDrainPairWBNB` (control, original code) | PASS: 124.702548070145220571 WBNB out, 1 wei left in the pair |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: first burn reverts, reserve stays 681556431511614227095644, `burn(3)` leaves the pair's balance unchanged, the swap reverts with `Pancake: INSUFFICIENT_INPUT_AMOUNT`; the pair keeps 124.702548070145220572 WBNB |
+| `test_patched_burnReducesOnlyBurnerAndSupply` (burn still works) | PASS: the holder burns 33231464253480772 of 66462928506961545 units; its balance and `totalSupply` drop by exactly that, the pair's balance does not move, and burning more than the balance reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same calls against the fixed `_burn()`. "Go to the fix" stops on the balance check that rejects the
+reflection-sized burn.

@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make VeryFastRouter.swap non-reentrant",
+  "summary": "`swap()` now takes a reentrancy lock, as Cyfrin recommended. A pair that `swap()` calls into can no longer call `swap()` again to feed its own return values into the `ethAmount` accounting, so the malicious pair's re-entrant sell reverts and the victim's whole swap is rolled back.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2023-06-01-Sudoswap.md",
+    "note": "Cyfrin recommended validating the pairs passed to VeryFastRouter::swap and making swap non-reentrant. Sudoswap acknowledged the finding and shipped no change (pairs are validated client-side); the latest VeryFastRouter.sol in sudoswap/lssvm2 still has no reentrancy guard and no pair check in swap(). The patch applies the non-reentrant half with a minimal lock modifier. The pair-validation half needs the LSSVM pair factory (factory.isValidPair), which this reduced model does not have: the Exploit deploys the router with no factory, so a registry it controls would validate nothing."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18412-malicious-pair-can-re-enter-veryfastrouter-to-drain-original.sol",
+      "patched": "patch/src/test/18412-malicious-pair-can-re-enter-veryfastrouter-to-drain-original.sol"
+    }
+  ],
+  "test": "test/18412-malicious-pair-can-re-enter-veryfastrouter-to-drain-original_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "REENTRANCY",
+    "label": "Reverts with REENTRANCY: the victim's swap is rolled back and the attacker gets 0 of the 100 ETH"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 93,
+    "occurrence": 2,
+    "title": "Fix: the re-entrant swap() call reverts",
+    "text": "The victim's swap() took the lock on entry. When EvilPair, called by that swap(), calls swap() again with a sell order on itself, require(!_entered) fails with REENTRANCY. The malicious pair never gets to report a fake outputAmount, and the revert unwinds the re-entrant call, the buy order and the victim's swap: the 100 ETH stays with its owner."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 355,
+      "title": "Same attack: the victim places its tricked swap",
+      "text": "The victim, tricked into a buy order on the attacker's pair, calls VeryFastRouter.swap with its whole 100 ETH and recycleETH = true, exactly as before."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 94,
+      "title": "swap() takes the lock",
+      "text": "The new nonReentrant modifier finds the lock free and sets _entered = true for the rest of this swap() call."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 146,
+      "title": "The ETH still goes to the unvalidated pair",
+      "text": "swap() forwards the 100 ETH to EvilPair.swapTokenForSpecificNFTs, as in the vulnerable run; the fix does not change this call. EvilPair then has the Attacker call router.swap with a sell order on EvilPair, hoping the router will credit and refund the 100 ETH to it."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 93,
+      "occurrence": 2,
+      "title": "Fix: the re-entrant call reverts",
+      "text": "require(!_entered) fails with REENTRANCY before the sell order runs. The revert bubbles up through EvilPair, the victim's swap and run(): nothing is drained and the attacker ends with 0 ETH."
+    }
+  ]
+}

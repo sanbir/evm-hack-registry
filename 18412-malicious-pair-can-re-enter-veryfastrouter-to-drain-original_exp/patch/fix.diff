@@ -1,0 +1,29 @@
+--- a/test/18412-malicious-pair-can-re-enter-veryfastrouter-to-drain-original.sol
++++ b/test/18412-malicious-pair-can-re-enter-veryfastrouter-to-drain-original.sol
+@@ -88,16 +88,16 @@
+         require(success, "ETH_TRANSFER_FAILED");
+     }
+ 
+-    /**
+-     * @dev Performs a batch of sells and buys. Sells first, then buys, then a
+-     *      single ETH refund of the virtual `ethAmount`.
+-     *
+-     *      VULNERABILITY: this function is NOT `nonReentrant` and NEVER checks
+-     *      that `order.pair` is a factory-deployed pair. A malicious pair can
+-     *      therefore re-enter `swap` mid-execution and manipulate the return
+-     *      values that drive the `ethAmount` accounting below.
+-     */
+-    function swap(Order calldata swapOrder) external payable returns (uint256[] memory results) {
++    bool private _entered; // FIX: reentrancy lock for swap()
++    modifier nonReentrant() {
++        require(!_entered, "REENTRANCY"); // FIX: a pair called by swap() cannot call swap() again
++        _entered = true;
++        _;
++        _entered = false;
++    }
++    /// @dev Performs a batch of sells and buys. Sells first, then buys, then a single ETH refund of the
++    ///      virtual `ethAmount`. FIX: `nonReentrant`, so no pair can re-enter and steer that accounting.
++    function swap(Order calldata swapOrder) external payable nonReentrant returns (uint256[] memory results) {
+         uint256 ethAmount = msg.value;
+ 
+         results = new uint256[](swapOrder.buyOrders.length + swapOrder.sellOrders.length);

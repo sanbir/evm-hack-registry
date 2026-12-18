@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the withdrawal by the underlying token's decimals, not the LP token's",
+  "summary": "`ProtocolInfoS` gains an `underlyingScale` (10**underlying decimals) that the Controller fills in, and `withdrawFromProtocol` converts the vault-currency amount with it instead of the LP token's `uScale`. For a USDC vault on cUSDC the conversion is 1e6/1e6, so a 1e12 request stays 1e12 and `calcShares` burns 1000000 USDC of cUSDC instead of 100000000.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2023-01-derby-judging/issues/132",
+    "note": "hyh's recommendation (Sherlock 2023-01 Derby, issue 132): add the underlying token decimals to ProtocolInfoS, populate it, and use it for the conversion. Derby confirmed and linked its fix PR derbyfinance/derby-yield-optimiser#221, which the reporter reviewed as 'Looks ok', but that repository is no longer public (GitHub returns 404), so the shipped diff could not be read. The patch implements the recommendation: one struct field appended to ProtocolInfoS, set in the PoC Controller's constructor from the underlying token's decimals(), and the one scale line in withdrawFromProtocol. The Controller constructor's signature and the Exploit are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/12293-h-11-vaults-withdrawfromprotocol-incorrectly-scales-amount-t.sol",
+      "patched": "patch/src/test/12293-h-11-vaults-withdrawfromprotocol-incorrectly-scales-amount-t.sol"
+    }
+  ],
+  "test": "test/12293-h-11-vaults-withdrawfromprotocol-incorrectly-scales-amount-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "scaled",
+    "label": "Reverts with scaled: the withdrawal stays 1e12 (1000000 USDC), so the exploit's check for the 100x 1e14 pull fails and 200000000 USDC of cUSDC stays in Compound"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 231,
+    "title": "Fix: convert into the underlying's decimals, 1e12 stays 1e12",
+    "text": "_amount = (_amount * protocol.underlyingScale) / uScale. underlyingScale is 10**USDC decimals (1e6) and the vault's uScale is 1e6, so the 1000000 USDC request stays 1e12 raw. calcShares receives an amount in underlying decimals, as its NatSpec requires, instead of the 1e14 the LP token's 1e8 scale produced."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 278,
+      "title": "Same attack: the vault's Compound book is 200000000 USDC of cUSDC",
+      "text": "run() starts exactly as before. checkpoint reads the vault's 2e14 cUSDC, 200000000 USDC at Compound's 1.0 mantissa."
+    },
+    {
+      "contract": "exploit",
+      "line": 279,
+      "title": "Ask withdrawFromProtocol for 1000000 USDC",
+      "text": "The same call with 1e12 raw units, the report's example request."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 228,
+      "title": "Protocol info now carries the underlying scale",
+      "text": "ProtocolInfoS still has uScale = 1e8 for cUSDC, and now also underlyingScale = 1e6, which the Controller set from USDC's decimals()."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 231,
+      "title": "Fix: 1e12 * 1e6 / 1e6 stays 1e12",
+      "text": "The conversion uses underlyingScale instead of the LP token's uScale. The amount handed to calcShares is 1e12 USDC, not 1e14."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 164,
+      "title": "calcShares returns 1e12 cUSDC",
+      "text": "shares = (1e12 * 10**16) / 1e16 = 1e12. The vault approves and redeems exactly the shares worth the request."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 191,
+      "title": "Compound pays back 1000000 USDC",
+      "text": "Redeeming 1e12 cUSDC yields 1e12 raw USDC. 199000000 USDC of cUSDC stays on the vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 283,
+      "title": "The exploit's 100x check fails",
+      "text": "run() requires lastScaled == 1e14. The patched vault scaled to 1e12, so the require reverts with scaled and the whole run is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+--- a/src/TTSwap_Market.sol
++++ b/src/TTSwap_Market.sol
+@@ -279,7 +279,7 @@
+         bytes calldata _valuedata,
+         address _trader,
+         bytes calldata signature
+-    ) external payable override guardedEntry msgValue returns (bool) {
++    ) external payable override onlyMarketor guardedEntry msgValue returns (bool) {
+         _checkTrader(_trader);
+         if (_initial.amount0() < 500000 || _initial.amount0() > 2 ** 109)
+             revert TTSwapError(36);

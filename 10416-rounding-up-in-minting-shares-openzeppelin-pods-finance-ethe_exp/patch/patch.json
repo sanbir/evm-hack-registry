@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Round queued-deposit shares down instead of up",
+  "summary": "`_processDeposit` now computes `assets * supply / currentAssets` (round down) instead of `mulDivUp`. A deposit worth less than one share mints 0 shares, so a 1-wei deposit no longer receives a full share redeemable against the vault's 1000e18 assets.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/pods-finance/yield-contracts/commit/a21142092006acbe9c67fcd6993bf2b9591f26aa",
+    "note": "OpenZeppelin recommended rounding down when minting vault shares; Pods fixed it in PR #46 (https://github.com/pods-finance/yield-contracts/pull/46), commit a211420 changing mulDiv(supply, currentAssets, Math.Rounding.Up) to Math.Rounding.Down in BaseVault._processDeposit. The PoC's library has only mulDivUp, so the patch writes the round-down division inline on the same line. The same commit also rounds withdraw() shares up, which this PoC does not exercise and the patch leaves out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/10416-rounding-up-in-minting-shares-openzeppelin-pods-finance-ethe.sol",
+      "patched": "patch/src/test/10416-rounding-up-in-minting-shares-openzeppelin-pods-finance-ethe.sol"
+    }
+  ],
+  "test": "test/10416-rounding-up-in-minting-shares-openzeppelin-pods-finance-ethe_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "extra share",
+    "label": "Reverts with extra share: the 1-wei deposit mints 0 shares, nothing is redeemed, the vault keeps its 1000e18 assets"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 76,
+    "title": "Fix: shares are rounded down",
+    "text": "_processDeposit computes 1 * 100 / 1000e18 with plain integer division, which is 0. The 1-wei deposit is worth a tiny fraction of a share and now mints nothing instead of a whole share."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "Same attack: the attacker has 1 wei",
+      "text": "run() starts as before. The vault holds 1000e18 assets against 100 shares, so one share is worth 10e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Process the queued 1-wei deposit",
+      "text": "processQueuedDeposit pulls the wei and calls _processDeposit with currentAssets = 1000e18, unchanged."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 76,
+      "title": "Fix: 1 wei rounds down to 0 shares",
+      "text": "shares = 1 * 100 / 1000e18 = 0. The vulnerable mulDivUp returned 1 here."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "title": "No share is recorded",
+      "text": "lastShares is 0 and _mint adds nothing: supply stays 100 and the attacker holds no shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "The extra share is not there",
+      "text": "The run requires a balance of 1 share before redeeming it. The balance is 0, so require reverts with extra share and the whole run is rolled back: nothing is redeemed and the vault keeps all 1000e18 assets."
+    }
+  ]
+}

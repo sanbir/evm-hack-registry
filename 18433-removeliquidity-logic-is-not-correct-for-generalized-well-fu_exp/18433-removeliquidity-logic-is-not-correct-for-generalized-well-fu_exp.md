@@ -136,6 +136,104 @@ returns the reserve amounts underlying a given LP quantity, so the Well function
 itself decides how much to return and can preserve its own invariant
 ([commit 5271e9a](https://github.com/BeanstalkFarms/Basin/pull/57/commits/5271e9a454d1dd04848c3a7ce85f7d735a5858a0)).
 
+## Fix
+
+**Let the Well function decide what removeLiquidity pays out.** `removeLiquidity` no longer
+computes `lpAmountIn * reserves[i] / lpTokenSupply` itself: it calls the new
+`IWellFunction.calcLPTokenUnderlying` through an internal `_calcLPTokenUnderlying` helper. This is
+the fix Beanstalk shipped ([Basin commit 5271e9a](https://github.com/BeanstalkFarms/Basin/pull/57/commits/5271e9a454d1dd04848c3a7ce85f7d735a5858a0)).
+The finding's `QuadraticWell` must now implement that function, so it gets one. No storage
+variable and no other function changes.
+
+```diff
+     function calcLpTokenSupply(uint[] memory reserves, bytes calldata data)
+         external
+         view
+         returns (uint lpTokenSupply);
++    function calcLPTokenUnderlying(uint lpTokenAmount, uint[] memory reserves, uint lpTokenSupply, bytes calldata data)
++        external
++        view
++        returns (uint[] memory underlyingAmounts); // FIX: the Well function decides what an LP token redeems for
+ }
+```
+
+```diff
++    /// @dev FIX: s is linear in b_0 (ds/db_0 = 1) and quadratic in b_1, so the only payout that keeps
++    ///      the invariant AND pays every LP token the same (no gain from exiting first) is l of token 0
++    ///      for l LP, b_1 unchanged. (For constant product the same rule gives the proportional split.)
++    function calcLPTokenUnderlying(uint lpTokenAmount, uint[] memory reserves, uint, bytes calldata)
++        external
++        pure
++        override
++        returns (uint[] memory underlyingAmounts)
++    {
++        underlyingAmounts = new uint[](reserves.length);
++        underlyingAmounts[0] = lpTokenAmount;
++    }
+```
+
+```diff
++    function _calcLPTokenUnderlying(
++        Call memory _wellFunction,
++        uint lpTokenAmount,
++        uint[] memory reserves,
++        uint lpTokenSupply
++    ) internal view returns (uint[] memory tokenAmounts) {
++        tokenAmounts = IWellFunction(_wellFunction.target).calcLPTokenUnderlying(lpTokenAmount, reserves, lpTokenSupply, _wellFunction.data);
++    }
+ ...
+         tokenAmountsOut = new uint[](_tokens.length);
+         _burn(msg.sender, lpAmountIn);
++        tokenAmountsOut = _calcLPTokenUnderlying(wellFunction(), lpAmountIn, reserves, lpTokenSupply); // FIX
+         for (uint i; i < _tokens.length; ++i) {
+-            tokenAmountsOut[i] = (lpAmountIn * reserves[i]) / lpTokenSupply; // @> VULN: fixed proportional split assumes a LINEAR Well function; wrong for non-linear curves -> LP value mis-distributed
+             if (tokenAmountsOut[i] < minTokenAmountsOut[i]) revert SlippageOut(tokenAmountsOut[i], minTokenAmountsOut[i]);
+```
+
+**Why it stops the exploit.** The attack needs the proportional split: the first LP burns 2.25e18
+of 3e18 LP and takes [2.25, 1.5], which leaves reserves (0.75, 0.5) that, by the Well function, back
+only 0.1875e18 LP while 0.75e18 is still outstanding. With the fix the quadratic Well function pays
+[2.25, 0]: 1 token0 per LP token, token1 reserve unchanged. The remaining reserves (0.75, 2) back
+exactly the honest LP's 0.75e18 LP, so the invariant holds, and the honest LP is paid 0.75 token0
+whether it exits first or last. The first withdrawer gains nothing by going first; it ends with no
+token1 instead of +0.5. The PoC's own harm check (`victimOut1 == 0.5e18`) then fails, so `run()`
+reverts with `victim token1 out unexpected` and every transfer is rolled back.
+
+On this curve token1 has zero marginal value once `b1` reaches `2 * PRICE_BOUND`, which the first
+LP's [2, 1] deposit causes. That is why neither LP gets token1 back in the patched run: the token1
+left in the Well (2e18 at zero supply) is worth nothing by the Well function. This is a property of
+the finding's toy curve, not of the fix, and it hits both LPs the same.
+
+**Provenance.** `removeLiquidity`, the `_calcLPTokenUnderlying` helper and the interface function
+follow Basin commit 5271e9a (Cyfrin recommended the same idea under the name
+`calcWithdrawFromLp`). That commit only shipped proportional implementations
+(`ProportionalLPToken` for the constant-product functions), so the finding's `QuadraticWell` had no
+`calcLPTokenUnderlying`; the one here is ours. It is derived from the curve
+`s = b0 - (PRICE_BOUND - b1/2)^2 / PRECISION`: because `s` is linear in `b0` and quadratic in `b1`,
+paying `l` token0 for `l` LP is the only payout that keeps the invariant and pays every LP token the
+same. Applied to constant product, the same rule gives the proportional split, which is why the
+original code was correct there.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18433-removeliquidity-logic-is-not-correct-for-generalized-well-fu.sol](patch/src/test/18433-removeliquidity-logic-is-not-correct-for-generalized-well-fu.sol);
+[test/18433-removeliquidity-logic-is-not-correct-for-generalized-well-fu_patch.sol](test/18433-removeliquidity-logic-is-not-correct-for-generalized-well-fu_patch.sol)
+runs the same `Exploit` against it and replays its four steps in both exit orders.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_proportionalRemove_onQuadraticWell_transfersValueBetweenLPs` (control, original code) | PASS: honest LP recovers [0.75, 0.5] of its [1, 1]; first LP nets +0.5 token1 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `victim token1 out unexpected`; honest LP keeps [1, 1], attacker keeps [2, 1] |
+| `test_patched_firstWithdrawerGainsNothing` (same steps, both exit orders) | PASS: invariant 0 after every exit; honest LP gets 0.75 token0 either way, first LP 2.25 token0, no token1 gain |
+| `test_patched_addRemoveKeepsInvariant` (Well still works) | PASS: add, partial remove, add, full remove; invariant 0 throughout; slippage check still reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Well. "Go to the fix" stops on the `removeLiquidity` line that now
+asks the Well function for the payout.
+
 ## How to reproduce
 
 ```bash

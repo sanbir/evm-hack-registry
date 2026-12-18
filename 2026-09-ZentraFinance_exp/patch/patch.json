@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Cap an aToken burn only for its rounding overshoot, revert on any real shortfall",
+  "summary": "`_burnScaled` still absorbs the 1-wei ceil-rounding overshoot it was written for, but now first requires the requested `amount` to be covered by the user's balance as the Pool sizes it (`scaledBalance.rayMul(index)`). A `repayWithATokens` from an account holding zero aTokens therefore reverts instead of burning nothing while the debt is cleared.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/Rarma_/status/2097796641973744102",
+    "note": "Zentra's post-mortem (11 Sep 2026) did not publish the vulnerability or a code fix, and the replacement implementation it later put behind zctUSD (0x41B70b89FAaA44a98B4fE5c02630856c241811F8, deployed 13 Sep 2026) is unverified on the Citrea explorer, so its change cannot be adopted. The root cause is the one named in the linked analysis: the silent cap in `_burnScaled`. The fix is ours: keep the cap only when the requested amount is within the user's balance computed exactly as SupplyLogic.executeWithdraw sizes withdraw(max) (half-up `rayMul`), which bounds the overshoot to the 1-wei rounding the comment describes, and revert with Aave's NOT_ENOUGH_AVAILABLE_USER_BALANCE ('32') otherwise. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x62ff719abcaedead9055ba980fce3821ebdda694",
+      "chainId": 4114,
+      "contractName": "AToken",
+      "files": ["contracts/aave/protocol/tokenization/base/ScaledBalanceTokenBase.sol"]
+    }
+  ],
+  "test": "test/ZentraFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "32",
+    "label": "Reverts with '32' (NOT_ENOUGH_AVAILABLE_USER_BALANCE): the zero-aToken repay is rejected, nothing is borrowed, the zctUSD vault keeps its 147,152 ctUSD"
+  },
+  "fix": {
+    "contract": "0x62ff719abcaedead9055ba980fce3821ebdda694",
+    "file": "contracts/aave/protocol/tokenization/base/ScaledBalanceTokenBase.sol",
+    "line": 148,
+    "title": "Fix: an oversize burn must be rounding, not a shortfall",
+    "text": "The scaled burn (140,000.000001 ctUSD worth) is larger than the attacker's zero zctUSD balance, so the guard branch is entered as before. Now it first checks that the requested amount is covered by the balance as the Pool computes it: `0.rayMul(index)` is 0, so the require fails with '32'. Only a burn sized from the user's own balance (withdraw(max), full liquidation) can be capped, and only by the 1-wei rounding overshoot. The revert unwinds the debt burn, the borrow and the flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Same attack: flash-loan 200,000 USDC.e",
+      "text": "The attacker flash-borrows 200,000 USDC.e from Satsuma's Algebra ctUSD/USDC.e pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Supply it as collateral (unchanged)",
+      "text": "The 200,000 USDC.e is supplied to the Zentra Pool. Minting zUSDC does not touch the patched burn path."
+    },
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "Borrow 140,000 ctUSD (unchanged)",
+      "text": "borrow() still sends 140,000 ctUSD out of the zctUSD vault and mints variable debt. This is an ordinary, collateralized borrow."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "repayWithATokens with zero zctUSD",
+      "text": "The attacker asks to repay the full 140,000.000001 ctUSD debt with aTokens it does not have. The Pool burns the variable debt first and then calls zctUSD.burn for the same amount."
+    },
+    {
+      "contract": "0x62ff719abcaedead9055ba980fce3821ebdda694",
+      "file": "contracts/aave/protocol/tokenization/base/ScaledBalanceTokenBase.sol",
+      "line": 148,
+      "title": "Fix: the burn is not covered, so it reverts",
+      "text": "amountScaled exceeds the zero scaled balance, and the requested amount exceeds 0.rayMul(index) = 0, so the require reverts with '32' instead of capping the burn to 0. The whole transaction unwinds: no debt is cleared for free, the borrow is undone and the vault keeps its ctUSD."
+    }
+  ]
+}

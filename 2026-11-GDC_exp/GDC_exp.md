@@ -68,6 +68,54 @@ sequenceDiagram
 2. If a hook must run mid-sell, give it no gas and no value, and ignore the pair's balances until the sell's own transfer is accounted.
 3. A reserve floor that syncs whatever balance it sees will ratify a callback that just moved those reserves. Snapshot the reserves before the external calls.
 
+## Fix
+
+**Pay sell referral rewards only after the reserve-floor burn has synced the pair.** In `GDCToken._distributeSellTax`, the `GDCMain.onSellRewards` call and its event move from before the reserve-floor burn / extra deflation to after it. Nothing else changes: same storage layout, same interface, same reward amounts, and `_swapping` still blocks nested sells while the uplines run.
+
+```diff
+         _sendBNB(companyAccount, companyBNB);
+-        // 独立入口携带本次奖励资金，不触发 Main.receive 的入金逻辑。
+-        // Main 失败时整笔卖出回滚，不能吞掉错误后把应发奖励改给公司。
+-        IGDCMain(main).onSellRewards{value: refBNB + nodeBNB}(seller, refBNB, nodeBNB);
+-        emit SellRewardsForwarded(seller, main, refBNB, nodeBNB);
+         _sendBNB(rewardAccount, awardBNB);
+ 
+         // 此时内部换币、加池和 BNB 发奖均已完成，但外层 Router 尚未收到卖家 30% 的输入。
+ ...
+             _applySellExtraDeflation(seller, totalAmount);
+         }
+ 
++        // Referral payouts call the seller's upline addresses. Pay them only after the burn
++        // above has synced the pair, so no upline code can move the reserves that burn reads.
++        // 独立入口携带本次奖励资金，不触发 Main.receive 的入金逻辑。
++        // Main 失败时整笔卖出回滚，不能吞掉错误后把应发奖励改给公司。
++        IGDCMain(main).onSellRewards{value: refBNB + nodeBNB}(seller, refBNB, nodeBNB);
++        emit SellRewardsForwarded(seller, main, refBNB, nodeBNB);
++
+         emit SellDistributed(seller, totalAmount, taxGdc);
+         _swapping = false;
+     }
+```
+
+**Why it stops the exploit.** The attack needs the uplines to run between the sell's internal sync and `_applyReserveFloorDistribution`, so that referral B can take the pair's GDC down to the sell amount plus 1,000 wei before the burn removes the full 41,047.699 GDC. With the patch the burn runs first, on the honest post-tax reserves, and leaves about 20,987,686 GDC in the pair. When the uplines run afterwards, referral A pushes all 807,545.9 WBNB it holds and referral B buys 20,946,638 GDC with it at the constant-product price. That GDC goes to the dead address. The 30% excess swap then returns only 186,361.7 WBNB. The exploit is about 619,000 WBNB short of its loans, so `WBNB.withdraw` of the 510,342.6 BNB Venus borrow reverts with empty data and the whole transaction unwinds. The pair keeps its 51.500 WBNB and the seller keeps its 41,047.699 GDC.
+
+**Provenance.** Derived. No post-mortem, protocol statement or redeployed token was found. The fix follows item 1 of the Remediation above: the referral payout is the only external call in the sell path to addresses a user picks (its uplines, paid with a 50,000 gas stipend). The company and reward-account BNB sends go to protocol-set addresses and stay where they were. This write-up calls GDC unverified. GDCToken (and GDCMain and the referral registry) are verified on [BscScan](https://bscscan.com/address/0x39a90d082e19bd2ac30da6964d3d2fda50077777#code) now. The unpatched verified source recompiles (solc 0.8.35, via-IR, 200 runs, shanghai) to the on-chain runtime byte for byte. The Playground bundle predates that verification and has no source view for the token, so this patch is checked with Foundry only.
+
+**Verified with Foundry.** Patched source: [patch/src/GDCToken.sol](patch/src/GDCToken.sol). Patched runtime, compiled with the verified settings and with the four on-chain immutables copied in: [patch/runtime/0x39a90d082e19bd2ac30da6964d3d2fda50077777.hex](patch/runtime/0x39a90d082e19bd2ac30da6964d3d2fda50077777.hex). Test: [test/GDC_patch.sol](test/GDC_patch.sol). It etches that runtime over GDCToken and runs the same `GDCExploit`, `ReferralPush` and `ReferralSwap` from the PoC.
+
+```bash
+_shared/run_poc.sh 2026-11-GDC_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_pairDrained` (control, original code) | PASS: the pair loses 51.225608092426029503 WBNB, the seller gains 37.745954125452158109 BNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts. The pair keeps 51.500337816055767969 WBNB, the seller's BNB is unchanged and it keeps 41,047.699 GDC |
+| `test_patched_honestSellPaysSellerAndUplines` (functionality) | PASS: a 10,000 GDC router sell with plain-EOA uplines pays the seller and both uplines exactly what the original contract pays, and leaves the same reserves |
+| `test_patched_floorSellPaysSellerAndUplines` (functionality) | PASS: the same on the reserve floor. The seller gets 0.225073314711260649 BNB, the level-1 upline 0.008252092397427734 BNB, the level-2 upline 0.012378138596141601 BNB, all equal to the original |
+
+The Playground above has no Patched mode for this page: its bundle has no source view for the GDC token, which was not verified when the bundle was built.
+
 ## How to reproduce
 
 Offline, from this folder. The project `evm_version` is `prague`:

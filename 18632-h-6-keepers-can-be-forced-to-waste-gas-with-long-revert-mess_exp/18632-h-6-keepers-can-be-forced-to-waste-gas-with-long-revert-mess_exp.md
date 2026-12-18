@@ -88,6 +88,44 @@ The honest trader's 1,000 USDC stays in the handler and the order is not execute
 
 Do not copy `reasonBytes` into the keeper frame. That is what `b0bac262` does: `catch { emit AfterOrderCancellationError(key, order); }` with no string and no raw blob. Counting `callbackGasLimit` three times in the estimate, which was the report's other suggestion, also leaves room for the copy, but dropping the copy removes the unbounded cost entirely. The control above is the drop-the-copy fix.
 
+## Fix
+
+**Catch the callback's revert without copying or logging its data.** `OrderHandler.afterOrderCancellation` now uses a bare `catch` and emits `AfterOrderCancellationError` with an empty reason, so the callback's revert data is never copied into the keeper's frame, decoded or logged. Nothing else changes: storage layout, the external interface, the event, the gas estimate and the callback stipend are as before. This is the fix GMX shipped ([gmx-synthetics `b0bac262`](https://github.com/gmx-io/gmx-synthetics/commit/b0bac262191f4f96edc9606192d2e4abfa043dc3), "remove processing of callback error details").
+
+```diff
+         try IOrderCallbackReceiver(order.callbackContract()).afterOrderCancellation{
+             gas: order.callbackGasLimit()
+-        }(key, order) {} catch (bytes memory reasonBytes) {
+-            // @> VULN: keeper copies and logs the full revert blob; the estimate counted callbackGasLimit once
+-            (string memory reason, /* bool hasRevertMessage */) = ErrorUtils.getRevertMessage(reasonBytes);
+-            emit AfterOrderCancellationError(key, order, reason, reasonBytes);
++        }(key, order) {} catch {
++            // FIX (gmx-synthetics b0bac262): the callback's revert data is not copied, decoded
++            // or logged, so the catch costs the same however long the revert is
++            emit AfterOrderCancellationError(key, order, "", "");
+         }
+     }
+```
+
+**Why it stops the exploit.** The callback still burns its 500,000 gas stipend and still reverts with 32,068 bytes. A `catch` with no parameter never copies that returndata, so there is no `getRevertMessage` decode and no 32KB log on the keeper's side. The catch costs the same whatever the callback returns, and the once-counted budget of 720,000 gas covers it. The same `executeBatch(malicious, honest)` call completes using 549,287 gas. The honest order is filled, `locked[honest]` drops to 0 and the honest trader receives the 1000 USDC. In the Playground run the exploit's own `require(!batchOk)` then reverts with `keeper batch did not revert`.
+
+**Provenance.** The Sherlock report recommended counting `callbackGasLimit` three times in the gas estimate. GMX instead removed the copy. In `b0bac262` every callback catch in `CallbackUtils` became a bare `catch`, and the error events lost their `reason` and `reasonBytes` parameters (`emit AfterOrderCancellationError(key, order)`). This patch applies that change to the PoC's `afterOrderCancellation` with one deviation. The event keeps its four-argument declaration and is emitted with empty fields, because `OrderHandlerFixed`, the control in the same file, emits the same event and is left unchanged. The gas effect is identical. Nothing from the revert is copied. The earlier "vulnerable code" section shows the shipped fix as `emit AfterOrderCancellationError(key, order, "", "")`. That is the PoC's control. The real commit drops the two parameters from the event.
+
+**Verified with Foundry.** Patched contracts: [patch/src/test/18632-h-6-keepers-can-be-forced-to-waste-gas-with-long-revert-mess.sol](patch/src/test/18632-h-6-keepers-can-be-forced-to-waste-gas-with-long-revert-mess.sol). Test: [test/18632-h-6-keepers-can-be-forced-to-waste-gas-with-long-revert-mess_patch.sol](test/18632-h-6-keepers-can-be-forced-to-waste-gas-with-long-revert-mess_patch.sol).
+
+```bash
+cd 18632-h-6-keepers-can-be-forced-to-waste-gas-with-long-revert-mess_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_long_revert_reverts_batch_and_locks_honest_collateral` (control, original code) | PASS: 32,068-byte revert, batch reverts with a 720,000 budget, 1000 USDC stays locked |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `keeper batch did not revert`; replaying the same two orders with 720,000 gas completes (549,287 gas), honest trader paid 1000 USDC, escrow 0 |
+| `test_patched_callbacksStillRunAndFailuresAreLogged` (functionality) | PASS: a succeeding callback runs once with its key, a reverting callback is caught and logged with an empty reason, and both orders are filled and paid out |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" jumps to the bare catch's `emit`: the callback has just reverted with 32,068 bytes, and the handler moves on without touching them.
+
 ## How to reproduce
 
 ```bash

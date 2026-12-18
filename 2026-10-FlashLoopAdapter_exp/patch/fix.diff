@@ -1,0 +1,17 @@
+--- a/src/FlashLoopAdapter.sol
++++ b/src/FlashLoopAdapter.sol
+@@ -182,9 +182,14 @@
+         }
+     }
+ 
++    error UntrustedRouter();
++
+     function _swap(address tokenIn, address tokenOut, address router, bytes memory data, uint256 minOut)
+         internal returns (uint256 got)
+     {
++        // FIX: never forward caller-supplied calldata to an account that trusts this adapter as a module
++        (bool ok0, bytes memory en) = router.staticcall(abi.encodeCall(ISafe.isModuleEnabled, (address(this))));
++        if (ok0 && en.length >= 32 && abi.decode(en, (uint256)) == 1) revert UntrustedRouter();
+         IERC20(tokenIn).approve(router, type(uint256).max);
+         (bool ok, bytes memory ret) = router.call(data);
+         if (!ok) {

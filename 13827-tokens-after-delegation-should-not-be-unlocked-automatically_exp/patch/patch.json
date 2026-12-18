@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return ended delegations to purchased and unlock only once totalDelegated >= purchased",
+  "summary": "`onDelegationEnd` no longer writes the ended amount into `unlocked`. It adds it back to `purchased`, and moves `purchased` to `unlocked` only when `totalDelegated >= purchased`. Ending a 1,000 SKL delegation against 5,000 purchased leaves 6,000 locked, so the holder's claim reverts.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://consensys.net/diligence/audits/2020/01/skale-token/",
+    "note": "ConsenSys Diligence: tokens whose delegation ends should go back to _purchased and be unlocked only when _totalDelegated >= _purchased. SKALE resolved it inside a redesign (skale-manager PR #92, merge 18f67d2), which replaced the TokenState lock with TokenLaunchLocker: handleDelegationRemoving only removes the delegation from the delegated amount (the tokens count as locked again) and unlocking happens only in calculateLockedAmount once delegated * 2 >= locked for 3 months. That month-based model does not map onto this reduction, so the patch applies the recommendation to the PoC's TokenState. The PoC's own FixedState control writes unlocked = purchased without clearing purchased; the patch instead follows the original purchasedToUnlocked (it zeroes _purchased), so the lock is released once and not counted twice."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/13827-tokens-after-delegation-should-not-be-unlocked-automatically.sol",
+      "patched": "patch/src/test/13827-tokens-after-delegation-should-not-be-unlocked-automatically.sol"
+    }
+  ],
+  "test": "test/13827-tokens-after-delegation-should-not-be-unlocked-automatically_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "locked",
+    "label": "Reverts with locked: the ended 1,000 SKL goes back to purchased (6,000), nothing is unlocked, the holder gets 0"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 46,
+    "title": "Fix: the ended 1,000 goes back to purchased",
+    "text": "onDelegationEnd adds the ended amount to purchased instead of unlocked. purchased becomes 6,000 while totalDelegated drops to 0, so the lock condition totalDelegated >= purchased is false and nothing is unlocked."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Same attack: the 1,000 delegation ends",
+      "text": "run() ends the holder's 1,000 SKL delegation exactly as before. Purchased is 5,000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 46,
+      "title": "Fix: the amount returns to purchased",
+      "text": "purchased grows from 5,000 to 6,000 SKL. Nothing is written to unlocked."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 47,
+      "title": "The lock condition is checked and fails",
+      "text": "totalDelegated is 0 and purchased is 6,000, so totalDelegated >= purchased is false. The tokens stay locked."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "The holder tries to claim",
+      "text": "claim reads unlocked, which is 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 55,
+      "title": "Claim reverts with locked",
+      "text": "require(amount > 0) fails. The whole run is rolled back: the holder receives 0 SKL and the state keeps the 1,000."
+    }
+  ]
+}

@@ -90,6 +90,70 @@ Alice cannot publish the subscription she funded. 1000 API3 remains in PspStorag
 
 Hash the subscription with `abi.encode` (or another injective encoding) so each dynamic field keeps its own length. Reject `storeSubscription` when the id is already stored.
 
+## Fix
+
+**Derive the subscription id with abi.encode instead of abi.encodePacked.** `storeSubscription`
+and `publish` both hash the subscription fields; both now use `abi.encode`, which writes the
+length of `parameters` and of `conditions` before their bytes. Nothing else changes: the storage
+layout, the interface, the helper views `packedId`/`encodedId` and the control path
+`publishEncoded` are as before. This is the fix API3 shipped
+([api3dao/airnode PR #904](https://github.com/api3dao/airnode/pull/904), "Use standard packing
+for subscription ID derivation").
+
+```diff
+         require(fulfillFunctionId_ != bytes4(0), "Fulfill function ID zero");
+-        // @> VULN: encodePacked of two dynamic byte strings collides when a byte moves from parameters into conditions
++        // FIX: abi.encode length-prefixes parameters and conditions, so a shifted byte is a different id
+         subscriptionId = keccak256(
+-            abi.encodePacked(
++            abi.encode(
+                 chainId_,
+                 airnode_,
+                 templateId_,
+
+     function publish(bytes calldata parameters, bytes calldata conditions) external returns (bytes32 subscriptionId) {
+         require(pending[msg.sender] >= FEE, "fee");
+         subscriptionId = keccak256(
+-            abi.encodePacked(
++            abi.encode( // FIX: publish derives the id the same way storeSubscription does
+                 chainId,
+                 airnode,
+                 templateId,
+```
+
+**Why it stops the exploit.** The attack relies on Eve's `0x61 | 0x6263` and Alice's
+`0x6162 | 0x63` hashing to one id. With length prefixes they do not: Eve's record is stored
+under `0x9650448e…fe006`, and Alice's `publish` computes `0xc0b0b90e…971d1`, which is free. Her
+publish succeeds, `pending` drops from 1000 API3 to 0 and `active(Alice)` is set. The run's own
+check that the publish was blocked (`require(publishReverted)`) then reverts with
+`publish succeeded`, and the whole run is rolled back.
+
+**Provenance.** Trail of Bits' short-term recommendation (API3 assessment, finding 1) was to use
+`abi.encode`. API3 merged that change in PR #904 (commit `dc07586`, 7 March 2022) in
+`StorageUtils.storeSubscription` and in `DapiServer`'s subscription id. The PoC's `PspStorage`
+derives the id in two places, so both get the same one-word change. The Remediation section's
+second suggestion (reject `storeSubscription` when the id is already stored) is not part of
+API3's fix and is not applied here.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/17619-publish-subscribe-protocol-users-are-vulnerable-to-a-denial.sol](patch/src/test/17619-publish-subscribe-protocol-users-are-vulnerable-to-a-denial.sol);
+[test/17619-publish-subscribe-protocol-users-are-vulnerable-to-a-denial_patch.sol](test/17619-publish-subscribe-protocol-users-are-vulnerable-to-a-denial_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_publish_reverts_and_fee_stays` (control, original code) | PASS: one packed id `0x96faf2f4…a7d8bbd` for both layouts; Alice's publish reverts; 1000 API3 stays pending |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `publish succeeded`; replaying the steps, Eve's record lands at `0x9650448e…fe006`, Alice's publish opens `0xc0b0b90e…971d1` and clears her 1000 API3 pending fee |
+| `test_patched_storeAndPublishUseOneId` (functionality) | PASS: `storeSubscription` returns the `abi.encode` id and stores the record under it; `publish` derives the same id for the same fields; a shifted layout is a fresh id and opens normally |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the `abi.encode` in
+`storeSubscription` that gives Eve's shifted bytes their own id.
+
 ## Sources
 
 - AuditVault finding: [17619-publish-subscribe-protocol-users-are-vulnerable-to-a-denial](https://github.com/Auditware/AuditVault/blob/main/findings/17619-publish-subscribe-protocol-users-are-vulnerable-to-a-denial.md)

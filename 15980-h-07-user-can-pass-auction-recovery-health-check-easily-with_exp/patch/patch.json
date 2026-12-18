@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Only let an EOA cancel an auction with setAuctionValidityTime()",
+  "summary": "`setAuctionValidityTime()` now starts with `require(tx.origin == msg.sender, \"CALLER_NOT_EOA\")`, as ParaSpace shipped after the audit. The call must then be the top-level call of its transaction, so it can no longer run inside a flash-loan callback while borrowed collateral is briefly supplied.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/parallel-finance/paraspace-core/commit/62408f6ff46e116b7947894d9607e54127816dec",
+    "note": "The Code4rena issue (#478) has no sponsor reply; the warden recommended escrowing the recovery collateral for at least five minutes before cancelling auctions. ParaSpace instead added require(tx.origin == msg.sender, Errors.CALLER_NOT_EOA) to PoolParameters.setAuctionValidityTime() in paraspace-core PR #290 (commit 62408f6, 2022-12-18, 'fix: setAuctionValidityTime must be called by EOA'). The patch adopts that line, with the error constant written as the string \"CALLER_NOT_EOA\" in the synthetic's style; the same commit's EOA check on auction start and its MAX_AUCTION_HEALTH_FACTOR change are not part of this bug. ParaSpace later removed the EOA checks (PR #418, 2023-09). The check relies on a contract never being tx.origin; an EIP-7702-delegated EOA running its own code can satisfy it, so the warden's escrow-and-delay design is the stronger fix today. Storage layout and interface are unchanged; the stale audit-recommendation comment line was removed so the Exploit's line numbers stay the same."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/15980-h-07-user-can-pass-auction-recovery-health-check-easily-with.sol",
+      "patched": "patch/src/test/15980-h-07-user-can-pass-auction-recovery-health-check-easily-with.sol"
+    }
+  ],
+  "test": "test/15980-h-07-user-can-pass-auction-recovery-health-check-easily-with_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CALLER_NOT_EOA",
+    "label": "Reverts with CALLER_NOT_EOA: the auction stays active, the position keeps health factor 100 and the lender keeps its 1000 WETH"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 114,
+    "title": "Fix: the cancellation must be the transaction's top-level call",
+    "text": "setAuctionValidityTime() first requires tx.origin == msg.sender. Here msg.sender is the Exploit contract, called from inside FlashLender's callback, while tx.origin is the attacker EOA, so the call reverts with CALLER_NOT_EOA before the health check runs. The revert unwinds the supply and the flash loan: the auction is never cancelled."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "Same attack: the position is in auction",
+      "text": "run() starts exactly as before: 100 WETH collateral against 100 WETH debt, health factor 100, auction active."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 62,
+      "title": "Flash lender sends 1,000 WETH",
+      "text": "FlashLender transfers 1,000 WETH to the Exploit and calls its onFlashLoan callback, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "Borrowed WETH is supplied as collateral",
+      "text": "The callback supplies the 1,000 WETH. Collateral is now 1,100 WETH, health factor 1,100, well above the recovery threshold of 150."
+    },
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "The callback asks to cancel the auction",
+      "text": "Still inside the flash loan, the Exploit calls pool.setAuctionValidityTime()."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 114,
+      "title": "Fix: a contract caller is refused",
+      "text": "msg.sender is the Exploit contract, not the transaction's origin, so require(tx.origin == msg.sender) reverts with CALLER_NOT_EOA. The whole transaction rolls back: no cancellation, health factor still 100, the auction stays active."
+    }
+  ]
+}

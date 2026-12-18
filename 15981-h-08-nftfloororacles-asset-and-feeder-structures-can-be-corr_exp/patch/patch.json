@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store the asset index as uint32 so it cannot wrap past 255",
+  "summary": "`FeederRegistrar.index` becomes `uint32` and `_addAsset` stores `uint32(assets.length - 1)`, as the Code4rena H-08 recommendation asks. Asset #257 gets index 256 instead of the wrapped 0, so `removeAsset` clears its own slot and `assets[0]` is never touched.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2022-11-paraspace",
+    "note": "Code4rena 2022-11-paraspace H-08 (Jeiwan, issue code-423n4/2022-11-paraspace-findings#482) recommends widening the index in FeederRegistrar/FeederPosition to uint32 and casting with uint32(...) in _addAsset/_addFeeder, and also suggests swap-and-pop in _removeAsset. The issue has no sponsor response or fix PR, and ParaSpace's main branch (para-space/paraspace-core contracts/misc/NFTFloorOracle.sol, last change f205ef4, 2023-09) still stores uint8 indices, so no shipped fix exists. The patch applies the recommendation's widening to this PoC's asset path (the synthetic has no feeders): the struct field, the cast in _addAsset and in the seedAssets helper, the local in _removeAsset and the indexOf return type. The optional swap-and-pop is left out: with a uint32 index the delete-only removal clears the right slot, which is all the bug needs. The Exploit's local that receives indexOf() is changed from uint8 to uint32 so it compiles (type-only)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/15981-h-08-nftfloororacles-asset-and-feeder-structures-can-be-corr.sol",
+      "patched": "patch/src/test/15981-h-08-nftfloororacles-asset-and-feeder-structures-can-be-corr.sol"
+    }
+  ],
+  "test": "test/15981-h-08-nftfloororacles-asset-and-feeder-structures-can-be-corr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "should wrap to 0",
+    "label": "Reverts with should wrap to 0: asset #257 gets index 256, nothing is removed and FIRST keeps slot 0"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 43,
+    "title": "Fix: the new asset's index is stored as uint32",
+    "text": "_addAsset now stores uint32(assets.length - 1). With 257 entries that is 256, the asset's real slot, instead of uint8(256) == 0. removeAsset will read 256 and clear only that slot."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "Same run: 256 assets already seeded (indices 0..255)",
+      "text": "run() starts as before. The constructor seeded 256 assets, so the next add makes the array 257 long."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Add asset #257",
+      "text": "The exploit adds 0xA11CE, pushing the length to 257."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 43,
+      "title": "Fix: index stored as uint32(256) = 256",
+      "text": "The index field is uint32 now, so assets.length - 1 = 256 is stored as is. On the original code this line stored uint8(256) == 0, the slot of FIRST."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "indexOf returns 256",
+      "text": "The new asset's index points at its own slot, 256."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "No wrap: the run reverts",
+      "text": "The exploit needs the index to have wrapped to 0. It is 256, so require(wrapped == 0) reverts with should wrap to 0. removeAsset never runs with a wrong index: assets[0] is still FIRST and the array is unchanged."
+    }
+  ]
+}

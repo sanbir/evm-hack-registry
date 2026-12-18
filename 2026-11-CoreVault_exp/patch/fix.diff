@@ -1,0 +1,13 @@
+--- a/src/core/OracleLib.sol
++++ b/src/core/OracleLib.sol
+@@ -104,8 +104,8 @@
+     if (s.wbnbPerUsd > 0) wbnbPerUsd = s.wbnbPerUsd;
+ 
+     _updateAccountingSnapshots(s);
+-
+-    uint256 avgW = wbnbPerUsd > 0 ? wbnbPerUsd : _avgWbnbPerUsdView(s);
++    updateWbnbTwap(s);
++    uint256 avgW = wbnbPerUsd > 0 ? wbnbPerUsd : s.wbnbTwapPerUsd;
+     wbnbPerUsd = avgW;
+     if (aPerUsd == 0) {
+       uint256 avgA = _avgAPerBView(s);

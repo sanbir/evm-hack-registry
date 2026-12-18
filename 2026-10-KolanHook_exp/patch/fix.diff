@@ -1,0 +1,34 @@
+--- a/src/KolanHook.sol
++++ b/src/KolanHook.sol
+@@ -113,6 +113,7 @@
+     Held public held;
+     mapping(uint256 id => Window) public windows;
+     mapping(uint256 id => mapping(uint256 => Cut)) internal _cuts;
++    uint256 internal lastSwapBlock;
+ 
+     event Launched(PoolId indexed id, int24 tick, uint128 liquidity, uint256 tokens);
+     event Taxed(address indexed payer, uint256 fee);
+@@ -156,6 +157,7 @@
+     error WindowExpired();
+     error WindowStillOpen();
+     error Insolvent();
++    error SpotMovedThisBlock();
+ 
+     modifier onlyPoolManager() {
+         if (msg.sender != address(POOL_MANAGER)) revert NotPoolManager();
+@@ -318,6 +320,7 @@
+     }
+ 
+     function _close(uint256 id, Window memory w, bool keep) private {
++        if (lastSwapBlock == block.number) revert SpotMovedThisBlock();
+         (uint256 burned, bool backInPlace) =
+             abi.decode(POOL_MANAGER.unlock(abi.encode(Action.Close, abi.encode(id, keep))), (uint256, bool));
+         if (burned != 0) TOKEN.burn(burned);
+@@ -521,6 +524,7 @@
+         onlyPoolManager
+         returns (bytes4, BeforeSwapDelta, uint24)
+     {
++        if (sender != address(this) && lastSwapBlock != block.number) lastSwapBlock = block.number;
+         if (!_ethIsSpecified(params)) {
+             return (IHooks.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
+         }

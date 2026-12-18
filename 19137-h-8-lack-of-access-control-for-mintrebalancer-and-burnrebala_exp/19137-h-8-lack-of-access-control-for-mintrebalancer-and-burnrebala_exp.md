@@ -71,6 +71,68 @@ Unbacked supply is created by anyone. The collateral factor the rebalancer uses 
 
 Restrict both functions with `onlyBalancer`.
 
+## Fix
+
+**Restrict mintRebalancer and burnRebalancer to the rebalancer.** Both supply hooks get `onlyBalancer`, which requires `msg.sender == rebalancer`. The controller sets the rebalancer with `setRebalancer`. The new variables come after `collateral`, so the storage order is unchanged, and the constructor, `collateralFactor` and every other contract, the exploit included, stay as they were. This is the fix USSD shipped ([ussd-contracts commit 58d1fe0](https://github.com/USSDofficial/ussd-contracts/commit/58d1fe09d64dffa301fe1359f9d1ea2be58dad20)).
+
+```diff
+-    function mintRebalancer(uint256 amount) public {
+-        // @> VULN: no onlyBalancer — any caller mints unbacked USSD onto this contract.
++    function mintRebalancer(uint256 amount) public onlyBalancer {
++        // FIX: onlyBalancer — only the configured rebalancer can mint USSD onto this contract.
+         token.mint(address(this), amount);
+     }
+ 
+-    function burnRebalancer(uint256 amount) public {
+-        // @> VULN: no onlyBalancer — any caller burns the protocol's USSD inventory.
++    function burnRebalancer(uint256 amount) public onlyBalancer {
++        // FIX: onlyBalancer — only the configured rebalancer can burn the protocol's USSD inventory.
+         token.burn(address(this), amount);
+     }
+ 
+     function collateralFactor() public view returns (uint256) {
+         return (collateral * 1e6) / token.totalSupply();
+     }
++
++    // FIX: the rebalancer role, as in USSD: set by the controller, checked by onlyBalancer.
++    address public rebalancer;
++    address public control = msg.sender;
++
++    modifier onlyControl() {
++        require(msg.sender == control, "ctrl");
++        _;
++    }
++
++    modifier onlyBalancer() {
++        require(msg.sender == rebalancer, "bal");
++        _;
++    }
++
++    function setRebalancer(address _rebalancer) public onlyControl {
++        rebalancer = _rebalancer;
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack is one unprivileged call: `mintRebalancer(9000e18)`. The caller is the exploit, not the rebalancer, so `onlyBalancer` reverts with `bal` before `token.mint` runs. The revert unwinds `run()`. Supply stays at 1,000 USSD, the USSD contract holds no unbacked inventory, and `collateralFactor` stays `1e6`, compared with `1e5` on the original code.
+
+**Provenance.** The Sherlock finding recommends making `mintRebalancer` `onlyBalancer`, and the issue links no fix PR. USSD's commit 58d1fe0 (2023-06-12) added `onlyBalancer` to both `mintRebalancer` and `burnRebalancer`. It reused the contract's existing `require(msg.sender == address(rebalancer), "bal")` modifier and the `onlyControl` `setRebalancer`. This reduced contract had neither, so the patch appends them after `collateralFactor()`. In USSD the controller is an AccessControl role (`STABLE_CONTROL_ROLE`). The reduction uses a single `control` address set to the deployer. Here the deployer is the exploit's constructor, which stands in for the protocol's setup. `run()`, the attack, never appoints a rebalancer, so the check holds.
+
+**Verified with Foundry.** Patched source: [patch/src/test/19137-h-8-lack-of-access-control-for-mintrebalancer-and-burnrebala.sol](patch/src/test/19137-h-8-lack-of-access-control-for-mintrebalancer-and-burnrebala.sol). Test: [test/19137-h-8-lack-of-access-control-for-mintrebalancer-and-burnrebala_patch.sol](test/19137-h-8-lack-of-access-control-for-mintrebalancer-and-burnrebala_patch.sol).
+
+```bash
+cd 19137-h-8-lack-of-access-control-for-mintrebalancer-and-burnrebala_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_inflates_supply_and_collapses_collateral_factor` (control, original code) | PASS: 9,000 USSD minted onto the USSD contract, supply 1,000 → 10,000, factor `1e6` → `1e5` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `bal`; supply stays 1,000, USSD's balance 0, factor `1e6` |
+| `test_patched_rebalancerCanMintAndBurn` (functionality) | PASS: only the controller can set the rebalancer. The rebalancer mints 250 (factor `800000`) and burns 100 (supply 1,150). An outsider and the controller both get `bal` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the `onlyBalancer` check that rejects the exploit's `mintRebalancer` call.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to rebalance while the PositionManager has an open GPX/USDC delta in the unlock",
+  "summary": "reBalance() now reads the PositionManager's GPX and USDC deltas in the current PoolManager unlock (`exttload`, the slot v4-core's `TransientStateLibrary.currencyDelta` reads) and reverts with `PositionManagerDeltaNotSettled()` if either is non-zero. The hook's `TAKE_PAIR` can then only ever pay out its own burn credit, so a swapper's unsettled mint debt can no longer be netted against protocol liquidity.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/SlowMist_Team/status/2106415554492059872",
+    "note": "No GoldPesa post-mortem, fix commit or redeployed hook was found (searched news coverage of the incident, the Defimon and SlowMist posts; GPXHooks is non-upgradeable). The SlowMist analysis, as reported, attributes the loss to reBalance() not validating the shared PositionManager's currency deltas. The patch adds exactly that validation (the write-up's Remediation item 2): one custom error, one guard before the burn, one internal view helper. No storage, immutable, constructor or external-interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4519e2b040ff1b64fa03abe2aef0bc99d7cceaa8",
+      "chainId": 8453,
+      "contractName": "GPXHooks",
+      "files": [
+        "src/gpx/GPXHooks.sol"
+      ]
+    }
+  ],
+  "test": "test/GoldPesa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "PositionManagerDeltaNotSettled()",
+    "label": "Reverts with PositionManagerDeltaNotSettled (wrapped by the PoolManager's hook call): no USDC leaves the PoolManager and the flash loan unwinds"
+  },
+  "fix": {
+    "contract": "0x4519e2b040ff1b64fa03abe2aef0bc99d7cceaa8",
+    "file": "src/gpx/GPXHooks.sol",
+    "line": 910,
+    "title": "Fix: no burn while the PositionManager owes the PoolManager",
+    "text": "Before burning the protocol position, reBalance() reads the PositionManager's GPX and USDC deltas in this unlock. The attacker's unsettled WETH/USDC mint left a USDC debt of 114,999.999186 on the PositionManager, so the delta is non-zero and the hook reverts with PositionManagerDeltaNotSettled() instead of letting TAKE_PAIR net its burn credit against that debt."
+  },
+  "story": [
+    {
+      "contract": "0x498581ff718922c3f8e6a244956af099b2652b2b",
+      "file": "lib/v4-core/src/PoolManager.sol",
+      "line": 109,
+      "title": "Same attack: the attacker opens the shared unlock",
+      "text": "Funded by the 175,000 USDC Morpho flash loan, the attacker calls PoolManager.unlock exactly as in the vulnerable run. Its mint, the GPX swaps and the hook's rebalance all run inside this one unlock."
+    },
+    {
+      "contract": "0x7c5f5a4bbd8fd63184577525326123b519429bdc",
+      "file": "src/pkgs/v4-periphery/src/PositionManager.sol",
+      "line": 222,
+      "title": "Mint a pure-USDC position without settling",
+      "text": "_mint creates the WETH/USDC position below spot and the attacker again omits SETTLE, leaving the PositionManager with an open USDC debt in this unlock. Nothing in the patch touches this step."
+    },
+    {
+      "contract": "0x498581ff718922c3f8e6a244956af099b2652b2b",
+      "file": "lib/v4-core/src/PoolManager.sol",
+      "line": 200,
+      "title": "GPX buys reach the hook's beforeSwap",
+      "text": "The 5,500 USDC buys call key.hooks.beforeSwap as before. The hour since lastRebalance has passed, so the second buy runs the rebalance check and decides to rebalance."
+    },
+    {
+      "contract": "0x4519e2b040ff1b64fa03abe2aef0bc99d7cceaa8",
+      "file": "src/gpx/GPXHooks.sol",
+      "line": 910,
+      "title": "Fix: the hook checks the PositionManager's deltas first",
+      "text": "reBalance() reads the PositionManager's GPX and USDC deltas with exttload before BURN_POSITION + TAKE_PAIR. The USDC delta is the attacker's unpaid mint debt, not zero."
+    },
+    {
+      "contract": "0x4519e2b040ff1b64fa03abe2aef0bc99d7cceaa8",
+      "file": "src/gpx/GPXHooks.sol",
+      "line": 911,
+      "title": "The rebalance reverts: the protocol position is never burned",
+      "text": "The hook reverts with PositionManagerDeltaNotSettled(). The PoolManager wraps the hook's revert and the whole transaction unwinds: the protocol liquidity stays in place, the attacker's debt is never cancelled and no USDC leaves the PoolManager."
+    }
+  ]
+}

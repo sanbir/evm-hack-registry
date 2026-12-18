@@ -83,6 +83,60 @@ The peg-down sell moves none of the collateral it meant to sell. Here that is a 
 
 Sell `balance * amountToBuyLeftUSD / collateralval`. Do not divide the USD ratio by 1e18 before multiplying by the token balance.
 
+## Fix
+
+**Size the partial collateral sell as balance * amountToBuyLeftUSD / collateralval.** The audited
+branch of `BuyUSSDSellCollateral` multiplies the collateral balance by `amountToBuyLeftUSD` before
+dividing by `collateralval`, and drops both extra `/ 1e18` divisions. That is the only change: the
+assignment keeps its two lines, and the storage layout, the interface and the `corrected` control
+branch are as before.
+
+```diff
+                     } else {
+-                        // @> VULN: the ratio is divided by 1e18 before scaling by balance, so it truncates to 0.
+-                        amountToSellUnits = IERC20Upgradeable(collateral[i].token).balanceOf(USSD)
+-                            * ((amountToBuyLeftUSD * 1e18 / collateralval) / 1e18) / 1e18;
++                        // FIX: both USD values are 18-decimal, so scale the balance by their ratio, multiply first.
++                        amountToSellUnits = IERC20Upgradeable(collateral[i].token).balanceOf(USSD) * amountToBuyLeftUSD
++                            / collateralval;
+                     }
+```
+
+**Why it stops the exploit.** The harm is the zero-size sell: in the partial-sell branch the USD
+ratio is below 1, so dividing it by 1e18 before applying the balance truncates it to 0. With the
+fix the expression is `1000e18 * 250e18 / 1000e18 = 250e18`: the swap moves 250e18 COLL and the
+treasury receives 250e18 DAI. The run's check that the sell was 0 (`require(sold == 0)`) reverts
+with `buggy sold` and the whole run is rolled back. Replaying the same peg-down call on the same
+state sells 250e18 COLL, raises 250e18 DAI and leaves 750e18 COLL.
+
+**Provenance.** The Sherlock report ([issue 535](https://github.com/sherlock-audit/2023-05-USSD-judging/issues/535))
+reduces the intended size to `balance * amountToBuyLeftUSD / collateralval` and recommends deleting
+the superfluous 1e18 factor. The issue thread links no sponsor fix, and the `main` branch of
+[USSDofficial/ussd-contracts](https://github.com/USSDofficial/ussd-contracts/blob/main/contracts/USSDRebalancer.sol)
+still carries the original expression after its post-audit commits, so there is no shipped fix to
+copy. Deleting only the trailing `/ 1e18` would still leave
+`(amountToBuyLeftUSD * 1e18 / collateralval) / 1e18`, which is 0 in this branch, so the patch
+implements the report's reduced formula instead, multiplying before dividing.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/19135-h-6-wrong-computation-of-the-amounttosellunit-variable-sherl.sol](patch/src/test/19135-h-6-wrong-computation-of-the-amounttosellunit-variable-sherl.sol);
+[test/19135-h-6-wrong-computation-of-the-amounttosellunit-variable-sherl_patch.sol](test/19135-h-6-wrong-computation-of-the-amounttosellunit-variable-sherl_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_sells_zero_instead_of_250e18` (control, original code) | PASS: sold 0, fair 250e18, 0 DAI raised, 1000e18 COLL untouched |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `buggy sold`; the same call then sells 250e18 COLL, raises 250e18 DAI, leaves 750e18 COLL |
+| `test_patched_partialSellScalesWithRequest` (functionality) | PASS: requests of 1e6, 100e6, 333333333 and 999999999 sell the matching USD fraction of the balance, identical to the corrected reference branch |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed rebalancer. "Go to the fix" stops on the assignment that now sizes the
+sell at 250e18.
+
 ## How to reproduce
 
 ```bash

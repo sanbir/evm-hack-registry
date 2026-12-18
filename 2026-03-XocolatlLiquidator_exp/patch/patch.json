@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only liquidate through the HouseOfReserve registered for the reserve token ID",
+  "summary": "`liquidateUser()` now requires `assetsAccountant.houseOfReserves(reserveTokenID_) == houseOfReserve`, the registry `AssetsAccountant` already keeps. A fake reserve that reports the real token IDs is not the registered house for them, so the call reverts before any price, balance or collateral is touched.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/La-DAO/xocolatl-contracts/blob/dev/contracts/HouseOfCoin.sol",
+    "note": "No post-mortem or fixed AccountLiquidator was found: La-DAO/xocolatl-contracts has no commit after the incident (its AccountLiquidator.sol on every branch still trusts the caller's houseOfReserve), and the write-up's reference commit 10c68fb (Feb 2025) is the vulnerable code. The fix applies the same registry lookup the protocol's own HouseOfCoin.mintCoin() uses (AssetsAccountant.houseOfReserves(reserveTokenID)), via the IAssetsAccountant interface AccountLiquidator already imports, reusing its existing AccountLiquidator_invalidInput error. It goes on the blank line after the token-ID reads, so no other line moves; no storage, immutable or interface change. storageOverrides: the sparse fork dump never captured AssetsAccountant.houseOfReserves for the cbETH and WETH reserve token IDs (the vulnerable code never reads it). The two slots (mapping slot 151, keccak256(abi.encode(tokenID, 151))) carry the real values at fork block 43,801,482, read with `cast storage --block 43801482` from a Base RPC and matching houseOfReserves() on-chain: the genuine cbETH (0x5c4a\u20268A58) and WETH (0xfF69\u2026014D) HouseOfReserve. registerHouse() is the only writer and refuses to overwrite an entry, so these values were set at registration and never change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xeab948ec7ce3f403b63787ba3884aaf43d07ca9c",
+      "chainId": 8453,
+      "contractName": "AccountLiquidator",
+      "files": [
+        "contracts/AccountLiquidator.sol"
+      ]
+    }
+  ],
+  "test": "test/XocolatlLiquidator_patch.sol",
+  "storageOverrides": {
+    "0xb93ecd005b6053c6f8428645aaa879e7028408c7": {
+      "0x1a6d0c2f1bff7ae5237be3c008d835a980032a186b6a7a63f9777bb421061a91": "0x0000000000000000000000005c4a154690ae52844f151bcf3aa44885db3c8a58",
+      "0xc8c06a1481ed010f164e8492b4cfbf60f95619f2a66a1acf44218169d9c7243d": "0x000000000000000000000000ff69e183a863151b4152055974aa648b3165014d"
+    }
+  },
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AccountLiquidator_invalidInput()",
+    "label": "Reverts with AccountLiquidator_invalidInput(): the fake reserve is not the registered house, no victim collateral moves"
+  },
+  "fix": {
+    "contract": "0xeab948ec7ce3f403b63787ba3884aaf43d07ca9c",
+    "file": "contracts/AccountLiquidator.sol",
+    "line": 87,
+    "title": "Fix: the reserve must be the one registered for its token ID",
+    "text": "liquidateUser() looks up which HouseOfReserve AssetsAccountant registered for the reserve token ID the caller's reserve reports. For the real cbETH token ID that is the genuine cbETH HouseOfReserve, not the attacker's FakeHouseOfReserve, so the call reverts with AccountLiquidator_invalidInput() before the fake price is ever read. The fake reserve can copy the real token IDs, but it cannot make itself the registered house for them: only AssetsAccountant's admin can register one."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "Same attack: publish the Pyth update",
+      "text": "execute() starts exactly as in the vulnerable run: it pays the Pyth fee and posts the signed price update. Nothing here touches AccountLiquidator."
+    },
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "Deploy the fake cbETH reserve",
+      "text": "FakeHouseOfReserve is deployed with the real cbETH reserve and backed token IDs and a getLatestPrice() that returns 1, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Liquidate the first victim through the fake reserve",
+      "text": "runFourLiquidations calls liquidator.liquidateUser(victim, fakeReserve) for the first cbETH depositor, the call that moved real collateral on the vulnerable code."
+    },
+    {
+      "contract": "0xeab948ec7ce3f403b63787ba3884aaf43d07ca9c",
+      "file": "contracts/AccountLiquidator.sol",
+      "line": 85,
+      "title": "The fake reserve reports the real token ID",
+      "text": "reserveTokenID() on the fake reserve returns the genuine cbETH reserve token ID, unchanged from the attack."
+    },
+    {
+      "contract": "0xeab948ec7ce3f403b63787ba3884aaf43d07ca9c",
+      "file": "contracts/AccountLiquidator.sol",
+      "line": 87,
+      "title": "Fix: the registry names a different house",
+      "text": "AssetsAccountant.houseOfReserves(reserveTokenID) returns the genuine cbETH HouseOfReserve, which is not the address passed in. liquidateUser() reverts with AccountLiquidator_invalidInput(), and the revert unwinds the whole execute(): no victim collateral moves and the attacker withdraws nothing."
+    }
+  ]
+}

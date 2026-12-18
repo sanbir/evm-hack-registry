@@ -288,6 +288,88 @@ Note the effects must be captured into locals *before* they are zeroed so the
 
 ---
 
+## Fix
+
+**Close the position before sending the BNB, and send it with a 2300-gas transfer.** In
+`unstake()` the four writes that close the position (`isStaking`, `startTime`, `amount`,
+`lpAmount`) move above the payout, and the full-gas `call{value: bnbReceived}("")` plus its
+`require` becomes `payable(msg.sender).transfer(bnbReceived)`. Nothing else changes: same storage
+layout, same interface, no new modifier. This is the fix WUKONG shipped when it upgraded the
+staking proxy to `StakingUpgradeableV11`
+([`0xf50e…577d`](https://bscscan.com/address/0xf50e1682e4ec39d2b0a15a5e3fab8ceddf47577d#code)).
+
+```diff
+                 IERC20(address(stakingToken)).transfer(address(0xdEaD), tokenReceived);
+             }
+         }
+-        // 返回BNB给用户
+-        // payable(msg.sender).transfer(bnbReceived);
+-        (bool success,) = payable(msg.sender).call{value: bnbReceived}("");
+-        require(success, "Failed to transfer BNB");
+-
++   
+         // 更新质押状态
+         stakeInfoList[index].isStaking = false;
+         stakeInfoList[index].startTime = 0;
+         stakeInfoList[index].amount = 0;
+         stakeInfoList[index].lpAmount = 0;
++
++        // 返回BNB给用户
++        // (bool success,) = payable(msg.sender).call{value: bnbReceived,gas: 30000}("");
++        // require(success, "Failed to transfer BNB");
++        payable(msg.sender).transfer(bnbReceived);
++
+         emit Unstake(msg.sender, bnbReceived, stakeInfoList[index].lpAmount);
+     }
+```
+
+**Why it stops the exploit.** The drain needs `unstake()` to hand control to the caller while
+`isStaking` is still `true` and `lpAmount` still holds the full amount. With the fix, the position
+is closed before any BNB moves, so a re-entrant `unstake()` would fail `hasStaked()`. And the payout
+now carries only the 2300-gas stipend. The attacker's `receive()` runs out of gas before it can call
+back (the historical contract dies inside its `hasStaked()` check). The failed `transfer` reverts
+`unstake()` and with it the whole flash-loan transaction. On the fork, the replayed attack transaction
+reverts, the attacker gets 0 BNB, and the staking contract keeps all 145,511.14 LP. On the original
+code the same replay takes 56.98 BNB and removes 77,048.49 LP. A side effect of the shipped fix: a
+contract staker whose `receive()` needs more than 2300 gas can no longer unstake. Closing the position
+first (CEI) is what stops the double withdrawal; the stipend is the extra layer WUKONG chose.
+
+**Provenance.** After the incident the proxy `0x07d3…f285` was upgraded from V10 to
+`StakingUpgradeableV11`, verified on BscScan and an exact match on Sourcify. Its only code change from V10
+is this `unstake()` hunk. It is applied verbatim, including V11's whitespace-only line and its
+commented-out alternative. The contract keeps the name `StakingUpgradeableV10`, so the patched source
+compiles with the V10 build settings (solc 0.8.30, via-IR, prague) and reproduces the on-chain V10
+bytecode apart from the fix. V11 adds no `nonReentrant` guard. The Remediation section's sample diff
+above zeroes `amount`/`lpAmount` before the `totalStake*` decrements, so as written those totals would
+drop by 0. Its note about caching the values first is what makes it correct. The shipped fix avoids
+the issue by leaving the decrements where they were.
+
+**Verified with Foundry.** The patched source ([patch/src/src/StakingUpgradeableV10.sol](patch/src/src/StakingUpgradeableV10.sol))
+is compiled with the on-chain implementation's exact settings, immutables carried over, and etched over the
+implementation behind the proxy at the fork block
+([patch/runtime/](patch/runtime/0xd828e972b7fc9ad4e6c29628a760386a94cfdeda.hex)).
+[test/WUKONGStaking_patch.sol](test/WUKONGStaking_patch.sol) replays the PoC's historical attack
+transaction against both versions. It also runs the Playground's exploit against the patched code:
+
+```bash
+_shared/run_poc.sh 2026-03-WUKONGStaking_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reentrancyDrainsPooledLp` (control, original code) | PASS: attacker +56.984887218045112776 BNB; staking LP 145,511.14 → 68,462.65 (77,048.49 LP drained) |
+| `test_patched_exploitBlocked` (same historical attack, patched code) | PASS: the attack CREATE reverts; attacker 0 BNB; staking LP stays 145,511.14, `totalStake*` unchanged |
+| `test_patched_playgroundExploitBlocked` (Playground exploit, patched code) | PASS: `attack()` reverts with empty data (out of gas in `receive()`); attacker 0 BNB, LP unchanged |
+| `test_patched_honestStakeUnstakeWorks` (staking still works) | PASS: a 1 BNB stake (446.67 LP) unstakes once for 0.35 BNB; exactly 446.67 LP leaves the pool; a second `unstake()` reverts `No stake found` |
+
+The PoC's own `testExploit` still passes in the same run (56.98 BNB).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `unstake()`. "Go to the fix" jumps to the 2300-gas `transfer`. The
+position is already closed by then, and the exploit's `receive()` runs out of gas right after it.
+
+---
+
 ## How to reproduce
 
 ```bash

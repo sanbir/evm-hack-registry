@@ -1,0 +1,19 @@
+--- a/test/10564-extending-the-staking-duration-discards-rewards-openzeppelin.sol
++++ b/test/10564-extending-the-staking-duration-discards-rewards-openzeppelin.sol
+@@ -97,6 +97,7 @@
+     }
+ 
+     function extend(uint256 lockupId, uint256 duration) external {
++        _collectRewards(msg.sender); // FIX: pay the outstanding rewards before rewardDebt is rewritten
+         Lockup memory lockup = lockups[msg.sender][lockupId];
+         uint256 oldAmount = lockup.amount;
+         uint256 oldEnd = lockup.end;
+@@ -107,7 +108,7 @@
+         lockup.points = newPoints;
+         lockups[msg.sender][lockupId] = lockup;
+         _mint(msg.sender, newPoints - oldPoints);
+-        // @> VULN: rewardDebt is updated here with no prior _collectRewards, so the outstanding rewards are discarded
++        // rewardDebt is rewritten only after _collectRewards (top of extend) has paid what was owed
+         rewardDebt[msg.sender] = (balanceOf(msg.sender) * accRewardPerShare) / 1e12;
+     }
+ 

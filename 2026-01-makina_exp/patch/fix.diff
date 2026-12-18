@@ -1,0 +1,36 @@
+--- a/src/caliber/Caliber.sol
++++ b/src/caliber/Caliber.sol
+@@ -140,6 +140,17 @@
+         _;
+     }
+ 
++    modifier onlyAccountingAuthorized() {
++        IMakinaGovernable _hubMachineEndpoint = IMakinaGovernable(_getCaliberStorage()._hubMachineEndpoint);
++        if (
++            msg.sender != _hubMachineEndpoint.securityCouncil()
++                && (_hubMachineEndpoint.recoveryMode() || msg.sender != _hubMachineEndpoint.mechanic())
++        ) {
++            revert Errors.UnauthorizedCaller();
++        }
++        _;
++    }
++
+     /// @inheritdoc IAccessManaged
+     function authority() public view override returns (address) {
+         return IAccessManaged(_getCaliberStorage()._hubMachineEndpoint).authority();
+@@ -332,6 +343,7 @@
+         external
+         override
+         nonReentrant
++        onlyAccountingAuthorized
+         returns (uint256, int256)
+     {
+         CaliberStorage storage $ = _getCaliberStorage();
+@@ -349,6 +361,7 @@
+         external
+         override
+         nonReentrant
++        onlyAccountingAuthorized
+         returns (uint256[] memory, int256[] memory)
+     {
+         CaliberStorage storage $ = _getCaliberStorage();

@@ -97,6 +97,63 @@ The liquidation does not happen. 1,000 USDC that should have been paid to the in
 
 Before `abi.decode`, require the stated length to fit in the returned bytes and under a small cap. If it does not, treat the reason as empty and continue. Dropping the decode entirely, which is what gmx-synthetics `b0bac262` did, also removes the allocation. The control above is the length check: the forged word is rejected and the 1,000 USDC is seized.
 
+## Fix
+
+**Catch the callback's revert without decoding its data.** `OrderHandler._callback` now uses a
+bare `catch` and emits `AfterOrderExecutionError` with an empty reason instead of passing the
+revert bytes to `ErrorUtils.getRevertMessage`. This is the fix GMX shipped
+([gmx-synthetics b0bac262](https://github.com/gmx-io/gmx-synthetics/commit/b0bac262191f4f96edc9606192d2e4abfa043dc3),
+"remove processing of callback error details"). Storage layout, the external interface and the
+event signature are unchanged.
+
+```diff
+     function _callback(bytes32 key) internal virtual {
+         try IOrderCallbackReceiver(callback).afterOrderExecution{gas: CALLBACK_GAS}(key, COLLATERAL) {}
+-        catch (bytes memory reasonBytes) {
+-            (string memory reason, bool hasReason) = ErrorUtils.getRevertMessage(reasonBytes);
+-            emit AfterOrderExecutionError(key, reason, hasReason);
++        catch {
++            // FIX: the callback's revert data is not decoded, so a faked length cannot burn the keeper's gas
++            emit AfterOrderExecutionError(key, "", false);
+         }
+     }
+```
+
+**Why it stops the exploit.** The attack needs the keeper to decode the callback's 100-byte
+revert, whose length word claims 100,000,000,000 bytes. A bare `catch` never copies or decodes
+the revert data, so nothing is allocated from the keeper's gas. The same 400,000-gas
+`executeLiquidation` call completes: `_seize` runs, `locked` drops to 0 and the insurance fund
+receives the 1,000 USDC. The exploit's own check `require(!batchOk, "liquidation did not run out of gas")`
+then fails and `run()` reverts.
+
+**Provenance.** The Sherlock recommendation was to cap the stated string length. GMX did not
+cap it: commit `b0bac262` replaced every `catch (bytes memory reasonBytes)` plus
+`getRevertMessage` in `CallbackUtils` with a bare `catch` and removed the `reason` and
+`reasonBytes` fields from the error events. The patch applies that change to the PoC's single
+callback site. One deviation: the event keeps its `(key, reason, hasReason)` signature and gets
+an empty reason and `false`, so that `OrderHandlerFixed`, the length-capping control in the same
+file, still compiles unchanged. As in the GMX commit, `ErrorUtils` itself is not changed.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18634-h-8-malicious-revert-reasons-with-faked-lengths-can-disrupt.sol](patch/src/test/18634-h-8-malicious-revert-reasons-with-faked-lengths-can-disrupt.sol);
+[test/18634-h-8-malicious-revert-reasons-with-faked-lengths-can-disrupt_patch.sol](test/18634-h-8-malicious-revert-reasons-with-faked-lengths-can-disrupt_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_faked_length_oogs_liquidation_and_leaves_collateral` (control, original code) | PASS: 100-byte revert with length word 100000000000; liquidation runs out of gas, 1000 USDC stays locked |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `liquidation did not run out of gas`; the same 400000-gas liquidation seizes, insurance receives 1000 USDC, handler holds 0 |
+| `test_patched_honestCallbackLiquidates` (functionality) | PASS: a succeeding callback runs and the 1000 USDC is seized |
+| `test_patched_revertingCallbackStillLiquidates` (functionality) | PASS: an ordinary `revert("Unauthorized")` is caught, the error event is emitted, the 1000 USDC is seized |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed handler. "Go to the fix" stops on the bare `catch` that emits the
+error event without decoding the faked length.
+
 ## How to reproduce
 
 ```bash

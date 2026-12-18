@@ -1,0 +1,17 @@
+--- a/contracts/XDK.sol
++++ b/contracts/XDK.sol
+@@ -454,11 +454,9 @@
+ 
+         // 实际场景中需先将黑洞LP转移到合约，再移除流动性获取XDK，最后销毁
+         // 此处简化为直接从LP合约转移XDK至死地址（需LP合约授权）
+-        super._transfer(uniswapV2Pair, DEAD_WALLET, actualRecycleXdk);
+-        super._transfer(uniswapV2Pair, address(this), otherLpTotalShrink);
+-        rewardPoolBalance += otherLpTotalShrink;
+-        success = true;
+-        lpContract.sync();
++        // FIX: never take XDK out of the live pair. The black-hole LP sits at DEAD_WALLET and
++        // cannot be redeemed, so moving XDK out of uniswapV2Pair and calling sync() removes one
++        // reserve with no GPC leaving the pool (k falls, XDK holders profit). Nothing is moved.
+         emit SellRecycledFromBlackHole(
+             sellAmount,
+             actualRecycleXdk,

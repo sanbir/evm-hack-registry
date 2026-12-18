@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Write collateral only into option pools the registry owner listed for the vault",
+  "summary": "UnderwriterVault gets an owner-managed `listedPools` allowlist, and `trade()` reverts with `Vault__OptionPoolNotListed` unless the pool for the strike/maturity is on it. A pool anyone deployed through the factory is no longer enough, so the vault never posts collateral into a pool the buyer created and controls.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://pro.edgex.exchange/en-US/news/article/premia-vault-exploit-arbitrum-437k-drain",
+    "note": "Premia published no post-mortem or fix commit that we could find (searched Premia's channels via news coverage, rekt-style analyses, Blockaid/PeckShield alerts). The linked coverage reports Blockaid's description: the attacker created empty option pools, bought options so the vaults locked collateral in them, then withdrew that collateral as liquidity. The code fix is ours: it implements remediation item 2 of the write-up (a vault-controlled pool allowlist). It reuses the vault's existing `Vault__OptionPoolNotListed` error and `_revertIfNotRegistryOwner` gate, appends one mapping to the end of `UnderwriterVaultStorage.Layout` (layout unchanged) and adds one owner-only setter at the end of the contract. It does not fix the pool-side LP fee accounting the attacker used to pull the collateral back out (those Pool facets have no source in the Playground bundle); it removes the vault's exposure to pools nobody vetted."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb539ff8563974d407fd6d717ff2f930e99093d21",
+      "chainId": 42161,
+      "contractName": "UnderwriterVault",
+      "files": [
+        "contracts/vault/strategies/underwriter/UnderwriterVault.sol",
+        "contracts/vault/strategies/underwriter/UnderwriterVaultStorage.sol"
+      ]
+    }
+  ],
+  "test": "test/Premia_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Vault__OptionPoolNotListed()",
+    "label": "The first drain reverts at the WBTC call vault's pool check: no collateral leaves any of the six vaults"
+  },
+  "fix": {
+    "contract": "0xb539ff8563974d407fd6d717ff2f930e99093d21",
+    "file": "contracts/vault/strategies/underwriter/UnderwriterVault.sol",
+    "line": 688,
+    "title": "Fix: the attacker's pool is not on the vault's list",
+    "text": "The factory still returns the attacker's freshly deployed pool, but `listedPools[pool]` is false: only the registry owner can list a pool. `trade()` reverts with `Vault__OptionPoolNotListed` before `writeFrom`, so no WBTC is posted and the flash loan unwinds."
+  },
+  "story": [
+    {
+      "contract": "0x577168c8c6fa937495c3d6961f1d7d734b2d785f",
+      "title": "Same setup: six empty pools",
+      "text": "The first call still sends 0.01 ETH and creates six option pools through Premia's factory, with tiny LP positions of the attacker's own. The patch does not touch the factory or the pools."
+    },
+    {
+      "contract": "0x45df5ea836a15b561937ae8373ab9ee984aea531",
+      "title": "Buy WBTC calls from the underwriter vault",
+      "text": "The first drain flash-borrows 0.9 WBTC from Balancer and calls trade() on the WBTC call vault for 3.75 contracts at strike 78,000, exactly as before."
+    },
+    {
+      "contract": "0xb539ff8563974d407fd6d717ff2f930e99093d21",
+      "file": "contracts/vault/strategies/underwriter/UnderwriterVault.sol",
+      "line": 686,
+      "title": "The factory still hands back the attacker's pool",
+      "text": "_getPoolAddress asks the factory for the strike/maturity pool and gets the address the setup call deployed. Being deployed is no longer the whole check."
+    },
+    {
+      "contract": "0xb539ff8563974d407fd6d717ff2f930e99093d21",
+      "file": "contracts/vault/strategies/underwriter/UnderwriterVault.sol",
+      "line": 688,
+      "title": "Fix: not listed, so the trade reverts",
+      "text": "listedPools[pool] is false, so trade() reverts with Vault__OptionPoolNotListed before writeFrom. The whole drain transaction reverts and all six vaults keep their collateral."
+    }
+  ]
+}

@@ -98,6 +98,76 @@ Do not treat FEI inside an excluded deposit as user-circulating. Subtract it fro
 + userCirculatingFei = fei().totalSupply() - protocolControlledFei - excludedFei;
 ```
 
+## Fix
+
+**Read every deposit in pcvStats instead of skipping excluded ones.** The `if (!_excluded[d])` /
+`else` around the deposit read in `pcvStats` is removed, so every deposit's resistant balance and
+FEI are accumulated. This is the fix Fei shipped: commit
+[47566f7 "remove excluded deposits"](https://github.com/fei-protocol/fei-protocol-core/commit/47566f78d36f043eca9d548a2a11f32f1d858810)
+in [PR #216 "V2 phase1 fixes"](https://github.com/fei-protocol/fei-protocol-core/pull/216). The
+storage layout and the interface are unchanged: the `_excluded` flag is still stored and readable,
+`pcvStats` just no longer consults it.
+
+```diff
+         for (uint256 j = 0; j < n; j++) {
+             address d = _deposits[j];
+-            if (!_excluded[d]) {
+-                (uint256 b, uint256 f) = Deposit(d).resistantBalanceAndFei();
+-                balSum += b;
+-                controlled += f;
+-                countedFei = controlled;
+-                s1 = countedFei + s0 - 1;
+-            } else {
+-                skipped += 1;
+-                s2 = s1 + skipped;
+-            }
++            // FIX: no exclusion check; every deposit's balance and FEI are read
++            (uint256 b, uint256 f) = Deposit(d).resistantBalanceAndFei();
++            balSum += b;
++            controlled += f;
++            countedFei = controlled;
++            s1 = countedFei + s0 - 1;
+         }
+ ...
+-        userCirculatingFei = fei.totalSupply() - controlled; // @> VULN: excluded FEI counts as circulating.
++        userCirculatingFei = fei.totalSupply() - controlled; // FIX: controlled now includes every deposit's FEI
+```
+
+**Why it stops the exploit.** The overstatement came from FEI that was neither protocol-controlled
+nor removed from supply. With the fix the second deposit's `3_000e18` FEI joins `controlled`
+(`7_000e18` in total), so `userCirculatingFei` is `10_000e18 - 7_000e18 = 3_000e18`, the fair
+figure, and the gap is 0. The run's check that it got the inflated `6_000e18` reverts with `circ`,
+the whole run is rolled back and the sink holds 0 CIRC.
+
+**Provenance.** ConsenSys Diligence left the fix open (substitute values set by the Governor, or
+`validityStatus = false` when too many deposits are excluded). Fei removed deposit exclusion
+altogether: commit 47566f7 deletes the `excludedDeposits` mapping and `setDepositExclusion`, and
+`pcvStats` reads every deposit. The patch applies the `pcvStats` part and keeps the synthetic
+contract's `_excluded` mapping (set in its constructor, read by `isExcluded` and by the PoC's
+`pcvStatsFixed` control). Because exclusion no longer exists, the second deposit's `5_000e18` of
+collateral is counted as well: PCV is `11_000e18` and equity `8_000e18`. That differs from the
+Remediation section above, which keeps excluding the collateral and only subtracts the FEI (PCV
+`6_000e18`, equity `3_000e18`); circulating is `3_000e18` either way.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/13297-collateralizationoracle-fei-in-excluded-deposits-contributes.sol](patch/src/test/13297-collateralizationoracle-fei-in-excluded-deposits-contributes.sol);
+[test/13297-collateralizationoracle-fei-in-excluded-deposits-contributes_patch.sol](test/13297-collateralizationoracle-fei-in-excluded-deposits-contributes_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_excluded_fei_counts_as_circulating` (control, original code) | PASS: circulating 6000e18, fair 3000e18, 3000e18 CIRC marked |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `circ`; 0 CIRC marked; `pcvStats` then returns circulating 3000e18, PCV 11000e18, equity 8000e18, nothing skipped |
+| `test_patched_circulatingTracksUserSupply` (functionality) | PASS: circulating equals the control's 3000e18; a 1000e18 user mint raises it to 4000e18 and lowers equity by 1000e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed oracle. "Go to the fix" stops on the second pass of the loop, where the
+deposit that used to be skipped is read.
+
 ## How to reproduce
 
 ```bash

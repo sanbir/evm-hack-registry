@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vulnerable code is the AROS logic contract 0xd948279f89bd3198d9e81f4bf3a44ea558225c68 that the AROS proxy delegates to at the fork block. It is verified on BscScan, but the Playground bundle has no source view for it (nor for the proxy or the pair), so there is no Patched mode to build. patch/build-runtime.py compiles the verified standard-JSON input (patch/verified/AROS.standard-input.json: solc 0.8.31, optimizer 200 runs, evm paris), checks it reproduces the deployed runtime in anvil_state.json (metadata hash excluded, the UUPS __self immutable carried from chain), and compiles the patched copy into patch/runtime/<impl>.hex, which the Foundry test etches.",
+  "title": "Let only the claim flow move AROS out of the pair while trading is restricted",
+  "summary": "`_beforeTokenTransfer` now applies the phase-1 rule R1 (no AROS out of `lpPair`) before the VIP whitelist, and only `_inClaim` may bypass it. A swap whose recipient `to` is whitelisted can no longer buy AROS from the pool, so the attacker cannot buy out the pool's AROS before the leaked-key claims and the whole attack reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://bscscan.com/address/0x54b51e0bf84d53bfa7053d2546a3edc182a86bb7#code",
+    "note": "No post-mortem was published (the PoC cites a TenArmor alert). About 76k blocks after the attack (block 101,429,562, found by reading the proxy's ERC-1967 implementation slot) AROS upgraded the proxy from 0xd948... to the verified v2 implementation 0x54b51e... Its diff against the exploited code has three parts: (1) R1 is checked before the whitelist and only _inClaim bypasses it, with the comment (translated from Chinese) 'v2 fix: R1 only lets _inClaim bypass, a whitelisted to cannot bypass R1; stops an attacker from setting the swap's to to a whitelisted address to bypass the buy restriction'; (2) the sync() calls after claims are removed and (3) setLPPair may replace lpPair while restricted, because lpPair was repointed from the PancakeSwap pair to a plain reserve address (lpPair now reads 0x075f5b3c16412d0b19f9702b1a262f25b844f38f, an address with no code). The patch adopts part (1) verbatim in logic, with English comments. Parts (2) and (3) only make sense together with the owner's setLPPair call to a non-pool address (an operational change); removing sync() while lpPair is still the pair would desynchronise its reserves. The leaked claimSigner key itself is not a code bug; the owner can rotate it with setClaimSigner."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd948279f89bd3198d9e81f4bf3a44ea558225c68",
+      "chainId": 56,
+      "contractName": "AROS",
+      "files": ["contracts/AROS.sol"],
+      "verifiedSource": "https://bscscan.com/address/0xd948279f89bd3198d9e81f4bf3a44ea558225c68#code",
+      "original": "patch/verified/AROS.standard-input.json",
+      "runtimeBuilder": "patch/build-runtime.py",
+      "runtime": "patch/runtime/0xd948279f89bd3198d9e81f4bf3a44ea558225c68.hex"
+    }
+  ],
+  "test": "test/AROS_patch.sol"
+}

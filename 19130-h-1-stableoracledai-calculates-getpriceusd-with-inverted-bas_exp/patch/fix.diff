@@ -1,0 +1,13 @@
+--- a/test/19130-h-1-stableoracledai-calculates-getpriceusd-with-inverted-bas.sol
++++ b/test/19130-h-1-stableoracledai-calculates-getpriceusd-with-inverted-bas.sol
+@@ -111,8 +111,8 @@
+         );
+         uint256 wethPriceUSD = ethOracle.getPriceUSD();
+         (, int256 price,,,) = priceFeedDAIETH.latestRoundData();
+-        // @> VULN: `price` is DAI/ETH; DAIWethPrice is DAI per WETH. Averaging them is not a DAI price.
+-        return (wethPriceUSD * 1e18) / ((DAIWethPrice + uint256(price) * 1e10) / 2);
++        uint256 WETHDAIFeedPrice = 1e36 / uint256(price); // FIX: flip ETH per DAI into DAI per WETH, like the pool leg
++        return (wethPriceUSD * 1e18) / ((DAIWethPrice + WETHDAIFeedPrice) / 2);
+     }
+ }
+ 

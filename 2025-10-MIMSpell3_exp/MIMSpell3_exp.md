@@ -277,6 +277,78 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Keep the solvency flag set when a custom cook action runs.** One line in `CauldronV4.cook()`:
+the fallback branch for unknown action ids no longer overwrites `status` with the `CookStatus`
+that `_additionalCookAction()` returns; it can only add the `needsSolvencyCheck` flag. Nothing
+else changes: no storage layout, no interface, no new check. Both vulnerable masters
+(`PrivilegedCheckpointCauldronV4` `0x5E70F7…` for cauldrons 1-2, `PrivilegedCauldronV4`
+`0xa9b386…` for cauldrons 3-6) compile the same `CauldronV4.sol`, so the same patched file is
+deployed over both.
+
+```diff
+             } else {
+                 (bytes memory returnData, uint8 returnValues, CookStatus memory returnStatus) = _additionalCookAction(action, status, values[i], datas[i], value1, value2);
+-                status = returnStatus;
++                status.needsSolvencyCheck = status.needsSolvencyCheck || returnStatus.needsSolvencyCheck;
+                 
+                 if (returnValues == 1) {
+```
+
+**Why it stops the exploit.** The attack cooks actions `[5, 0]`. `ACTION_BORROW` (5) moves the
+cauldron's whole MIM balance to the attacker and sets `status.needsSolvencyCheck = true`. Action 0
+is not a built-in action, so it falls through to `_additionalCookAction()`, which is an empty
+virtual function in these cauldrons and returns an all-false `CookStatus`. The original code
+assigned that struct to `status`, which cleared the flag, so the end-of-cook
+`require(_isSolvent(msg.sender, …), "Cauldron: user insolvent")` never ran. With the fix the flag
+stays true, the check runs, and `_isSolvent()` returns false for a borrower with debt and zero
+collateral. The first `cook()` reverts, the borrow is rolled back, and all six cauldrons keep their
+1,793,755.86 MIM shares.
+
+**Provenance.** Abracadabra published no code fix: it paused borrowing on the affected cauldrons
+and bought back the dumped MIM. The cause is named by third-party analyses:
+[rekt.news](https://rekt.news/abracadabra-rekt3) describes `cook([5, 0])`, with action 0 resetting
+the `CookStatus` through `_additionalCookAction()`, and
+[Halborn](https://www.halborn.com/blog/post/explained-the-abracadabra-hack-october-2025) the same
+status reset in the `else` branch. The
+upstream `CauldronV4.sol` in abracadabra-money-contracts still has `status = returnStatus;`, so the
+one-line fix is ours. It corrects the root cause described above: the solvency check *is* in the
+deployed code. `build-poc-patch` recompiled the verified `CauldronV4` source to exactly the
+on-chain runtime of both masters, and `test_vulnerable_borrowWithoutActionZeroIsRejected` shows the
+original code rejecting a plain `cook([5])` with "Cauldron: user insolvent". The check was not
+stripped from the bytecode; the trailing action 0 switched it off.
+
+**Verified with Foundry.** The patched source ([patch/src/src/cauldrons/CauldronV4.sol](patch/src/src/cauldrons/CauldronV4.sol))
+is compiled with the on-chain compiler settings, immutables carried over, and etched over both
+master contracts at the fork block ([patch/runtime/](patch/runtime/0x5e70f7acb8ec0231c00220d11c74dc2b23187103.hex)).
+[test/MIMSpell3_patch.sol](test/MIMSpell3_patch.sol) runs the borrow-and-withdraw part of the
+attack against both versions. The fork state holds only the storage the original attack touched,
+so it has no oracle for the cauldrons; tests that reach the solvency check mock the oracle to
+answer "no fresh rate" (the attack's result does not depend on the rate, because `_isSolvent()`
+returns false on zero collateral before reading it).
+
+```bash
+_shared/run_poc.sh 2025-10-MIMSpell3_exp --match-path test/MIMSpell3_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_borrowsAllMimWithoutCollateral` (control, original code) | PASS: attacker takes 1,793,766.13 MIM; the six cauldrons go from 1,793,755.86 MIM shares to 6 wei of shares |
+| `test_vulnerable_borrowWithoutActionZeroIsRejected` (control, original code) | PASS: `cook([5])` without action 0 reverts with "Cauldron: user insolvent" |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with "Cauldron: user insolvent"; cauldrons keep 1,793,755.86 MIM shares, attacker has 0 MIM and no debt |
+| `test_patched_exploitBlockedInRecordedState` (same, no oracle mock) | PASS: reverts with empty data at the oracle read, as in the Playground replay; nothing borrowed |
+| `test_patched_collateralizedBorrowStillWorks` (functionality) | PASS: 1,000 collateral + 500 MIM borrow with a trailing action 0 succeeds; a further 450 MIM borrow reverts "Cauldron: user insolvent" |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `cook()`. "Go to the fix" jumps to the patched line as action 0
+returns; the walkthrough follows the run into the solvency check. The replay's state has no oracle
+for the cauldrons (the original attack never read one), so the patched run reverts with empty data
+at the oracle call inside that check rather than with "Cauldron: user insolvent"; the borrow is
+undone either way.
+
+---
+
 ## How to reproduce
 
 ```bash

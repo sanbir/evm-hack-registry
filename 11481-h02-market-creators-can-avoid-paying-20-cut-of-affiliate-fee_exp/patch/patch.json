@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Drop the fingerprint check from the affiliate fee split",
+  "summary": "`recordMarketCreatorFees` no longer zeroes the affiliate when the trade's fingerprint equals the affiliate's stored one. That stored value is written by the affiliate itself through `setFingerprint`, so a referring market creator could copy the trader's fingerprint and skip the trader's 20% source cut. The payout now depends only on the recorded referrer; self-referral is still refused by address in `Affiliates`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://blog.openzeppelin.com/augur-core-v2-audit-components/",
+    "note": "OpenZeppelin H02 recommends removing the fingerprint mechanism entirely, since it is easy to bypass and causes this issue; its alternative (revert setFingerprint once set) would still let a creator who never set a fingerprint write the trader's value as a first write. Augur accepted the risk and shipped no fix: the fingerprint comparison is unchanged in recordMarketCreatorFees on the dev branch of AugurProject/augur. The patch deletes the comparison in Market (the only place the fingerprint has an effect) and leaves Affiliates, the storage layout and the recordMarketCreatorFees signature unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/11481-h02-market-creators-can-avoid-paying-20-cut-of-affiliate-fee.sol",
+      "patched": "patch/src/test/11481-h02-market-creators-can-avoid-paying-20-cut-of-affiliate-fee.sol"
+    }
+  ],
+  "test": "test/11481-h02-market-creators-can-avoid-paying-20-cut-of-affiliate-fee_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "attack paid the cut",
+    "label": "Reverts with attack paid the cut: the second trade pays the trader 200 CASH, the creator keeps nothing"
+  },
+  "fix": {
+    "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+    "line": 91,
+    "title": "Fix: the trader's 200 CASH cut is paid",
+    "text": "With the fingerprint comparison gone, the creator's copied fingerprint has no effect. The referrer recorded for the trader is still the creator, so the affiliate branch runs: 5,000 / 5 = 1,000 CASH of affiliate fees, of which 20%, 200 CASH, is transferred to the trader here."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 149,
+      "title": "Same attack: creator sets fingerprint 2",
+      "text": "run() starts exactly as before. The creator's fingerprint is not the one the trader will pass."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Control trade pays the 200 CASH cut",
+      "text": "The trader, referred by the creator, gets 200 CASH and 800 CASH is accrued for the creator, as on the original code."
+    },
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "Creator still overwrites its fingerprint",
+      "text": "setFingerprint is unchanged, so the creator copies the trader's fingerprint 1. The patched Market no longer reads it."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 91,
+      "title": "Fix: the second cut is paid",
+      "text": "No fingerprint comparison: the affiliate stays the creator, and 200 CASH, 20% of the 1,000 CASH affiliate fee, goes to the trader."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 92,
+      "title": "The referrer gets its 800 CASH, not 1,000",
+      "text": "The other 80% is accrued for the creator as referrer. Nothing is left over for the creator to keep."
+    },
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "The attack's own check fails",
+      "text": "skippedCut is 200 CASH, not 0, so require reverts with attack paid the cut and the whole run is rolled back. The creator ends with 0 CASH."
+    }
+  ]
+}

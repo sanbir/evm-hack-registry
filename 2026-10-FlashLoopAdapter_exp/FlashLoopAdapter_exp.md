@@ -173,6 +173,76 @@ sequenceDiagram
 4. **`minOut` cannot be the only bound** when `tokenOut.balanceOf(adapter)` is unchanged by a malicious call and `minOut` is 0. Measure the balance delta of the intended output token and require it.
 5. **Users who enabled this module should disable it.** The permission is the blast radius. Disabling the module stops this dispatch even before an upgrade. Funds already sitting in a still-enabled Safe are exposed to anyone who can call `open`.
 
+## Fix
+
+**Refuse a swap router that has the adapter enabled as a Safe module.** Before it approves or
+calls the caller-supplied `swapRouter`, `_swap()` asks that address
+`isModuleEnabled(address(this))` and reverts with a new `UntrustedRouter()` error if the answer
+is true. One custom error and two lines are added; storage layout, constructor and external
+interface are unchanged, and `_start()` is left as it was.
+
+```diff
++    error UntrustedRouter();
++
+     function _swap(address tokenIn, address tokenOut, address router, bytes memory data, uint256 minOut)
+         internal returns (uint256 got)
+     {
++        // FIX: never forward caller-supplied calldata to an account that trusts this adapter as a module
++        (bool ok0, bytes memory en) = router.staticcall(abi.encodeCall(ISafe.isModuleEnabled, (address(this))));
++        if (ok0 && en.length >= 32 && abi.decode(en, (uint256)) == 1) revert UntrustedRouter();
+         IERC20(tokenIn).approve(router, type(uint256).max);
+         (bool ok, bytes memory ret) = router.call(data);
+```
+
+**Why it stops the exploit.** The only step of the attack that moves victim funds is
+`router.call(data)` with `router` = a Safe that enabled the adapter and `data` =
+`execTransactionFromModule(...)`. With the fix, the first `open()` (router = Victim Safe #2)
+gets `true` from the Safe and reverts with `UntrustedRouter()` before that call is sent. The
+revert unwinds `open()`, the attacker's Morpho callback and the 1,400 WETH flash loan:
+Victim #2 keeps its 6.426087021311600894 weETH, Victim #1 keeps its 1,306.482324969756972729
+weETH collateral (and its 1,335.255802777509633370 WETH debt), and the attacker ends with 0 WETH.
+This time asking is sound because the account being asked is the one being protected: a Safe
+that enabled the adapter answers honestly, a router that lies can only make the adapter refuse
+it, and an aggregator such as the ODOS router has no such function and still works. The fix sits
+in `_swap()` and not in the caller check because the caller check is not where the harm is:
+anyone can deploy a real Safe, enable the adapter on it and pass `isModuleEnabled` honestly, then
+point `swapRouter` at someone else's Safe. The patch test shows that path draining Victim #2 on
+the original code and reverting on the patched code.
+
+**Provenance.** No fix commit, patched redeploy or developer post-mortem of FlashLoopAdapter was
+found; press coverage reports no remediation. [SlowMist's analysis](https://x.com/SlowMist_Team/status/2105855276536725599)
+names the two flaws (the self-attested Safe check in `open()`/`close()` and the
+attacker-controlled `router.call` reaching `execTransactionFromModule`). The code fix is ours. It
+is a narrower form of items 2 and 3 of the Remediation section above: instead of an allowlist
+(which would need an owner or a hard-coded router list) it rejects exactly the call targets that
+give the adapter authority.
+
+**Verified with Foundry.** The patched source ([patch/src/src/FlashLoopAdapter.sol](patch/src/src/FlashLoopAdapter.sol))
+recompiles with the on-chain contract's exact settings (solc 0.8.28, 200 runs, cancun) and is
+etched over the live adapter at the fork block
+([patch/runtime/](patch/runtime/0x16bb8b912da187870c23ec6756bb3fad061283d8.hex)).
+[test/FlashLoopAdapter_patch.sol](test/FlashLoopAdapter_patch.sol) reuses the PoC's
+`AttackerModule` and runs offline from `anvil_state.json` (the folder now has one):
+
+```bash
+_shared/run_poc.sh 2026-10-FlashLoopAdapter_exp --match-path test/FlashLoopAdapter_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsSafes` (control, original code) | PASS: attacker nets 114.096151469674448809 WETH; Victim #2 weETH 6.426 → 0, Victim #1 aWeETH 1,306.48 → 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `UntrustedRouter()`; attacker 0 WETH, both Safes unchanged |
+| `test_vulnerable_genuineSafeCanDrainAnotherSafe` (control) | PASS: a real Safe with the adapter enabled calls `open()` with `swapRouter` = Victim #2 and takes its 6.426087021311600894 weETH |
+| `test_patched_genuineSafeCannotTargetAnotherSafe` | PASS: the same call reverts with `UntrustedRouter()`; Victim #2 keeps its weETH |
+| `test_patched_safeCanStillCloseWithRealAggregator` (functionality) | PASS: Victim #1 closes its position through the patched adapter with a real Morpho flash and the real ODOS router: 1,335.26 WETH debt repaid, 1,306.48 weETH withdrawn, 114.096151469674448809 WETH swept to the Safe |
+
+The functionality test tops the adapter up with 6.5 weETH so the replayed fixed-input ODOS route
+(1,312.9 weETH) can run; the adapter sweeps the 0.0823 weETH left over back to the Safe.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed adapter. "Go to the fix" stops on the router check in `_swap()`
+that reverts on the first malicious `open()`.
+
 ## How to reproduce
 
 **No `anvil_state.json`.** `_shared/run_poc.sh 2026-10-FlashLoopAdapter_exp -vvvvv` exits before Forge. The passing artifact is the **online** trace [output.txt](output.txt).

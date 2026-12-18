@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Charge the treasury and reward fees to the seller, not to the pair",
+  "summary": "On a sell, `_update()` now takes the treasury and reward fees from the seller (`from`), like the market and burn fees, and no longer moves NGP out of `mainPair` or calls `sync()`. A sell can then only add NGP to the pair, so it can no longer shrink the NGP reserve and reprice the seller's own swap.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.solidityscan.com/ngp-token-hack-analysis-414b6ca16d96",
+    "note": "The NGP team published no post-mortem, fix or redeploy (rekt.news reports the team stayed silent). SolidityScan's analysis names the cause (the fee logic changes the pair's balance and calls sync() before the seller's transfer completes) and recommends deducting fees only from the transfer itself. The code change is ours: the two pool debits become debits of the seller, the sync() goes, and totalFee includes the two fees. No storage, constructor, interface or fee-rate change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd2f26200cd524db097cf4ab7cc2e5c38ab6ae5c9",
+      "chainId": 56,
+      "contractName": "Token",
+      "files": [
+        "contracts/Token.sol"
+      ]
+    }
+  ],
+  "test": "test/NGP_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts with BEP20: transfer amount exceeds balance: the sell returns 87,994,668 USDT, short of the 211M loan, so nothing is drained and the pair keeps its 2,212,887 USDT"
+  },
+  "fix": {
+    "contract": "0xd2f26200cd524db097cf4ab7cc2e5c38ab6ae5c9",
+    "file": "contracts/Token.sol",
+    "line": 296,
+    "title": "Fix: the treasury fee comes out of the seller's NGP",
+    "text": "On a sell, _update() now moves the treasury fee (and, two lines down, the reward fee) from the seller, exactly like the market and burn fees above it. Nothing is taken from mainPair and sync() is no longer called, so the pair's NGP reserve stays at the 479,068 NGP left by the corner buy. The 337,500 NGP that remain of the 1,350,000 sold then go into the pair and are priced against that reserve."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/NGP.sol",
+      "line": 27,
+      "title": "Same attack: borrow 211M USDT",
+      "text": "run() calls aggregateFlashloan(), which sends the provider's 211,000,000 USDT to the exploit and calls back into flashloanCallback(), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/NGP.sol",
+      "line": 32,
+      "title": "Corner buy: 211M USDT of NGP sent to the dead address",
+      "text": "The USDT -> NGP swap still works: the dead address is whitelisted, so the fix is not involved. The pair is left with 213,212,887 USDT and only 479,068 NGP."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/NGP.sol",
+      "line": 37,
+      "title": "Kill sell: 1,350,000 NGP back to USDT",
+      "text": "The router pulls the NGP from the exploit into the pair, which runs NGP's sell branch in _update()."
+    },
+    {
+      "contract": "0xd2f26200cd524db097cf4ab7cc2e5c38ab6ae5c9",
+      "file": "contracts/Token.sol",
+      "line": 296,
+      "title": "Fix: the treasury fee is paid by the seller",
+      "text": "The 25% treasury fee (337,500 NGP) now leaves the seller's balance, not the pair's. In the vulnerable code this transfer came out of mainPair."
+    },
+    {
+      "contract": "0xd2f26200cd524db097cf4ab7cc2e5c38ab6ae5c9",
+      "file": "contracts/Token.sol",
+      "line": 298,
+      "title": "The reward fee too, and no sync()",
+      "text": "The 10% reward fee (135,000 NGP) also comes from the seller. There is no pool debit left to sync(), so the pair's NGP reserve is still 479,068 instead of the 6,568 the vulnerable code left."
+    },
+    {
+      "contract": "0xd2f26200cd524db097cf4ab7cc2e5c38ab6ae5c9",
+      "file": "contracts/Token.sol",
+      "line": 317,
+      "title": "The net 337,500 NGP reach the pair",
+      "text": "After 75% in fees, 337,500 NGP are transferred into the pair. Priced against the untouched 479,068 NGP reserve they buy 87,994,668 USDT, not 211,493,467."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/NGP.sol",
+      "line": 41,
+      "title": "The flash loan cannot be repaid",
+      "text": "The exploit holds 87,994,668 USDT but owes 211,000,000, so USDT's transfer reverts with \"BEP20: transfer amount exceeds balance\". The whole attack unwinds and the pair keeps all of its liquidity."
+    }
+  ]
+}

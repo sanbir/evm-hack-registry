@@ -1,0 +1,15 @@
+--- a/test/18634-h-8-malicious-revert-reasons-with-faked-lengths-can-disrupt.sol
++++ b/test/18634-h-8-malicious-revert-reasons-with-faked-lengths-can-disrupt.sol
+@@ -144,9 +144,9 @@
+ 
+     function _callback(bytes32 key) internal virtual {
+         try IOrderCallbackReceiver(callback).afterOrderExecution{gas: CALLBACK_GAS}(key, COLLATERAL) {}
+-        catch (bytes memory reasonBytes) {
+-            (string memory reason, bool hasReason) = ErrorUtils.getRevertMessage(reasonBytes);
+-            emit AfterOrderExecutionError(key, reason, hasReason);
++        catch {
++            // FIX: the callback's revert data is not decoded, so a faked length cannot burn the keeper's gas
++            emit AfterOrderExecutionError(key, "", false);
+         }
+     }
+ 

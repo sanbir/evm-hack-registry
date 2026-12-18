@@ -181,6 +181,39 @@ flowchart TD
 4. **Restrict the caller.** The function comment says anyone can call it, and the fee recipient is a separate `onlyManager` concern (`adjustFee` is `onlyManager` and itself calls `actualizeFee`). The price update should be manager-or-keeper only. That does not fix the rounding, but it stops an atomic issue-bump-redeem.
 5. **Cap the quantity issued in one transaction relative to existing supply,** or snapshot `unitShares` for the duration of a Core `issue`/`redeem` pair. The 1-wei gap is worthless until it is multiplied by `37872408793` natural units.
 
+## Fix
+
+**Round the fee-time unitShares down, like settlement does.** `IncentiveFee.calculateNewUnitShares()` divides `currentSetAmount * naturalUnit` by `totalSupply()` with `.div` (floor) instead of `.divCeil`. That is the only change: one line of `RebalancingSetTokenV3.sol`, no storage, interface or other function touched, and `actualizeFee()` stays callable by anyone.
+
+```diff
+             address(this)
+         );
+ 
+-        return currentSetAmount.mul(naturalUnit).divCeil(totalSupply());
++        return currentSetAmount.mul(naturalUnit).div(totalSupply());
+     }
+ }
+```
+
+**Why it stops the exploit.** The attacker's issue of 37872.408793 rebalancing set at 4927 dilutes the set until its backing ratio sits between 4927 and 4928 base-set wei per `naturalUnit`. The ceil turned that into 4928. The floor keeps it at 4927, so the zero-fee `actualizeFee()` writes back the value that was already stored, the redeem returns exactly the 186.597358123111 base set issuance charged, and only the 25044.673458086302711808 WETH flash amount comes back. Profit 0, the Vault's 496.868673769388783784 WETH unchanged. More generally a floored rate can never promise more base set than the set holds: at the fork block `actualizeFee()` on the untouched set moves `unitShares` to 4950, which promises 0.037867772503939950 base set against the 0.037872408793660276 it owns.
+
+**Provenance.** Derived. SlowMist's alert ([x.com/SlowMist_Team](https://x.com/SlowMist_Team/status/2107382337654951943)) blames a calculation issue in `actualizeFee()`. No Set Protocol post-mortem, fix commit or redeploy was found; Set Protocol v1 is deprecated, and the last change to `contracts/core/tokens/rebalancing-v3/IncentiveFee.sol` in [SetProtocol/set-protocol-contracts](https://github.com/SetProtocol/set-protocol-contracts) dates from April 2020 and still uses `divCeil`. The root cause is the rounding direction, so the fix floors the rate exactly as `RebalancingSettlement.calculateNextSetNewUnitShares` already does. Skipping the rewrite only when the fee is zero (Remediation 1 above) would leave the same ceil bump reachable whenever the fee is small but non-zero. Correction to Root cause point 2 above: the extra base set was this rebalancing set's own backing, not other Vault positions. The control test shows the set's base-set balance in the Vault going from 37872408793660276 to 660276 wei, a drop of exactly `37872.408793e18 / 1e6`, which leaves its existing 7.650055051301 supply almost unbacked.
+
+**Verified with Foundry.** Patched source: [patch/src/RebalancingSetTokenV3.sol](patch/src/RebalancingSetTokenV3.sol). Test: [test/SetProtocol_patch.sol](test/SetProtocol_patch.sol), which etches the builder's patched runtime over `0x54e8…a6bE` and runs the PoC's own `SetAttacker` on the same live archive fork (block 26,131,886) as [test/SetProtocol_exp.sol](test/SetProtocol_exp.sol). The patched runtime is compiled with the on-chain settings (solc 0.5.7, 200 runs) and the unpatched source reproduces the deployed bytecode.
+
+```bash
+_shared/run_poc.sh 2026-10-SetProtocol_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_unitSharesBumpPaysAttacker` (control, original code) | PASS: `unitShares` 4927 → 4928, attacker profit 5.083148662083682304 ETH, Vault WETH down by the same amount, set backing 37872408793660276 → 660276 base-set wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `unitShares` 4927 → 4927, profit 0, Vault WETH 496.868673769388783784 before and after, set backing and supply unchanged |
+| `test_patched_actualizeFeeKeepsRateCovered` (functionality) | PASS: `actualizeFee()` sets `unitShares` to the floored ratio 4950; 4950 × supply / `naturalUnit` ≤ the set's base-set balance |
+| `test_patched_issueActualizeRedeemRoundTrip` (functionality) | PASS: after a sync to 4950, a holder issues 1 rebalancing set, `actualizeFee()` leaves the rate at 4950, and the redeem and unwind return all 10 WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the floored `return` in `calculateNewUnitShares()`, after which the redeem at line 150 pays back only what the issue charged.
+
 ## How to reproduce
 **There is no `anvil_state.json` in this folder.** The offline harness refuses to start:
 

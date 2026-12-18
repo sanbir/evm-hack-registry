@@ -485,6 +485,95 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Clamp a negative LP balance leg to zero instead of wrapping it on the uint256 cast.**
+`getLpLiquidityBalance()` rebuilds an LP's current balances as `initialBalances · M(t)·M⁻¹(t0)`.
+The patch keeps both dot products as signed `int256` values and returns 0 for a negative leg,
+where the deployed code cast them straight to `uint256`. Nothing else changes: no storage, no
+interface, and positive legs (every normal LP balance) come out exactly as before. This is the
+change Denaria made in its own codebase
+([denaria-finance/denaria-perp-arbitrum@df7409e7](https://github.com/denaria-finance/denaria-perp-arbitrum/commit/df7409e7fb6c4aa797eb3e3dc9c5100be33ddd30),
+"clamp negative LP-balance recovery legs to zero"), applied verbatim to the deployed Linea source:
+
+```diff
+         int256 m11 = actualM[1][1];
+         int256 d = decimals.liquidityMDecimals;
+ 
+-        // Combine dot product + division + cast in one expression
+-        lpStableBalance = uint256((initialStableBalance * m00 + initialAssetBalance * m01) / d);
+-        lpAssetBalance = uint256((initialStableBalance * m10 + initialAssetBalance * m11) / d);
++        // Compute the signed dot-product results first.
++        int256 stableResult = (initialStableBalance * m00 + initialAssetBalance * m01) / d;
++        int256 assetResult = (initialStableBalance * m10 + initialAssetBalance * m11) / d;
+ 
+-        // Branchless-style min using ternary (compiler optimizes well)
++        // Clamp each leg to 0 if negative instead of wrapping on the uint256 cast: an
++        // ill-conditioned M(t)*M^-1(t0) can drive a leg negative, which would otherwise wrap
++        // to a huge value and inflate the LP balance up to the pool cap.
++        lpStableBalance = stableResult > 0 ? uint256(stableResult) : 0;
++        lpAssetBalance = assetResult > 0 ? uint256(assetResult) : 0;
++
++        // Cap at global liquidity.
+         if (lpStableBalance > globalLiquidityStable) lpStableBalance = globalLiquidityStable;
+         if (lpAssetBalance > globalLiquidityAsset) lpAssetBalance = globalLiquidityAsset;
+     }
+```
+
+**Why it stops the exploit.** The attacker's LP deposits stable only (`addLiquidity(20000e18, 0, …)`),
+so its asset leg should stay 0. After the 100,000 long, the rounding drift in the liquidity matrix
+makes that leg slightly negative. On the deployed code the cast wraps it to a huge number and the
+cap turns it into the pool's whole asset side: in the same state the LP's asset leg reads
+2.877665940053339964 vAsset (all of `globalLiquidityAsset`) and `realizePnL()` books
+**+183,283.399597** for it. With the patch the leg is 0, the stable leg is unchanged
+(19,980.368204), and `realizePnL()` books a **loss of 19.631796** instead. The exploit's own
+`require(pnlSign, "expected positive PnL")` then reverts, the whole transaction (flash loan
+included) unwinds, and the vault keeps all **165,647.735882 USDC**.
+
+**Provenance.** Denaria's
+[post-mortem](https://x.com/DenariaFinance/status/2042589690415427933) gives two causes that only
+work together: a rounding asymmetry in the matrix-based LP accounting (in `perpTrade.sol` the
+`liquidityM` additions round down while the subtractions use `divCeil`, see
+[Verichains' analysis](https://blog.verichains.io/p/denaria-finance-exploit-when-divceil)), which
+drove one LP balance component slightly negative, and the unchecked `int256` → `uint256` cast in
+`getLpLiquidityBalance()`, which turned it into a near-maximal balance that the cap converted into
+a claim on the whole asset side. The post-mortem also states that no asset price manipulation was
+involved. The root-cause sections above describe the attack as curve-price manipulation and the
+Remediation list above does not name this cast; the verified fix is the cast, as Denaria shipped it.
+The rounding asymmetry is left as is: once a negative leg reads as 0 (its true value), the drift no
+longer creates value. Clamping is used rather than `SafeCast.toUint256` (suggested in
+[BlockSec's roundup](https://www.blocksec.com/blog/weekly-web3-security-incident-roundup-apr-6-apr-12-2026))
+because a revert would make every balance read of a drifted LP fail, so it could no longer remove
+liquidity, realize PnL or withdraw.
+
+**Verified with Foundry.** The patched file is
+[patch/src/src/perpModules/internalPerpLogic.sol](patch/src/src/perpModules/internalPerpLogic.sol).
+PerpPair was compiled with a custom Yul optimizer step sequence, so
+[patch/build-runtime.py](patch/build-runtime.py) compiles with the full settings of the Lineascan
+verification: it first checks that the verified sources reproduce the deployed runtime (identical
+apart from the metadata hash), then writes the patched runtime
+[patch/runtime/0xb68396dd4230253d27589e2004ac37389836ae17.hex](patch/runtime/0xb68396dd4230253d27589e2004ac37389836ae17.hex),
+which [test/PerpPair_patch.sol](test/PerpPair_patch.sol) etches over PerpPair before running the
+same attack:
+
+```bash
+python3 patch/build-runtime.py
+_shared/run_poc.sh 2026-04-PerpPair_exp --match-path test/PerpPair_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsVault` (control, original code) | PASS: attacker profit 165,617.735181 USDC; vault 165,647.735882 → 0.000701 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `expected positive PnL`; vault keeps 165,647.735882 USDC, attacker gains 0 |
+| `test_patched_negativeLegClampedToZero` (same state, both versions) | PASS: LP asset leg 2.877666 vAsset (whole pool) → 0; realized PnL +183,283.40 → −19.63 |
+| `test_patched_honestLpFlowUnchanged` (functionality) | PASS: an LP with both legs gets the same balances on both versions (15,102.418428 vUSD, 0.098313 vAsset), then removes its liquidity, realizes PnL and withdraws 14,994.791804 USDC |
+
+The EVM Playground above has no Patched mode for this page: the site's builder cannot reproduce
+PerpPair's bytecode without its custom optimizer steps, so the page has no source view of the
+contract to patch.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project and runs **fully offline** against a local

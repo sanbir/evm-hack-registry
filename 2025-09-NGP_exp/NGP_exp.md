@@ -360,6 +360,78 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Charge the treasury and reward fees to the seller, not to the pair.** On a sell, `_update()`
+now takes the treasury and reward fees from `from`, the same way it already takes the market and
+burn fees, and adds them to `totalFee`. It no longer moves NGP out of `mainPair` and no longer
+calls `sync()`. Fee rates, storage layout and the external interface are unchanged.
+
+```diff
+             uint256 totalFee = marketFee + burnAmount;
+             uint256 treasuryAmount = (value * treasuryRate) / RATIO_PRECISION;
+             uint256 rewardAmount = (value * rewardRate) / RATIO_PRECISION;
+-            uint256 burnPoolAmount = treasuryAmount + rewardAmount;
+-            uint poolAmount = this.balanceOf(mainPair);
+-            if (poolAmount > burnPoolAmount) {
+-                // treasury pool
+-                super._update(mainPair, treasuryAddress, treasuryAmount);
+-                // reward pool
+-                super._update(mainPair, rewardPoolAddress, rewardAmount);
+-                IUniswapV2Pair(mainPair).sync();
+-            }
++            // FIX: the seller pays these fees too, out of the amount it sells.
++            // The pair's balance is never debited, so no sync() is needed.
++            // treasury pool
++            super._update(from, treasuryAddress, treasuryAmount);
++            // reward pool
++            super._update(from, rewardPoolAddress, rewardAmount);
++            totalFee += treasuryAmount + rewardAmount;
+             value = value - totalFee;
+```
+
+**Why it stops the exploit.** The attack needs the kill sell to delete NGP from the pair and
+`sync()` before the router prices the swap. With the fix a sell can only add NGP to the pair. The
+corner buy still leaves the pair with 213,212,887 USDT and 479,068 NGP, but the 1,350,000-NGP sell
+now pays all 75% of fees from the seller, and the remaining 337,500 NGP are priced against the
+untouched 479,068-NGP reserve. They buy 87,994,668 USDT instead of 211,493,467, so the attacker
+cannot repay the 211,000,000 USDT flash loan: USDT's `transfer` reverts with
+`BEP20: transfer amount exceeds balance` and the whole attack unwinds.
+
+**Provenance.** The NGP team published no post-mortem, fix or redeploy. SolidityScan's analysis
+([NGP Token Hack Analysis](https://blog.solidityscan.com/ngp-token-hack-analysis-414b6ca16d96))
+names the cause (the fee logic changes the pair's balances and calls `sync()` before the seller's
+transfer completes) and recommends deducting fees only from the transfer itself. The code change
+is ours. It follows remediation item 1 above (no fee is ever taken from the pool) but keeps the
+treasury and reward fees by charging them to the seller rather than deleting them. The other remediation items (TWAP pricing, the whitelisted `dead` address) are not
+needed to stop this attack and are not part of the patch.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Token.sol](patch/src/contracts/Token.sol))
+is compiled with the on-chain contract's exact compiler settings (it reproduces the deployed
+bytecode before patching) and etched over the live NGP token at the fork block
+([patch/runtime/](patch/runtime/0xd2f26200cd524db097cf4ab7cc2e5c38ab6ae5c9.hex)).
+[test/NGP_patch.sol](test/NGP_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-09-NGP_exp --match-path test/NGP_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker nets 493,467.02 USDT; pair USDT 2,212,887.45 → 1,719,420.43 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: kill sell leaves the NGP reserve at 816,568 (was 479,068) and pays 87,994,668 USDT; `run()` reverts with `BEP20: transfer amount exceeds balance`; attacker gets 0 USDT, pair balances and reserves unchanged |
+| `test_patched_sellChargesSellerAndKeepsPairReserve` (selling still works) | PASS: a 10,000-NGP sell pays 2,500 NGP treasury and 1,000 NGP reward fees from the seller, 2,500 NGP reach the pair, the seller gets 119.84 USDT priced on the untouched reserve, `k` does not shrink |
+
+The original `test/NGP_exp.sol` fails in `setUp()` with `CreateCollision` in the offline fork
+state (its `MockFlashloanProvider` deploys onto an address that already has code); it fails the
+same way without the patch test. The patch test deploys the attack with CREATE2 to avoid this.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the treasury-fee transfer, which now
+debits the seller instead of the pair.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

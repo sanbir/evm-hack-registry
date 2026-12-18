@@ -373,6 +373,95 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Restrict position accounting to the Machine's mechanic and security council.** `Caliber`
+gets an `onlyAccountingAuthorized` modifier on `accountForPosition()` and
+`accountForPositionBatch()`: only the hub Machine's mechanic (outside recovery mode) or its
+security council may re-value a position. Nothing else changes: no storage, no interface, and
+the Machine is not touched. This is the Caliber half of the fix Makina shipped in v1.1
+([makina-core commit `618b8f3`](https://github.com/MakinaHQ/makina-core/commit/618b8f393be8857ec165070b2ecb33087cc02140)),
+in its "restricted accounting" setting.
+
+```diff
++    modifier onlyAccountingAuthorized() {
++        IMakinaGovernable _hubMachineEndpoint = IMakinaGovernable(_getCaliberStorage()._hubMachineEndpoint);
++        if (
++            msg.sender != _hubMachineEndpoint.securityCouncil()
++                && (_hubMachineEndpoint.recoveryMode() || msg.sender != _hubMachineEndpoint.mechanic())
++        ) {
++            revert Errors.UnauthorizedCaller();
++        }
++        _;
++    }
++
+@@
+     function accountForPosition(Instruction calldata instruction)
+         external
+         override
+         nonReentrant
++        onlyAccountingAuthorized
+         returns (uint256, int256)
+@@
+     function accountForPositionBatch(Instruction[] calldata instructions, uint256[] calldata groupIds)
+         external
+         override
+         nonReentrant
++        onlyAccountingAuthorized
+         returns (uint256[] memory, int256[] memory)
+```
+
+**Why it stops the exploit.** The attack needs to re-value the Caliber's position while the
+Curve pools that the accounting script reads are pumped, then push that value into
+`lastTotalAum` and from there into the DUSD/USDC pool's rate oracle. With the fix, the attacker's
+`accountForPosition()` call reverts with `UnauthorizedCaller()` before the script runs, and the
+whole transaction unwinds. The position keeps its keeper-accounted value, `lastTotalAum` stays at
+51,582,210,540,930 and the DUSD/USDC pool keeps all of its 5,127,936.12 USDC. Calling only
+`updateTotalAum()` (still permissionless) cannot help the attacker: it sums the stored position
+values, which an attacker can no longer refresh.
+
+**Provenance.** Makina's
+[post-mortem](https://makinafi.substack.com/p/post-mortem-january-20th-2026-incident) traces the
+inflated value to a Curve MIM/3CRV accounting instruction (`calc_withdraw_one_coin()`) and names
+three enabling factors: permissionless accounting, Caliber and Machine AUM updating in the same
+block, and the Curve oracle relaying the share price unchecked. Its code fix (makina-core #194)
+added `onlyAccountingAuthorized` to both Caliber accounting functions plus a maximum share-price
+change rate in `Machine.updateTotalAum()`; v1.1 enabled restricted accounting on every Machine,
+with selected keepers as accounting agents. Makina also removed all Curve instructions from the
+allowlist. In the real fix the modifier calls a new `isAccountingAuthorized()` on the Machine,
+backed by new Machine storage (a restricted-mode flag and an accounting-agent list). The deployed
+Machine has neither, so this patch evaluates the same rule inside the Caliber with restricted mode
+on and no extra agents, using the Machine's existing `securityCouncil()`, `recoveryMode()` and
+`mechanic()` getters. The share-price change guard is left out: it needs new Machine storage and a
+risk-manager setting, and the Caliber change already removes the attacker-timed re-valuation. The
+patched runtime is 25,068 bytes, over the 24,576-byte EIP-170 limit for a fresh deploy. Etching it
+in a fork is not affected.
+
+**Verified with Foundry.** The patched source ([patch/src/src/caliber/Caliber.sol](patch/src/src/caliber/Caliber.sol))
+is compiled with the on-chain Caliber implementation's exact compiler settings, immutables carried
+over, and etched over the implementation behind the Caliber beacon proxy at the fork block
+([patch/runtime/](patch/runtime/0x06147e073b854521c7b778280e7d7dbafb2d4898.hex)). The fork state
+is a sparse dump of what the original attack touched, so the test (and the Playground's patched
+run) restores the three slots the new check reads: the Caliber's hub Machine and the Machine's
+mechanic and security council, with their real values at block 24,273,361 read from an archive
+node. [test/makina_patch.sol](test/makina_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2026-01-makina_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker nets 4,304,016.34 USDC; the DUSD/USDC pool's USDC falls from 5,127,936.12 to 18,962.78 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `UnauthorizedCaller()`; pool USDC, `lastTotalAum` and the position value are unchanged, attacker gets 0 |
+| `test_patched_mechanicCanStillAccount` (accounting still works) | PASS: the mechanic re-values the position at 3,060,236,331,533 (was 3,060,234,080,394), the security council can too, `updateTotalAum()` gives 51,583,619,704,293; any other caller reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Caliber. "Go to the fix" jumps to the `UnauthorizedCaller()` revert
+in `onlyAccountingAuthorized`, where the attacker's first `accountForPosition()` call stops.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several unrelated

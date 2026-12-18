@@ -83,6 +83,57 @@ The attacker is paid 2 ETH for one 1 ETH deposit. The other 1 ETH in the exit po
 
 Before the hash walk, require `index < 2**(proof.length/32)`. The control uses that bound. A 16-word proof then accepts index 0 and rejects index 65536.
 
+## Fix
+
+**Require the Merkle index to fit the height of the proof.** `checkMembership` gets one
+`require`: `index < 2**(proof.length/32)`. This is the fix OmiseGo shipped in
+`Merkle.checkMembership` ([plasma-contracts PR #547](https://github.com/omgnetwork/plasma-contracts/pull/547)),
+with the same revert message. It replaces a comment line, so no other line moves; storage
+layout and interface are unchanged.
+
+```diff
+         bytes32 proofElement;
+         bytes32 computedHash = leaf;
+         uint256 j = index;
+-        // Quoted loop: no bound index < 2**(proof.length/32).
++        require(index < 2**(membershipProof.length/32), "Index does not match the length of the proof"); // FIX: index must fit the proof height
+         for (uint256 i = 32; i <= membershipProof.length; i += 32) {
+             assembly {
+                 proofElement := mload(add(membershipProof, i))
+```
+
+**Why it stops the exploit.** The deposit proof is 512 bytes, 16 words, so it can only address
+indices 0 to 65535. Index 0 still verifies and the first exit pays 1 ETH. The second check, at
+index 65536, now reverts with `Index does not match the length of the proof` instead of walking
+the same siblings as index 0. The revert rolls back `run()`, including the first exit: `paid`
+is 0, the attacker holds 0 and the pool keeps both 1 ETH deposits.
+
+**Provenance.** ConsenSys Diligence recommended `index < 2**(proof.length/32)`; OmiseGo added
+exactly that check in PR #547 (merge commit `73f526d`). PR #533 separately limited transaction
+indices to `2**16 - 1` when decoding positions in `PosLib`; this PoC has no position decoding,
+so only the Merkle check applies. In the patch the `require` sits after the local declarations
+rather than before them, which changes nothing: they only read the arguments.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/13851-merklecheckmembership-allows-existence-proofs-for-the-same-l.sol](patch/src/test/13851-merklecheckmembership-allows-existence-proofs-for-the-same-l.sol);
+[test/13851-merklecheckmembership-allows-existence-proofs-for-the-same-l_patch.sol](test/13851-merklecheckmembership-allows-existence-proofs-for-the-same-l_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_same_proof_exits_deposit_twice` (control, original code) | PASS: `paid` 2 ETH, attacker holds 2 ETH, `overpaid` 1 ETH, pool 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Index does not match the length of the proof`; pool keeps 2 ETH, attacker 0, `paid` 0 |
+| `test_patched_highIndexRejectedRealIndexAccepted` (bound) | PASS: index 0 verifies, 65535 is in range but does not match, 65536 and 2**17 revert |
+| `test_patched_depositExitPaysOnce` (exit still works) | PASS: the deposit exits once for 1 ETH; a repeat reverts with `exited`, index 65536 with the new message; 1 ETH stays in the pool |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `ExitGame`. "Go to the fix" stops on the `require` that rejects
+index 65536.
+
 ## How to reproduce
 
 ```bash

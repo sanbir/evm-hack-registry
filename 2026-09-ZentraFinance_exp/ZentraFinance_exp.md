@@ -248,6 +248,68 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Cap an aToken burn only for its rounding overshoot, revert on any real shortfall.**
+`_burnScaled` keeps the cap it was written for (the 1-wei ceil-rounding overshoot of
+`withdraw(max)` / full liquidation), but before capping it now requires the requested `amount`
+to be covered by the user's balance as the Pool computes it, `scaledBalance.rayMul(index)`.
+One line is added; no storage layout, constructor or interface change. This is remediation
+item 1 above, applied to the AToken alone.
+
+```diff
+     if (amountScaled > scaledBalance) {
++      require(amount <= scaledBalance.rayMul(index), Errors.NOT_ENOUGH_AVAILABLE_USER_BALANCE);
+       amountScaled = scaledBalance;
+     }
+```
+
+**Why it stops the exploit.** The attack's key step is `repayWithATokens(ctUSD, 140000000001, 2)`
+from an account holding zero zctUSD: the Pool burns the variable debt and then calls
+`zctUSD.burn` for the same amount, which the old cap turned into `_burn(user, 0)`. With the fix
+the branch is still entered (the scaled burn exceeds a zero balance), but `0.rayMul(index)` is 0,
+so the `require` reverts with `'32'` (`NOT_ENOUGH_AVAILABLE_USER_BALANCE`). The revert unwinds the
+debt burn, the 140,000 ctUSD borrow and the flash loan: the attacker gains 0 ctUSD and the zctUSD
+vault keeps its 147,152.479895 ctUSD. The cap can no longer absorb more than rounding: when
+`amount <= scaledBalance.rayMul(index)` (the bound `SupplyLogic.executeWithdraw` already enforces
+for `withdraw`), the ceil-rounded scaled burn exceeds the balance by at most 1.
+
+**Provenance.** Zentra's post-mortem (11 September 2026) did not publish the vulnerability or a
+code change. Zentra later pointed the zctUSD proxy at a new implementation
+(`0x41B70b89FAaA44a98B4fE5c02630856c241811F8`, deployed 13 September 2026), but it is not verified
+on the Citrea explorer, so its change cannot be adopted. The root cause is the silent cap named in
+the root-cause write-up referenced at the end of this page; the one-line fix is
+ours. It mirrors the Pool's own withdraw sizing (half-up `rayMul`, not the AToken's
+`_balanceFromScaled` floor) so that `withdraw(max)` keeps working. Remediation items 3 and 4
+(Pool-side changes to `repayWithATokens`) would also close the hole but change the separately
+deployed Pool implementation; the AToken fix alone is enough.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/aave/protocol/tokenization/base/ScaledBalanceTokenBase.sol](patch/src/contracts/aave/protocol/tokenization/base/ScaledBalanceTokenBase.sol))
+is compiled with the AToken implementation's exact compiler settings (0.8.19, viaIR, 1 run; the
+original source in [sources/AToken_62Ff71](sources/AToken_62Ff71) reproduces the on-chain
+bytecode), immutables carried over, and etched over the implementation at the fork block
+([patch/runtime/](patch/runtime/0x62ff719abcaedead9055ba980fce3821ebdda694.hex)). Both zctUSD and
+zUSDC delegate to it. [test/ZentraFinance_patch.sol](test/ZentraFinance_patch.sol) runs the PoC's
+own `ZentraFinanceExploit` against both versions:
+
+```bash
+_shared/run_poc.sh 2026-09-ZentraFinance_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVault` (control, original code) | PASS: attacker profit 139,999.999999 ctUSD; vault 147,152.479895 → 7,152.479896 ctUSD; scaled supply unchanged |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `'32'`; attacker ctUSD 0; vault stays at 147,152.479895 ctUSD; zUSDC vault and zctUSD scaled supply unchanged |
+| `test_patched_repayWithATokensStillWorks` (functionality) | PASS: a borrower holding 1,999.999999 zctUSD repays a 1,000.000001 debt with aTokens (debt 0, 999.999997 zctUSD left); a later 3,000 aToken repay with only ~1,000 zctUSD reverts with `'32'` |
+| `test_patched_withdrawMaxStillWorks` (functionality) | PASS: after 30 days of interest `withdraw(max)` returns the full 12,388.436446 ctUSD and leaves no scaled dust |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed AToken. "Go to the fix" jumps to the new `require` in
+`_burnScaled`, where the zero-aToken repay now reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

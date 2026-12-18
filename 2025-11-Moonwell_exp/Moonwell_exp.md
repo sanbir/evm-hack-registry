@@ -343,6 +343,106 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Reject a wrsETH/ETH multiplier that is not a plausible exchange rate.** The wrsETH
+`ChainlinkCompositeOracle` now passes every multiplier feed through a new internal
+`checkMultiplier()` before multiplying it into the price: a multiplier is an LST/ETH exchange
+rate, so it must lie in `[0.5, 2]`, otherwise the read reverts with
+`CLCOracle: Multiplier out of bounds`. The check covers both the 2-oracle path (wrsETH) and the
+3-oracle path. Nothing else changes: the contract has no storage, and its constructor,
+immutables and external interface are untouched.
+
+```diff
+             multiplierAddress,
+             expectedDecimals
+         );
++        checkMultiplier(quotePrice, expectedDecimals);
+ 
+         /// both quote and base price should be scaled up to 18 decimals by now if expectedDecimals is 18
+         return calculatePrice(basePrice, quotePrice, scalingFactor);
+@@
+             secondMultiplierAddress,
+             expectedDecimals
+         );
++        checkMultiplier(secondPrice, expectedDecimals);
++        checkMultiplier(thirdPrice, expectedDecimals);
+ 
+         return
+             ((firstPrice * secondPrice * thirdPrice) / scalingFactor)
+@@
+ 
+         return price;
+     }
++
++    /// @notice revert if an exchange-rate multiplier is implausible
++    /// @dev multipliers are LST/ETH-style exchange rates that sit close to 1.0,
++    /// so a value outside [0.5, 2] means the feed is broken or is not a rate
++    /// @param price The multiplier, already scaled to expectedDecimals
++    /// @param expectedDecimals The amount of decimals the price has
++    function checkMultiplier(
++        int256 price,
++        uint8 expectedDecimals
++    ) internal pure {
++        int256 one = int256(10 ** uint256(expectedDecimals));
++        require(
++            price >= one / 2 && price <= one * 2,
++            "CLCOracle: Multiplier out of bounds"
++        );
++    }
+ }
+```
+
+**Why it stops the exploit.** Minting the dust wrsETH and entering the market read no price, so
+they still succeed. The borrow of 20.59 wstETH makes the Comptroller price `mwrsETH` through
+`ChainlinkOracle` and this composite oracle, which reads the wrsETH/ETH multiplier of
+`1,649,934.6`. That is far above the `2.0` ceiling, so `getUnderlyingPrice(mwrsETH)` reverts
+instead of returning `5,813,066,107,843,462,759,938,890,135` (about $5.8 billion per wrsETH). The
+borrow reverts, which unwinds the mint and the flash loan: `mwstETH` keeps all
+4,379.49 wstETH, no debt is opened and the attacker ends with 0 WETH instead of 24.92 WETH.
+
+**Provenance.** Moonwell's post-mortem
+([wrsETH Oracle Malfunction 11/4/25](https://forum.moonwell.fi/t/wrseth-oracle-malfunction-11-4-25/2017))
+confirms the cause described above: the wrsETH USD price is ETH/USD times the wrsETH/ETH feed,
+and that feed reported 1 wrsETH = 1,649,934.6 ETH. Moonwell's response was operational, not a code
+change: supply and borrow caps were zeroed, then
+[MIP-X36](https://github.com/moonwell-fi/moonwell-contracts-v2/blob/main/proposals/mips/mip-x36/x36.md)
+paused wrsETH minting and borrowing and moved the market from the market-price wrsETH/ETH feed to
+Chainlink's wrsETH/ETH exchange-rate feed. The code fix here is ours. It encodes the assumption that
+the contract's own comments already state (the multipliers are exchange rates) as a bound, the
+`[0.5, 2]` band of Remediation item 2 above. The bound does not stop a broken feed from reporting a
+wrong rate inside the band; for that, the exchange-rate feed Moonwell switched to is the real
+remedy.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/oracles/ChainlinkCompositeOracle.sol](patch/src/src/oracles/ChainlinkCompositeOracle.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live wrsETH composite oracle at the fork block
+([patch/runtime/](patch/runtime/0x79c613b4f07080963c3b0ca58eb2745dd4c744a5.hex)).
+[test/Moonwell_patch.sol](test/Moonwell_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2025-11-Moonwell_exp --match-path test/Moonwell_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitBorrowsAgainstDust` (control, original code) | PASS: wrsETH priced at `5813066107843462759938890135`; attacker nets 24.917534577559974182 WETH, `mwstETH` loses 20.5921 wstETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `CLCOracle: Multiplier out of bounds`; attacker has 0 WETH and no debt, `mwstETH` keeps 4,379.4905 wstETH |
+| `test_patched_threeOraclePathUnchangedForWstETH` (real rates still pass) | PASS: the patched 3-oracle code prices wstETH at `4289935040437591781830`, identical to the live wstETH composite |
+| `test_patched_saneRatePricesAndBorrowWorks` (honest borrow) | PASS: with the wrsETH/ETH feed mocked to 1.06, wrsETH is priced at exactly ETH/USD × 1.06 ($3,734.60) and a user who supplies 1 wrsETH borrows 0.1 wstETH |
+| `test_patched_rejectsRateBelowBand` (two-sided bound) | PASS: a 0.4 rate reverts with `CLCOracle: Multiplier out of bounds` |
+
+The PoC's own `testExploit` fails in `setUp()` with `CreateCollision` (the fork state already has
+code at the test contract's first CREATE address), with or without the patch; the patch test
+deploys the same `AttackContract` with CREATE2 instead.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed oracle. "Go to the fix" jumps to the bound check in
+`checkMultiplier()` where the 1,649,934.6 multiplier is rejected.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

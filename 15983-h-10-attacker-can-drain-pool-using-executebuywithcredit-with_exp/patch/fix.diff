@@ -1,0 +1,11 @@
+--- a/test/15983-h-10-attacker-can-drain-pool-using-executebuywithcredit-with.sol
++++ b/test/15983-h-10-attacker-can-drain-pool-using-executebuywithcredit-with.sol
+@@ -97,7 +97,7 @@
+         (TakerOrder memory takerBid, MakerOrder memory makerAsk) =
+             abi.decode(params, (TakerOrder, MakerOrder));
+         orderInfo.maker = makerAsk.signer;
+-
++        require(makerAsk.price == takerBid.price, "INVALID_MARKETPLACE_ORDER"); // FIX: charged price == price the exchange moves
+         ConsiderationItem[] memory consideration = new ConsiderationItem[](1);
+         consideration[0] = ConsiderationItem({
+             itemType: 1,

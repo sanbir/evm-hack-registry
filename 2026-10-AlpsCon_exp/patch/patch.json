@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay the profit index only on prior-hub credits the last checkpoint saw",
+  "summary": "V9 now records, per user, how many prior-hub (V8 chain) locked credits its last profit checkpoint covered, and `_calculateUserEarningByShares` applies `profitPerShare` only to the user's own V9 credits plus the smaller of the current prior-hub balance and that recorded amount. A V6 deposit made after the last checkpoint earns nothing from V9's past index, so the claim has nothing to pay.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy of the AlpsCon AI Trade Hub was found: web searches for an AlpsCon incident report returned nothing, and the only public analyses are two X posts (@DefimonAlerts https://x.com/DefimonAlerts/status/2112102178026308045, @exvulsec https://x.com/exvulsec/status/2112118384464892127) that could not be read here. The patch implements the write-up's remediation items 2 and 4 (pay only index growth on credits the hub has checkpointed) in V9: one mapping appended after the last state variable (`checkpointedForeignLockedAmount`, slot 37), two internal helpers, the earnings base swapped in `_calculateUserEarningByShares`, the record written at both exits of `_updateUserProfitCheckpoint`, and `_performAutomation` now also checkpoints a user whose earnings by shares are zero (in place of a blank line), so the owner's automation can start covering prior-hub credits. No interface change, no constructor or immutable change. Not in this patch: the whitelist entry for the public Hardhat account (an owner call, `SwapContract.removeAddressInWhiteList`, not a code change) and the same `_calculateUserEarningByShares` formula in the V7 and V8 hubs, which the PoC does not exercise. Unmigrated users' prior-hub credits earn V9 distributions only from their first V9 checkpoint on, so a deployment of this code would run the owner's automation (performAutomationByUser) over them before the next distribution."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x9b210da482217afc24074e57f6f8337fe07f0124",
+      "chainId": 56,
+      "contractName": "AiTradeHubContract",
+      "files": [
+        "contracts/AITradeHub/AITradeHubContract.sol"
+      ]
+    }
+  ],
+  "test": "test/AlpsCon_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AITradeHubNoProfitToClaimError()",
+    "label": "Reverts with AITradeHubNoProfitToClaimError(): the flash loan unwinds, V9 keeps its 357,244 USDC"
+  },
+  "fix": {
+    "contract": "0x9b210da482217afc24074e57f6f8337fe07f0124",
+    "file": "contracts/AITradeHub/AITradeHubContract.sol",
+    "line": 801,
+    "title": "Fix: unseen prior-hub credits are left out of the earnings base",
+    "text": "_getUserEarningBase adds the user's own V9 credits (0 here) to the smaller of the prior-hub balance V9 can see (the 9,172,422 ALPS just locked on V6) and the amount its last checkpoint covered (0: V9 has never checkpointed this account). The base is 0, so gross and claimed are both 0. The original code multiplied the full 9.17M credits by V9's whole profitPerShare (0.0361 USDC per credit), which is the 331,311 USDC that left V9 in the vulnerable run."
+  },
+  "story": [
+    {
+      "contract": "0x74f091a719fdd47a95f378c7fb5c3d18a4582405",
+      "file": "contracts/AITradeHubContract.sol",
+      "line": 220,
+      "title": "1. Same attack: deposit the flash-borrowed ALPS on V6",
+      "text": "1,027,990 USDC from Aave becomes 9,970,024 ALPS, deposited on the still-open V6 hub. V6 is unchanged."
+    },
+    {
+      "contract": "0x9be357bd175ba6b40ac20177b237ec6641e98851",
+      "file": "contracts/SwapContract.sol",
+      "line": 116,
+      "title": "2. The whitelist still trusts the public Hardhat account",
+      "text": "V6's onlyVerified asks SwapContract.isInWhiteList, which still returns true for the EIP-7702-delegated Hardhat account #0. The patch does not touch the whitelist; every hub call passes it, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x74f091a719fdd47a95f378c7fb5c3d18a4582405",
+      "file": "contracts/AITradeHubContract.sol",
+      "line": 232,
+      "title": "3. migrate() locks the fresh credits on V6",
+      "text": "9,172,422 ALPS of credits (after V6's 8% fee) become lockedAmount on V6. V9 sees them through the V8 -> V7 -> V6 getStats chain."
+    },
+    {
+      "contract": "0x9b210da482217afc24074e57f6f8337fe07f0124",
+      "file": "contracts/AITradeHub/AITradeHubContract.sol",
+      "line": 196,
+      "title": "4. Claim on the patched V9",
+      "text": "claimServiceResults() starts as before and checkpoints the account before computing the payout."
+    },
+    {
+      "contract": "0x9b210da482217afc24074e57f6f8337fe07f0124",
+      "file": "contracts/AITradeHub/AITradeHubContract.sol",
+      "line": 801,
+      "title": "5. Fix: the fresh V6 credits earn nothing from V9's past index",
+      "text": "The earnings base is own V9 credits (0) plus min(9,172,422 prior-hub credits, 0 checkpointed). Earnings by shares are 0 instead of 331,311 USDC."
+    },
+    {
+      "contract": "0x9b210da482217afc24074e57f6f8337fe07f0124",
+      "file": "contracts/AITradeHub/AITradeHubContract.sol",
+      "line": 673,
+      "title": "6. The checkpoint now covers the V6 credits",
+      "text": "With nothing to credit, the checkpoint sets entryProfitPerShare to the current index and records the 9,172,422 prior-hub credits. From here they earn only on future distributions."
+    },
+    {
+      "contract": "0x9b210da482217afc24074e57f6f8337fe07f0124",
+      "file": "contracts/AITradeHub/AITradeHubContract.sol",
+      "line": 361,
+      "title": "7. Nothing to claim: the attack reverts",
+      "text": "earningAmount was never credited (the monthly-fee step in between only lowers it), so claimAmount, capped at earningAmount, is not positive and the call reverts with AITradeHubNoProfitToClaimError(). The revert unwinds the claim, the V6 deposit and the flash loan: the attacker gets 0 USDC and V9 keeps its 357,244 USDC."
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Collect the caller's rewards at the start of extend()",
+  "summary": "`extend()` now calls `_collectRewards(msg.sender)` before it touches the lockup, as Origin did in PR #88. The rewards Bob is owed are paid out before `rewardDebt` is rewritten, so the rewrite no longer erases them.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/OriginProtocol/ousd-governance/pull/88",
+    "note": "OpenZeppelin (H-01) noted that calling _collectRewards in extend mitigates the issue and recommended migrating to a per-share debt (rewardDebtPerShare). Origin's PR #88 (\"OZ H-01 Add missing collectRewards() to extend()\", merge commit 1ad2a64) did both: it added _collectRewards(msg.sender) as the first line of extend() and replaced rewardDebt with rewardDebtPerShare; PR #98 then adjusted _collectRewards for a zero total supply. The patch adopts only the part of PR #88 that fixes this bug, the added _collectRewards call. With it, the existing absolute rewardDebt write at the end of extend() is correct (it records debt for rewards that were just paid), so the debt-per-share migration is not needed here. Storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/10564-extending-the-staking-duration-discards-rewards-openzeppelin.sol",
+      "patched": "patch/src/test/10564-extending-the-staking-duration-discards-rewards-openzeppelin.sol"
+    }
+  ],
+  "test": "test/10564-extending-the-staking-duration-discards-rewards-openzeppelin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bob was paid nothing",
+    "label": "Reverts with \"bob was paid nothing\": extend() paid Bob his 50 OGV, so no reward is stranded in the staking contract"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/10564-extending-the-staking-duration-discards-rewards-openzeppelin.sol",
+    "line": 100,
+    "title": "Fix: extend() pays the owed rewards first",
+    "text": "extend() now starts with _collectRewards(msg.sender). Bob's gross reward is 100e18 * 5e11 / 1e12 = 50e18 against a rewardDebt of 0, so 50 OGV is transferred to him before the lockup is changed. The rewardDebt write at the end of extend() then records rewards that were actually paid."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "Same run: 100 OGV of rewards is funded",
+      "text": "run() starts as before. Alice and Bob each have 100 points, and source.fund records 100 OGV as pending."
+    },
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "Alice collects first",
+      "text": "Her collect raises accRewardPerShare to 5e11 and pays her 50. Bob's rewardDebt is still 0, so he is owed 50."
+    },
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "Bob extends the lock",
+      "text": "previewRewards(Bob) is 50e18, as in the vulnerable run. Bob calls extend(0, 14 days)."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/10564-extending-the-staking-duration-discards-rewards-openzeppelin.sol",
+      "line": 100,
+      "title": "Fix: extend() collects before it rewrites the debt",
+      "text": "_collectRewards(msg.sender) runs first and transfers Bob's 50 OGV. Only then is the lockup extended and rewardDebt set to 50e18, which now matches what he has been paid."
+    },
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "The later collect pays 0, correctly",
+      "text": "Nothing more is owed: Bob already holds his 50 OGV."
+    },
+    {
+      "contract": "exploit",
+      "line": 186,
+      "title": "Nothing was discarded",
+      "text": "The run requires Bob to have been paid nothing. He holds 50 OGV, so require(bob was paid nothing) reverts and the whole run is rolled back. No reward is stranded in the staking contract."
+    }
+  ]
+}

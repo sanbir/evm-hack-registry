@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the token address to hold code before calling transferFrom",
+  "summary": "_unsafeDepositToken now checks `token.code.length > 0` (OpenZeppelin's `Address.isContract`) before the low-level `transferFrom` call, as Meson did for TOB-MES-10. A call to a codeless address can no longer pass as a deposit, so `postSwap` reverts before any credit is booked.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/MesonProtocolFixReview.pdf",
+    "note": "Trail of Bits' fix review (September 2022) marks TOB-MES-10 Resolved: the low-level call is now paired with OpenZeppelin's Address.isContract. Meson's later MesonStates._unsafeDepositToken reads `require(Address.isContract(token), \"The given token address is not a contract\");` before the call. The patch inlines that check as `token.code.length > 0` (what isContract does in OpenZeppelin 4.x) with the same message, on the line that held the VULN comment, so no other line moves."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18108-lack-of-contract-existence-check-on-transfer-transferfrom-ca.sol",
+      "patched": "patch/src/test/18108-lack-of-contract-existence-check-on-transfer-transferfrom-ca.sol"
+    }
+  ],
+  "test": "test/18108-lack-of-contract-existence-check-on-transfer-transferfrom-ca_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "The given token address is not a contract",
+    "label": "Reverts with \"The given token address is not a contract\": no credit booked, the pool keeps its 1000 USDC"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 63,
+    "title": "Fix: a codeless token address is rejected before the call",
+    "text": "_unsafeDepositToken now requires token.code.length > 0. address(0xdead) has no code, so the require fails before the low-level transferFrom runs. postSwap reverts, credit stays 0 and the pool keeps its 1000 USDC; withdraw is never reached."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "Same attack: the posted token address has no code",
+      "text": "run() starts exactly as before. address(0xdead) has codesize 0, the state of a supported token after it is destroyed."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Post a 1000 USDC swap against that address",
+      "text": "postSwap asks the codeless address to transferFrom 1000 USDC into the pool, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "title": "The existing checks still pass",
+      "text": "The token is not address(0) and the amount is not zero, so the two original requires let the post through."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 63,
+      "title": "Fix: the contract existence check reverts",
+      "text": "token.code.length is 0, so the require reverts with \"The given token address is not a contract\". The low-level call never runs, no credit is booked, and run() reverts with the pool still holding 1000 USDC."
+    }
+  ]
+}

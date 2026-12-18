@@ -1,0 +1,30 @@
+--- a/test/18211-external-calls-in-loop-can-lead-to-denial-of-service-trailof.sol
++++ b/test/18211-external-calls-in-loop-can-lead-to-denial-of-service-trailof.sol
+@@ -16,11 +16,25 @@
+     address[] public assetsMapped;
+     function addAsset(address asset) external { assetsMapped.push(asset); }
+     function safeApproveAllTokens() external {
+-        // @> Unbounded external calls make this administrative operation uncallable.
++        // FIX: a reverting asset is skipped and reported instead of reverting the whole loop.
+         for (uint256 i; i < assetsMapped.length; ++i) {
+-            IApprover(assetsMapped[i]).approve(address(this), type(uint256).max);
++            try IApprover(assetsMapped[i]).approve(address(this), type(uint256).max) {} catch { emit ApprovalFailed(assetsMapped[i]); }
+         }
+     }
++    event ApprovalFailed(address indexed asset);
++    event AssetRemoved(address indexed asset);
++    address public immutable governor = msg.sender;
++    // FIX: governance can remove an asset (Origin's removePToken), so the list no longer only grows.
++    function removeAsset(uint256 index) external {
++        require(msg.sender == governor, "Caller is not the Governor");
++        require(index < assetsMapped.length, "Invalid index");
++        address asset = assetsMapped[index];
++        if (index < assetsMapped.length - 1) {
++            assetsMapped[index] = assetsMapped[assetsMapped.length - 1];
++        }
++        assetsMapped.pop();
++        emit AssetRemoved(asset);
++    }
+ }
+ 
+ contract Exploit {

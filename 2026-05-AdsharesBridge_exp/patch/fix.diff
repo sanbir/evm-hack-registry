@@ -1,0 +1,38 @@
+--- a/WrappedADS.sol
++++ b/WrappedADS.sol
+@@ -986,6 +986,15 @@
+      */
+     function wrapTo(address account, uint256 amount, uint64 from, uint64 txid) public onlyMinter whenNotPaused returns (bool) {
+         _checksumCheck(from);
++        require(!_wrappedTxids[txid], "WrappedADS: native tx already wrapped");
++        bytes32 wrapId = keccak256(abi.encode(account, amount, from, txid));
++        address proposer = _wrapProposers[wrapId];
++        if (proposer == address(0)) {
++            _wrapProposers[wrapId] = _msgSender(); // first minter: recorded, nothing minted yet
++            return true;
++        }
++        require(proposer != _msgSender(), "WrappedADS: wrap needs a second minter");
++        _wrappedTxids[txid] = true;
+         emit Wrap(account, from, txid, amount);
+         _mint(account, amount);
+         _minterApprove(_msgSender(), _minterAllowances[_msgSender()].sub(amount, "WrappedADS: minted amount exceeds minterAllowance"));
+@@ -1067,6 +1076,10 @@
+         return MinterRole.isMinter(account) || isOwner(account);
+     }
+ 
++    function addMinter(address account) public onlyOwner {
++        _addMinter(account);
++    }
++
+     function removeMinter(address account) public onlyOwner {
+         _minterApprove(account, 0);
+         _removeMinter(account);
+@@ -1114,4 +1127,8 @@
+     event Wrap(address indexed to, uint64 indexed from, uint64 txid, uint256 amount);
+     event Unwrap(address indexed from, uint64 indexed to, uint256 amount, uint128 message);
+     event MinterApproval(address indexed minter, uint256 amount);
++
++    // Two distinct minters must submit the same wrap before it mints; each native txid mints once.
++    mapping (bytes32 => address) private _wrapProposers;
++    mapping (uint64 => bool) private _wrappedTxids;
+ }
