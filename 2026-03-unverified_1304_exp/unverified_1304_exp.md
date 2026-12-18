@@ -281,8 +281,9 @@ _shared/run_poc.sh 2026-03-unverified_1304_exp -vv
 | `test_patched_swapIsOperatorOnly` (patched code) | PASS: the `swap()` route reverts with `OnlyOperatorAllowed`; no USDC moves |
 | `test_patched_operatorCanBridgeHonestCheckout` (functionality) | PASS: the owner sets an operator; a user's 100 USDC checkout to chain 1 bridges when the operator calls `bridge()` (a stranger's call reverts) and the checkout is closed |
 
-The EVM Playground above has no **Patched** mode for this hack: its recorded data has no source
-view for the old pool, so there is nothing to show the fix in.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same `bridge()` call against the fixed old pool. **Go to the fix** lands on the
+`OnlyOperatorAllowed` revert inside `onlyOperator`, which runs before any call leaves the pool.
 
 ## How to reproduce
 The PoC runs **fully offline** via the shared anvil harness from the committed fork state — no RPC needed. From the registry root:

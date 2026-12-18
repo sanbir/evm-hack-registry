@@ -17,6 +17,7 @@ import "../patch/src/test/19137-h-8-lack-of-access-control-for-mintrebalancer-an
 contract Finding19137PatchTest is Test {
     address constant BALANCER = address(0xB0BA);
     address constant OUTSIDER = address(0xBAD);
+    address constant CONTROL = address(0xC071201);
 
     /// Same attack, patched USSD: the unprivileged mintRebalancer call reverts "bal",
     /// so no unbacked USSD is minted and the collateral factor stays at the peg.
@@ -35,17 +36,25 @@ contract Finding19137PatchTest is Test {
         assertEq(exploit.cfAfter(), 0, "run rolled back");
     }
 
-    /// The rebalancer still works: once the controller sets it, it can mint and burn
-    /// the contract's USSD inventory, and nobody else can.
+    /// The rebalancer still works. control is the literal address(0xC071201).
+    /// The Exploit deploys USSD and cannot appoint the rebalancer. Once the
+    /// controller sets it, the rebalancer can mint and burn the contract's
+    /// USSD inventory, and nobody else can.
     function test_patched_rebalancerCanMintAndBurn() public {
-        MiniToken token = new MiniToken("USSD", "USSD");
-        token.mint(address(0xBEEF), 1000e18);
-        USSD ussd = new USSD(address(token), 1000e18); // this test is the controller
+        Exploit exploit = new Exploit();
+        MiniToken token = exploit.token();
+        USSD ussd = exploit.ussd();
+        assertEq(ussd.control(), CONTROL, "control literal");
+        assertEq(token.totalSupply(), exploit.START_SUPPLY(), "setup supply");
 
-        // Only the controller can appoint the rebalancer.
-        vm.prank(OUTSIDER);
+        // The Exploit constructed this USSD. It is not the controller.
+        vm.prank(address(exploit));
         vm.expectRevert(bytes("ctrl"));
-        ussd.setRebalancer(OUTSIDER);
+        ussd.setRebalancer(address(exploit));
+        assertEq(ussd.rebalancer(), address(0), "rebalancer still unset");
+
+        // Only the control literal can appoint the rebalancer.
+        vm.prank(CONTROL);
         ussd.setRebalancer(BALANCER);
         assertEq(ussd.rebalancer(), BALANCER, "rebalancer set");
 
@@ -69,6 +78,7 @@ contract Finding19137PatchTest is Test {
         vm.prank(OUTSIDER);
         vm.expectRevert(bytes("bal"));
         ussd.burnRebalancer(1);
+        vm.prank(CONTROL);
         vm.expectRevert(bytes("bal"));
         ussd.mintRebalancer(1);
         assertEq(token.totalSupply(), 1150e18, "supply unchanged");

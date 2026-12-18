@@ -93,6 +93,7 @@ contract Marketplace {
         Offer storage offer = offers[listingID][offerID];
         uint256 value = offer.value - offer.refund;
         // FIX: book the payouts instead of sending them; closing the offer no longer calls the currency
+        require(offer.status != 3, "already finalized");
         owed[offer.currency][offer.buyer] += offer.refund;
         owed[offer.currency][listing.seller] += value;
     }

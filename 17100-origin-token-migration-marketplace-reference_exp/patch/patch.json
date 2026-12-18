@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Retarget marketplace escrow to the successor OGN during migration",
+  "summary": "TokenMigration.migrateAccount now asks the Marketplace to point tokenAddr and every outstanding OGN offer at the successor, after checking that successor balance covers escrow. The exploit still requires the reference to stay on the paused token, so that check reverts and the pause is rolled back.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/origin.pdf",
+    "note": "Trail of Bits TOB-Origin-006 (short term: let the Marketplace update the listing-deposit token and offer currency, and check that listings and offers can still be completed). Origin's September 2019 retest risk-accepted the finding, saying setTokenAddr() left no dangling OGN references; the fix log says that does not update Offer.currency. Origin did not ship a retarget. This patch adds the recommended update, calls it from migrateAccount so it is atomic with the mint, and records the successor when the new OriginToken's owner transfers that token to TokenMigration. The predecessor accepts the pair only from an OriginToken with the same runtime and the same owner, so a contract that fakes owner() cannot retarget escrow."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/17100-origin-token-migration-marketplace-reference.sol",
+      "patched": "patch/src/test/17100-origin-token-migration-marketplace-reference.sol"
+    }
+  ],
+  "test": "test/17100-origin-token-migration-marketplace-reference_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "token ref changed",
+    "label": "Reverts with \"token ref changed\": the Marketplace now points at the successor, so the exploit's stale-reference check rolls the migration back and the 30 OGN escrow stays settleable"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 1084,
+    "title": "Fix: tokenAddr is set to the successor OGN",
+    "text": "After migrateAccount mints 30 successor OGN to the Marketplace, migrateToken checks that balance covers the 10 OGN deposit and the 20 OGN offer, retargets the offer's currency, and stores the successor in tokenAddr. The exploit then requires tokenAddr to still be the old token, so run() reverts and the pause never sticks."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 1122,
+      "title": "Same migration: deploy TokenMigration",
+      "text": "run() deploys TokenMigration for the old and new OriginToken, the same first step as the vulnerable trace. The Marketplace already escrows 10 OGN of listing deposit and 20 OGN of accepted offer."
+    },
+    {
+      "contract": "exploit",
+      "line": 1123,
+      "title": "The owner hands the successor token to the migration",
+      "text": "newToken.transferOwnership(migration) is the call the migration flow already makes. The successor OriginToken now tells the old token to record this migration and this successor. A caller that is not an OriginToken with the same runtime and the same owner cannot write that record."
+    },
+    {
+      "contract": "exploit",
+      "line": 1124,
+      "title": "The old OGN token is paused",
+      "text": "oldToken.pause() still runs. Transfers of the old token will revert while this call is in progress. The pause is inside run(), so it is discarded if run() reverts."
+    },
+    {
+      "contract": "exploit",
+      "line": 1125,
+      "title": "migrateAccount mints 30 successor OGN to the Marketplace",
+      "text": "The Marketplace's old balance is 30 OGN, so the migration mints 30 successor OGN to it. Because tokenAddr is still the old token, migrateAccount then calls migrateToken instead of leaving that balance unspendable."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 1079,
+      "title": "The accepted offer's currency is retargeted",
+      "text": "The offer was denominated in the old OGN. migrateToken rewrites that Offer.currency to the successor. setTokenAddr alone does not do this, which is the gap Trail of Bits left open in the retest."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 1084,
+      "title": "Fix: tokenAddr now points at the successor",
+      "text": "The successor balance is 30 OGN, which covers the 10 OGN deposit plus the 20 OGN offer. tokenAddr is stored as the successor. Listing withdrawals and commissions will use that token."
+    },
+    {
+      "contract": "exploit",
+      "line": 1131,
+      "title": "The stale-reference check reverts",
+      "text": "run() requires tokenAddr to still equal the old token. It does not, so run() reverts with \"token ref changed\". The mint and the pause roll back. The Marketplace still holds 30 unpaused OGN, and finalize can pay it out."
+    }
+  ]
+}

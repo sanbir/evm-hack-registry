@@ -1,0 +1,27 @@
+--- a/test/17624-compromise-of-a-single-oracle-enables-limited-control-of-the.sol
++++ b/test/17624-compromise-of-a-single-oracle-enables-limited-control-of-the.sol
+@@ -579,7 +579,23 @@
+                 ind++;
+             }
+         }
+-        value = int224(median(values)); // @> VULN: one compromised report steers the aggregated dAPI value
++        value = int224(median(values));
++        // Odd-length median is one of the reports. One beacon must not be the
++        // only reporter of the value that gets published.
++        if (beaconCount % 2 == 1) {
++            uint256 medianSupport;
++            for (uint256 ind = 0; ind < beaconCount; ) {
++                if (values[ind] == int256(value)) {
++                    unchecked {
++                        medianSupport++;
++                    }
++                }
++                unchecked {
++                    ind++;
++                }
++            }
++            require(medianSupport >= 2, "Median lacks quorum");
++        }
+         timestamp = uint32(uint256(median(timestamps)));
+     }
+ }

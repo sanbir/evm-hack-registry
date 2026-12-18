@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restrict setPendingAdmin to the timelock admin",
+  "summary": "`setPendingAdmin` now requires `msg.sender == admin`, the check Origin shipped for TOB-OUSD-009. `admin` is a fixed address, not the deployer. `run()` calls `setPendingAdmin` internally, so the proposal caller stays `msg.sender` and fails `onlyAdmin` because that caller is not the fixed admin.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/OriginProtocol/origin-dollar/pull/457",
+    "note": "Trail of Bits TOB-OUSD-009 recommended rejecting setPendingAdmin inside propose(). Origin first added that signature check (PR #385). PR #457 replaced it because the check was bypassable: setPendingAdmin is onlyAdmin (require(msg.sender == admin, \"Caller is not the admin\")), and the old self-call require was removed so the admin calls it directly. The report fix log records \"Fixed. setPendingAdmin is now adminOnly\" (PRs #385, #432, #457; https://github.com/trailofbits/publications/blob/master/reviews/OriginDollar.pdf). This reduction has no separate Timelock. admin is the literal 0x000000000000000000000000000000000000a11c, not the deployer and not the playground attacker 0x1111111111111111111111111111111111111111: the playground deploys Exploit and calls run() as that same account, so admin = msg.sender would make the attacker the admin. The constructor takes no arguments. run() calls setPendingAdmin internally, so msg.sender stays the proposal caller. That caller is not the fixed admin, so onlyAdmin reverts. No caller denylist. Governor inheriting Timelock was the long-term recommendation and a larger redesign; the admin check is the change that stops this bug."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18200-proposals-could-allow-timelockadmin-takeover-trailofbits-ori.sol",
+      "patched": "patch/src/test/18200-proposals-could-allow-timelockadmin-takeover-trailofbits-ori.sol"
+    }
+  ],
+  "test": "test/18200-proposals-could-allow-timelockadmin-takeover-trailofbits-ori_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Caller is not the admin",
+    "label": "Reverts with Caller is not the admin: pendingAdmin stays unset and the proposal is rolled back"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 25,
+    "title": "Fix: setPendingAdmin requires the admin",
+    "text": "run() calls setPendingAdmin internally, so msg.sender is still the proposal caller. That caller is not the fixed admin, so the require reverts with Caller is not the admin. pendingAdmin stays address(0)."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 15,
+      "title": "Same attack: run() starts",
+      "text": "The proposal caller calls run(), which tries to set pendingAdmin to that caller."
+    },
+    {
+      "contract": "exploit",
+      "line": 24,
+      "title": "setPendingAdmin is entered",
+      "text": "The setter runs as an internal call, so msg.sender is still the account that called run()."
+    },
+    {
+      "contract": "exploit",
+      "line": 25,
+      "title": "Fix: the caller is not the admin",
+      "text": "require(msg.sender == admin) fails with Caller is not the admin. The proposal caller is not the fixed admin, so pendingAdmin stays unset."
+    }
+  ]
+}

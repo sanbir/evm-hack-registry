@@ -65,6 +65,7 @@ node scripts/run-site-patch-test.mjs 16980-yield-v2-witch-buy-payall-no-auction 
 |---|---|
 | `testPayAllCanDrainVaultWithoutAuction` (control, original vendored Witch) | PASS: `payAll` on a vault with `start == 0` exits all 1,000 collateral to the caller, vault left with 0 collateral and 0 debt |
 | `testBuyCanDrainVaultWithoutAuction` (control, original vendored Witch) | PASS: `buy(400)` on the same vault exits all 1,000 collateral |
+| `test_vulnerable_payAllDrainsInactiveVault` (control, unpatched Playground `payAll`) | PASS: with no auction, the caller receives 600 and the vault's collateral falls from 1,000 to 400 |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Vault not under auction`; replayed step by step, the vault keeps 1,000 collateral and 400 debt, Bob receives 0 |
 | `test_patched_payAllWorksDuringAuction` (functionality) | PASS: once the vault is under auction, `payAll` pays the liquidator 600 and leaves 400 collateral in the vault |
 | `test_patched_unknownVaultStillRejected` (functionality) | PASS: a vault that does not exist still reverts with `unknown vault` |

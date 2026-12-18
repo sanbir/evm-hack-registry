@@ -1,0 +1,50 @@
+--- a/contracts/Bridge.sol
++++ b/contracts/Bridge.sol
+@@ -6,6 +6,12 @@
+ import "./BridgeGovernance.sol";
+ 
+ contract Bridge is Pausable, BridgeGovernance {
++    // Replay key for releaseTokens. Appended after the inherited slots so the
++    // proxy's existing layout is unchanged. The soldiers sign an encodePacked
++    // hash, which is stable when ExternalChainInfo is re-encoded; the old
++    // transactions[chainId][sourceTransactionId] key is not.
++    mapping(bytes32 => bool) private releasedBySignedHash;
++
+     // solves too many arguments error
+     struct EthChainInfo {
+         uint32 chainId;
+@@ -64,6 +70,19 @@
+             destinationChainData.chainId == thisChainId,
+             "Destination Chain Id not equal to the Blockchain hosting this function call"
+         );
++        // Reconstruct the hash that the soldiers signed using the function parameters.
++        // Record it before the chainId/sourceTransactionId key: a new carve of
++        // ExternalChainInfo changes that key and leaves this hash the same.
++        bytes32 reconstructedHash = reconstructMessageHash(
++            maxReleaseRound,
++            sourceTransactionId,
++            sourceChainData,
++            destinationChainData,
++            note
++        );
++        require(!releasedBySignedHash[reconstructedHash], "Transaction ID already processed");
++        releasedBySignedHash[reconstructedHash] = true;
++
+         // Check that this transaction has never been processed before.
+         Transaction storage transaction = transactions[sourceChainData.chainId][
+             sourceTransactionId
+@@ -74,14 +93,6 @@
+         );
+         transaction.processed = true;
+ 
+-        // Reconstruct the hash that the soldiers signed using the function parameters.
+-        bytes32 reconstructedHash = reconstructMessageHash(
+-            maxReleaseRound,
+-            sourceTransactionId,
+-            sourceChainData,
+-            destinationChainData,
+-            note
+-        );
+         validateSignatures(reconstructedHash, signatures, transaction.signers);
+ 
+         if (destinationChainData.tokenId == address(0)) {

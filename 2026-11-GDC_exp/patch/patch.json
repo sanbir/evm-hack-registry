@@ -1,13 +1,12 @@
 {
   "schema": 1,
-  "kind": "forge-only",
-  "forgeOnlyReason": "GDCToken 0x39a90d082e19bd2ac30da6964d3d2fda50077777 is verified on BscScan now, but the Playground bundle (public/poc-data/2026-11-GDC.json) was built while it was not and has no contractSources entry for it, so the page has no source view to patch (docs/Patches.md §3). The patch is the verified GDCToken.sol with one reorder; patch/runtime/<address>.hex is that file compiled with the verified settings (solc 0.8.35, via-IR, optimizer 200 runs, shanghai — the unpatched source reproduces the on-chain runtime byte for byte) with the four on-chain immutables (referrals, nodeReserve, operationAccount, pair) copied in, the same procedure build-poc-patch.mjs uses for etch targets. Verified with Foundry only.",
+  "kind": "etch",
   "title": "Pay sell referral rewards only after the reserve-floor burn has synced the pair",
   "summary": "`_distributeSellTax` now calls `GDCMain.onSellRewards`, which sends each of the seller's uplines a BNB stipend with a raw call, after `_applyReserveFloorDistribution` / `_applySellExtraDeflation` instead of before. The burn then reads and syncs reserves that no upline code has touched, so an upline can no longer drain the pair's GDC side right before the burn takes the full sell amount out of it.",
   "provenance": {
     "type": "derived",
     "url": "https://bscscan.com/address/0x39a90d082e19bd2ac30da6964d3d2fda50077777#code",
-    "note": "No post-mortem, protocol statement or redeployed GDC token was found (web searches for the token, its address, onSellRewards and the 2026-11-09 BSC incident return nothing; the DeFiHackLabs-style PoC header cites only on-chain references). The fix is derived from the verified GDCToken source and follows the write-up's Remediation item 1: the referral payout is the only external call in the sell path to addresses a user chooses (its uplines, paid with a 50,000 gas stipend), and it ran between the token's internal swap/add-liquidity sync and the floor burn. Moving that call (and its event) below the burn removes the window; nothing else changes — same storage, same interface, same reward amounts (computed before the move), and `_swapping` still blocks nested sells while the uplines run. The company and reward-account BNB sends (protocol-set addresses) stay where they were."
+    "note": "No post-mortem, protocol statement or redeployed GDC token was found (web searches for the token, its address, onSellRewards and the 2026-11-09 BSC incident return nothing; the DeFiHackLabs-style PoC header cites only on-chain references). The fix is derived from the verified GDCToken source and follows the write-up's Remediation item 1: the referral payout is the only external call in the sell path to addresses a user chooses (its uplines, paid with a 50,000 gas stipend), and it ran between the token's internal swap/add-liquidity sync and the floor burn. Moving that call (and its event) below the burn removes the window; nothing else changes — same storage, same interface, same reward amounts (computed before the move), and `_swapping` still blocks nested sells while the uplines run. The company and reward-account BNB sends (protocol-set addresses) stay where they were. The Playground bundle was built before GDCToken was verified, so it has no contractSources entry for the token; the overlay adds the verified source (solc 0.8.35, via-IR, optimizer 200 runs, shanghai) and the patched runtime. The unpatched source reproduces the on-chain runtime byte for byte."
   },
   "targets": [
     {
@@ -18,5 +17,61 @@
       "files": ["GDCToken.sol"]
     }
   ],
-  "test": "test/GDC_patch.sol"
+  "test": "test/GDC_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts with empty data at WBNB.withdraw: the pair keeps its 51.500 WBNB and the seller keeps 41,047.699 GDC"
+  },
+  "fix": {
+    "contract": "0x39a90d082e19bd2ac30da6964d3d2fda50077777",
+    "file": "GDCToken.sol",
+    "line": 752,
+    "title": "Fix: referral rewards are paid only after the floor burn syncs",
+    "text": "onSellRewards now runs after _applyReserveFloorDistribution. The burn has already transferred the sell amount of GDC to the dead address and synced the pair, so the upline calls that follow cannot rewrite the reserves that burn reads."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/GDC_exp.sol",
+      "line": 236,
+      "title": "Same attack: flash-borrow the WBNB war chest",
+      "text": "attack() still borrows the Moolah pool's WBNB, and that callback still borrows its BTCB. Both loans are meant to be repaid inside this call. The seller starts with no BNB beyond the 0.1 deposit, which was spent before this call."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/GDC_exp.sol",
+      "line": 322,
+      "title": "Pin the pair on its GDC reserve floor",
+      "text": "swapTokensForExactTokens buys GDC down to LP_MIN_BALANCE and sends it to the dead address. The sell that follows still latches reserveFloorMode on that floor."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/GDC_exp.sol",
+      "line": 329,
+      "title": "The sell starts, and the callbacks are no longer early",
+      "text": "transferFrom moves 41,047.699 GDC into the pair. The token still takes its sell tax and swaps internally, but it no longer calls the uplines before the floor burn."
+    },
+    {
+      "contract": "0x39a90d082e19bd2ac30da6964d3d2fda50077777",
+      "file": "GDCToken.sol",
+      "line": 743,
+      "title": "The floor burn syncs the honest reserves",
+      "text": "_applyReserveFloorDistribution runs while the pair still holds the post-tax reserves, about 20,987,686 GDC. It burns the sell amount and syncs. No upline code has touched the pair yet."
+    },
+    {
+      "contract": "0x39a90d082e19bd2ac30da6964d3d2fda50077777",
+      "file": "GDCToken.sol",
+      "line": 752,
+      "title": "Fix: the uplines are paid only after that sync",
+      "text": "onSellRewards now sends the referral and node BNB. Referral A pushes all 807,545.9 WBNB it holds, and referral B buys 20,946,638 GDC with it at the constant-product price and sends that GDC to the dead address. The reserves the burn already synced are unchanged."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/GDC_exp.sol",
+      "line": 338,
+      "title": "The Venus borrow cannot be repaid",
+      "text": "The 30% excess swap returns only 186,361.7 WBNB. WBNB.withdraw of the 510,342.6 BNB Venus borrow reverts with empty data, and the whole transaction unwinds. The pair keeps its 51.500 WBNB and the seller keeps its 41,047.699 GDC."
+    }
+  ]
 }

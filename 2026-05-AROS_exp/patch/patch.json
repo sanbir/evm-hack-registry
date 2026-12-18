@@ -1,13 +1,12 @@
 {
   "schema": 1,
-  "kind": "forge-only",
-  "forgeOnlyReason": "The vulnerable code is the AROS logic contract 0xd948279f89bd3198d9e81f4bf3a44ea558225c68 that the AROS proxy delegates to at the fork block. It is verified on BscScan, but the Playground bundle has no source view for it (nor for the proxy or the pair), so there is no Patched mode to build. patch/build-runtime.py compiles the verified standard-JSON input (patch/verified/AROS.standard-input.json: solc 0.8.31, optimizer 200 runs, evm paris), checks it reproduces the deployed runtime in anvil_state.json (metadata hash excluded, the UUPS __self immutable carried from chain), and compiles the patched copy into patch/runtime/<impl>.hex, which the Foundry test etches.",
+  "kind": "etch",
   "title": "Let only the claim flow move AROS out of the pair while trading is restricted",
   "summary": "`_beforeTokenTransfer` now applies the phase-1 rule R1 (no AROS out of `lpPair`) before the VIP whitelist, and only `_inClaim` may bypass it. A swap whose recipient `to` is whitelisted can no longer buy AROS from the pool, so the attacker cannot buy out the pool's AROS before the leaked-key claims and the whole attack reverts.",
   "provenance": {
     "type": "protocol-fix",
     "url": "https://bscscan.com/address/0x54b51e0bf84d53bfa7053d2546a3edc182a86bb7#code",
-    "note": "No post-mortem was published (the PoC cites a TenArmor alert). About 76k blocks after the attack (block 101,429,562, found by reading the proxy's ERC-1967 implementation slot) AROS upgraded the proxy from 0xd948... to the verified v2 implementation 0x54b51e... Its diff against the exploited code has three parts: (1) R1 is checked before the whitelist and only _inClaim bypasses it, with the comment (translated from Chinese) 'v2 fix: R1 only lets _inClaim bypass, a whitelisted to cannot bypass R1; stops an attacker from setting the swap's to to a whitelisted address to bypass the buy restriction'; (2) the sync() calls after claims are removed and (3) setLPPair may replace lpPair while restricted, because lpPair was repointed from the PancakeSwap pair to a plain reserve address (lpPair now reads 0x075f5b3c16412d0b19f9702b1a262f25b844f38f, an address with no code). The patch adopts part (1) verbatim in logic, with English comments. Parts (2) and (3) only make sense together with the owner's setLPPair call to a non-pool address (an operational change); removing sync() while lpPair is still the pair would desynchronise its reserves. The leaked claimSigner key itself is not a code bug; the owner can rotate it with setClaimSigner."
+    "note": "No post-mortem was published (the PoC cites a TenArmor alert). About 76k blocks after the attack (block 101,429,562, found by reading the proxy's ERC-1967 implementation slot) AROS upgraded the proxy from 0xd948... to the verified v2 implementation 0x54b51e... Its diff against the exploited code has three parts: (1) R1 is checked before the whitelist and only _inClaim bypasses it, with the comment (translated from Chinese) 'v2 fix: R1 only lets _inClaim bypass, a whitelisted to cannot bypass R1; stops an attacker from setting the swap's to to a whitelisted address to bypass the buy restriction'; (2) the sync() calls after claims are removed and (3) setLPPair may replace lpPair while restricted, because lpPair was repointed from the PancakeSwap pair to a plain reserve address (lpPair now reads 0x075f5b3c16412d0b19f9702b1a262f25b844f38f, an address with no code). The patch adopts part (1) verbatim in logic, with English comments. Parts (2) and (3) only make sense together with the owner's setLPPair call to a non-pool address (an operational change); removing sync() while lpPair is still the pair would desynchronise its reserves. The leaked claimSigner key itself is not a code bug; the owner can rotate it with setClaimSigner. The Playground bundle has code for 0xd948... but no contractSources entry; the overlay's source view is built from the verified BscScan source."
   },
   "targets": [
     {
@@ -15,12 +14,65 @@
       "address": "0xd948279f89bd3198d9e81f4bf3a44ea558225c68",
       "chainId": 56,
       "contractName": "AROS",
-      "files": ["contracts/AROS.sol"],
-      "verifiedSource": "https://bscscan.com/address/0xd948279f89bd3198d9e81f4bf3a44ea558225c68#code",
-      "original": "patch/verified/AROS.standard-input.json",
-      "runtimeBuilder": "patch/build-runtime.py",
-      "runtime": "patch/runtime/0xd948279f89bd3198d9e81f4bf3a44ea558225c68.hex"
+      "files": ["contracts/AROS.sol"]
     }
   ],
-  "test": "test/AROS_patch.sol"
+  "test": "test/AROS_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pancake: TRANSFER_FAILED",
+    "label": "Reverts with Pancake: TRANSFER_FAILED (AROS: buy/remove disabled): the pool keeps its 301,279.55 USDT and 622,846,716.50 AROS"
+  },
+  "fix": {
+    "contract": "0xd948279f89bd3198d9e81f4bf3a44ea558225c68",
+    "file": "contracts/AROS.sol",
+    "line": 995,
+    "title": "Fix: a whitelisted recipient cannot buy AROS out of the pair",
+    "text": "_beforeTokenTransfer checks R1 before the VIP whitelist. The corner buy's transfer has from == lpPair and _inClaim == false, so it reverts with AROS: buy/remove disabled. The pair turns that into Pancake: TRANSFER_FAILED and the flash-loan stack unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Same opening: wrap BNB and flash-borrow WBNB",
+      "text": "attack() deposits 200 wei into WBNB and opens the Moolah WBNB flash loan for about 427,489 WBNB. The patched token has not been touched yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Nest the USDT flash loan",
+      "text": "The WBNB callback opens a second Moolah flash loan for about 15,089,844 USDT. This is the same funding stack as the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "Supply WBNB on Venus and borrow USDT",
+      "text": "The inner callback supplies the flash-borrowed WBNB to Venus and Aave and borrows USDT against it, building the war chest used for the corner buy."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Take USDT from the Balancer lock and start the V3 chain",
+      "text": "lock() takes USDT out of the Balancer vault and calls _nextFlash(0). The AROS/USDT pair is still untouched."
+    },
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "Walk the 25-link Pancake V3 flash chain",
+      "text": "_nextFlash lends each link into the next pool. All 25 flashes are entered; the last callback is the one that tries to buy AROS."
+    },
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "The corner buy still names the whitelisted fee recipient",
+      "text": "swapTokensForExactTokens asks for 621,936,655.975708807818467060 AROS and sets to to the fee recipient 0xECbF62…2Eed, which is whitelisted. On the old code that skipped R1. The pair now tries to send its AROS out."
+    },
+    {
+      "contract": "0xd948279f89bd3198d9e81f4bf3a44ea558225c68",
+      "file": "contracts/AROS.sol",
+      "line": 995,
+      "title": "Fix: R1 reverts the buy",
+      "text": "The transfer's from is lpPair and _inClaim is false, so the new check reverts with AROS: buy/remove disabled before the whitelist is consulted. The pair reports Pancake: TRANSFER_FAILED. The claims and the dump never run, and the pool keeps its 301,279.55 USDT and 622,846,716.50 AROS."
+    }
+  ]
 }

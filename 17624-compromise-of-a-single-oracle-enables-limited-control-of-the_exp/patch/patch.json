@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Publish an odd-set median only when two beacons reported it",
+  "summary": "`aggregateBeacons` still takes the median, but an odd-length beacon set reverts with `Median lacks quorum` unless at least two beacons reported that value. One Airnode can no longer publish 601 between honest reports of 598 and 603; the beacon set stays at 598.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/API3.pdf",
+    "note": "Trail of Bits finding 6 (API3 assessment, 30 March 2022) says there is no simple fix. The short-term recommendation is off-chain monitoring of DapiServer; the long-term one is to make dAPI computation robust to a partial compromise. The report ships no code, and API3 did not change Median.median — Api3ServerV1 still returns the middle report, and the operational response was multi-provider beacon sets plus repointing a dAPI off a bad provider. A deviation or freshness bound cannot separate this attack (598, 601, 603, timestamps one second apart) from the report's own honest reports (598, 598, 603), which have the wider spread, so those checks are not added. The patch is the quorum half of the long-term recommendation, applied only to odd-length sets: the published median must be a value at least two beacons reported. A compromised beacon can still copy another beacon's value and select that endpoint; that residual is the median property the report says a local check cannot remove. Even-length sets are unchanged, so two distinct beacons still average."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/17624-compromise-of-a-single-oracle-enables-limited-control-of-the.sol",
+      "patched": "patch/src/test/17624-compromise-of-a-single-oracle-enables-limited-control-of-the.sol"
+    }
+  ],
+  "test": "test/17624-compromise-of-a-single-oracle-enables-limited-control-of-the_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Median lacks quorum",
+    "label": "Reverts with Median lacks quorum: the second aggregation is rejected and the beacon set stays at 598"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 597,
+    "occurrence": 2,
+    "title": "Fix: 601 is not published",
+    "text": "The second aggregation's median is 601, and only the compromised beacon reported it. require(medianSupport >= 2) reverts with Median lacks quorum, so updateBeaconSetWithBeacons does not store 601. The set written by the first aggregation stays 598."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 679,
+      "title": "Same attack: deploy the API3 server",
+      "text": "run() deploys BeaconSetHarness. Signed updates and median aggregation are the patched server; the exploit's calls are unchanged."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 617,
+      "title": "The three signed reports are accepted",
+      "text": "updateBeaconWithSignedData still recovers the Airnode signature. Honest reports 603 and 598, and the compromised beacon's first report of 598, are stored."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 467,
+      "title": "Baseline median is 598",
+      "text": "The first aggregation sorts 603, 598, 598 and the middle value is 598. Two beacons reported 598, so the new quorum check passes and the beacon set stores 598."
+    },
+    {
+      "contract": "exploit",
+      "line": 699,
+      "title": "The baseline check passes",
+      "text": "run() reads the beacon set and requires 598, the same baseline as the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 703,
+      "title": "Only the compromised beacon moves to 601",
+      "text": "A newer signed report from the compromised Airnode stores 601 on that beacon. The honest beacons stay 603 and 598."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 597,
+      "occurrence": 2,
+      "title": "Fix: the unagreed median reverts",
+      "text": "The second aggregation's middle value is 601, reported by one beacon. The quorum check reverts with Median lacks quorum. run() never reaches its require that the median moved by 3, and the set is not updated to 601."
+    }
+  ]
+}

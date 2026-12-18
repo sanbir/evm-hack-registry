@@ -1,0 +1,41 @@
+--- a//Users/gge/ribbon-finance/avocado/contracts/core/Oracle.sol
++++ b//Users/gge/ribbon-finance/avocado/contracts/core/Oracle.sol
+@@ -243,6 +243,7 @@
+         require(priceToUpdate.timestamp != 0, "Oracle: price to dispute does not exist");
+ 
+         uint256 oldPrice = priceToUpdate.price;
++        _requireSaneExpiryPrice(_price);
+         priceToUpdate.price = _price;
+ 
+         emit ExpiryPriceDisputed(_asset, _expiryTimestamp, oldPrice, _price, now);
+@@ -263,6 +264,7 @@
+         require(msg.sender == assetPricer[_asset], "Oracle: caller is not authorized to set expiry price");
+         require(isLockingPeriodOver(_asset, _expiryTimestamp), "Oracle: locking period is not over yet");
+         require(storedPrice[_asset][_expiryTimestamp].timestamp == 0, "Oracle: dispute period started");
++        _requireSaneExpiryPrice(_price);
+ 
+         storedPrice[_asset][_expiryTimestamp] = Price(_price, now);
+         emit ExpiryPriceUpdated(_asset, _expiryTimestamp, _price, now);
+@@ -300,6 +302,8 @@
+         if (price == 0) {
+             price = storedPrice[_asset][_expiryTimestamp].price;
+             isFinalized = isDisputePeriodOver(_asset, _expiryTimestamp);
++            // Stored rows are not re-checked at submission. Reject a value off the 1e8-USD scale.
++            if (price != 0) require(price <= MAX_EXPIRY_PRICE, "Oracle: expiry price scale");
+         }
+ 
+         return (price, isFinalized);
+@@ -415,5 +419,13 @@
+         }
+ 
+         return true;
++    }
++
++    /// @dev 1e8-USD quotes. 1e15 is $10,000,000 per whole token.
++    uint256 private constant MAX_EXPIRY_PRICE = 1e15;
++
++    /// @dev Reject a quote that is not on the 1e8-USD scale settlement uses.
++    function _requireSaneExpiryPrice(uint256 _price) internal pure {
++        require(_price != 0 && _price <= MAX_EXPIRY_PRICE, "Oracle: expiry price scale");
+     }
+ }

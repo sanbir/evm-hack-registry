@@ -83,10 +83,11 @@ Let the seller or the arbitrator revoke an accepted offer without calling the cu
 ## Fix
 
 **Book offer payouts for withdrawal instead of transferring the currency at finalization.**
-`paySeller` credits the buyer refund and the seller payout to `owed[currency][payee]`, and a new
-`withdraw(currency)` pays them out. `finalize` no longer calls the offer currency at all. The
-existing state variables keep their slots (`owed` is appended after `offers`), and `paySeller`
-becomes `internal`, as it is `private` in Origin's contract.
+`paySeller` credits the buyer refund and the seller payout to `owed[currency][payee]` only while
+`offer.status != 3`, and a new `withdraw(currency)` pays them out. `finalize` no longer calls the
+offer currency at all, then sets the status to 3, so a second call reverts with `already finalized`
+and does not credit again. The existing state variables keep their slots (`owed` is appended after
+`offers`), and `paySeller` becomes `internal`, as it is `private` in Origin's contract.
 
 ```diff
 -    function paySeller(uint256 listingID, uint256 offerID) public {
@@ -98,6 +99,7 @@ becomes `internal`, as it is `private` in Origin's contract.
 -            require(payable(offer.buyer).send(offer.refund), "ETH refund failed");
 -            require(payable(listing.seller).send(value), "ETH send failed");
 +        // FIX: book the payouts instead of sending them; closing the offer no longer calls the currency
++        require(offer.status != 3, "already finalized");
 +        owed[offer.currency][offer.buyer] += offer.refund;
 +        owed[offer.currency][listing.seller] += value;
 +    }
@@ -125,7 +127,9 @@ buyer-chosen token's `transfer` to succeed. With the fix, `finalize` only books 
 seller and 0 to the buyer and sets the status to 3, so the reverting `transfer` never runs. The
 same `Exploit.run()` now finds `finalized == true` and status 3 instead of 2, and its own
 `require(!finalized && stuck)` reverts with `offer finalized`. The malicious token can still make
-`withdraw` of that token revert, but that only affects the worthless token, not the offer.
+`withdraw` of that token revert, but that only affects the worthless token, not the offer. A second
+`finalize` on an already closed offer reverts with `already finalized` before `owed` changes, so an
+honest seller still withdraws exactly 1000 tokens, or 5 ETH, and the escrow ends at 0.
 
 **Provenance.** Trail of Bits (TOB-Origin-003) recommended, short term, a way for the seller or
 arbitrator to close an accepted offer without calling the `_currency` contract, and long term a
@@ -150,8 +154,8 @@ forge test --offline -vv
 |---|---|
 | `test_exploit_malicious_currency_bricks_finalize` (control, original code) | PASS: finalize fails, status stays 2, seller holds 0 |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `offer finalized`; the same steps leave the offer at status 3 with 1000 tokens booked to the seller |
-| `test_patched_honestTokenOfferFinalizesAndPays` (ERC20 flow) | PASS: finalize sets status 3, seller withdraws 1000, escrow 0, a second withdraw pays nothing |
-| `test_patched_ethOfferFinalizesAndPays` (ETH flow) | PASS: finalize sets status 3, seller withdraws 5 ETH, escrow 0 |
+| `test_patched_honestTokenOfferFinalizesAndPays` (ERC20 flow) | PASS: first finalize sets status 3 and books 1000; the second call reverts with `already finalized`; the seller withdraws exactly 1000 and escrow is 0; a second withdraw pays nothing |
+| `test_patched_ethOfferFinalizesAndPays` (ETH flow) | PASS: first finalize sets status 3 and books 5 ETH; the second call reverts with `already finalized`; the seller withdraws exactly 5 ETH and escrow is 0 |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same attack against the fixed `Marketplace`. "Go to the fix" stops on the line that books the

@@ -423,6 +423,79 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Revert in `_calc_supply` when the product term collapses or the domain check fails.**
+The Newton step `D[m+1] = (l - s * r) / d` is now checked arithmetic, so a step with
+`l < s * r` (the domain `A·f^n·Σ < D·Π`) reverts instead of wrapping through `unsafe_sub`.
+After the product update `r = r * sp / s` the function asserts `r > 0`, so an iteration
+that truncates the product term to zero reverts instead of storing `Π = 0` and returning
+an inflated supply. Nothing else changes: the storage layout and the external ABI are the
+same, and no function signature moves.
+
+```diff
+         assert s > 0
+-        sp: uint256 = unsafe_div(unsafe_sub(l, unsafe_mul(s, r)), d) # D[m+1] = (l - s * r) / d
++        sp: uint256 = (l - s * r) / d # D[m+1] = (l - s * r) / d, checked: reverts unless l >= s * r
+         # update product term pi[m+1] = (D[m+1]/D[m])^n pi[m]
+         for i in range(MAX_NUM_ASSETS):
+             if i == _num_assets:
+                 break
+             r = unsafe_div(unsafe_mul(r, sp), s) # r * sp / s
++        assert r > 0 # dev: product term collapsed
+         delta: uint256 = 0
+```
+
+**Why it stops the exploit.** On the original pool the fifth `add_liquidity` is the call that
+stores `vb_prod = 0` (then `vb_sum = 10903169054856814420725`). The same sequence on the
+patched pool logs through remove cycle 4 (`vb_prod = 42219827707740669313`,
+`vb_sum = 2744650073551609343038`) and reverts inside that fifth `add_liquidity`, with empty
+revert data, before `Received yETH` is printed. The whole `attack()` rolls back. The pool's
+eight LSD balances stay at their pre-attack sum of `2587307296665196511887`
+(2,587.307296665196511887 tokens), `supply()` and `yETH.totalSupply()` are unchanged, and the
+attacker's profit above the 20,000-token seed is 0. On the original code that same run leaves
+`2775` wei of LSD tokens in the pool and `2587307296665196509112` with the attacker, and the
+final dust deposit mints `235443031407908519912635443025109143978181362622575235916` yETH.
+
+**Provenance.** This is the numerical-safety change described in Yearn's
+[2025-12-01 disclosure](https://github.com/yearn/yearn-security/blob/master/disclosures/2025-12-01.md):
+check `A·Σ >= D·Π` and treat a product term of 0 as fatal, using checked arithmetic in the
+solver instead of `unsafe_sub`. Yearn did not ship a patched pool. The exploited contract is
+not a proxy, the disclosure's response was recovery, and yETH is self-governed under YIP-72,
+so the code above is ours and covers only those solver checks. Bootstrap gating, the POL
+lifecycle, and a mint cap from the same section are not in this patch. The Remediation section
+above also asks to recompute `vb_prod` from balances on every update; that is a larger change
+than the disclosure's solver checks, and it is not what this patch does. The disclosure's
+account of the collapse differs from the Root cause section: it says the Newton update
+`r * sp / s` truncates to 0 under an extremely imbalanced deposit, and that a small starting
+`Π` is not by itself enough, whereas the Root cause section leads with `_pow_down` flooring a
+factor to 0. Both end at the same solver, which is what this patch refuses to run past.
+
+**Verified with Foundry.** [patch/build-runtime.sh](patch/build-runtime.sh) compiles the verified
+Vyper 0.3.10 source and checks that its runtime is a prefix of the pool code in
+`anvil_state.json` (22,941 bytes, plus 34 bytes of immutables holding the yETH token). It then
+compiles [patch/src/yETH weighted stableswap pool.vy](<patch/src/yETH weighted stableswap pool.vy>)
+with the same compiler, checks the storage layout and the external ABI are unchanged, and
+writes [patch/runtime/0xccd04073f4bdc4510927ea9ba350875c3c65bf81.hex](patch/runtime/0xccd04073f4bdc4510927ea9ba350875c3c65bf81.hex)
+(23,028 bytes, immutables included). [test/yETH_patch.sol](test/yETH_patch.sol) etches that
+runtime over the pool at block 23,914,085.
+
+```bash
+_shared/run_poc.sh 2025-12-yETH_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsPoolAssets` (control, original code) | PASS: pool LSD sum 2,587.307296665196511887 → 2775 wei; attacker profit 2,587.307296665196509112 LSD tokens |
+| `testExploit` (original PoC, original code) | PASS: same drain; final add mints ~2.354e56 yETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: fifth `add_liquidity` reverts with empty data; pool LSD sum stays 2,587.307296665196511887; supply and yETH total supply unchanged; profit 0 |
+| `test_patched_weightedAddRemoveStillWorks` (functionality) | PASS: a weight-split deposit of 29.290507967444947156 ETH of value mints 29.307567991300031172 LP and withdraws 29.321490448471318254 ETH of value (about 0.106% more) |
+
+The EVM Playground above has no **Patched** mode for this hack: the pool is verified Vyper, and
+the Playground bundle has no source view for `0xccd04073f4bdc4510927ea9ba350875c3c65bf81` (the
+page anchors the story on the exploit file). The patch builder compiles Solidity only, so it
+cannot mark this fix in the Source pane.
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

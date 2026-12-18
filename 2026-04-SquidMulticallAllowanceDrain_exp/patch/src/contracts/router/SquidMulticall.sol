@@ -15,6 +15,8 @@ contract SquidMulticall is ISquidMulticall, IERC721Receiver, IERC1155Receiver {
     bytes4 private constant ERC1155_TOKENRECEIVER_INTERFACE_ID = 0x4e2312e0;
     // FIX: the Squid router (same address on every chain) is the only caller that builds run() calls.
     address private constant SQUID_ROUTER = 0xce16F69375520ab01377ce7B88f5BA8C48F8D666;
+    // FIX: a forwarded transferFrom may spend only this contract's own balance.
+    bytes4 private constant TRANSFER_FROM_SELECTOR = 0x23b872dd;
 
     /// @inheritdoc ISquidMulticall
     function run(Call[] calldata calls) external payable {
@@ -45,8 +47,22 @@ contract SquidMulticall is ISquidMulticall, IERC721Receiver, IERC1155Receiver {
                 continue;
             }
 
+            _rejectForeignTransferFrom(call.callData); // FIX
             (bool success, bytes memory data) = call.target.call{value: call.value}(call.callData);
             if (!success) revert CallFailed(i, data);
+        }
+    }
+
+    function _rejectForeignTransferFrom(bytes memory callData) private view {
+        if (callData.length < 36) return;
+        bytes4 selector;
+        address from;
+        assembly {
+            selector := mload(add(callData, 32))
+            from := mload(add(callData, 36))
+        }
+        if (selector == TRANSFER_FROM_SELECTOR) {
+            require(from == address(this), "SquidMulticall: transferFrom source"); // FIX
         }
     }
 

@@ -514,12 +514,15 @@ contract PRXVTStaking is ERC20, Ownable2Step, ReentrancyGuard, Pausable, IPRXVTS
     }
 
     /**
-     * @notice Same bookkeeping as the updateReward modifier, for one account
+     * @notice Store the pre-boost reward base for one account
+     * @dev earned() applies an active boost at read time, so the checkpoint must keep the
+     *      unboosted base. A later read, including claimReward, multiplies that base once.
      */
     function _settleReward(address account) internal {
         rewardPerTokenStored = rewardPerToken();
         lastUpdateTime = lastTimeRewardApplicable();
-        rewards[account] = earned(account);
+        rewards[account] = balanceOf(account) * (rewardPerTokenStored - userRewardPerTokenPaid[account]) / PRECISION
+            + rewards[account];
         userRewardPerTokenPaid[account] = rewardPerTokenStored;
     }
 }

@@ -29,6 +29,8 @@ interface IPRXVTStaking {
     function userRewardPerTokenPaid(address) external view returns (uint256);
     function rewardPerToken() external view returns (uint256);
     function burnFeePercent() external view returns (uint256);
+    function owner() external view returns (address);
+    function applyBoost(address user, uint256 multiplier, string calldata reason) external;
 }
 
 interface IUniversalRouter {
@@ -113,8 +115,10 @@ contract PrxvtPatchTest is Test {
         assertEq(reserveAfter, reserveBefore, "reward reserve untouched");
     }
 
-    /// Patched: an honest transfer keeps the sender's accrued rewards with the sender, the
-    /// receiver starts from zero and then earns from the moment it holds the shares.
+    /// Patched: an honest transfer keeps the sender's accrued rewards with the sender. A boost is
+    /// applied at read time, and the checkpoint stores the pre-boost base, so the transfer does not
+    /// change a boosted sender's claimable amount. The receiver starts from zero and then earns
+    /// from the moment it holds the shares.
     function test_patched_transferSettlesBothSides() public {
         _applyPatch();
         address alice = makeAddr("alice");
@@ -132,20 +136,37 @@ contract PrxvtPatchTest is Test {
         uint256 aliceAccrued = STAKING.earned(alice);
         assertGt(aliceAccrued, 0, "alice accrued rewards over a day");
 
+        vm.prank(STAKING.owner());
+        STAKING.applyBoost(alice, 2e18, "test");
+        uint256 aliceBoosted = STAKING.earned(alice);
+
         vm.prank(alice);
         STAKING.transfer(bob, STAKE / 2);
-        assertEq(STAKING.earned(alice), aliceAccrued, "alice keeps what she accrued");
+        assertEq(STAKING.earned(alice), aliceBoosted, "transfer leaves alice's boosted rewards unchanged");
         assertEq(STAKING.earned(bob), 0, "bob starts at zero");
         assertEq(STAKING.userRewardPerTokenPaid(bob), STAKING.rewardPerToken(), "bob checkpointed on receipt");
 
+        // The 10% burn leaves 90% of the boosted amount that the transfer did not change.
+        uint256 aliceBefore = PRXVT.balanceOf(alice);
+        vm.prank(alice);
+        STAKING.claimReward();
+        uint256 alicePaid = PRXVT.balanceOf(alice) - aliceBefore;
+        assertEq(
+            alicePaid,
+            aliceBoosted - (aliceBoosted * STAKING.burnFeePercent()) / 10_000,
+            "claim pays 90% of the unchanged boosted amount"
+        );
+
         vm.warp(block.timestamp + 1 days);
-        uint256 aliceNew = STAKING.earned(alice) - aliceAccrued;
+        uint256 aliceNew = STAKING.earned(alice);
         uint256 bobNew = STAKING.earned(bob);
-        emit log_named_decimal_uint("patched: alice accrued before transfer", aliceAccrued, 18);
+        emit log_named_decimal_uint("patched: alice accrued before boost", aliceAccrued, 18);
+        emit log_named_decimal_uint("patched: alice boosted before transfer", aliceBoosted, 18);
+        emit log_named_decimal_uint("patched: alice claim paid", alicePaid, 18);
         emit log_named_decimal_uint("patched: alice earned in the next day", aliceNew, 18);
         emit log_named_decimal_uint("patched: bob earned in the next day", bobNew, 18);
         assertGt(bobNew, 0, "bob earns while he holds the shares");
-        assertApproxEqAbs(aliceNew, bobNew, 1, "equal halves earn equally after the transfer");
+        assertEq(aliceNew, bobNew * 2, "boosted half earns twice the unboosted half");
 
         // Claim and withdraw still work: bob gets 90% (10% burn fee), alice gets her principal.
         uint256 bobEarned = STAKING.earned(bob);
@@ -154,10 +175,10 @@ contract PrxvtPatchTest is Test {
         STAKING.claimReward();
         assertEq(PRXVT.balanceOf(bob) - bobBefore, bobEarned - (bobEarned * STAKING.burnFeePercent()) / 10_000);
 
-        uint256 aliceBefore = PRXVT.balanceOf(alice);
+        uint256 alicePrincipalBefore = PRXVT.balanceOf(alice);
         vm.prank(alice);
         STAKING.withdraw(STAKE / 2);
-        assertEq(PRXVT.balanceOf(alice) - aliceBefore, STAKE / 2, "alice withdraws her principal");
+        assertEq(PRXVT.balanceOf(alice) - alicePrincipalBefore, STAKE / 2, "alice withdraws her principal");
         assertEq(STAKING.balanceOf(alice), 0);
     }
 }

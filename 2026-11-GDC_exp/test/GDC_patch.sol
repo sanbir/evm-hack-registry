@@ -6,11 +6,11 @@ import {GDCExploit, ReferralPush, ReferralSwap, IERC20, IWBNB, IGDC, IPair, IRef
 
 // Patch verification for the GDC referral-callback reserve rewrite (BSC, 2026-11-09).
 //
-// GDCToken (0x39a9…7777) is verified on BscScan, but the Playground bundle was built while it was
-// not, so this patch is forge-only. patch/runtime/<GDC>.hex is the patched GDCToken.sol
-// (patch/src/GDCToken.sol) compiled with the verified settings (solc 0.8.35, via-IR, 200 runs,
-// shanghai; the unpatched source reproduces the on-chain runtime byte for byte) with the four
-// on-chain immutables (referrals, nodeReserve, operationAccount, pair) copied in.
+// patch/runtime/<GDC>.hex is the builder's etch of patch/src/GDCToken.sol: the verified source
+// (solc 0.8.35, via-IR, 200 runs, shanghai; the unpatched source reproduces the on-chain runtime
+// byte for byte) with the four on-chain immutables (referrals, nodeReserve, operationAccount,
+// pair) copied in. The Playground etches the same bytes. The vulnerable bundle has no source
+// view for the token; the overlay adds the verified source.
 //
 // The fix moves GDCMain.onSellRewards, which calls the seller's uplines with a 50,000 gas BNB
 // stipend, from before the sell's reserve-floor burn / extra deflation to after it. The burn now

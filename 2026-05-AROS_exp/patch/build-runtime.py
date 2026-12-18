@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Build patch/runtime/<impl>.hex for this forge-only patch.
+"""Offline recompile of patch/runtime/<impl>.hex.
 
-The AROS logic contract 0xD948279f89bd3198d9E81f4Bf3A44eA558225c68 (the UUPS implementation
-behind the AROS proxy at the fork block) is verified on BscScan, but the Playground bundle has
-no source view for it, so build-poc-patch.mjs cannot build an overlay. This script:
+The Playground overlay is built by scripts/build-poc-patch.mjs, which writes the runtime the
+forge test etches. This script is the same compile from the saved standard-JSON input: it checks
+the verified source reproduces the deployed runtime and can rebuild the patched hex. Do not run
+it after build-poc-patch.mjs if you need the Playground and Foundry to keep sharing one file;
+re-run the builder instead. The target is the UUPS implementation
+0xD948279f89bd3198d9E81f4Bf3A44eA558225c68 behind the AROS proxy. The script:
 
   1. compiles the verified standard-JSON input (patch/verified/AROS.standard-input.json, as
      returned by the explorer's getsourcecode: solc 0.8.31, optimizer 200 runs, evm paris),

@@ -479,18 +479,16 @@ action, not a code change. Two corrections to the sections above: the exploited 
 was attacked. The root-cause section also leaves out that the corner buy itself was only possible
 because a whitelisted swap recipient bypassed the trading restriction.
 
-**Verified with Foundry.** The Playground has no Patched mode for this page: its bundle has no
-source view for the AROS implementation (verified on BscScan), so the patch is checked in Foundry
-only. [patch/build-runtime.py](patch/build-runtime.py) recompiles the verified input
-([patch/verified/AROS.standard-input.json](patch/verified/AROS.standard-input.json); solc 0.8.31,
-200 runs, paris), checks it reproduces the deployed runtime, and compiles the patched source
-([patch/src/contracts/AROS.sol](patch/src/contracts/AROS.sol)) into
-[patch/runtime/](patch/runtime/0xd948279f89bd3198d9e81f4bf3a44ea558225c68.hex).
-[test/AROS_patch.sol](test/AROS_patch.sol) etches it over the implementation and runs the same
-attack contract against both versions:
+**Verified with Foundry.** The patched implementation is
+[patch/src/contracts/AROS.sol](patch/src/contracts/AROS.sol).
+[test/AROS_patch.sol](test/AROS_patch.sol) etches
+[patch/runtime/0xd948279f89bd3198d9e81f4bf3a44ea558225c68.hex](patch/runtime/0xd948279f89bd3198d9e81f4bf3a44ea558225c68.hex)
+(the runtime the Playground runs; solc 0.8.31, 200 runs, paris, the same deployed code apart from
+this change and the carried `__self` immutable) over the logic contract the proxy delegates to,
+and runs the same attack against both versions:
 
 ```bash
-_shared/run_poc.sh 2026-05-AROS_exp --match-path test/AROS_patch.sol -vv
+_shared/run_poc.sh 2026-05-AROS_exp -vv
 ```
 
 | Test | Result |
@@ -501,9 +499,15 @@ _shared/run_poc.sh 2026-05-AROS_exp --match-path test/AROS_patch.sol -vv
 | `test_patched_whitelistedRecipientCannotBuy` | PASS: the same 1,000 USDT buy now reverts |
 | `test_patched_claimAndSellStillWork` (functionality) | PASS: the signed principal claim pays 199,269.16 AROS out of `lpPair`; selling it back returns 91.34 USDT |
 
-The original `test/AROS_exp.sol` currently fails in `setUp()` with `CreateCollision` (the fork
-state already has code at its first CREATE address); the patch test deploys the same attack
-contract with CREATE2.
+The original `test/AROS_exp.sol` fails in `setUp()` with `EvmError: Revert` wrapping
+`CreateCollision` (the fork state already has code at its first CREATE address); the patch test
+deploys the same attack contract with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_beforeTokenTransfer`. "Go to the fix" shows the R1 revert
+(`AROS: buy/remove disabled`) on the transfer that tries to send AROS from `lpPair` to the
+whitelisted fee recipient. The walkthrough follows the flash-loan stack until that buy reverts
+with `Pancake: TRANSFER_FAILED`.
 
 ---
 

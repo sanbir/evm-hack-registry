@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accept a referrer only when they already hold a node",
+  "summary": "bindReferrer() reverts with ReferrerNotANode unless isNode[_referrer] is set. A fresh address can no longer be named as an upline, so the attack's bind of 0xBEEF fails before any sybil buyNode().",
+  "provenance": {
+    "type": "derived",
+    "url": "https://www.darknavy.org/web3/exploits/burnaddress-mona-deferred-lp-burn/",
+    "note": "No protocol fix commit or patched redeploy was found (Darknavy, Alphaday, DeFiHackLabs, s0sta). Darknavy treats the USDT loss as a BurnAddress LP-accounting bug and the referral path as the sybil setup that produced the MONA. The live buyNode/claim vault 0xaEa6… is unverified and is not this contract (500 USDT / claimLisa here, 220 USDT / claim there). The attack's binds go through this verified bindReferrer, and the vault is not registry-whitelisted, so this is the bind entry point. owner() is 0x0 at the fork block; 287 nodes already exist (nodes(0) = 0xC8929a92Ad47c5857F540c7B262eee4bCBDda62a, isNode true in slot 4), so requiring an existing node does not brick new subscribers. The code change is ours."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb9d8f078043dbf3297416735a84ab87324190fec",
+      "chainId": 56,
+      "contractName": "NodeSubscriptionLisa",
+      "files": ["contracts/lisa/NodeSubscription.sol"]
+    }
+  ],
+  "test": "test/MONA_LisaVault_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "L2 bindReferrer failed",
+    "label": "attack() reverts: 0xBEEF is not a node, so no sybil buyNode and the vault's MONA stays put"
+  },
+  "fix": {
+    "contract": "0xb9d8f078043dbf3297416735a84ab87324190fec",
+    "file": "contracts/lisa/NodeSubscription.sol",
+    "line": 139,
+    "title": "Fix: the referrer must already be a node",
+    "text": "bindReferrer() reverts with ReferrerNotANode unless isNode[_referrer] is true. The attack names 0xBEEF, which has never subscribed, so this check reverts and referralRegistry.bind is never called."
+  },
+  "story": [
+    {
+      "contract": "0x4dfb65e12f331c58380c55d7f288fe8fb22d3ea7",
+      "file": "PancakePair.sol",
+      "line": 442,
+      "title": "The LP owner still redeems their own liquidity",
+      "text": "removeLiquidity still pays the pair's USDT out to the LP owner. That is the owner burning their own LP tokens. The node-farming call has not started."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "The attack tries to bind 0xBEEF as its upline",
+      "text": "attack() calls NodeSubscriptionLisa.bindReferrer(0xBEEF) so later sybil contracts can sit under an attacker-chosen Level-2. 0xBEEF has never bought a node."
+    },
+    {
+      "contract": "0xb9d8f078043dbf3297416735a84ab87324190fec",
+      "file": "contracts/lisa/NodeSubscription.sol",
+      "line": 139,
+      "title": "Fix: a non-node cannot be a referrer",
+      "text": "isNode[0xBEEF] is false, so bindReferrer reverts with ReferrerNotANode. The referral graph is not written, no sybil contract is deployed, and buyNode is never called. The vault's 987,100 MONA stays where it is."
+    }
+  ]
+}

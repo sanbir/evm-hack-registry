@@ -40,6 +40,16 @@ interface ISquidMulticallP {
     function run(Call[] calldata calls) external payable;
 }
 
+/// The fork dump has no code at the router. This forwarder is only the public entry's
+/// native-token branch: skip the pull and call run() with the supplied calls.
+contract RouterForwarder {
+    address constant SQUID_MULTICALL = 0xaD6Cea45f98444a922a2b4fE96b8C90F0862D2F4;
+
+    function fundAndRunMulticall(address, uint256, ISquidMulticallP.Call[] calldata calls) external payable {
+        ISquidMulticallP(SQUID_MULTICALL).run(calls);
+    }
+}
+
 contract SquidMulticallPatchTest is Test {
     address constant ATTACKER = 0xe02b595CA69d8D3e120043536e6e76caea385A82;
     address constant VICTIM = 0xaCc0c1f672B03B9a5fED4535f840f09B85f40E98;
@@ -144,5 +154,27 @@ contract SquidMulticallPatchTest is Test {
         assertEq(ETH_TOKEN.balanceOf(alice), 0.5 ether, "Default call paid alice");
         assertEq(ETH_TOKEN.balanceOf(bob), 1.5 ether - 1, "FullTokenBalance paid bob the balance minus 1 wei");
         assertEq(ETH_TOKEN.balanceOf(SQUID_MULTICALL), 1, "1 wei hot balance stays");
+    }
+
+    /// fundAndRunMulticall forwards the supplied calls into run() with the router as msg.sender.
+    /// The dump has no router code, so the test etches that one forward at the router address.
+    function test_patched_routerForwardedTransferFromBlocked() public {
+        _applyPatch();
+        RouterForwarder deployed = new RouterForwarder();
+        vm.etch(SQUID_ROUTER, address(deployed).code);
+
+        uint256 victimBefore = ETH_TOKEN.balanceOf(VICTIM);
+        uint256 allowanceBefore = ETH_TOKEN.allowance(VICTIM, SQUID_MULTICALL);
+        assertEq(victimBefore, 1.507274710552108619 ether, "recorded approved balance");
+        assertEq(allowanceBefore, type(uint256).max, "precondition: infinite allowance");
+
+        vm.prank(ATTACKER, ATTACKER);
+        vm.expectRevert(bytes("SquidMulticall: transferFrom source"));
+        RouterForwarder(SQUID_ROUTER).fundAndRunMulticall(
+            0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE, 0, _attackCalls()
+        );
+
+        assertEq(ETH_TOKEN.balanceOf(VICTIM), victimBefore, "approved balance unchanged");
+        assertEq(ETH_TOKEN.allowance(VICTIM, SQUID_MULTICALL), type(uint256).max, "allowance not spent");
     }
 }

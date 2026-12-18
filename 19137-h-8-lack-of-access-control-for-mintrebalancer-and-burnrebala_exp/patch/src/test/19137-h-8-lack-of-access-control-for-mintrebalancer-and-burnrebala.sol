@@ -56,7 +56,7 @@ contract USSD {
 
     // FIX: the rebalancer role, as in USSD: set by the controller, checked by onlyBalancer.
     address public rebalancer;
-    address public control = msg.sender;
+    address public control = address(0xC071201);
 
     modifier onlyControl() {
         require(msg.sender == control, "ctrl");

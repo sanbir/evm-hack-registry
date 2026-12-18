@@ -6,7 +6,7 @@
   "provenance": {
     "type": "postmortem",
     "url": "https://x.com/CertiKAlert/status/2006685174587605315",
-    "note": "CertiK's incident analysis names the cause: claimReward() runs updateReward(), whose earned() pays on the wallet's current stPRXVT balance against a checkpoint that a plain transfer never set. No PRXVT post-mortem, fix commit or patched redeploy was found (searched the web, DeFiHackLabs' entry, CertiK's alert thread). The code fix is ours: it is the write-up's remediation item 1 (settle both parties in _update), restricted to transfers (from and to both non-zero) because stake() and withdraw() already settle msg.sender before they mint or burn, and skipping the second settlement on a self-transfer so a boosted account's stored rewards are not multiplied twice. Same storage layout (no new state), no constructor or immutable change, same external interface."
+    "note": "CertiK's incident analysis names the cause: claimReward() runs updateReward(), whose earned() pays on the wallet's current stPRXVT balance against a checkpoint that a plain transfer never set. No PRXVT post-mortem, fix commit or patched redeploy was found (searched the web, DeFiHackLabs' entry, CertiK's alert thread). The code fix is ours: it is the write-up's remediation item 1 (settle both parties in _update), restricted to transfers (from and to both non-zero) because stake() and withdraw() already settle msg.sender before they mint or burn. The checkpoint stores the pre-boost base, and earned() applies an active boost at read time, so a boosted sender's claimable rewards stay single-counted. Same storage layout (no new state), no constructor or immutable change, same external interface."
   },
   "targets": [
     {

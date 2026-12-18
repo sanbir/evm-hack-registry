@@ -106,6 +106,52 @@ sequenceDiagram
     Note over Eve,S: One source moved the dAPI median +3, to any point in [598,603]
 ```
 
+## Fix
+
+**Publish an odd-set median only when two beacons reported it.** `aggregateBeacons` still returns the median. On an odd-length beacon set it now reverts unless at least two beacons reported that median. Storage layout and the external interface are unchanged, and an even-length set still uses the original average.
+
+```diff
+         }
+-        value = int224(median(values)); // @> VULN: one compromised report steers the aggregated dAPI value
++        value = int224(median(values));
++        // Odd-length median is one of the reports. One beacon must not be the
++        // only reporter of the value that gets published.
++        if (beaconCount % 2 == 1) {
++            uint256 medianSupport;
++            for (uint256 ind = 0; ind < beaconCount; ) {
++                if (values[ind] == int256(value)) {
++                    unchecked {
++                        medianSupport++;
++                    }
++                }
++                unchecked {
++                    ind++;
++                }
++            }
++            require(medianSupport >= 2, "Median lacks quorum");
++        }
+         timestamp = uint32(uint256(median(timestamps)));
+```
+
+**Why it stops the exploit.** The first aggregation sorts 603, 598, 598. The middle value is 598, two beacons reported it, and the beacon set stores 598. The compromised Airnode then stores 601 on its own beacon. The second aggregation sorts 598, 601, 603 and the middle value is 601, with one reporter. `require(medianSupport >= 2)` reverts with `Median lacks quorum`, so the set stays 598 and the honest beacons stay 603 and 598. `Exploit.run()` reverts on that check.
+
+**Provenance.** Trail of Bits finding 6 ([API3 assessment, 30 March 2022](https://github.com/trailofbits/publications/blob/master/reviews/API3.pdf)) says the short-term response is off-chain monitoring and the long-term response is a dAPI computation that tolerates a partial compromise. The report includes no patch, and it says a local check cannot fully remove this property of the median. API3 left `Median.median` as the middle report; the operational response was multi-provider beacon sets and repointing a dAPI away from a bad provider. This patch is the quorum part of the long-term recommendation, limited to odd-length sets. A spread or freshness bound accepts both the report's honest values (598, 598, 603) and the attack (598, 601, 603): the honest spread is wider, and the timestamps are one second apart. A compromised beacon that copies 603 makes the median 603, which two beacons then report, so that endpoint selection remains. An odd set of three distinct values reverts, because its median has one reporter. Even-length sets are the original code: `average(500, 700)` is still 600.
+
+**Verified with Foundry.** The patched server is [patch/src/test/17624-compromise-of-a-single-oracle-enables-limited-control-of-the.sol](patch/src/test/17624-compromise-of-a-single-oracle-enables-limited-control-of-the.sol). [test/17624-compromise-of-a-single-oracle-enables-limited-control-of-the_patch.sol](test/17624-compromise-of-a-single-oracle-enables-limited-control-of-the_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd evm-hack-registry
+_shared/run_poc.sh 17624-compromise-of-a-single-oracle-enables-limited-control-of-the_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_one_compromised_oracle_moves_exact_dapi_median` (control, original code) | PASS: beacon set stores 598, then 601 after the single updated report; shift of 3 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Median lacks quorum`; the same reports leave the beacon set at 598, the compromised beacon holds 601, and the honest beacons stay 603 and 598 |
+| `test_patched_agreedUpdatesStillAggregate` (functionality) | PASS: two reports of 598 publish 598; both of those beacons moving to 610 publish 610; `average(500, 700)` is 600 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. **Go to the fix** highlights `require(medianSupport >= 2, "Median lacks quorum")` on the second aggregation, where 601 has a single reporter.
+
 ## How to reproduce
 
 ```bash

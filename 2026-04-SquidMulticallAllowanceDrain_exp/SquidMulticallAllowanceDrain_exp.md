@@ -438,8 +438,10 @@ address the victim approved, into calling `transferFrom(victim, attacker, 1e18)`
 the attacker's EOA is rejected by the first statement of `run()`, before any call is made. The
 transaction reverts with `SquidMulticall: caller is not the router`. The victim keeps its
 1.507274710552108619 ETH, its `type(uint256).max` allowance is untouched and the attacker
-receives nothing. The router can still run routes: it sends the tokens in first, so the
-multicall's calls only ever move its own balance.
+receives nothing. A call that arrives through the router's public entry is a different path:
+`msg.sender` is then the router, so that first check passes. Before the external call, `run()`
+rejects `transferFrom` unless the source is this contract. The approved balance stays
+1.507274710552108619 ETH. Routes that pay out this contract's own tokens still run.
 
 **Provenance.** No fix commit, statement or patched redeploy from Squid was found, and the
 multicall on BSC is unchanged. BlockSec's analysis
@@ -450,8 +452,9 @@ caller. It notes that in normal use the multicall runs as a helper inside the Ro
 recommends restricting who can call such helpers. The code fix is ours and follows that
 recommendation. The router address is a constant, not an immutable, so the patched runtime can
 be placed over the deployed contract. The pair was checked on BSC, Arbitrum and Base: on each,
-the router's `squidMulticall()` returns `0xaD6C…2F4`. The patch assumes the router is the multicall's only
-legitimate caller. Any other caller Squid relies on would have to be added to the check. BlockSec
+the router's `squidMulticall()` returns `0xaD6C…2F4`. A direct caller still fails the router check.
+A call forwarded by the router fails the `transferFrom` source check unless the tokens already
+belong to this contract. BlockSec
 puts the user's total loss at about $517K across five chains. The Key info's "~$512K rescued"
 and Remediation item 5's account of a rescue are not confirmed there.
 
@@ -472,6 +475,7 @@ _shared/run_poc.sh 2026-04-SquidMulticallAllowanceDrain_exp -vv
 | `test_vulnerable_drainsApprovedVictim` (control, original code) | PASS: attacker gains 1.0 ETH, victim loses 1.0 ETH |
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `caller is not the router`; victim keeps 1.507274710552108619 ETH, attacker 0, allowance unchanged |
 | `test_patched_routerRouteStillWorks` (router flow) | PASS: called by the router, a `Default` call pays alice 0.5 ETH and a `FullTokenBalance` call pays bob the remaining 1.499999999999999999 ETH (1 wei hot balance kept) |
+| `test_patched_routerForwardedTransferFromBlocked` | PASS: `fundAndRunMulticall` forwarding the same `transferFrom` reverts `transferFrom source`; the approved balance stays 1.507274710552108619 ETH |
 
 **Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
 same `run()` call against the fixed contract. "Go to the fix" stops on the `require` that rejects

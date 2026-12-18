@@ -46,7 +46,7 @@
     "line": 251,
     "occurrence": 2,
     "title": "Fix: vTHE's cash is the tracked internalCash, not balanceOf",
-    "text": "The Comptroller values the account's vTHE through getAccountSnapshot() -> exchangeRateStoredInternal() -> getCashPrior(). getCashPrior() now returns `internalCash`, which only mint/repay (doTransferIn) and redeem/borrow (doTransferOut) change. The 36,096,716 THE sent straight to vTHE a moment ago are in its balanceOf but not in internalCash, so the exchange rate stays at 0.10087 THE per vTHE and the 12,128,992 vTHE are worth 12,234,435 THE, not ~46.6M."
+    "text": "The Comptroller values the account's vTHE through getAccountSnapshot() -> exchangeRateStoredInternal() -> getCashPrior(). getCashPrior() now returns `internalCash`, which only mint/repay (doTransferIn) and redeem/borrow (doTransferOut) change. The 36,096,716 THE sent straight to vTHE a moment ago are in its balanceOf but not in internalCash, so the exchange rate stays at 1.0087 THE per vTHE and the 12,128,992 vTHE are worth 12,234,435 THE, not ~46.6M."
   },
   "story": [
     {
@@ -77,7 +77,7 @@
       "line": 251,
       "occurrence": 2,
       "title": "Fix: cash = internalCash",
-      "text": "The exchange rate is computed from `internalCash`, so the donated THE does not count. vTHE's rate stays at 0.10087 THE per vTHE instead of jumping about 3.8x."
+      "text": "The exchange rate is computed from `internalCash`, so the donated THE does not count. vTHE's rate stays at 1.0087 THE per vTHE instead of jumping about 3.8x."
     },
     {
       "contract": "0x732138e18fa6f8f8e456ad829db429a450a79758",

@@ -1,6 +1,6 @@
 --- a/test/17097-remote-code-execution-through-arbitrary-erc20-implementation.sol
 +++ b/test/17097-remote-code-execution-through-arbitrary-erc20-implementation.sol
-@@ -88,17 +88,26 @@
+@@ -88,17 +88,27 @@
          offers[listingID][offerID].status = 3;
      }
  
@@ -13,6 +13,7 @@
 -            require(payable(offer.buyer).send(offer.refund), "ETH refund failed");
 -            require(payable(listing.seller).send(value), "ETH send failed");
 +        // FIX: book the payouts instead of sending them; closing the offer no longer calls the currency
++        require(offer.status != 3, "already finalized");
 +        owed[offer.currency][offer.buyer] += offer.refund;
 +        owed[offer.currency][listing.seller] += value;
 +    }

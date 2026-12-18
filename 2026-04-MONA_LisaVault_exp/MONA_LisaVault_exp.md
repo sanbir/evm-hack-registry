@@ -362,6 +362,44 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Accept a referrer only when they already hold a node.** `bindReferrer` on `NodeSubscriptionLisa` (`0xb9D8F078…`) reverts with `ReferrerNotANode` unless `isNode[_referrer]` is already true. Storage layout and the external interface are unchanged. One custom error was added.
+
+```diff
+     error HasDirectReferrals();
++    error ReferrerNotANode();
+```
+
+```diff
+         if (directReferralCount > 0) revert HasDirectReferrals();
+
++        if (!isNode[_referrer]) revert ReferrerNotANode();
+         referralRegistry.bind(_referrer,msg.sender);
+```
+
+**Why it stops the exploit.** `attack()` starts by calling `bindReferrer(0xBEEF)`. `0xBEEF` has never subscribed, so the new check reverts and `referralRegistry.bind` is not called. The call returns false and `attack()` reverts with `L2 bindReferrer failed` before any of the 25 sybil contracts is deployed. `buyNode` and `claim` never run. On the unpatched helper the same sequence leaves the attacker with 20,331.281442775026083425 USDT (25,831.281442775026083425 funded from the LP redemption, minus 25 × 220) and 10,000 MONA taken from the vault. On the patched helper the attacker still holds the full 25,831.281442775026083425 USDT and the vault's MONA balance stays 987,100.
+
+The LP owner's `removeLiquidity` is a separate earlier step: that wallet is burning its own Pancake LP. This check does not, and should not, block that transfer.
+
+**Provenance.** No post-incident patch or redeploy of `NodeSubscriptionLisa` was found (Darknavy's [BurnAddress write-up](https://www.darknavy.org/web3/exploits/burnaddress-mona-deferred-lp-burn/), the Alphaday and s0sta notes, and the DeFiHackLabs entry). Darknavy treats the USDT loss as a BurnAddress accounting bug and this referral path as the sybil setup. The live `buyNode` / `claim` vault `0xaEa6E5CA…` is unverified and is not this contract (here a node costs 500 USDT and yield is `claimLisa`; the vault charges 220 USDT and pays `claim`). The attack's binds go through this verified `bindReferrer`, and the vault is not on the `ReferralRegistryLisa` whitelist, so this is the bind entry the PoC uses. `owner()` is `address(0)` at the fork block, so the owner cannot be the bootstrap referrer; `getNodeCount()` is 287 and `nodes(0)` is `0xC8929a92Ad47c5857F540c7B262eee4bCBDda62a`, already `isNode`. Requiring an existing node is the code change for the permissionless bind. It is ours.
+
+**Verified with Foundry.** Patched source: [patch/src/contracts/lisa/NodeSubscription.sol](patch/src/contracts/lisa/NodeSubscription.sol). The runtime etched in the test and in the Playground is [patch/runtime/0xb9d8f078043dbf3297416735a84ab87324190fec.hex](patch/runtime/0xb9d8f078043dbf3297416735a84ab87324190fec.hex). Tests: [test/MONA_LisaVault_patch.sol](test/MONA_LisaVault_patch.sol).
+
+```bash
+_shared/run_poc.sh 2026-04-MONA_LisaVault_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_sybilNodesDrainMona` (control, original code) | PASS: 10,000 MONA leaves the vault; attacker USDT falls from 25,831.281442775026083425 to 20,331.281442775026083425 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `L2 bindReferrer failed`; attacker USDT stays 25,831.281442775026083425; vault MONA stays 987,100 |
+| `test_patched_existingNodeCanReferAndSubscribe` (functionality) | PASS: a real node (`0xC892…a62a`) can be bound; two `subscribeNode` calls each pay 500 USDT and credit 75 USDT to the referrer |
+
+The folder's original `testExploit` still reverts with `CreateCollision` on the first `NodeBuyer` (`0x2e234DAe…`), the same way with this patch test excluded. The fork dump already has that address (`code` `0x00`).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. **Go to the fix** highlights `if (!isNode[_referrer]) revert ReferrerNotANode();` in `bindReferrer`, where the `0xBEEF` bind reverts.
+
 ## How to reproduce
 
 ```bash

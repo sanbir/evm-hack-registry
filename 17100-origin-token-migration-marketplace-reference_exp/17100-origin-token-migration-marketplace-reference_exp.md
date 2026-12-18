@@ -115,6 +115,54 @@ Migration must update the Marketplace token reference and every outstanding
 offer atomically, or provide a validated escrow conversion/refund path before
 pausing the old token.
 
+## Fix
+
+**Retarget marketplace escrow to the successor OGN during migration.** `TokenMigration.migrateAccount` now calls `Marketplace.migrateToken` after it mints the successor balance. That function rewrites `tokenAddr` and every outstanding offer whose `currency` is the old OGN, and it reverts unless the successor balance covers listing deposits, unpaid commissions, and those offers. Nothing else changes: `paySeller` and `withdrawListing` are untouched, and no storage variable already in the layout is reordered. Two addresses are appended on `OriginToken` (`approvedMigration`, `approvedSuccessor`).
+
+```diff
++    function migrateToken(address _newToken) external {
++        require(_newToken != address(0), "new token required");
++        OriginToken old = OriginToken(address(tokenAddr));
++        require(msg.sender == old.approvedMigration(), "not approved migration");
++        require(_newToken == old.approvedSuccessor(), "unexpected successor");
++        uint256 needed = 0;
++        for (uint i = 0; i < listings.length; i++) {
++            needed += listings[i].deposit;
++            for (uint j = 0; j < offers[i].length; j++) {
++                Offer storage offer = offers[i][j];
++                if (offer.status == 2 || offer.status == 3) needed += offer.commission;
++                if (offer.status != 0 && address(offer.currency) == address(old)) {
++                    needed += offer.value;
++                    offer.currency = IERC20(_newToken);
++                }
++            }
++        }
++        require(OriginToken(_newToken).balanceOf(this) >= needed, "replacement balance short");
++        tokenAddr = IERC20(_newToken);
++    }
+```
+
+`migrateAccount` makes that call for any holder whose `tokenAddr()` is still the old token, and rolls the mint back if the holder does not end pointing at the successor. The successor is recorded earlier, when the owner calls `newToken.transferOwnership(migration)`: the new `OriginToken` tells the old one to store the pair, and the old one accepts the caller only when it has the same runtime code and the same owner.
+
+**Why it stops the exploit.** `run()` still pauses the old token and mints 30 successor OGN to the Marketplace. `migrateToken` then sees a successor balance of 30 OGN against a 10 OGN deposit and a 20 OGN offer, retargets `Offer.currency`, and stores the successor in `tokenAddr`. The exploit's next check requires `tokenAddr` to still be the old token, so `run()` reverts with `token ref changed`. The pause and the mint roll back. The Marketplace still holds 30 unpaused OGN, and `finalize` can pay it.
+
+**Provenance.** This is Trail of Bits' short-term recommendation for TOB-Origin-006 in the [Origin review](https://github.com/trailofbits/publications/blob/master/reviews/origin.pdf): give the Marketplace a way to update the listing-deposit token and the offer currency, and check that listings and offers can still be completed. Origin's September 2019 retest risk-accepted the finding. The team said `setTokenAddr()` left no dangling OGN references; the fix log says that does not update `Offer.currency`, which this PoC settles through. Origin did not ship a retarget. The call from `migrateAccount`, and the same-runtime check on the successor, are there so the update runs inside the migration this PoC already performs and so a contract that only pretends to be owned by the token owner cannot retarget escrow.
+
+**Verified with Foundry.** Patched source: [patch/src/test/17100-origin-token-migration-marketplace-reference.sol](patch/src/test/17100-origin-token-migration-marketplace-reference.sol). Tests: [test/17100-origin-token-migration-marketplace-reference_patch.sol](test/17100-origin-token-migration-marketplace-reference_patch.sol). The control is the original test, which still deploys the unpatched sources.
+
+```bash
+_shared/run_poc.sh 17100-origin-token-migration-marketplace-reference_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_migrationLeavesMarketplacePointingAtPausedToken` (control, original code) | PASS: `finalize` and `withdrawListing` both revert; the Marketplace keeps 30 old OGN and 30 successor OGN, and the listing deposit stays 10 OGN |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts; the old token is not paused, the Marketplace still holds 30 old OGN and 0 successor OGN, and the listing deposit stays 10 OGN |
+| `test_patched_migrationRetargetsAndSettles` (honest migration) | PASS: `tokenAddr` and the offer currency become the successor; `finalize` pays the seller 20 successor OGN and `withdrawListing` returns the 10 OGN deposit; an unapproved `migrateToken` call reverts |
+| `test_patched_unmigratedSettlementStillWorks` | PASS: with no migration, `finalize` pays 20 OGN and `withdrawListing` returns the 10 OGN deposit |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. **Go to the fix** lands on `tokenAddr = IERC20(_newToken)` inside `migrateToken`, after the offer currency has been rewritten and the 30 OGN balance check has passed.
+
 ## How to reproduce
 
 ```bash

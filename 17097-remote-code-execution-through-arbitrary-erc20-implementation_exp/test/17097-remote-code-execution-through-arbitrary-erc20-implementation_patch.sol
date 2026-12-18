@@ -3,9 +3,10 @@ pragma solidity 0.8.27;
 
 import "forge-std/Test.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): Marketplace.paySeller books the
-// buyer refund and the seller payout in `owed` instead of calling the offer currency, and
-// payees pull them with withdraw(currency). Everything else is byte-for-byte the vulnerable
-// file, including the MaliciousERC20, the Seller and the Exploit.
+// buyer refund and the seller payout in `owed` instead of calling the offer currency, once,
+// and only while the offer is not already finalized. Payees pull them with withdraw(currency).
+// Everything else is byte-for-byte the vulnerable file, including the MaliciousERC20, the
+// Seller and the Exploit.
 import "../patch/src/test/17097-remote-code-execution-through-arbitrary-erc20-implementation.sol";
 
 contract HonestToken {
@@ -64,7 +65,7 @@ contract Finding17097PatchTest is Test {
         assertEq(market.owed(address(token), address(this)), 0, "no refund booked");
     }
 
-    /// Honest ERC20 offer: finalize closes the offer and the seller withdraws the full 1000.
+    /// Honest ERC20 offer: one finalize books 1000, a second finalize reverts, and the seller withdraws exactly 1000.
     function test_patched_honestTokenOfferFinalizesAndPays() public {
         Marketplace market = new Marketplace();
         HonestToken token = new HonestToken();
@@ -84,6 +85,11 @@ contract Finding17097PatchTest is Test {
         assertEq(market.offerStatus(id, 0), 3, "finalized");
         assertEq(market.owed(address(token), alice), VALUE, "booked for seller");
 
+        vm.expectRevert(bytes("already finalized"));
+        market.finalize(id, 0);
+        assertEq(market.offerStatus(id, 0), 3, "stays finalized");
+        assertEq(market.owed(address(token), alice), VALUE, "credited once");
+
         vm.prank(alice);
         market.withdraw(address(token));
         assertEq(token.balanceOf(alice), VALUE, "seller paid");
@@ -96,7 +102,7 @@ contract Finding17097PatchTest is Test {
         assertEq(token.balanceOf(alice), VALUE, "no double payout");
     }
 
-    /// ETH offer: finalize closes the offer and the seller withdraws the ETH.
+    /// ETH offer: one finalize books 5 ETH, a second finalize reverts, and the seller withdraws exactly 5 ETH.
     function test_patched_ethOfferFinalizesAndPays() public {
         Marketplace market = new Marketplace();
         address alice = makeAddr("alice");
@@ -111,6 +117,12 @@ contract Finding17097PatchTest is Test {
         market.acceptOffer(id, 0);
         market.finalize(id, 0);
         assertEq(market.offerStatus(id, 0), 3, "finalized");
+        assertEq(market.owed(address(0), alice), 5 ether, "booked for seller");
+
+        vm.expectRevert(bytes("already finalized"));
+        market.finalize(id, 0);
+        assertEq(market.offerStatus(id, 0), 3, "stays finalized");
+        assertEq(market.owed(address(0), alice), 5 ether, "credited once");
 
         vm.prank(alice);
         market.withdraw(address(0));

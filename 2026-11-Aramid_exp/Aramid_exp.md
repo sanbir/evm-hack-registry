@@ -39,6 +39,76 @@ flowchart TD
     E --> F["The same carve a second time reverts"]
 ```
 
+## Fix
+
+**Consume the signed release hash so one transfer pays once.** `releaseTokens` now computes the hash the soldiers signed and sets `releasedBySignedHash[reconstructedHash]` before the old `transactions[sourceChainData.chainId][sourceTransactionId]` flag. The new mapping is the only storage added, appended after the inherited slots (slot 9). The function signature and `reconstructMessageHash` are unchanged, so the existing validator signatures still verify.
+
+```diff
+ contract Bridge is Pausable, BridgeGovernance {
++    // Replay key for releaseTokens. Appended after the inherited slots so the
++    // proxy's existing layout is unchanged. The soldiers sign an encodePacked
++    // hash, which is stable when ExternalChainInfo is re-encoded; the old
++    // transactions[chainId][sourceTransactionId] key is not.
++    mapping(bytes32 => bool) private releasedBySignedHash;
++
+     // solves too many arguments error
+```
+
+```diff
+         require(
+             destinationChainData.chainId == thisChainId,
+             "Destination Chain Id not equal to the Blockchain hosting this function call"
+         );
++        // Reconstruct the hash that the soldiers signed using the function parameters.
++        // Record it before the chainId/sourceTransactionId key: a new carve of
++        // ExternalChainInfo changes that key and leaves this hash the same.
++        bytes32 reconstructedHash = reconstructMessageHash(
++            maxReleaseRound,
++            sourceTransactionId,
++            sourceChainData,
++            destinationChainData,
++            note
++        );
++        require(!releasedBySignedHash[reconstructedHash], "Transaction ID already processed");
++        releasedBySignedHash[reconstructedHash] = true;
++
+         // Check that this transaction has never been processed before.
+         Transaction storage transaction = transactions[sourceChainData.chainId][
+             sourceTransactionId
+         ];
+         require(
+             transaction.processed != true,
+             "Transaction ID already processed"
+         );
+         transaction.processed = true;
+
+-        // Reconstruct the hash that the soldiers signed using the function parameters.
+-        bytes32 reconstructedHash = reconstructMessageHash(
+-            maxReleaseRound,
+-            sourceTransactionId,
+-            sourceChainData,
+-            destinationChainData,
+-            note
+-        );
+         validateSignatures(reconstructedHash, signatures, transaction.signers);
+```
+
+**Why it stops the exploit.** The sixteen calls use selector `0xef78a1b6`, which is `releaseTokens`. Each call keeps the signed fields and changes only how `ExternalChainInfo` is carved. That carve changes `sourceChainData.chainId`, the old replay key, and leaves the signed `abi.encodePacked` hash the same. On the patched implementation the first carve (k = 10) still pays 99,800,100 aVOI. The other fifteen revert with `Transaction ID already processed`. The bridge and the recipient each move 99,800,100 aVOI.
+
+**Provenance.** The Base implementation [`0xfc7cf290ede96621ee0d99f8000ee0fe868fd634`](https://basescan.org/address/0xfc7cf290ede96621ee0d99f8000ee0fe868fd634) is unverified. The same runtime is the published artifact in [AramidFinance/aramid-bridge-fe-vue](https://github.com/AramidFinance/aramid-bridge-fe-vue) (`holesky/Bridge.json` and `sepolia/Bridge.json`). Recompiling that source with solc 0.8.10, optimizer 200 runs, and `byzantium` matches the on-chain bytecode. [Aramid's incident page](https://incident.aramid.finance/) names auditor commit `3f5b8949`, which is not public, so this code change is ours. `reconstructMessageHash` is left as deployed because the live signatures were produced by it. The call this write-up names `claim`, and the malleable proof tuple, are this `releaseTokens` / `ExternalChainInfo` path.
+
+**Verified with Foundry.** [patch/src/contracts/Bridge.sol](patch/src/contracts/Bridge.sol) and [test/Aramid_patch.sol](test/Aramid_patch.sol). The Playground has no Patched mode for this page because that implementation has no verified source on Basescan, so no overlay can be built.
+
+```bash
+_shared/run_poc.sh 2026-11-Aramid_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_sixteenClaimsDrain` (control, original code) | PASS: 1,596,801,600 aVOI drained, then 3,564.801457 USDC from the pool |
+| `test_patched_exploitBlocked` (same 16 carves, patched code) | PASS: 1 carve paid, 99,800,100 aVOI; the other 15 revert with `Transaction ID already processed` |
+| `test_patched_canonicalReleasePaysOnce` (functionality) | PASS: the canonical release pays 99,800,100 aVOI once; repeating it and submitting k = 1 both revert; `thisChainId` stays 8453 and aVOI stays listed |
+
 ## How to reproduce
 
 Offline, from this folder:

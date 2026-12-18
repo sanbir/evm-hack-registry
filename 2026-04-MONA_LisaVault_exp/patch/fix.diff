@@ -1,0 +1,18 @@
+--- a/contracts/lisa/NodeSubscription.sol
++++ b/contracts/lisa/NodeSubscription.sol
+@@ -64,6 +64,7 @@
+     error InsufficientBalance();
+     error AlreadyHasReferrer();
+     error HasDirectReferrals();
++    error ReferrerNotANode();
+ 
+     constructor(
+         address _usdtToken,
+@@ -135,6 +136,7 @@
+         uint256 directReferralCount = referralRegistry.getDirectReferralCount(msg.sender);
+         if (directReferralCount > 0) revert HasDirectReferrals();
+ 
++        if (!isNode[_referrer]) revert ReferrerNotANode();
+         referralRegistry.bind(_referrer,msg.sender);
+     }
+ 

@@ -17,10 +17,10 @@ import {AROSAttackImplementation, IAROS, IPancakeRouter} from "./AROS_exp.sol";
 // The fix (patch/src/contracts/AROS.sol, the R1 part of the v2 implementation AROS deployed after
 // the incident): R1 is checked before the whitelist, and only `_inClaim` lets AROS out of lpPair.
 //
-// The AROS logic contract is verified on BscScan but the Playground bundle has no source view for
-// it, so this is a forge-only patch: patch/build-runtime.py compiles the patched source with the
-// explorer's settings into patch/runtime/<impl>.hex, which the tests etch over the implementation
-// the proxy delegates to at the fork block.
+// The tests etch patch/runtime/<impl>.hex, the runtime build-poc-patch.mjs compiled from the
+// verified source (solc 0.8.31, 200 runs, paris) with the UUPS __self immutable carried from
+// chain. That is the same bytecode the Playground's Patched mode runs. The bundle has no
+// contractSources entry for this implementation; the overlay adds one from the verified source.
 //
 // Run: _shared/run_poc.sh 2026-05-AROS_exp --match-path test/AROS_patch.sol -vv
 

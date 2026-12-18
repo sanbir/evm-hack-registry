@@ -1,11 +1,13 @@
 --- a/contracts/router/SquidMulticall.sol
 +++ b/contracts/router/SquidMulticall.sol
-@@ -13,9 +13,12 @@
+@@ -13,9 +13,14 @@
      bytes4 private constant ERC165_INTERFACE_ID = 0x01ffc9a7;
      bytes4 private constant ERC721_TOKENRECEIVER_INTERFACE_ID = 0x150b7a02;
      bytes4 private constant ERC1155_TOKENRECEIVER_INTERFACE_ID = 0x4e2312e0;
 +    // FIX: the Squid router (same address on every chain) is the only caller that builds run() calls.
 +    address private constant SQUID_ROUTER = 0xce16F69375520ab01377ce7B88f5BA8C48F8D666;
++    // FIX: a forwarded transferFrom may spend only this contract's own balance.
++    bytes4 private constant TRANSFER_FROM_SELECTOR = 0x23b872dd;
  
      /// @inheritdoc ISquidMulticall
      function run(Call[] calldata calls) external payable {
@@ -13,3 +15,29 @@
          for (uint256 i = 0; i < calls.length; i++) {
              Call memory call = calls[i];
  
+@@ -42,11 +47,25 @@
+                 continue;
+             }
+ 
++            _rejectForeignTransferFrom(call.callData); // FIX
+             (bool success, bytes memory data) = call.target.call{value: call.value}(call.callData);
+             if (!success) revert CallFailed(i, data);
+         }
+     }
+ 
++    function _rejectForeignTransferFrom(bytes memory callData) private view {
++        if (callData.length < 36) return;
++        bytes4 selector;
++        address from;
++        assembly {
++            selector := mload(add(callData, 32))
++            from := mload(add(callData, 36))
++        }
++        if (selector == TRANSFER_FROM_SELECTOR) {
++            require(from == address(this), "SquidMulticall: transferFrom source"); // FIX
++        }
++    }
++
+     function _setCallDataParameter(
+         bytes memory callData,
+         uint256 parameterPosition,

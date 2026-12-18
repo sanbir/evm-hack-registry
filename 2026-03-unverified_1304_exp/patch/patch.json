@@ -1,7 +1,6 @@
 {
   "schema": 1,
-  "kind": "forge-only",
-  "forgeOnlyReason": "The vulnerable contract is the old CheckoutPool at 0x13046f513802de93f3fc48f0cdb2cb7df22ec01a. The Playground bundle has no contractSources entry for it (the PoC was built when it was treated as unverified), so per docs/Patches.md §3 there is no Playground overlay. Its source is verified on Polygonscan (CheckoutPool, solc 0.8.20, optimizer 200, paris) and recompiles to the on-chain runtime byte for byte, so the patched runtime in patch/runtime/ is that source with the fix, compiled with the same settings (ENTRY_POINT immutable carried over), and is verified with Foundry only.",
+  "kind": "etch",
   "title": "Restrict the old CheckoutPool's swap() and bridge() to an owner-set operator",
   "summary": "The old pool gets the operator gate the protocol added in its later CheckoutPool: an `operator` address (appended after the existing state), `setOperator()` (onlyOwner) and `onlyOperator` on `swap()` and `bridge()`. Both functions call a caller-chosen target with caller-chosen calldata from the pool's address; the pool is still an operator of CheckoutPaymaster, so anyone could make it call `activateAndCall(CheckoutPool, execute(...))`. With the gate, a stranger's `bridge()` reverts with `OnlyOperatorAllowed`.",
   "provenance": {
@@ -18,5 +17,47 @@
       "files": ["src/CheckoutPool.sol"]
     }
   ],
-  "test": "test/unverified_1304_patch.sol"
+  "test": "test/unverified_1304_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "OnlyOperatorAllowed",
+    "label": "Reverts with OnlyOperatorAllowed: attacker receives 0 USDC, CheckoutPool keeps its balance"
+  },
+  "fix": {
+    "contract": "0x13046f513802de93f3fc48f0cdb2cb7df22ec01a",
+    "file": "src/CheckoutPool.sol",
+    "line": 83,
+    "title": "Fix: bridge() reverts unless the caller is the operator",
+    "text": "onlyOperator checks msg.sender against the owner-set operator. The attacker is an unprivileged EOA and operator is unset, so bridge() reverts with OnlyOperatorAllowed before the pool can call CheckoutPaymaster."
+  },
+  "story": [
+    {
+      "contract": "0x13046f513802de93f3fc48f0cdb2cb7df22ec01a",
+      "file": "src/CheckoutPool.sol",
+      "line": 267,
+      "title": "The same bridge() call starts",
+      "text": "An unprivileged EOA calls bridge() on the old pool, with CheckoutPaymaster as the target and activateAndCall(CheckoutPool, execute(...)) as the calldata. This is the same call as the vulnerable run."
+    },
+    {
+      "contract": "0x13046f513802de93f3fc48f0cdb2cb7df22ec01a",
+      "file": "src/CheckoutPool.sol",
+      "line": 89,
+      "title": "The checkout has not expired",
+      "text": "bridge() still starts as in the vulnerable run. notExpired passes: the planted checkout's expiration is in the future, so execution continues into the target check."
+    },
+    {
+      "contract": "0x13046f513802de93f3fc48f0cdb2cb7df22ec01a",
+      "file": "src/CheckoutPool.sol",
+      "line": 75,
+      "title": "The paymaster target still passes the allow-all check",
+      "text": "_ALLOW_ALL_ is still on, so allowedBridgeTarget accepts CheckoutPaymaster as the caller-chosen target. The target check is not what stops this call."
+    },
+    {
+      "contract": "0x13046f513802de93f3fc48f0cdb2cb7df22ec01a",
+      "file": "src/CheckoutPool.sol",
+      "line": 83,
+      "title": "Fix: a stranger is not the operator",
+      "text": "onlyOperator compares msg.sender (the unprivileged EOA 0x6ff2…d970) with operator, which is still address(0). The check fails and bridge() reverts with OnlyOperatorAllowed. No call reaches CheckoutPaymaster, the new pool's execute() never runs, and the attacker receives 0 USDC instead of 85,730."
+    }
+  ]
 }

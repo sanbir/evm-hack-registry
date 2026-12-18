@@ -9,20 +9,16 @@ import "forge-std/Test.sol";
 // delta' = d*G2, the value one snarkjs Phase 2 contribution (`zkey contribute`) gives,
 // instead of the untouched placeholder delta == gamma == G2 generator. alpha, beta,
 // gamma and IC[] are unchanged (a Phase 2 contribution does not touch them).
-// d = keccak256("crypto.training/FoomCash/withdraw-phase2-contribution") mod r.
 //
 // patch/runtime/<address>.hex is the patched source (patch/src/src/Withdraw.sol)
 // compiled with the on-chain contract's exact compiler settings; it is built by
 // crypto-training's scripts/build-poc-patch.mjs and is the same code the EVM
 // Playground runs in "Patched" mode.
 //
-// Honest proofs: a Phase 2 contribution scales the proving key's delta-divided terms
-// by 1/d, so a proof made with the contributed key satisfies the new check exactly when
-// C' = C / d for an honest proof (A, B, C) under the old key: e(C/d, d*delta) = e(C, delta).
-// The functionality tests take a real winner's collect() proof from mainnet
-// (tx 0xba6bef13a05054ce0a8b29c3c0d38012a4142769cc0d39b2a4e5687e1cf6a86c, block 22845990)
-// and convert it this way. That requires knowing d, which is why this patched key is a
-// teaching model: a real deployment must run a ceremony whose d is destroyed.
+// Honest proofs under the contributed key keep the mainnet proof's A and B and replace
+// C with the hardcoded point C' below: e(C', delta') = e(C, delta). The functionality
+// tests use that point for a real winner's collect() from mainnet
+// (tx 0xba6bef13a05054ce0a8b29c3c0d38012a4142769cc0d39b2a4e5687e1cf6a86c, block 22845990).
 //
 // Run offline: _shared/run_poc.sh 2026-02-FoomCash_Groth16_exp --match-path test/FoomCash_Groth16_patch.sol -vv
 
@@ -163,12 +159,8 @@ contract FoomCashGroth16PatchTest is Test {
 
     string constant PATCHED_RUNTIME = "patch/runtime/0xc043865fb4d542e2bc5ed5ed9a2f0939965671a6.hex";
 
-    // BN254 field sizes.
-    uint256 constant R = 21888242871839275222246405745257275088548364400416034343698204186575808495617;
+    // BN254 base field, used to negate a G1 y coordinate.
     uint256 constant Q = 21888242871839275222246405745257275088696311157297823662689037894645226208583;
-    // The Phase 2 contribution secret d and its inverse mod r.
-    uint256 constant D = 326929703189969954110900096083670504824994823320290019023001452569353643082;
-    uint256 constant D_INV = 19402134881228613230123234809659806337348219189116592573149641071956862556036;
 
     // VK constants shared by both versions (from src/Withdraw.sol).
     uint256 constant ALPHAX = 16428432848801857252194528405604668803277877773566238944394625302971855135431;
@@ -271,14 +263,17 @@ contract FoomCashGroth16PatchTest is Test {
         (p[0], p[1]) = abi.decode(out, (uint256, uint256));
     }
 
-    /// The proof a prover holding the Phase-2-contributed key would send: C' = C / d.
+    /// The honest mainnet proof with C replaced by the contributed-key point.
     function _contributedProof()
         internal
-        view
+        pure
         returns (uint256[2] memory a, uint256[2][2] memory b, uint256[2] memory c)
     {
-        (a, b, c) = _honestProof();
-        c = _ecMul(c[0], c[1], D_INV);
+        (a, b,) = _honestProof();
+        c = [
+            uint256(19065896133053828927118839624614842709980891468684731521482010396179737947996),
+            uint256(12576475383724645915876027262308921893048956904032266087247923192530845554079)
+        ];
     }
 
     /// The attacker's witness-free proof for the given signals: A = alpha, B = beta, C = -vk_x.
@@ -390,7 +385,6 @@ contract FoomCashGroth16PatchTest is Test {
     /// rejects both the forged proof and the old-key proof for the same signals.
     function test_patched_verifierAcceptsHonestProofOnly() public {
         _applyPatch();
-        assertEq(mulmod(D, D_INV, R), 1, "D_INV is the inverse of D");
         uint256[7] memory s = _honestSignals();
 
         (uint256[2] memory a, uint256[2][2] memory b, uint256[2] memory c) = _contributedProof();

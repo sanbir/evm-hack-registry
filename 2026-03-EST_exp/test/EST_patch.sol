@@ -13,7 +13,10 @@ import {Attacker, REAL_EXPLOITER, EST, WBNB_ADDR, PANCAKE_ROUTER_2} from "./EST_
 // compiler settings; it is built by crypto-training's scripts/build-poc-patch.mjs and is the
 // same code the EVM Playground runs in "Patched" mode.
 //
-// Run: _shared/run_poc.sh 2026-03-EST_exp --match-path test/EST_patch.sol -vv
+// vm.signAndAttachDelegation (EIP-7702) needs the Prague hardfork; setUp switches to it
+// with the setEvmVersion cheatcode (the folder's foundry.toml says cancun).
+//
+// Run: _shared/run_poc.sh 2026-03-EST_exp -vv
 
 interface IPairLike {
     function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
@@ -62,6 +65,9 @@ contract ESTPatchTest is Test {
 
     function setUp() public {
         vm.createSelectFork("http://127.0.0.1:8546", 89_060_337 - 1);
+        // EIP-7702 delegation needs Prague; the folder's foundry.toml says cancun.
+        (bool ok,) = address(vm).call(abi.encodeWithSignature("setEvmVersion(string)", "prague"));
+        require(ok);
         pair = est.uniswapV2Pair();
         bnbDeposit = est.depositContract();
         vm.label(EST, "EST");

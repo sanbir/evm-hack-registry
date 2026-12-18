@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject expiry prices above the 1e8-USD scale cap",
+  "summary": "setExpiryPrice, disputeExpiryPrice, and getExpiryPrice revert when a non-stable price is above 1e15 ($10,000,000 at the 1e8-USD scale). The stored ×1e7 underlying prices are above that cap, so Controller.operate(Redeem) reverts before MarginPool pays.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://www.halborn.com/blog/post/explained-the-aevo-ribbon-finance-hack-december-2025",
+    "note": "No Ribbon/Aevo fix commit or patched Oracle redeploy was found (CertiK alert https://x.com/CertiKAlert/status/2000017101080379662, Halborn, The Block 2025-12-14). This PoC forks after setExpiryPrice, so the ownership-registry call does not run. A live-spot band cannot run here either: asset pricer 0xa4ac089b972206021eceb50a494d60b1c74e534e has no code in the fork dump, and Oracle.getPrice reverts on it. The cap is the write-up's 1e8-USD scale check. 1e15 sits above the honest finalized quotes in this state (WBTC 9244049156800) and below every poisoned underlying (LINK is the smallest at 14063306110000000). No storage-layout or external-interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb5711daec960c9487d95ba327c570a7cce4982c0",
+      "chainId": 1,
+      "contractName": "Oracle",
+      "files": [
+        "/Users/gge/ribbon-finance/avocado/contracts/core/Oracle.sol"
+      ]
+    }
+  ],
+  "test": "test/RibbonMarginPool_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Oracle: expiry price scale",
+    "label": "Reverts in getExpiryPrice: MarginPool keeps its WETH, wstETH, USDC, and WBTC"
+  },
+  "fix": {
+    "contract": "0xb5711daec960c9487d95ba327c570a7cce4982c0",
+    "file": "/Users/gge/ribbon-finance/avocado/contracts/core/Oracle.sol",
+    "line": 306,
+    "title": "Fix: the stored expiry price is off the 1e8-USD scale",
+    "text": "getExpiryPrice rejects a non-stable stored price above 1e15 ($10,000,000). The stETH expiry price is 3246150150930000000, which is the 1e8 quote 324615015093 multiplied by 1e7. The require reverts and Controller.operate(Redeem) never reaches MarginPool.transferToUser."
+  },
+  "story": [
+    {
+      "contract": "0x80e7f451744fbb7e01b1a4f2ecdf5cfb559c4c43",
+      "file": "contracts/core/Controller.sol",
+      "line": 272,
+      "title": "Same redeem batch, system not paused",
+      "text": "Attack C still calls Controller.operate with the four historical Redeem actions. The full-pause check passes, as it did on the vulnerable run."
+    },
+    {
+      "contract": "0x80e7f451744fbb7e01b1a4f2ecdf5cfb559c4c43",
+      "file": "contracts/core/Controller.sol",
+      "line": 682,
+      "title": "The first action is a Redeem",
+      "text": "operate dispatches the stETH oToken redeem (burn 2999) before AAVE, LINK, and PAXG."
+    },
+    {
+      "contract": "0x80e7f451744fbb7e01b1a4f2ecdf5cfb559c4c43",
+      "file": "contracts/core/Controller.sol",
+      "line": 917,
+      "title": "The expiry prices still look finalized",
+      "text": "The dispute period for the series is already over, so _canSettleAssets passes. Nothing has cleared the poisoned stored prices."
+    },
+    {
+      "contract": "0x80e7f451744fbb7e01b1a4f2ecdf5cfb559c4c43",
+      "file": "contracts/core/Controller.sol",
+      "line": 919,
+      "title": "Payout reads the expiry price",
+      "text": "_getPayout asks MarginCalculator for the cash value, which calls Oracle.getExpiryPrice on the stETH underlying."
+    },
+    {
+      "contract": "0xb5711daec960c9487d95ba327c570a7cce4982c0",
+      "file": "/Users/gge/ribbon-finance/avocado/contracts/core/Oracle.sol",
+      "line": 306,
+      "title": "Fix: ×1e7 expiry price is rejected",
+      "text": "The stored stETH expiry price is 3246150150930000000, above the 1e15 cap. getExpiryPrice reverts. The redeem never burns oTokens or pulls collateral, so MarginPool keeps its WETH, wstETH, USDC, and WBTC."
+    }
+  ]
+}

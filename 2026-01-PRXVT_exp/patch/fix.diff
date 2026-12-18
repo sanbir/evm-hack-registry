@@ -1,10 +1,9 @@
 --- a/src/PRXVTStaking.sol
 +++ b/src/PRXVTStaking.sol
-@@ -497,5 +497,29 @@
-      */
+@@ -498,4 +498,31 @@
      function totalSupply() public view override(ERC20, IERC20) returns (uint256) {
          return _totalStaked;
-+    }
+     }
 +
 +    /**
 +     * @notice Settle rewards for sender and receiver before stPRXVT moves between accounts
@@ -18,15 +17,18 @@
 +            }
 +        }
 +        super._update(from, to, value);
-     }
++    }
 +
 +    /**
-+     * @notice Same bookkeeping as the updateReward modifier, for one account
++     * @notice Store the pre-boost reward base for one account
++     * @dev earned() applies an active boost at read time, so the checkpoint must keep the
++     *      unboosted base. A later read, including claimReward, multiplies that base once.
 +     */
 +    function _settleReward(address account) internal {
 +        rewardPerTokenStored = rewardPerToken();
 +        lastUpdateTime = lastTimeRewardApplicable();
-+        rewards[account] = earned(account);
++        rewards[account] = balanceOf(account) * (rewardPerTokenStored - userRewardPerTokenPaid[account]) / PRECISION
++            + rewards[account];
 +        userRewardPerTokenPaid[account] = rewardPerTokenStored;
 +    }
  }

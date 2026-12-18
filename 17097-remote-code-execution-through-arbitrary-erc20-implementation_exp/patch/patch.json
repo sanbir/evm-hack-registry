@@ -2,7 +2,7 @@
   "schema": 1,
   "kind": "synthetic",
   "title": "Book offer payouts for withdrawal instead of transferring the currency at finalization",
-  "summary": "`paySeller` now credits the buyer refund and the seller payout to `owed[currency][payee]`, and payees pull them with `withdraw(currency)`. `finalize` never calls the offer currency, so a token that reverts on `transfer` can no longer keep an accepted offer open; it can only block withdrawals of itself.",
+  "summary": "`paySeller` credits the buyer refund and the seller payout to `owed[currency][payee]` only while the offer status is not 3, and payees pull them with `withdraw(currency)`. `finalize` then sets status to 3 and never calls the offer currency, so a token that reverts on `transfer` can no longer keep an accepted offer open, and a second finalize reverts instead of doubling the credit.",
   "provenance": {
     "type": "audit-recommendation",
     "url": "https://github.com/trailofbits/publications/blob/master/reviews/origin.pdf",
@@ -23,14 +23,14 @@
   },
   "fix": {
     "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
-    "line": 97,
+    "line": 98,
     "title": "Fix: the seller payout is booked, not transferred",
-    "text": "paySeller adds the 1000-token payout to owed[currency][seller] (and the 0 refund to the buyer's entry) instead of calling currency.transfer. The malicious token is never called during finalize, so its reverting transfer cannot stop the offer from closing. The seller can pull the payout later with withdraw(currency); for this token that withdrawal would revert, but it no longer holds the offer hostage."
+    "text": "paySeller requires the offer status is not 3, then adds the 1000-token payout to owed[currency][seller] (and the 0 refund to the buyer's entry) instead of calling currency.transfer. The malicious token is never called during finalize, so its reverting transfer cannot stop the offer from closing. The seller can pull the payout later with withdraw(currency); for this token that withdrawal would revert, but it no longer holds the offer hostage."
   },
   "story": [
     {
       "contract": "exploit",
-      "line": 136,
+      "line": 137,
       "title": "Same attack: Bob offers a malicious ERC20",
       "text": "run() calls makeOffer with the custom token for 1000 units, as before. Its transferFrom returns true, so the offer is stored."
     },
@@ -42,19 +42,19 @@
     },
     {
       "contract": "exploit",
-      "line": 137,
+      "line": 138,
       "title": "The seller accepts the offer",
       "text": "Alice accepts and the offer status becomes 2 (accepted)."
     },
     {
       "contract": "exploit",
-      "line": 138,
+      "line": 139,
       "title": "Finalization is attempted",
       "text": "The seller calls finalize, which runs paySeller."
     },
     {
       "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
-      "line": 97,
+      "line": 98,
       "title": "Fix: the payout is booked, the token is not called",
       "text": "paySeller credits 1000 tokens to the seller in owed instead of calling currency.transfer, so the token's reverting transfer never runs."
     },
@@ -67,7 +67,7 @@
     },
     {
       "contract": "exploit",
-      "line": 140,
+      "line": 141,
       "title": "The grief fails",
       "text": "finalized is true and the status is 3, not 2, so require(!finalized && stuck) reverts with offer finalized and the whole run is rolled back."
     }

@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The Base implementation 0xfc7cf290ede96621ee0d99f8000ee0fe868fd634 is unverified on Basescan and Sourcify, and it has no contractSources entry, so build-poc-patch.mjs cannot fetch explorer source or build a Playground overlay. The identical runtime is the published hardhat artifact in AramidFinance/aramid-bridge-fe-vue (holesky and sepolia Bridge.json). Recompiling that source with solc 0.8.10, optimizer 200 runs, and evmVersion byzantium reproduces the on-chain bytecode, including the metadata hash. The patched runtime is that compilation with the fix below, etched in the Foundry test only.",
+  "title": "Consume the signed release hash so one transfer pays once",
+  "summary": "releaseTokens now writes releasedBySignedHash[reconstructedHash] before paying. That hash is what the soldiers signed. Re-encoding ExternalChainInfo can change the old key transactions[sourceChainData.chainId][sourceTransactionId] without changing the hash, so a second carve reverts with \"Transaction ID already processed\" and the bridge pays the 99,800,100 aVOI only once.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://incident.aramid.finance/",
+    "note": "Aramid's incident page names an auditor patch commit 3f5b8949 that was not published, and the Nov 22 update says a contract fix was being audited before an upgrade. Basescan still shows implementation 0xfc7cf290ede96621ee0d99f8000ee0fe868fd634 unverified, with no SimilarMatch. The public source that compiles to that exact runtime is AramidFinance/aramid-bridge-fe-vue (OpenZeppelin v4.6.0, solc 0.8.10). The write-up calls the entrypoint claim and the malleable argument a proof tuple; the selector 0xef78a1b6 is releaseTokens, and the malleable argument is ExternalChainInfo. reconstructMessageHash was left unchanged so the existing validator signatures still verify. The new mapping is slot 9, after the inherited layout (slots 0-8, with thisChainId packed at slot 8)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xfc7cf290ede96621ee0d99f8000ee0fe868fd634",
+      "chainId": 8453,
+      "contractName": "Bridge",
+      "files": ["contracts/Bridge.sol"]
+    }
+  ],
+  "test": "test/Aramid_patch.sol"
+}

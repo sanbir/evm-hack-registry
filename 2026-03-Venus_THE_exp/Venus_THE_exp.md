@@ -447,7 +447,7 @@ left out above; the full diff is [patch/fix.diff](patch/fix.diff).)
 `transferFrom`. On the original code that raises vTHE's cash from 11.17M to 47.27M THE and its
 exchange rate about 3.8x, so the account's 12,128,992 vTHE back the USDC, CAKE and WBNB borrows.
 With the fix no vToken function runs during the donation, so `internalCash` and the exchange rate
-stay where they were (0.10087 THE per vTHE; 12.23M THE of collateral). The first
+stay where they were (1.0087 THE per vTHE; 12.23M THE of collateral). The first
 `vUSDC.borrowBehalf(…, 1,581,455 USDC)` then fails the Comptroller's liquidity check with a
 shortfall of about $1.07M, `borrowFresh()` reverts with `"math error"`, and the whole transaction
 unwinds: no USDC, CAKE or WBNB is borrowed and no debt is added. `borrowBehalf` itself is

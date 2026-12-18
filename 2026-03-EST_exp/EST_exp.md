@@ -433,12 +433,13 @@ pair. It is rate-limited, the attack does not depend on it, and it is left as is
 compiled with the on-chain contract's exact compiler settings and etched over the live `ESTToken`
 at the fork block ([patch/runtime/](patch/runtime/0xd4524be41cd452576ab9ff7b68a0b89af8498a91.hex)).
 [test/EST_patch.sol](test/EST_patch.sol) runs the PoC's own `Attacker` contract against both
-versions. `--evm-version prague` is needed for the EIP-7702 delegation cheatcode. The test deploys
+versions. Its `setUp` switches forge to Prague with the `setEvmVersion` cheatcode for the EIP-7702
+delegation; the folder's `foundry.toml` says `cancun`. The test deploys
 `Attacker` with CREATE2 because the plain CREATE address already has code in `anvil_state.json`.
 That collision is also why `test/EST_exp.sol` fails offline.
 
 ```bash
-_shared/run_poc.sh 2026-03-EST_exp --evm-version prague --match-path test/EST_patch.sol -vv
+_shared/run_poc.sh 2026-03-EST_exp -vv
 ```
 
 | Test | Result |

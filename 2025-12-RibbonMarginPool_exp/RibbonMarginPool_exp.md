@@ -111,6 +111,54 @@ sequenceDiagram
 - Dispute period + independent disputer monitoring before finalization.  
 - Drain residual MarginPool liquidity for deprecated series; wind down legacy controllers.
 
+## Fix
+
+**Reject expiry prices above the 1e8-USD scale cap.** `setExpiryPrice`, `disputeExpiryPrice`, and `getExpiryPrice` now revert when a non-stable price is above `1e15` ($10,000,000 per token at the 1e8-USD scale this calculator settles). Storage layout and the external interface are unchanged. Stable assets, which return `stablePrice` before this check, are unchanged.
+
+```diff
+         require(storedPrice[_asset][_expiryTimestamp].timestamp == 0, "Oracle: dispute period started");
++        _requireSaneExpiryPrice(_price);
+
+         storedPrice[_asset][_expiryTimestamp] = Price(_price, now);
+```
+
+```diff
+             price = storedPrice[_asset][_expiryTimestamp].price;
+             isFinalized = isDisputePeriodOver(_asset, _expiryTimestamp);
++            // Stored rows are not re-checked at submission. Reject a value off the 1e8-USD scale.
++            if (price != 0) require(price <= MAX_EXPIRY_PRICE, "Oracle: expiry price scale");
+```
+
+```diff
++    /// @dev 1e8-USD quotes. 1e15 is $10,000,000 per whole token.
++    uint256 private constant MAX_EXPIRY_PRICE = 1e15;
++
++    function _requireSaneExpiryPrice(uint256 _price) internal pure {
++        require(_price != 0 && _price <= MAX_EXPIRY_PRICE, "Oracle: expiry price scale");
++    }
+```
+
+`disputeExpiryPrice` calls the same helper before it overwrites a stored price.
+
+**Why it stops the exploit.** The fork is after the pricer takeover, so `Controller.operate` only redeems. The stETH underlying's stored expiry price is `3246150150930000000` — the 1e8 quote `324615015093` multiplied by `1e7`. AAVE, LINK, and PAXG are the same shape (`204412093010000000`, `14063306110000000`, `4285667948900000000`). `getExpiryPrice` hits the new require on the first of those reads and reverts with `Oracle: expiry price scale`. The redeem does not burn oTokens and does not call `MarginPool.transferToUser`. Attacker and pool balances of WETH, wstETH, USDC, and WBTC stay where they were. On the unpatched oracle the same call pays 299.482306493103641988 WETH, 343.878486565842196148 wstETH, 178073.779430 USDC, and 2.54987513 WBTC.
+
+**Provenance.** No Ribbon or Aevo fix commit or patched Oracle redeploy turned up (CertiK alert, Halborn's December 2025 write-up, The Block). The ownership-registry call is not what this PoC runs. A band against the live pricer cannot be executed in this fork either: `Oracle.getPrice` on stETH calls pricer `0xa4ac089b972206021eceb50a494d60b1c74e534e`, and that address has no code in the dump. The cap is the scale check. `1e15` is above every honest finalized quote read here (WETH `325067723600`, wstETH `397085921975`, WBTC `9244049156800`, USDC `100000000`) and below every poisoned underlying (LINK is the smallest, at `14063306110000000`). A quote under the cap can still be economically wrong; this blocks the ×1e7 quotes this redemption uses.
+
+**Verified with Foundry.** The patched Oracle source is under [patch/src](patch/src), compiled with the on-chain compiler settings (solc 0.6.10, optimizer 200 runs, evm default; bytecode matched) and etched from [patch/runtime/0xb5711daec960c9487d95ba327c570a7cce4982c0.hex](patch/runtime/0xb5711daec960c9487d95ba327c570a7cce4982c0.hex). [test/RibbonMarginPool_patch.sol](test/RibbonMarginPool_patch.sol) runs the historical redeem against both versions:
+
+```bash
+cd ~/RustroverProjects/audits/evm-hack-registry
+_shared/run_poc.sh 2025-12-RibbonMarginPool_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_redeemDrainsPool` (control, original code) | PASS: attacker gains 299.482306493103641988 WETH, 343.878486565842196148 wstETH, 178073.779430 USDC, 2.54987513 WBTC, all from MarginPool |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `operate` reverts `Oracle: expiry price scale`; attacker and pool balances unchanged |
+| `test_patched_saneExpiryPriceAccepted` (honest quotes) | PASS: WETH expiry `325067723600` and WBTC expiry `9244049156800` still read; a pricer can store `324615015093`; submitting that value ×1e7 reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same redeem against the fixed `getExpiryPrice`. "Go to the fix" lands on the `1e15` require. The walkthrough follows the redeem until that require reverts.
+
 ## How to reproduce
 
 ```bash

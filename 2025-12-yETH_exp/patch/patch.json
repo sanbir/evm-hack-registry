@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The yETH weighted stableswap pool at 0xccd04073f4bdc4510927ea9ba350875c3c65bf81 is verified (Vyper 0.3.10, optimize gas, evm cancun; sources/yETH weighted stableswap pool_Ccd040/), but public/poc-data/2025-12-yETH.json has no contractSources entry for it. The page anchors the vulnerability on the exploit file test/yETH.sol. build-poc-patch.mjs compiles with solc only and cannot reproduce or patch this runtime, so there is no source view to overlay. patch/build-runtime.sh compiles the verified source with Vyper 0.3.10, checks that its runtime is a prefix of the pool code in anvil_state.json, keeps the on-chain immutable section (the yETH token address), and writes patch/runtime/0xccd04073f4bdc4510927ea9ba350875c3c65bf81.hex, which the Foundry test etches.",
+  "title": "Revert in _calc_supply when the product term collapses or the domain check fails",
+  "summary": "`_calc_supply` now computes the next supply with checked `(l - s * r) / d`, so a step outside `A·f^n·Σ >= D·Π` reverts instead of wrapping, and it asserts the updated product term stays non-zero, so a divergent iteration cannot store `Π = 0` and over-mint LP.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://github.com/yearn/yearn-security/blob/master/disclosures/2025-12-01.md",
+    "note": "Yearn's 2025-12-01 disclosure names the missing domain check (A·Σ >= D·Π), the solver driving Π to 0, and unsafe_sub in _calc_supply wrapping that underflow into a ~2.35e56 mint. The incident response was recovery; the exploited pool is not a proxy and no patched redeploy or fix commit was published (yETH is self-governed under YIP-72). The code change is ours and implements only the disclosure's numerical-safety items inside _calc_supply: checked (l - s * r) / d, and assert r > 0 after the product update. Bootstrap gating, POL lifecycle changes, and mint caps from the same section are not in this patch. Storage layout and the external ABI are unchanged (checked by patch/build-runtime.sh)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xccd04073f4bdc4510927ea9ba350875c3c65bf81",
+      "chainId": 1,
+      "contractName": "yETH weighted stableswap pool",
+      "files": ["yETH weighted stableswap pool.vy"],
+      "buildScript": "patch/build-runtime.sh",
+      "runtime": "patch/runtime/0xccd04073f4bdc4510927ea9ba350875c3c65bf81.hex"
+    }
+  ],
+  "test": "test/yETH_patch.sol"
+}

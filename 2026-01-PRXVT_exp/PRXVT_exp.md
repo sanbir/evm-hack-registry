@@ -410,7 +410,7 @@ same; the two functions are appended after `totalSupply()`, so every existing li
 ```diff
      function totalSupply() public view override(ERC20, IERC20) returns (uint256) {
          return _totalStaked;
-+    }
+     }
 +
 +    /**
 +     * @notice Settle rewards for sender and receiver before stPRXVT moves between accounts
@@ -424,15 +424,18 @@ same; the two functions are appended after `totalSupply()`, so every existing li
 +            }
 +        }
 +        super._update(from, to, value);
-     }
++    }
 +
 +    /**
-+     * @notice Same bookkeeping as the updateReward modifier, for one account
++     * @notice Store the pre-boost reward base for one account
++     * @dev earned() applies an active boost at read time, so the checkpoint must keep the
++     *      unboosted base. A later read, including claimReward, multiplies that base once.
 +     */
 +    function _settleReward(address account) internal {
 +        rewardPerTokenStored = rewardPerToken();
 +        lastUpdateTime = lastTimeRewardApplicable();
-+        rewards[account] = earned(account);
++        rewards[account] = balanceOf(account) * (rewardPerTokenStored - userRewardPerTokenPaid[account]) / PRECISION
++            + rewards[account];
 +        userRewardPerTokenPaid[account] = rewardPerTokenStored;
 +    }
  }
@@ -444,21 +447,20 @@ transfer settles the helper first, while its balance is still 0: it is credited 
 checkpoint becomes the current `rewardPerToken()`. When `Attack2.execute()` then asks for
 `earned(helper)`, the balance term is `400,000 × (rewardPerToken − rewardPerToken) = 0`, so the
 helper skips `claimReward()` and just hands the shares back. Within one transaction
-`rewardPerToken()` does not move, so 182 recycling passes (the loop runs until gas is low) claim
+`rewardPerToken()` does not move, so 184 recycling passes (the loop runs until gas is low) claim
 nothing. The attacker gains 0 PRXVT and the reward reserve stays at 2,493,223.25 PRXVT; on the
 original code the same 80M-gas attack takes 160 passes and drains 317,283.69 PRXVT from the
 reserve (285,555.32 PRXVT to the attacker, the rest burned). An honest sender keeps the rewards it
-accrued before the transfer (stored in `rewards[sender]`), and the receiver earns from the moment
-it holds the shares.
+accrued before the transfer, because the checkpoint stores the pre-boost base in `rewards[sender]`
+and `earned()` applies an active boost once at read time. The receiver earns from the moment it
+holds the shares.
 
 **Provenance.** No PRXVT post-mortem, fix commit or patched redeploy of the staking contract was
 found. [CertiK's incident analysis](https://x.com/CertiKAlert/status/2006685174587605315) names the
 cause: `claimReward()` runs `updateReward()`, whose `earned()` pays on the wallet's current staked
 balance. The code fix is ours: it is remediation item 1 above (settle both parties in `_update`),
-restricted to transfers because mints and burns are already settled, and with the receiver's
-settlement skipped on a self-transfer. That skip matters because `earned()` applies an account's
-boost multiplier to its already-stored `rewards` too, so settling the same boosted account twice in
-one transfer would multiply those rewards twice.
+restricted to transfers because mints and burns are already settled. The checkpoint stores the
+pre-boost base, which is why a boosted sender's claimable rewards stay single-counted.
 
 **Verified with Foundry.** The patched source
 ([patch/src/src/PRXVTStaking.sol](patch/src/src/PRXVTStaking.sol)) is compiled with the on-chain
@@ -475,8 +477,8 @@ _shared/run_poc.sh 2026-01-PRXVT_exp --match-path test/PRXVT_patch.sol -vv
 | Test | Result |
 |---|---|
 | `test_vulnerable_freshHelpersDrainRewardReserve` (control, original code) | PASS: 160 passes, attacker gains 285,555.32 PRXVT, reward reserve 2,493,223.25 → 2,175,939.56 PRXVT |
-| `test_patched_exploitBlocked` (same attack, patched code) | PASS: 182 passes, attacker gains 0 PRXVT and gets back only its 400,000 stPRXVT; reserve unchanged at 2,493,223.25 PRXVT |
-| `test_patched_transferSettlesBothSides` (functionality) | PASS: after 1 day Alice has 541.30 PRXVT accrued; she sends half her stake to Bob and keeps it; Bob starts at 0; the next day each earns 270.65 PRXVT; Bob's claim pays 90% (10% burn), Alice withdraws her principal |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: 184 passes, attacker gains 0 PRXVT and gets back only its 400,000 stPRXVT; reserve unchanged at 2,493,223.25 PRXVT |
+| `test_patched_transferSettlesBothSides` (functionality) | PASS: after 1 day Alice has 541.30 PRXVT accrued; a 2x boost makes that 1,082.60; she sends half her stake to Bob and `earned(alice)` stays 1,082.60; `claimReward` pays 974.34 (90%); Bob starts at 0; the next day Alice earns 541.30 and Bob earns 270.65; Bob's claim pays 90% (10% burn), Alice withdraws her principal |
 
 The PoC's own `testExploit` (no gas cap, 750 passes) still passes against the original code.
 
