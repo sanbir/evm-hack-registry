@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Approve only this deposit and revert if addCover fails",
+  "summary": "`_forceApprove` grants `_amount` instead of `type(uint256).max`. `_addCover` requires `addCover` to return true and sends any collateral still on the router back to the caller, so a false return rolls the 1000 DAI deposit back.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/Cover%20Protocol/Cover%20Protocol%20Peripheral/README.md#2-possibility-to-steal-tokens-from-the-contract-balance",
+    "note": "MixBytes recommended not using an unlimited approve and adding checks that keep the router balance at zero. The report marks the finding Fixed at cover-peripheral commit 492741bc (final commit cbf6f30). That repository returns 404, so this patch follows the written recommendation rather than an unread diff. It does not add a protocol allowlist: the exploit deploys the router, so a constructor-set allowlist would be chosen by the attacker. CoverRouterFixed in the same file is the control and is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/28663-possibility-to-steal-tokens-from-the-contract-balance-mixbyt.sol",
+      "patched": "patch/src/test/28663-possibility-to-steal-tokens-from-the-contract-balance-mixbyt.sol"
+    }
+  ],
+  "test": "test/28663-possibility-to-steal-tokens-from-the-contract-balance-mixbyt_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "addCover",
+    "label": "Reverts with addCover: the 1000 DAI deposit is rolled back and the attacker holds 0"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 62,
+    "title": "Fix: a failed addCover reverts the deposit",
+    "text": "addCover returned false. require(..., \"addCover\") reverts, so the 1000 DAI pull and the allowance are rolled back. The attacker never reaches transferFrom."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "The depositor is funded with 1000 DAI",
+      "text": "run() starts as before. N = 1000 DAI is minted to the depositor."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "Buy cover through the attacker protocol",
+      "text": "The depositor calls addCoverAndCreatePools with the attacker's address as _protocol."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 102,
+      "title": "The depositor approves the router",
+      "text": "The router is allowed to pull the 1000 DAI, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 56,
+      "title": "1000 DAI moves onto the router",
+      "text": "transferFrom still credits the router. This pull is inside the call that is about to revert."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 70,
+      "title": "The router approves only this deposit",
+      "text": "The allowance was below _amount, so the router approves _amount, not type(uint256).max."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 62,
+      "title": "Fix: the failed addCover reverts",
+      "text": "addCover returned false, so require(..., \"addCover\") reverts. The pull and the allowance unwind with it. The attacker holds 0 DAI and the router ends empty."
+    }
+  ]
+}

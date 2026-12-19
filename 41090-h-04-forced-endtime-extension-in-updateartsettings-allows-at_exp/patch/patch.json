@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Close minting when the timestamp reaches endTime",
+  "summary": "`ArtEnded` now reverts when `block.timestamp >= art.endTime`. The minimum `endTime` that `updateArtSettings` accepts after an event (the current timestamp) no longer mints, so a same-block backrun cannot take the residual supply. A strictly future `endTime` still mints.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2024-08-phi",
+    "note": "Code4rena H-04 (MrPotatoMagic) recommends a separate post-event setter for uri, soulBounded and royalties, and, as a safety measure, `>=` instead of `>` in PhiFactory._validateAndUpdateClaimState (contest source line 711, commit 8c0985f). The sponsor said they would delete uri and soulbound updates (findings issue 54) and that an intentional future endTime should reopen minting; no fix commit is in code-423n4/2024-08-phi (main still uses `>`). This PoC's attack calls updateArtSettings with endTime = block.timestamp and then claim, so the comparison change is what stops that sequence. A separate setter would not be reached by the same calldata. EndTimeInPast stays, matching the sponsor's concern about changing mintFee or maxSupply under a past endTime."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41090-h-04-forced-endtime-extension-in-updateartsettings-allows-at.sol",
+      "patched": "patch/src/test/41090-h-04-forced-endtime-extension-in-updateartsettings-allows-at.sol"
+    }
+  ],
+  "test": "test/41090-h-04-forced-endtime-extension-in-updateartsettings-allows-at_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ArtEnded()",
+    "label": "Reverts with ArtEnded: the 500 residual tokens stay unminted and numberMinted remains 500"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 146,
+    "occurrence": 2,
+    "title": "Fix: endTime equal to now is closed",
+    "text": "The backrun's claim hits block.timestamp >= art.endTime. updateArtSettings stored endTime as the current timestamp, so ArtEnded reverts. The 500 residual tokens are not minted."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 191,
+      "title": "Artist refreshes settings after the event",
+      "text": "run() calls updateArtSettings to change the URI, passing endTime = block.timestamp, the smallest value EndTimeInPast allows."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 115,
+      "title": "endTime equal to now is accepted",
+      "text": "endTime_ < block.timestamp is false, so the settings update is not rejected. The stored window is about to become the current timestamp."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 129,
+      "title": "endTime is stored as now",
+      "text": "art.endTime is written as block.timestamp. On the unpatched code that equality still minted; the claim check below now treats it as ended."
+    },
+    {
+      "contract": "exploit",
+      "line": 205,
+      "title": "Attacker claims the residual 500",
+      "text": "The same claim of the remaining 500 of maxSupply 1000 follows the update, the call that minted on the vulnerable code."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 146,
+      "occurrence": 2,
+      "title": "Fix: the claim reverts ArtEnded",
+      "text": "block.timestamp >= art.endTime, so this claim reverts. It is the second entry into the check: the first was the caught probe while the old endTime was still 0. numberMinted stays 500 and the attacker balance stays 0."
+    }
+  ]
+}

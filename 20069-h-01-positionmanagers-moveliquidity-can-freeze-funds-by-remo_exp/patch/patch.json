@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert moveLiquidity unless memorialized LP is fully redeemed",
+  "summary": "After moveQuoteToken returns, moveLiquidity reverts with RemovePositionFailed unless the LP redeemed equals fromPosition.lps. A partial move no longer commits the earlier index removal, so the residual LP stays tracked and redeemable.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ajna-finance/ajna-core/blob/0f59e78031af76d62ad575c18405eb325b28849f/src/PositionManager.sol#L345",
+    "note": "Code4rena H-01 (issue 503), confirmed by ith-harvey, recommended reverting when a remainder is above a dust threshold. Ajna shipped an exact check: if (vars.fromLP != vars.lpbAmountFrom) revert RemovePositionFailed(), after moveQuoteToken (ajna-core 0f59e780, PositionManager.sol L345). This synthetic has a 1:1 rate and no rounding dust, so the same inequality is the check. The later deposit-time rewrite for H-02 is not included. Audits list marks H-01 Fixed."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20069-h-01-positionmanagers-moveliquidity-can-freeze-funds-by-remo.sol",
+      "patched": "patch/src/test/20069-h-01-positionmanagers-moveliquidity-can-freeze-funds-by-remo.sol"
+    }
+  ],
+  "test": "test/20069-h-01-positionmanagers-moveliquidity-can-freeze-funds-by-remo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "RemovePositionFailed()",
+    "label": "Reverts with RemovePositionFailed: 100e18 LP stays at fromIndex and redeemResidual still returns it"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/20069-h-01-positionmanagers-moveliquidity-can-freeze-funds-by-remo.sol",
+    "line": 237,
+    "title": "Fix: a partial redemption reverts before the move commits",
+    "text": "moveQuoteToken redeemed 40e18 LP against 100e18 memorialized. fromPosition.lps != lpbAmountFrom, so moveLiquidity reverts with RemovePositionFailed. The index removal and the pool move roll back; the 100e18 LP stays tracked at fromIndex."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/20069-h-01-positionmanagers-moveliquidity-can-freeze-funds-by-remo.sol",
+      "line": 285,
+      "title": "Same attack: 100e18 LP, only 40e18 quote deposit",
+      "text": "run() starts as before. fromIndex is tracked and the memorialized position still holds 100e18 LP. The bucket can move only 40e18 of quote."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/20069-h-01-positionmanagers-moveliquidity-can-freeze-funds-by-remo.sol",
+      "line": 296,
+      "title": "Owner calls moveLiquidity",
+      "text": "The same MoveLiquidityParams — token, pool, fromIndex 1000, toIndex 2000 — are passed to moveLiquidity."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/20069-h-01-positionmanagers-moveliquidity-can-freeze-funds-by-remo.sol",
+      "line": 227,
+      "title": "fromIndex is removed before the pool returns",
+      "text": "positionIndex.remove(fromIndex) still runs before moveQuoteToken. That write is inside this call; the check below reverts it."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/20069-h-01-positionmanagers-moveliquidity-can-freeze-funds-by-remo.sol",
+      "line": 233,
+      "title": "The pool can redeem only 40e18 of the 100e18 LP",
+      "text": "maxQuote is capped by the 40e18 bucket deposit, so moveQuoteToken returns lpbAmountFrom of 40e18."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/20069-h-01-positionmanagers-moveliquidity-can-freeze-funds-by-remo.sol",
+      "line": 237,
+      "title": "Fix: partial redemption reverts",
+      "text": "100e18 != 40e18, so moveLiquidity reverts with RemovePositionFailed. Nothing is committed: fromIndex stays tracked, the pool LP stays 100e18, and redeemResidual still returns it."
+    }
+  ]
+}

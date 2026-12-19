@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pass the unscaled WETH deficit to the type-2 exit",
+  "summary": "`_withdraw` now passes `amount - queued` to `_vaultWithdraw` instead of that deficit divided by `pricePerShare`. The type-2 exit then pays the requested WETH, so the `BalancerStrategy: not enough` check passes.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2023-07-tapioca-findings/issues/978",
+    "note": "H-40 (issue 978, the report primary; sponsor confirmed on duplicate issue 51) says to pass the withdrawal amount without scaling it by pricePerShare. Issue 964 says the same thing: pass the wrapped-native amount, not a BPT amount. Issue 51's sample diff keeps the 10**decimals multiply and only drops the division, which overstates the exit by 1e18; this patch passes amount - queued. No post-audit BalancerStrategy source was found (Tapioca-DAO/tapioca-yieldbox-strategies-audit at 05ba7108 and the contest tree return 404). The findings thread records confirmation, not a different shipped fix."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27530-h-40-balancerstrategysol-withdraw-withdraws-insufficient-to.sol",
+      "patched": "patch/src/test/27530-h-40-balancerstrategysol-withdraw-withdraws-insufficient-to.sol"
+    }
+  ],
+  "test": "test/27530-h-40-balancerstrategysol-withdraw-withdraws-insufficient-to_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm: withdraw must revert (insufficient)",
+    "label": "Reverts with harm: withdraw must revert (insufficient): the 1000 WETH exit succeeds, so the run's check that it reverted fails and the withdrawal rolls back"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 110,
+    "title": "Fix: the exit is sized in WETH, not BPT",
+    "text": "toWithdraw is amount - queued, 1000 WETH. The old formula divided that deficit by pricePerShare (2e18) and would have asked the vault for 500 WETH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "Same request: withdraw 1000 WETH",
+      "text": "run() calls strategy.withdraw(1000 ether). The strategy holds 10000 BPT, getRate is 2e18, and queued WETH is 0."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 110,
+      "title": "Fix: the deficit is not divided by pricePerShare",
+      "text": "toWithdraw is 1000 ether, the WETH still missing. It is not (1000 ether * 1e18) / 2e18 = 500 ether."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 125,
+      "title": "Type-2 minAmountsOut is the full 1000 WETH",
+      "text": "minAmountsOut[0] is that unscaled amount. Exit kind 2 pays exactly this many WETH."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 132,
+      "title": "The vault is asked for 1000 WETH",
+      "text": "exitPool burns 1000 BPT and credits the strategy with 1000 WETH. The strategy's balance is now the amount the user asked for."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 114,
+      "title": "The balance check passes",
+      "text": "require(amount <= wrappedNative.balanceOf(address(this))) succeeds: 1000 ether is on the strategy. The old 500 WETH credit would have reverted with BalancerStrategy: not enough."
+    },
+    {
+      "contract": "exploit",
+      "line": 166,
+      "title": "The run still requires the withdraw to have failed",
+      "text": "withdraw() returned, so withdrawReverted is false. require(withdrawReverted) reverts with harm: withdraw must revert (insufficient), and the 1000 WETH exit is rolled back."
+    }
+  ]
+}

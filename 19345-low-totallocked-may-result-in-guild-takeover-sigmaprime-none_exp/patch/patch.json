@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject execution while totalLocked is below 1000 ether",
+  "summary": "execute now requires totalLocked >= 1000 ether before the transfer. A 1 wei lock is still a majority of a 1 wei electorate, but it is below that floor, so the call reverts with threshold and the treasury is not moved.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/DXgovernance/dxdao-contracts/pull/182",
+    "note": "PR 182 (merged 090e02da) adds minimumTokensLockedForProposalCreation and checks totalLocked >= that minimum in createProposal. This synthetic Guild has no createProposal; the demonstrated drain is execute() after lock(1). The attacker deploys Guild, and the real variable defaults to 0, so a constructor argument or setter the deployer controls would not stop this run. The patch applies the same totalLocked floor on execute, hardcoded to the 1000 ether already used by this file's GuildFixed control. GuildFixed is unchanged. The companion minimumMembersForProposalCreation check has no member counter in this model."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19345-low-totallocked-may-result-in-guild-takeover-sigmaprime-none.sol",
+      "patched": "patch/src/test/19345-low-totallocked-may-result-in-guild-takeover-sigmaprime-none.sol"
+    }
+  ],
+  "test": "test/19345-low-totallocked-may-result-in-guild-takeover-sigmaprime-none_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "threshold",
+    "label": "Reverts with threshold: the 1 wei lock cannot execute, and the attacker ends with 0"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 44,
+    "title": "Fix: a 1 wei totalLocked cannot execute",
+    "text": "After the majority check passes, execute requires totalLocked >= 1000 ether. totalLocked is 1, so the call reverts with threshold and asset.transfer never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "The guild treasury is minted 100e18",
+      "text": "run() starts as before. The asset mints 100e18 to the guild. Nobody has locked yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "The attacker locks 1 wei",
+      "text": "lock(1) is the whole attack. That 1 wei is the only stake."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 38,
+      "title": "The 1 wei is recorded as the caller's lock",
+      "text": "locked[msg.sender] becomes 1 and totalLocked becomes 1. The new floor is not checked here."
+    },
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "totalLocked is exactly that 1 wei",
+      "text": "The require reads totalLocked == 1. The electorate is dust, which is what the floor is there to reject."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "The attacker calls execute for 100e18",
+      "text": "execute is asked to transfer the guild's 100e18 to the attacker, the same call as the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 43,
+      "title": "The majority check still passes on 1 wei",
+      "text": "locked * 2 > totalLocked is 2 > 1. A dust lock is still a majority of a dust base. The call continues into the new floor."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 44,
+      "title": "Fix: totalLocked is below 1000 ether",
+      "text": "require(totalLocked >= 1000 ether) fails because totalLocked is 1. The transfer does not run, and the revert rolls back the lock and the mint, so the attacker ends with 0."
+    }
+  ]
+}

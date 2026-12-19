@@ -1,0 +1,41 @@
+--- a/test/41089-h-03-sharebalance-bloating-eventually-blocks-curator-rewards.sol
++++ b/test/41089-h-03-sharebalance-bloating-eventually-blocks-curator-rewards.sol
+@@ -47,6 +47,23 @@
+         return (true, map.values[key]);
+     }
+ 
++    /// @dev OpenZeppelin EnumerableSet swap-and-pop. indexOf is 1-based; 0 means absent.
++    function remove(AddressToUintMap storage map, address key) internal returns (bool) {
++        uint256 index = map.indexOf[key];
++        if (index == 0) return false;
++        uint256 toDeleteIndex = index - 1;
++        uint256 lastIndex = map.keys.length - 1;
++        if (toDeleteIndex != lastIndex) {
++            address lastKey = map.keys[lastIndex];
++            map.keys[toDeleteIndex] = lastKey;
++            map.indexOf[lastKey] = index;
++        }
++        map.keys.pop();
++        delete map.indexOf[key];
++        delete map.values[key];
++        return true;
++    }
++
+     function length(AddressToUintMap storage map) internal view returns (uint256) {
+         return map.keys.length;
+     }
+@@ -77,11 +94,10 @@
+         } else {
+             if ((currentNum - amount_) == 0) {
+                 _credIdExistsPerAddress[sender_][credId_] = false;
++                shareBalance[credId_].remove(sender_);
++            } else {
++                shareBalance[credId_].set(sender_, currentNum - amount_);
+             }
+-            // @> VULN: on a full sell the balance is SET to 0 instead of REMOVED from the
+-            // EnumerableMap -- the entry (and the storage slots behind it) stays forever.
+-            // FIX: shareBalance[credId_].remove(sender_); (only) when currentNum - amount_ == 0.
+-            shareBalance[credId_].set(sender_, currentNum - amount_);
+         }
+     }
+ 

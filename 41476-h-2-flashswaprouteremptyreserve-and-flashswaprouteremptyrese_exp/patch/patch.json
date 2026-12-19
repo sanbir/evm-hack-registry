@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return the emptied DS amount from emptyReservePartial",
+  "summary": "`emptyReservePartial` now returns `amount`, the DS it transferred, instead of `dsPos.reserve` after the subtraction. A full empty reports 10 ether rather than 0, so the last redeem's `ctSellAmount` is 0 and the 10 RA is paid out.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Cork-Technology/Depeg-swap/pull/59",
+    "note": "Sherlock 2024-08 Cork issue 68. Cork shipped the return-value fix in Depeg-swap PR 59 (merge 11c0d58): DsFlashSwaplibrary.emptyReservePartial returns emptied = amount, and VaultLibrary._redeemCtDsAndSellExcessCt sells ammCtBalance - redeemAmount instead of using the leftover return. The same PR also decrements the reserve before the transfer and applies an exchange rate inside lvRedeemRaWithCtDs. This model has no exchange rate and its token cannot call back, so the patch is only the return: reserve = amount. Once that return equals the redeemAmount passed in, ctSellAmount matches the shipped caller formula. emptyReservePartialFixed is left as the original control helper."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41476-h-2-flashswaprouteremptyreserve-and-flashswaprouteremptyrese.sol",
+      "patched": "patch/src/test/41476-h-2-flashswaprouteremptyreserve-and-flashswaprouteremptyrese.sol"
+    }
+  ],
+  "test": "test/41476-h-2-flashswaprouteremptyreserve-and-flashswaprouteremptyrese_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "revert",
+    "label": "Reverts with revert: emptyReservePartial returns the 10 DS it emptied, ctSellAmount is 0, and run() fails its check that the redeem reverted. The deposit rolls back, so the vault holds 0 RA."
+  },
+  "fix": {
+    "contract": "0x0270eea746e3e3c834123c2287501b1f4cb177ff",
+    "line": 70,
+    "title": "Fix: the value handed back is the 10 DS that was emptied",
+    "text": "lastReturned stores amount, 10 ether, the DS transferred. The return value is that same amount, not the leftover reserve of 0. The vault reads 10 as reservedDs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "The holder deposits 10 RA",
+      "text": "run() starts as before. depositLv is modeled as a 10 RA deposit, and the vault's CT balance equals the DS reserve."
+    },
+    {
+      "contract": "0xe33071b1b03a0485c6f753d5052a5f4c495db3e5",
+      "line": 96,
+      "title": "The vault pulls the 10 RA",
+      "text": "transferFrom moves the deposit into the vault. On this path the later redeem gives it back."
+    },
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "The holder calls redeemEarly",
+      "text": "The redeem reads a DS reserve of 10 and a CT balance of 10, so redeemAmount is 10."
+    },
+    {
+      "contract": "0xe33071b1b03a0485c6f753d5052a5f4c495db3e5",
+      "line": 107,
+      "title": "emptyReservePartial is asked to empty 10 DS",
+      "text": "The router transfers 10 DS to the vault and returns the amount it emptied."
+    },
+    {
+      "contract": "0x0270eea746e3e3c834123c2287501b1f4cb177ff",
+      "line": 70,
+      "title": "Fix: the value handed back is the 10 DS that was emptied",
+      "text": "lastReturned stores amount, 10 ether, not the reserve left after the subtraction. The caller treats that 10 as the DS taken."
+    },
+    {
+      "contract": "0xe33071b1b03a0485c6f753d5052a5f4c495db3e5",
+      "line": 111,
+      "title": "ctSellAmount is 0",
+      "text": "10 is greater than or equal to the CT balance of 10, so the vault does not try to sell any more CT. The paired 10 CT is the only burn."
+    },
+    {
+      "contract": "0xe33071b1b03a0485c6f753d5052a5f4c495db3e5",
+      "line": 116,
+      "occurrence": 2,
+      "title": "The vault pays the 10 RA back",
+      "text": "ra.transfer sends the vault's 10 RA to the holder. run() then requires the redeem to have reverted. That check fails with revert and rolls this payment back, so the vault is left holding 0 RA."
+    }
+  ]
+}

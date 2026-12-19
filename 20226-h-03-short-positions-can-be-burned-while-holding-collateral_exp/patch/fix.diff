@@ -1,0 +1,13 @@
+--- a/test/20226-h-03-short-positions-can-be-burned-while-holding-collateral.sol
++++ b/test/20226-h-03-short-positions-can-be-burned-while-holding-collateral.sol
+@@ -140,8 +140,8 @@
+             position.collateralAmount = collateralAmount;
+             position.shortAmount = shortAmount;
+ 
+-            if (position.shortAmount == 0) {
+-                _burn(positionId); // @> VULN: burns the position even when collateralAmount != 0 -> collateral locked
++            if (position.shortAmount == 0 && position.collateralAmount == 0) {
++                _burn(positionId); // only reached when collateralAmount is also 0
+             }
+         }
+ 

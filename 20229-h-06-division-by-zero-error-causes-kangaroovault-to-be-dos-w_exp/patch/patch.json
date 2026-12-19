@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return the initial price when share supply is zero",
+  "summary": "`getTokenPrice` returns `1e18` when `totalSupply` is 0, the same price an empty vault already uses. A later deposit can mint shares, so the residual is no longer stuck behind a division by zero.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2023-03-polynomial",
+    "note": "Code4rena H-06 (peakbolt, issue 160) says to handle totalSupply == 0 in getTokenPrice. Polynomial (mubaris) confirmed; the report gives no sample and no fix commit. The contest repo code-423n4/2023-03-polynomial is gone, and issue 160 is still open. Returning 1e18 matches the existing totalFunds == 0 branch, so a new deposit mints 1:1 and the unowned residual can be withdrawn. The guard sits before both divisions. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20229-h-06-division-by-zero-error-causes-kangaroovault-to-be-dos-w.sol",
+      "patched": "patch/src/test/20229-h-06-division-by-zero-error-causes-kangaroovault-to-be-dos-w.sol"
+    }
+  ],
+  "test": "test/20229-h-06-division-by-zero-error-causes-kangaroovault-to-be-dos-w_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "getTokenPrice did not revert",
+    "label": "Reverts with getTokenPrice did not revert: price is 1e18, so the DoS check fails and the 168969 residual is not locked"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 142,
+    "title": "Fix: zero supply returns the initial price",
+    "text": "totalFunds is 168969 and totalSupply is 0, so getTokenPrice returns 1e18 instead of dividing by zero. The try around the price read succeeds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 217,
+      "title": "Healthy deposit still works",
+      "text": "run() starts as before. totalFunds is 0, so getTokenPrice returns 1e18 on the empty-vault branch and the 1e18 deposit mints 1e18 shares. The new zero-supply guard is not reached."
+    },
+    {
+      "contract": "exploit",
+      "line": 222,
+      "title": "Sole holder withdraws everything",
+      "text": "The holder redeems all shares. totalSupply and totalFunds both fall to 0. Pricing this withdrawal uses a non-zero supply, so the division still runs."
+    },
+    {
+      "contract": "exploit",
+      "line": 228,
+      "title": "A residual settles after everyone left",
+      "text": "settleResidual books 168969 into the vault. totalFunds is now 168969 while totalSupply is still 0."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 142,
+      "title": "Fix: zero supply returns the initial price",
+      "text": "getTokenPrice sees totalSupply == 0 and returns 1e18. It does not divide totalFunds by zero."
+    },
+    {
+      "contract": "exploit",
+      "line": 236,
+      "occurrence": 3,
+      "title": "The DoS check reverts",
+      "text": "getTokenPrice returned 1e18, so _getTokenPriceReverts() is false. The require then reverts with getTokenPrice did not revert. The 168969 residual is not left locked."
+    }
+  ]
+}

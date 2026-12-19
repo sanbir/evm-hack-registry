@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bind createArt's signature to the submitter and their nonce",
+  "summary": "createArt now recovers the phi signer from keccak256(abi.encode(signedData_, msg.sender, that caller's nonce)). A signature that only covers the art blob no longer verifies, so a frontrunner cannot store their own CreateConfig. The config stays unsigned, and a duplicate URI is still a no-op.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-08-phi-findings/issues/70#issuecomment-2334655098",
+    "note": "ZaK3939 (Phi) rejected the warden's mitigation (put CreateConfig in the signature, and revert if the art already exists). The sponsor's response extends the signature with nonce, creator, and executor. This reduction still signs (expiresIn, uri, credHash); the patch folds the submitter and nonce into that hash so the PoC's old signature still decodes and fails AddressNotSigned. Creator and executor both have to equal msg.sender when set, so one bound submitter covers both. The address(0) wildcard is not kept, because an unbound signature is this bug. No fix commit is on code-423n4/2024-08-phi (main still has the vulnerable validator); the issue comment is the protocol's stated fix. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41088-h-02-signature-replay-in-createart-allows-to-impersonate-art.sol",
+      "patched": "patch/src/test/41088-h-02-signature-replay-in-createart-allows-to-impersonate-art.sol"
+    }
+  ],
+  "test": "test/41088-h-02-signature-replay-in-createart-allows-to-impersonate-art_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AddressNotSigned",
+    "label": "Reverts with AddressNotSigned: no art is created and the royalty pool keeps its 1000 PHI-RWD"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 91,
+    "title": "Fix: the replayed signature is not bound to this caller",
+    "text": "createArt recovers the signer from keccak256(abi.encode(signedData_, msg.sender, nonce)). This transaction's signature was produced over signedData_ alone, so it does not recover to phiSignerAddress and the call reverts with AddressNotSigned. No art contract is created and the 1000 PHI-RWD royalty pool stays in the factory."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Same attack: frontrun with the replayed signature",
+      "text": "run() calls createArt with the precomputed signedData_ and signature, and with the attacker's address as receiver, exactly as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 84,
+      "title": "The blob still parses",
+      "text": "signedData_ is still (expiresIn, uri, credHash). Decoding succeeds; the signature's meaning is what changed."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 86,
+      "title": "The signature is not expired",
+      "text": "expiresIn is 2000000000, which is still after the block timestamp, so the call continues to the signer check."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 91,
+      "title": "Fix: the replayed signature is not bound to this caller",
+      "text": "The signer is recovered from keccak256(abi.encode(signedData_, msg.sender, nonce)). The replayed signature does not match that hash, so createArt reverts with AddressNotSigned. No art is stored and the royalty pool keeps its 1000 PHI-RWD."
+    }
+  ]
+}

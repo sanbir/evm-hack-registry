@@ -1,0 +1,13 @@
+--- a/test/41692-h-05-users-cannot-stake-in-univ3staking-pashov-audit-group-n.sol
++++ b/test/41692-h-05-users-cannot-stake-in-univ3staking-pashov-audit-group-n.sol
+@@ -124,6 +124,10 @@
+ 
+         emit Staked(msg.sender, noteId, tokenId, liquidity);
+     }
++
++    function onERC721Received(address, address, uint256, bytes calldata) public pure returns (bytes4) {
++        return msg.sig;
++    }
+ }
+ 
+ contract UniswapV3StakingFixed {

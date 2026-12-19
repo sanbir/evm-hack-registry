@@ -1,0 +1,14 @@
+--- a/test/26294-liquidations-fail-with-division-by-zero-errors-sigmaprime-no.sol
++++ b/test/26294-liquidations-fail-with-division-by-zero-errors-sigmaprime-no.sol
+@@ -80,9 +80,10 @@
+ 
+     function _withinNetExposureCapOnLiquidation(address who) internal view returns (bool) {
+         uint256 getBorrowerRepurchaseObligation = servicer.getBorrowerRepurchaseObligation(who);
++        // FIX: a borrower with nothing left to repurchase is inside the cap
++        if (getBorrowerRepurchaseObligation == 0) return true;
+         uint256 excessEquity = 1 ether;
+         uint256 denom = oracle.usdValueOfTokens(getBorrowerRepurchaseObligation);
+-        // @> VULN: a complete liquidation leaves the repurchase obligation at 0, so this divides by zero
+         uint256 ratio = excessEquity / denom;
+         return ratio <= 1 ether;
+     }

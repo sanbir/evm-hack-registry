@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Take the fee on the output before the path can move it",
+  "summary": "`execute` charges `gross * 100 / 10000` on the output balance before `dustOut` can transfer that output away. Leaving 2 wei no longer makes the fee 0: a 1,000 output still pays 10, and the run's check that the fee base was 2 reverts.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/Barter%20DAO/Barter%20DAO%20(diff)/README.md#1-bypassing-payment-fees-through-various-methods",
+    "note": "MixBytes recommended a fixed fee in a fixed token, taken in SwapFacade rather than from whatever balance SwapExecutor still holds. The client instead deleted every fee in https://github.com/BarterLab/argon/commit/8f4592bbcf1e9328c18632813fef80a68b465a74 (MixBytes: the issue disappeared because the contracts no longer take fees). This reduction has no facade and its control path is the 1% charge on the full output, so deleting the fee would leave the dust path's zero charge as the new result and would not fail the run's fee-base check. The patch keeps FEE_BPS and takes it on the executor's own output token before the caller-supplied transfer, which is the part of the recommendation that removes this dust-base cause. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27744-bypassing-payment-fees-through-various-methods-mixbytes-none.sol",
+      "patched": "patch/src/test/27744-bypassing-payment-fees-through-various-methods-mixbytes-none.sol"
+    }
+  ],
+  "test": "test/27744-bypassing-payment-fees-through-various-methods-mixbytes-none_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "base",
+    "label": "Reverts with base: the fee base is the full 1000 output, not the 2 wei the run requires, so the 10 fee is not avoided"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/27744-bypassing-payment-fees-through-various-methods-mixbytes-none.sol",
+    "line": 44,
+    "title": "Fix: the fee is 1% of the output, before the skim",
+    "text": "fee is (feeBase = gross) * FEE_BPS / BPS. gross is the 1000 still on the executor, so feeBase is 1000 and the fee is 10. It is taken before dustOut can transfer the output away and leave 2 wei."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/27744-bypassing-payment-fees-through-various-methods-mixbytes-none.sol",
+      "line": 87,
+      "title": "The swap output is 1000",
+      "text": "run() starts as before. 1000 of the output token is minted onto the executor. A 1% fee on that balance is 10."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27744-bypassing-payment-fees-through-various-methods-mixbytes-none.sol",
+      "line": 88,
+      "title": "The executor holds the full output",
+      "text": "grossParked is 1000. Nothing has been skimmed yet."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27744-bypassing-payment-fees-through-various-methods-mixbytes-none.sol",
+      "line": 89,
+      "title": "The last leg still asks to leave 2 wei",
+      "text": "execute is called with dustOut set. The caller still wants the output transferred out before a residual fee could be measured."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/27744-bypassing-payment-fees-through-various-methods-mixbytes-none.sol",
+      "line": 44,
+      "title": "Fix: the fee is 1% of the 1000 output",
+      "text": "fee is (feeBase = gross) * 100 / 10000. gross is the 1000 still on the executor, so feeBase is 1000 and the fee is 10. The 2 wei the path will leave behind are not the fee base."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/27744-bypassing-payment-fees-through-various-methods-mixbytes-none.sol",
+      "line": 46,
+      "title": "The fee recipient is paid 10",
+      "text": "10 is transferred to the fee recipient before the skim. The caller can no longer shrink the balance the fee is computed on."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/27744-bypassing-payment-fees-through-various-methods-mixbytes-none.sol",
+      "line": 51,
+      "title": "The skim still runs, on the balance after the fee",
+      "text": "dustOut transfers the post-fee balance minus 2 wei to the caller. The fee base was already recorded as 1000, not 2."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27744-bypassing-payment-fees-through-various-methods-mixbytes-none.sol",
+      "line": 100,
+      "title": "The run required a fee base of 2",
+      "text": "leftForFee is 1000, so require(leftForFee == 2) reverts with base. The mint, the 10 fee transfer and the skim all roll back, and the caller is left with 0 of the output."
+    }
+  ]
+}

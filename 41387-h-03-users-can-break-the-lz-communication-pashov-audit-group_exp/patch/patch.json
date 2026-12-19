@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reserve 30,000 gas for the failed-message store",
+  "summary": "`_blockingLzReceive` forwards `gasleft() - 30000` instead of `gasleft()`. When the callee burns its stipend, the cold SSTORE in `_storeFailedMessage` still fits, so `lzReceive` returns and the endpoint does not block the pathway.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/StationX-security-review.md",
+    "note": "Pashov H-03 recommends mint instead of safeMint so onERC721Received cannot burn the stipend. No StationX fix commit was found (StationX-Network/smartcontract is not published). That change does not stop this model: nonblockingLzReceive burns the rest of the stipend after a reverting hook and before safeMint, which is the stand-in for a gas-griefing receiver. Switching the token to a plain mint leaves that burn in place. The patch instead keeps 30,000 gas for _storeFailedMessage and does not forward gasleft(), the other remediation in the write-up and the same accounting HoneyJar's review gives for this LayerZero pattern (gasleft() - 30000). Measured on this 80,000-gas delivery: an EOA is minted and failedStored stays 0; a reverting receiver stores failedStored = 1, the pathway stays open, and the next buyer is minted 1."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41387-h-03-users-can-break-the-lz-communication-pashov-audit-group.sol",
+      "patched": "patch/src/test/41387-h-03-users-can-break-the-lz-communication-pashov-audit-group.sol"
+    }
+  ],
+  "test": "test/41387-h-03-users-can-break-the-lz-communication-pashov-audit-group_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "pathway not blocked",
+    "label": "Reverts with pathway not blocked: the failure is stored, the endpoint stays open, and Exploit.run stops on its own blocked-pathway check"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/41387-h-03-users-can-break-the-lz-communication-pashov-audit-group.sol",
+    "line": 44,
+    "title": "Fix: forward all but 30,000 gas",
+    "text": "The self-call that used to take gasleft() now takes gasleft() minus 30,000. Bob's callee still burns everything it is given. The caller keeps the reserve, so the cold SSTORE in _storeFailedMessage fits and lzReceive returns instead of running out of gas."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41387-h-03-users-can-break-the-lz-communication-pashov-audit-group.sol",
+      "line": 122,
+      "title": "Deliver Bob's buy",
+      "text": "run() starts as before. The endpoint is called with a 250,000 gas cap to deliver Bob's message."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/41387-h-03-users-can-break-the-lz-communication-pashov-audit-group.sol",
+      "line": 91,
+      "title": "Endpoint forwards 80,000 gas",
+      "text": "deliver gives lzReceive 80,000 gas, the same cap as the vulnerable run. The pathway is not blocked yet."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/41387-h-03-users-can-break-the-lz-communication-pashov-audit-group.sol",
+      "line": 44,
+      "title": "Fix: forward all but 30,000 gas",
+      "text": "nonblockingLzReceive is called with gasleft() minus 30,000. The hook still reverts and the callee still burns the forwarded stipend. About 30,000 gas stays with _blockingLzReceive."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/41387-h-03-users-can-break-the-lz-communication-pashov-audit-group.sol",
+      "line": 73,
+      "title": "The failed message is stored",
+      "text": "failedStored increments from 0 to 1. That cold SSTORE is what used to run out of gas. lzReceive returns, so the endpoint does not set blocked."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41387-h-03-users-can-break-the-lz-communication-pashov-audit-group.sol",
+      "line": 126,
+      "title": "The pathway was not blocked",
+      "text": "require(endpoint.blocked(), \"pathway not blocked\") fails. The delivery is rolled back with the revert. Bob is not minted, and the next buyer is never reached."
+    }
+  ]
+}

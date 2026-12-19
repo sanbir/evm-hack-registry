@@ -68,3 +68,39 @@ flowchart TD
     D --> E["VULN: 11 ether of the new token is paid 1100 ETH"]
     E --> F["The shutdown contract is emptied"]
 ```
+
+## Fix
+
+**Clear the previous sale and sweeper when a shutdown restarts.** `start` resets `availableClaim`, `sweeperPool` and `canExecute` when they still hold the previous shutdown's values, then stores the new vote. That replaces the `clearOnStart` branch. The storage layout and the external interface stay as they are; `clearOnStart` and `enableClear` remain.
+
+```diff
+         params.quorumVotes = uint88(totalSupply * SHUTDOWN_QUORUM_PERCENT / ONE_HUNDRED_PERCENT);
+-        if (clearOnStart) {
+-            params.availableClaim = 0;
+-            params.sweeperPool = address(0);
+-        }
++        if (params.availableClaim != 0) params.availableClaim = 0;
++        if (params.sweeperPool != address(0)) params.sweeperPool = address(0);
++        if (params.canExecute) params.canExecute = false;
+         _collectionParams[_collection] = _vote(_collection, params);
+```
+
+**Why it stops the exploit.** The same `run()` calls `start` and then requires `availableClaim == 100 ether`. The field is 0, so `run()` reverts with `stale`. The shutdown contract still holds 1100 ETH and `lastPayout` is 0. A holder of 1 ether of the current collection token is still paid the recorded 100 ETH sale. After a restart, `voteAndClaim` reverts with `ShutdownNotExecuted` and the remaining 1000 ETH stays in the contract. A first shutdown of a 2 ether supply records a 1 ether quorum, escrows the 2 ether vote, and leaves `availableClaim` and `sweeperPool` at zero.
+
+**Provenance.** This is the cleanup Sherlock H-5 asks for in [`start`](https://github.com/sherlock-audit/2024-08-flayer-judging/issues/173): reset `CollectionShutdownParams` when a shutdown starts again. The issue is labeled Will Fix. The final Sherlock report of 15 September 2024 repeats that mitigation and has no fix diff; `FloorDAO/flayer` is not public, and the only public `CollectionShutdown.sol` is the contest snapshot, so there is no shipped patch to copy. The resets are conditions rather than plain assignments because via-IR drops the source map for a plain store; the stored result is the same as assigning the zero value. `reclaimVote` stays callable once `canExecute` is false, which is the only way this model starts a second shutdown. Re-keying the params by collection token, the report's additional recommendation, would change every function's key and is not this fix.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41743-h-5-stale-shutdown-params-can-be-reused-to-drain-all-funds-f.sol](patch/src/test/41743-h-5-stale-shutdown-params-can-be-reused-to-drain-all-funds-f.sol). [test/41743-h-5-stale-shutdown-params-can-be-reused-to-drain-all-funds-f_patch.sol](test/41743-h-5-stale-shutdown-params-can-be-reused-to-drain-all-funds-f_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 41743-h-5-stale-shutdown-params-can-be-reused-to-drain-all-funds-f_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reuses_shutdown_params_to_take_1100_eth` (control, original code) | PASS: the attacker holds 1100 ETH and the shutdown balance is 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `stale`; the shutdown keeps 1100 ETH and `lastPayout` is 0 |
+| `test_patched_recordedSalePaysThenRestartClearsIt` (functionality) | PASS: 1 ether of the current token is paid 100 ETH; after restart `voteAndClaim` reverts with `ShutdownNotExecuted` and 1000 ETH remains |
+| `test_patched_freshStartRecordsTheNewVote` (functionality) | PASS: a 2 ether vote sets quorum to 1 ether, escrows the tokens, and leaves the claim and sweeper at zero |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed shutdown. "Go to the fix" stops on the line that sets `availableClaim` back to 0.

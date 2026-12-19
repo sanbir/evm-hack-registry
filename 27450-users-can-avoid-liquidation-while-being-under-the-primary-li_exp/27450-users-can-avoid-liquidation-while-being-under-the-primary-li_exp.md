@@ -85,6 +85,53 @@ The shorter keeps a position the protocol should liquidate. In this reduction th
 
 Do not refresh `updatedAt` on a flagged last record unless the post-merge c-ratio is at least `primaryLiquidationCR`. If it is still short, revert, as the report's `combineShorts`-style patch does. A separate `flaggedAt` that `merge` cannot write also closes the window reset.
 
+## Fix
+
+**Revert a flagged merge that stays under the primary collateral ratio.** `merge` reverts `InsufficientCollateral` when the short is flagged and the post-merge c-ratio is still below `primaryLiquidationCR`. A result at or above that line clears `flaggerId`, then stores the current offset hour in `updatedAt`. Storage layout and the external interface stay as they are.
+
+```diff
+     error SufficientCollateral();
+     error ShortNotFlagged();
+     error MarginCallIneligibleWindow();
++    error InsufficientCollateral();
+```
+
+```diff
+         yield += short.collateral.mul(uint256(short.zethYieldRate));
+         short.collateral += collateral;
+         short.zethYieldRate = yield.divU80(short.collateral);
+-        // Assign updatedAt
+-        // @> VULN: merging into the last short record sets updatedAt to now, so a flagged underwater short leaves the liquidation window
+-        // FIX: if the short is flagged and the post-merge c-ratio is still under primaryLiquidationCR, revert instead of refreshing updatedAt
++        // Flagged merges follow ShortRecordFacet.combineShorts: still under primaryLiquidationCR
++        // reverts; a healthy result clears the flag before updatedAt is refreshed.
++        if (short.flaggerId != 0) {
++            if (_cRatio(short) < PRIMARY_LIQUIDATION_CR) revert InsufficientCollateral();
++            short.flaggerId = 0;
++        }
+         short.updatedAt = creationTime;
+```
+
+**Why it stops the exploit.** `run()` still dust-fills short 254 with 1 wei of debt and no new collateral. The c-ratio stays under 1.5 (the unpatched run measured `1199999999999999999`) and `flaggerId` is set, so `merge` reverts `InsufficientCollateral` before writing `updatedAt`. The call rolls back: the book holds 0 zETH and the attacker still has 2,400 zETH. Applied after the short is already open, the same dust fill leaves `updatedAt` at offset hour 9, and `liquidate(254)` seizes the 1,200 zETH.
+
+**Provenance.** This is the check from the CodeHawks report ([finding 270](https://codehawks.cyfrin.io/c/2023-09-ditto/s/270)), the same rule `combineShorts` already uses. The report's sample calls methods on `Constants.SHORT_MAX_ID`. The patch reads the merged short after the debt and collateral update. A healthy result clears `flaggerId`, which is what `resetFlag` does. The 2024 short-record code reverts `CannotMakeMoreThanMaxSR` once the id counter is exhausted; this patch keeps the overflow merge and blocks the flagged underwater case the report describes.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/27450-users-can-avoid-liquidation-while-being-under-the-primary-li.sol](patch/src/test/27450-users-can-avoid-liquidation-while-being-under-the-primary-li.sol). [test/27450-users-can-avoid-liquidation-while-being-under-the-primary-li_patch.sol](test/27450-users-can-avoid-liquidation-while-being-under-the-primary-li_patch.sol) runs the same `Exploit` against it. The original tests are the control.
+
+```bash
+cd 27450-users-can-avoid-liquidation-while-being-under-the-primary-li_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_last_short_keeps_1200_zeth` (control, original code) | PASS: 1,200 zETH stays on short 254, c-ratio `1199999999999999999`, `updatedAt` 20; the control short's 1,200 zETH is seized |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `InsufficientCollateral`; book holds 0 zETH, attacker still has 2,400 zETH |
+| `test_patched_rejectedDustFillStillLiquidates` (dust fill rejected, flagger still liquidates) | PASS: `updatedAt` stays 9; liquidator seizes 1,200 zETH and the book is left empty |
+| `test_patched_healthyMergeClearsFlag` (healthy merge) | PASS: 300 zETH of collateral brings the c-ratio to 1.5e18, `flaggerId` is 0, `updatedAt` is 20, and `liquidate` reverts `SufficientCollateral` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed book. "Go to the fix" stops on the `InsufficientCollateral` revert inside `merge`.
+
 ## How to reproduce
 
 ```bash

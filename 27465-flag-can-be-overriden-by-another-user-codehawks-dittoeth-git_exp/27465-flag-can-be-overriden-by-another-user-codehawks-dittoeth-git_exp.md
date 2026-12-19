@@ -163,6 +163,42 @@ Compare against `secondLiquidationTime`, per the finding's own recommendation:
  } else if (s.flaggerIdCounter < type(uint16).max) {
 ```
 
+## Fix
+
+**Reuse a flaggerId only after the second liquidation time.** `flagShort` reuses an existing `flaggerId` only when the elapsed time is greater than `SECOND_LIQUIDATION_TIME` (20). That is the only change: the storage layout and the external functions stay as they are.
+
+```diff
+             // @dev re-use an inactive flaggerId
+-            if (timeDiff > FIRST_LIQUIDATION_TIME) { // @> VULN: compares against FIRST_LIQUIDATION_TIME - should be SECOND_LIQUIDATION_TIME, the point at which the ORIGINAL flagger's exclusive window actually ends
++            if (timeDiff > SECOND_LIQUIDATION_TIME) { // FIX: reuse a flaggerId only after SECOND_LIQUIDATION_TIME, once the original flagger's exclusive window has ended
+                 delete flagState[flaggerToReplace].g_flaggerId;
+                 sr.flaggerId = flagStorage.g_flaggerId = flaggerHint;
+             } else if (flaggerIdCounter < type(uint16).max) {
+```
+
+**Why it stops the exploit.** Flagger2 flags Short2 15 hours after Flagger1 flagged Short1, and passes Flagger1's id as the hint. 15 is not greater than 20, so Short1's slot stays with Flagger1 and Short2 is minted `flaggerId` 2. `Exploit.run()` requires the slot to belong to Flagger2 and reverts with `flaggerId slot was not hijacked`. The reward pool still holds 1000 units and Flagger2's balance is 0. The same calls, run again after that revert, pay Flagger1 the 100-unit reward; Flagger2's balance stays 0 and the pool is left at 900.
+
+**Provenance.** serialcoder's CodeHawks recommendation (finding 27465, contest [clm871gl00001mp081mzjdlwc](https://www.codehawks.com/contests/clm871gl00001mp081mzjdlwc)) is to compare `timeDiff` with `LibAsset.secondLiquidationTime`. The contest tree still compares against `firstLiquidationTime` ([LibShortRecord.sol#L394](https://github.com/Cyfrin/2023-09-ditto/blob/598e4b1c9a95b2f52f57f40982c898a826539760/contracts/libraries/LibShortRecord.sol#L394)). The July 2024 contracts mark `flaggerIdCounter` and `flagMapping` unused ([AppStorage.sol#L16](https://github.com/code-423n4/2024-07-dittoeth/blob/ca3c5bf8e13d0df6a2c1f8a9c66ad95bbad35bce/contracts/libraries/AppStorage.sol#L16)), which retires the reusable slot. This patch keeps the slot and applies the recommended threshold.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/27465-flag-can-be-overriden-by-another-user-codehawks-dittoeth-git.sol](patch/src/test/27465-flag-can-be-overriden-by-another-user-codehawks-dittoeth-git.sol);
+[test/27465-flag-can-be-overriden-by-another-user-codehawks-dittoeth-git_patch.sol](test/27465-flag-can-be-overriden-by-another-user-codehawks-dittoeth-git_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 27465-flag-can-be-overriden-by-another-user-codehawks-dittoeth-git_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_FlagCanBeOverriddenByAnotherUser` (control, original code) | PASS: Flagger2's reward is 100 and Flagger1's liquidation fails |
+| `test_Control_BeforeThreshold_NoHijack` (control, original code) | PASS: at 5 hours Flagger1 still holds Short1's slot and liquidates it |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `flaggerId slot was not hijacked`; pool 1000 and Flagger2 balance 0; the replay pays Flagger1 100 and leaves the pool at 900 |
+| `test_patched_exclusiveWindowThenReuse` (functionality) | PASS: at 20 hours Flagger1 still holds the slot and receives 100; at 21 hours `flaggerId` 1 is reused and Flagger3 receives 100 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `setFlagger`. "Go to the fix" stops on the comparison with `SECOND_LIQUIDATION_TIME`.
+
 ## How to reproduce
 
 ```bash

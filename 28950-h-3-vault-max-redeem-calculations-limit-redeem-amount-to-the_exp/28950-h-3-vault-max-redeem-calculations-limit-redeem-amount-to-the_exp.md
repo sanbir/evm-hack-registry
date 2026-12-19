@@ -76,6 +76,60 @@ The depositor of 2000000 receives 1. 1999999 of the deposit cannot be redeemed i
 
 Do not cap by a market whose current collateral is below the target that market would have after the redeem. Cap only by the room that keeps every under-target market from being forced down. That room is 1999998 here.
 
+## Fix
+
+**Cap maxRedeem by the room before an under-target market must shrink.** `maxRedeem` still quotes each market's current collateral, then compares that quote with the market's share of `totalAssets`. When the quote is below that share, the cap is the assets that can leave before the market would have to shrink. A market at its target leaves the cap where it is. The storage layout and the external interface are unchanged.
+
+```diff
+     function maxRedeem() public returns (uint256) {
+-        UFixed6 redemptionAssets = u6(totalAssets);
+         UFixed6 totalWeight = u6(2e18);
++        uint256 cap = totalAssets;
+         for (uint256 i = 0; i < 2; i++) {
+             MarketContext memory marketContext = contexts[i];
+             Registration memory registration = regs[i];
+             UFixed6 collateral = marketContext.currentPosition.maker
+                 .sub(marketContext.currentPosition.net().min(marketContext.currentPosition.maker))
+                 .min(marketContext.closable.mul(StrategyLib.LEVERAGE_BUFFER))
+                 .muldiv(marketContext.latestPrice.abs(), registration.leverage)
+                 .muldiv(totalWeight, registration.weight);
+-            // @> VULN: caps redeem by the smallest current position, here $1
+-            stepCap = UFixed6.unwrap(redemptionAssets.min(collateral));
+-            redemptionAssets = u6(stepCap);
++            uint256 current = UFixed6.unwrap(collateral);
++            uint256 target = totalAssets * UFixed6.unwrap(registration.weight) / UFixed6.unwrap(totalWeight);
++            // FIX: below its target, cap by the room before this market must shrink
++            if (current < target) {
++                uint256 room = totalAssets - current * UFixed6.unwrap(totalWeight) / UFixed6.unwrap(registration.weight);
++                if (room < cap) cap = room;
++            }
++            stepCap = cap;
+         }
+-        return UFixed6.unwrap(redemptionAssets);
++        return cap;
+     }
+```
+
+**Why it stops the exploit.** The depositor still asks to redeem 2000000. Market 1's collateral is 1 against a target of 1000000, so the cap is 2000000 - 2 = 1999998. Market 2 is at its 1000000 target and leaves that cap in place. `redeem` pays 1999998. `run()` still requires `lastCap == 1 ether`, so the call reverts with `cap` and the whole run rolls back: the vault's asset balance is 0 and the depositor's is 0. A direct redeem of the same 2000000 pays 1999998 and the vault keeps 2.
+
+**Provenance.** Perennial fixed Sherlock H-3 in [equilibria-xyz/perennial-v2#173](https://github.com/equilibria-xyz/perennial-v2/pull/173) (merge `e5c66560`): `maxRedeem` takes target positions from `_allocate` and limits the redeem from that target. [PR 191](https://github.com/equilibria-xyz/perennial-v2/pull/191) later changes the full-close check. This synthetic vault has no markets and does not move a position when assets leave, so `_allocate` is not copied here. `maxRedeem` applies the same target-versus-current comparison, in the form the finding recommends and `maxRedeemFair` already computes.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/28950-h-3-vault-max-redeem-calculations-limit-redeem-amount-to-the.sol](patch/src/test/28950-h-3-vault-max-redeem-calculations-limit-redeem-amount-to-the.sol). [test/28950-h-3-vault-max-redeem-calculations-limit-redeem-amount-to-the_patch.sol](test/28950-h-3-vault-max-redeem-calculations-limit-redeem-amount-to-the_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 28950-h-3-vault-max-redeem-calculations-limit-redeem-amount-to-the_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_max_redeem_is_1_of_2000000` (control, original code) | PASS: deposit 2000000, cap 1, redeemed 1, stuck 1999999 |
+| `test_control_fair_redeem_is_1999998` (control, original code) | PASS: fair cap 1999998, fair redeemed 1999998, vault residual 2 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `cap`; vault balance 0, depositor balance 0 |
+| `test_patched_redeemPaysRoomAboveUnderTargetMarket` (functionality) | PASS: redeem of 2000000 pays 1999998 and the vault keeps 2; a deposit of 100 pays 98 and the vault keeps 2 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the assignment that sets the cap to the room, 1999998.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the grand prize to the sole agent that is still active",
+  "summary": "`claimGrandPrize` now loads the id of the agent whose `active` flag is still set, instead of `agents[1].agentId`. After the attacker escapes every agent they own, that id is the honest player's agent, so the exploit's require that the honest player cannot claim reverts and the 1000 LOOKS prize is not minted.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/sherlock-audit/2023-10-looksrare-judging/issues/98",
+    "note": "Sherlock H-3 recommends starting one more round before the real end so wounded agents are cleared and ids are reordered, leaving slot 1 as the last active agent. The sponsor linked LooksRare/contracts-infiltration#154 (Fix LGTM); that repository returns 404, so the shipped diff cannot be copied. Duplicate issue 96 asks to update indexes one last time so the prize follows the last living agent. This reduction has no rounds, no wounded set, and no rank array separate from mint id: `_assertAgentOwnership` looks the owner up at `agents[agentId]`, and `agentId` is the mint id, so swapping slots would point that check at the wrong record. The `activeAgents == 1` end condition is unchanged. `claimGrandPrize` selects the agent that is still active."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27588-h-3-attacker-can-steal-reward-of-actual-winner-by-force-endi.sol",
+      "patched": "patch/src/test/27588-h-3-attacker-can-steal-reward-of-actual-winner-by-force-endi.sol"
+    }
+  ],
+  "test": "test/27588-h-3-attacker-can-steal-reward-of-actual-winner-by-force-endi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: honest player could claim",
+    "label": "Reverts with harm not demonstrated: honest player could claim: the 1000 LOOKS prize stays unminted"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 121,
+    "title": "Fix: the prize id is the agent that is still active",
+    "text": "The scan skips escaped agents 1-5 and returns agent 6, the honest player's agent. The ownership check is against that agent, so the prize is not paid to the owner of slot 1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "Same attack: 11 agents are already minted",
+      "text": "run() starts as before. The attacker owns agents 1-5 and 7-11, including slot 1. The honest player owns agent 6. activeAgents is 11."
+    },
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "Attacker escapes all 10 of its own agents",
+      "text": "escape() is called with ids 1-5 and 7-11. Those agents are marked inactive. Agent 6 is not in the list."
+    },
+    {
+      "contract": "exploit",
+      "line": 191,
+      "title": "One agent remains active",
+      "text": "activeAgents is 1. Agent 6 is still active and still owned by the honest player."
+    },
+    {
+      "contract": "exploit",
+      "line": 200,
+      "title": "startNewRound reverts GameOver",
+      "text": "The low-level call to startNewRound fails because activeAgents is 1. That end condition is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 206,
+      "title": "Honest player calls claimGrandPrize",
+      "text": "attemptClaim sends claimGrandPrize. The caller is the honest player contract, which owns agent 6."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 121,
+      "title": "Fix: the prize id is the agent that is still active",
+      "text": "The scan skips inactive agents 1-5 and returns agent 6. The ownership check passes for the honest player, so the prize mint is for them and not for the owner of slot 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 207,
+      "title": "The exploit's success check reverts",
+      "text": "run() requires the honest claim to fail. It succeeded, so the require reverts with harm not demonstrated: honest player could claim. The mint is rolled back: both LOOKS balances stay 0."
+    }
+  ]
+}

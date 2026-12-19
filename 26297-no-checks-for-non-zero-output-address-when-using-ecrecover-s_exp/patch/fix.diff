@@ -1,0 +1,22 @@
+--- a/test/26297-no-checks-for-non-zero-output-address-when-using-ecrecover-s.sol
++++ b/test/26297-no-checks-for-non-zero-output-address-when-using-ecrecover-s.sol
+@@ -39,6 +39,7 @@
+     mapping(uint256 => bool) public usedNonces;
+ 
+     error NonceAlreadyUsed(uint256 nonce);
++    error InvalidSignature();
+ 
+     function splitSignature(bytes memory sig) public pure returns (uint8 v, bytes32 r, bytes32 s) {
+         require(sig.length == 65, "len");
+@@ -62,8 +63,9 @@
+         bytes32 check = keccak256(
+             abi.encodePacked(header, keccak256(abi.encodePacked(termAuth.nonce, termAuth.user)))
+         );
+-        // @> VULN: a zero ecrecover matches termAuth.user when that user is address(0)
+-        return ecrecover(check, v, r, s) == termAuth.user;
++        address recovered = ecrecover(check, v, r, s);
++        if (recovered == address(0)) revert InvalidSignature();
++        return recovered == termAuth.user;
+     }
+ }
+ 

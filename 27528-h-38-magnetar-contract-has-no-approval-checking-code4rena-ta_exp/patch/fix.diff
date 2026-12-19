@@ -1,0 +1,26 @@
+--- a/test/27528-h-38-magnetar-contract-has-no-approval-checking-code4rena-ta.sol
++++ b/test/27528-h-38-magnetar-contract-has-no-approval-checking-code4rena-ta.sol
+@@ -88,7 +88,7 @@
+         yieldBox = yb;
+     }
+ 
+-    /// @dev Verbatim reduction of the blamed path: no msg.sender / operator check.
++    /// @dev Caller must be `from` (MagnetarV2._checkSender). YieldBox still sees Magnetar.
+     function withdrawToChain(
+         uint256 assetId,
+         address from,
+@@ -96,10 +96,10 @@
+         uint256 amount,
+         uint256 share
+     ) external {
+-        // @> VULN: no check that msg.sender is approved operator of `from`.
+-        // Any caller can drain `from`'s YieldBox shares because YieldBox only
+-        // sees Magnetar (this contract) as the approved operator.
+-        // FIX: require(operators[from][msg.sender] || msg.sender == from);
++        // FIX: only the position owner may pull `from`'s shares. YieldBox sees
++        // Magnetar as the approved operator, so this is the check that was missing.
++        // MagnetarV2._checkSender: the caller must be `from`.
++        require(msg.sender == from, "MagnetarV2: operator not approved");
+         yieldBox.withdraw(assetId, from, receiver, amount, share);
+     }
+ }

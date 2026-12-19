@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let an overflowing liquidation price settle instead of reverting",
+  "summary": "tryAvertChallenge returns false when `price * collateral` would overflow, and notifyChallengeSucceeded repays `minted` instead of computing `price * size / 1e18`. `end()` completes, so the exploit's check that settlement reverted fails and the 2e18 escrow is not locked.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Frankencoin-ZCHF/Frankencoin/commit/856c7a9d92069aee2549d58da7a7ce81a1de42b8",
+    "note": "Code4rena H-05 has no separate recommended patch. The write-up's Remediation suggests a price cap, which is closer to H-06. Frankencoin shipped 856c7a9 (\"guard against absurdly high prices\"): tryAvertChallenge returns false when the product would overflow, and notifyChallengeSucceeded keeps repayment at minted instead of multiplying. adjustPrice stays unbounded, as in that commit. The synthetic still returns volumeZCHF when the product fits (the protocol dropped that return value); MintingHub ignores it. When the product does not fit, volumeZCHF stays 0 and repayment stays minted."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20020-h-05-position-owners-can-deny-liquidations-code4rena-franken.sol",
+      "patched": "patch/src/test/20020-h-05-position-owners-can-deny-liquidations-code4rena-franken.sol"
+    }
+  ],
+  "test": "test/20020-h-05-position-owners-can-deny-liquidations-code4rena-franken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "end() should have reverted",
+    "label": "Reverts with end() should have reverted: settlement no longer overflows, so the 2e18 escrow is not locked"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 166,
+    "title": "Fix: settlement skips the overflowing price multiply",
+    "text": "notifyChallengeSucceeded only computes price * size / 1e18 when that product fits in uint256. For price = type(uint256).max and size = 1e18 the check fails, repayment stays at minted (0), and the call returns. end() therefore finishes instead of reverting."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 290,
+      "title": "Owner still reprices the position to type(uint256).max",
+      "text": "run() starts as before. adjustPrice(type(uint256).max) is unchanged: the owner can still store an absurd liquidation price."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 122,
+      "title": "The price assignment itself is unchanged",
+      "text": "Position.adjustPrice still stores price = newPrice with no cap. The fix is in the two challenge-resolution multiplications, not in this assignment."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 195,
+      "title": "Challenger escrows collateral",
+      "text": "launchChallenge pulls 1e18 of the challenger's collateral into the hub for the zero-period position, then another 1e18 for the open challenge."
+    },
+    {
+      "contract": "exploit",
+      "line": 299,
+      "title": "Settlement is attempted with end()",
+      "text": "end() is called on the zero-period challenge. It returns the escrowed collateral and then calls notifyChallengeSucceeded."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 166,
+      "title": "Fix: the settlement multiply is skipped",
+      "text": "price * size would overflow, so the new check does not multiply. Repayment stays 0 and notifyChallengeSucceeded returns. end() completes."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 138,
+      "title": "The averting bid returns false instead of reverting",
+      "text": "tryAvertChallenge sees that price * collateral would overflow and returns false. The bid is recorded; it does not revert, and it does not avert the challenge."
+    },
+    {
+      "contract": "exploit",
+      "line": 315,
+      "title": "The attack's own check fails",
+      "text": "require(endReverted) fails because end() succeeded. run() reverts with \"end() should have reverted\", rolling the challenges back. The hub keeps nothing; the challenger still holds 2e18."
+    }
+  ]
+}

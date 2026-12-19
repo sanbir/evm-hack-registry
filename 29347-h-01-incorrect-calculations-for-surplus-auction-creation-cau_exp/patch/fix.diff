@@ -1,0 +1,28 @@
+--- a/test/29347-h-01-incorrect-calculations-for-surplus-auction-creation-cau.sol
++++ b/test/29347-h-01-incorrect-calculations-for-surplus-auction-creation-cau.sol
+@@ -108,7 +108,7 @@
+         return 0;
+     }
+ 
+-    /// @notice Verbatim-shape auctionSurplus with the two ONE_HUNDRED_WAD bugs.
++    /// @notice auctionSurplus sizes the auction with WAD and skips it at 100%.
+     function auctionSurplus() external returns (uint256 _id) {
+         if (surplusTransferPercentage > WAD) revert AccEng_surplusTransferPercentOverLimit();
+         if (surplusAmount == 0) revert AccEng_NullAmount();
+@@ -124,13 +124,13 @@
+ 
+         // auction surplus percentage
+         // FIX: if (surplusTransferPercentage < WAD)
+-        if (surplusTransferPercentage < ONE_HUNDRED_WAD) { // @> VULN: ONE_HUNDRED_WAD always true for valid pct
++        if (surplusTransferPercentage < WAD) { // 100% (WAD) transfers the surplus and opens no auction
+             // FIX: surplusAmount.wmul(WAD - surplusTransferPercentage)
+             _id = surplusAuctionHouse.startAuction(
+-                surplusAmount.wmul(ONE_HUNDRED_WAD - surplusTransferPercentage), // @> VULN: 99x inflate
++                surplusAmount.wmul(WAD - surplusTransferPercentage), // remainder: surplusAmount * (WAD - pct) / WAD
+                 0
+             );
+-            lastAuctionAmountToSell = surplusAmount.wmul(ONE_HUNDRED_WAD - surplusTransferPercentage);
++            lastAuctionAmountToSell = surplusAmount.wmul(WAD - surplusTransferPercentage);
+             lastSurplusTime = block.timestamp;
+         }
+ 

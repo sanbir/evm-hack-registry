@@ -195,6 +195,36 @@ before allowing `cancelOrderFarFromOracle` to process it:
  }
 ```
 
+## Fix
+
+**Reject a second cancel of an order that is no longer active.** `cancelOrderFarFromOracle` now reverts unless the order's `orderType` is still `Active`. Storage layout and the external interface stay the same. This is the `NotActiveOrder` check DittoETH's `cancelBid` / `cancelAsk` make before unlinking ([LibOrders.sol, July 2024](https://github.com/code-423n4/2024-07-dittoeth/blob/ca3c5bf8e13d0df6a2c1f8a9c66ad95bbad35bce/contracts/libraries/LibOrders.sol#L901)).
+
+```diff
+         if (orderId < 65000) revert("order id too low");
+         // @dev if address is not DAO, you can only cancel last order of a side
+         require(orders[lastOrderId].nextId == TAIL, "not last order"); // @> VULN: a CANCELLED order at the head of the reuse chain also satisfies nextId == TAIL
++        if (orders[lastOrderId].orderType != O.Active) revert("not active");
+         _unlinkAndReuse(lastOrderId);
+```
+
+**Why it stops the exploit.** Eve's second call is `cancelOrderFarFromOracle` on an id that `cancelOwn` already marked `Cancelled` and pushed onto the reuse chain, where `nextId == TAIL` is also true. The new check reverts with `not active` before `_unlinkAndReuse`, so `prevId` is never set to the id itself. `run()` reverts with that reason. Bob's 500 is not deposited, and the book's token balance stays 0 instead of the 500 the vulnerable run strands.
+
+**Provenance.** The July 2024 DittoETH code routes `cancelOrderFarFromOracle` through `LibOrders.cancelBid` / `cancelAsk`, which revert `Errors.NotActiveOrder` when `orderType` is `Cancelled` or `Matched`. That revision also restricts the function with `onlyAdminOrDAO` and refunds escrow inside those helpers. This patch takes only the active-order check. This reduction has no admin distinct from the deployer, and the missing refund is the separate finding #27443. The Codehawks recommendation (hash, 2023-09) is the same check and keeps the call permissionless.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/27444-new-orders-can-overwrite-active-orders-when-order-id-reaches.sol](patch/src/test/27444-new-orders-can-overwrite-active-orders-when-order-id-reaches.sol). [test/27444-new-orders-can-overwrite-active-orders-when-order-id-reaches_patch.sol](test/27444-new-orders-can-overwrite-active-orders-when-order-id-reaches_patch.sol) runs the same `Exploit` against it. The control is the original PoC test.
+
+```bash
+cd ~/RustroverProjects/audits/evm-hack-registry/27444-new-orders-can-overwrite-active-orders-when-order-id-reaches_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_NewOrdersOverwriteActiveOrdersAt65k` (control, original code) | PASS: Carol's id equals Bob's, the slot owner is Carol, Bob's escrow stays 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `not active`; book token balance stays 0; after the rejected re-cancel, Carol's id differs from Bob's and Bob recovers 500 |
+| `test_patched_lastActiveOrderCancelsAndIdsStayDistinct` (functionality) | PASS: a non-last order is rejected with `not last order`; the last active order cancels; that id is reused once for Bob's 500; Carol's 777 gets a different id; `cancelOwn` returns Bob's 500 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed book. "Go to the fix" stops on the `orderType` check that reverts with `not active`.
+
 ## How to reproduce
 
 ```bash

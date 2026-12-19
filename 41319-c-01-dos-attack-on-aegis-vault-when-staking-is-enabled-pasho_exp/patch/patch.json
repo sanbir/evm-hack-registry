@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Withdraw only the self-staked balance in exit",
+  "summary": "`exit` now sets the withdrawn amount to `balance - delegateTotalStaked` and still runs the self-stake check. One delegated wei no longer makes that check revert, so the vault receives its 1000 ICHI back and only the delegated wei stays in the reward vault.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Aegis-security-review-September.md",
+    "note": "Pashov C-01 says to withdraw balanceOf minus getTotalDelegateStaked and then claim rewards, instead of calling exit for the full balance. This model has no separate withdraw and no reward token; exit is the only unstake path, and the PoC's RewardVaultFixed already withdraws that difference. The patch applies the same subtraction inside exit, then keeps the self-stake check, which now passes. Berachain's first public RewardVault (commit b984642164) uses that subtraction in exit and then getReward; there is nothing to claim here. labs-solo/aegis-vault at the fixes-review commit 0583052755dd9533f0b2dc1e2a6c16ca4ad3b8a1 is not publicly readable, so the Aegis caller change could not be copied. delegateStake stays permissionless."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41319-c-01-dos-attack-on-aegis-vault-when-staking-is-enabled-pasho.sol",
+      "patched": "patch/src/test/41319-c-01-dos-attack-on-aegis-vault-when-staking-is-enabled-pasho.sol"
+    }
+  ],
+  "test": "test/41319-c-01-dos-attack-on-aegis-vault-when-staking-is-enabled-pasho_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "exit succeeded",
+    "maxProfitWei": "0",
+    "label": "Reverts with exit succeeded: exit returns the 1000 ICHI self-stake, then the exploit's own check rolls the run back and the reward vault keeps nothing"
+  },
+  "fix": {
+    "contract": "0xf92b2ab46f65fcbabf81af113a11343c39bbded9",
+    "line": 101,
+    "title": "Fix: exit withdraws the self-staked balance",
+    "text": "amount is now the vault's balance minus delegateTotalStaked, 1000 ICHI, not the full balance. The self-stake check passes, _withdraw sends those 1000 ICHI back, and the delegated wei stays escrowed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "Same attack: the vault stakes its own 1000 ICHI",
+      "text": "run() starts as before. stakeSelf pulls 1000 ICHI into the reward vault. Nothing is delegated yet."
+    },
+    {
+      "contract": "0xf92b2ab46f65fcbabf81af113a11343c39bbded9",
+      "line": 73,
+      "title": "The reward vault records 1000 ICHI for the vault",
+      "text": "stake credits the vault's balance. delegateTotalStaked is still 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "The attacker delegate-stakes 1 wei to the vault",
+      "text": "delegateStake credits the vault and, because the account is not the caller, increases delegateTotalStaked by 1 wei."
+    },
+    {
+      "contract": "0xf92b2ab46f65fcbabf81af113a11343c39bbded9",
+      "line": 86,
+      "title": "The delegated wei is recorded against the vault",
+      "text": "delegateTotalStaked is 1 wei. The vault's own stake is still 1000 ICHI; the full balance is 1000 ICHI plus 1 wei."
+    },
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "The vault calls exit",
+      "text": "tryExit calls exit, the same call preAction and setStakingStatus make. The call is no longer expected to revert inside the reward vault."
+    },
+    {
+      "contract": "0xf92b2ab46f65fcbabf81af113a11343c39bbded9",
+      "line": 101,
+      "title": "Fix: exit withdraws only the self-staked 1000 ICHI",
+      "text": "amount is balance minus delegateTotalStaked. The self-stake check passes and the vault receives 1000 ICHI. The delegated wei remains in the reward vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "The exploit reads 1 wei left, then its failure check reverts",
+      "text": "locked reads the reward vault's token balance after the withdraw: 1 wei is still escrowed and the vault holds 1000 ICHI. require(!ok, \"exit succeeded\") reverts on the next statement. via-IR gives that require no line of its own, so this balance read is the last statement the trace shows. The revert rolls the run back: the vault still holds its 1000 ICHI and the reward vault is empty."
+    }
+  ]
+}

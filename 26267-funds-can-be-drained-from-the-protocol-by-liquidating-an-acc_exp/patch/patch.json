@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Risk-check the sender before the callback and the bidder after a bid",
+  "summary": "`submitTransfer` now requires the sender's cash balance to be non-negative before `acceptData`. `bid` requires the bidder's balance to be non-negative after the position moves, so an insolvent gift reverts before the callback and a bid that would leave the bidder negative reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/lyra-finance/v2-core/pull/273",
+    "note": "Lyra PR 273 (merge 9861b9f) added a managerData callee whitelist (BaseManager, 480d93e) and a post-bid maintenance-margin check (DutchAuction._bidOnInsolventAuction, dcf9f82: if (_getMargin(bidderId, false) < 0) revert DA_BidderInsolvent()). This reduction has no separate governor: Exploit deploys the book and sets the hook, so a callee whitelist the deployer controls does not hold, and a caller denylist is not the fix. Sigma Prime's resolution also says a whitelisted callee can still finish the transfer. The patch applies recommendation 1 (the callback runs only after the sender check) and the shipped bidder check, using this file's existing net >= 0 predicate and the insolvent reason. Storage layout and the external interface stay the same; hookBeforeCheck is still stored and is no longer used to choose the order."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26267-funds-can-be-drained-from-the-protocol-by-liquidating-an-acc.sol",
+      "patched": "patch/src/test/26267-funds-can-be-drained-from-the-protocol-by-liquidating-an-acc.sol"
+    }
+  ],
+  "test": "test/26267-funds-can-be-drained-from-the-protocol-by-liquidating-an-acc_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "insolvent",
+    "label": "Reverts with insolvent before the callback: the book keeps its 1000 cash and the victim can withdraw it"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 58,
+    "title": "Fix: Alice is checked before the callback",
+    "text": "submitTransfer has already subtracted the 1000 gift from Alice. require(net[alice] >= 0, \"insolvent\") now runs before acceptData. Alice's balance is -1000, so the transfer reverts here. The hook never runs, bid never moves the deficit, and the 1000 cash stays in the book."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Seed the book with the victim's 1000",
+      "text": "run() mints 1000 cash into the book, the same reserve as before. That mint is the only real cash."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "Credit the victim",
+      "text": "The victim's internal balance is set to 1000. They are the depositor the gift would have been paid from."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "The callback is registered",
+      "text": "The exploit is still set as the manager hook. The hook is not called unless the sender check passes."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Alice gifts Bob 1000",
+      "text": "submitTransfer is called with Alice, who has no cash, and the exploit as Bob. The gift is the same 1000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 55,
+      "title": "The gift is applied to Alice",
+      "text": "Alice's cash balance is reduced by 1000, to -1000, and Bob is credited 1000. No callback has run yet."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 58,
+      "title": "Fix: the sender check reverts",
+      "text": "require(net[alice] >= 0, \"insolvent\") fails. acceptData is never called, so bid cannot move the -1000 onto Cynthia. The transfer rolls back and the victim's 1000 remains in the book."
+    }
+  ]
+}

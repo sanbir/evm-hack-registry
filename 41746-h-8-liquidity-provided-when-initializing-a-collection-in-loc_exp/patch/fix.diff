@@ -1,0 +1,51 @@
+--- a/test/41746-h-8-liquidity-provided-when-initializing-a-collection-in-loc.sol
++++ b/test/41746-h-8-liquidity-provided-when-initializing-a-collection-in-loc.sol
+@@ -94,6 +94,8 @@
+     address public locker;
+     Erc20 public weth;
+     Erc20 public col;
++    address public initializer;
++    uint256 public deposited0;
+     error CallerIsNotLocker();
+ 
+     constructor(PoolManager _pool, Erc20 _weth, Erc20 _col) {
+@@ -107,18 +109,25 @@
+         locker = _locker;
+     }
+ 
+-    function initializeCollection(uint256 _amount0, uint256 _amount1) external {
++    function initializeCollection(address user, uint256 _amount0, uint256 _amount1) external {
+         if (msg.sender != locker) revert CallerIsNotLocker();
++        initializer = user;
++        deposited0 = _amount0;
+         weth.approve(address(pool), _amount0);
+         col.approve(address(pool), _amount1);
+-        // @> VULN: the only PoolManager.unlock. Liquidity is credited to this contract and never removed
+-        pool.unlock(abi.encode(_amount0, _amount1));
++        pool.unlock(abi.encode(int256(_amount0), _amount0, _amount1));
+     }
+ 
++    function removeLiquidity() external {
++        require(msg.sender == initializer, "initializer");
++        pool.unlock(abi.encode(-int256(deposited0), uint256(0), uint256(0)));
++        weth.transfer(initializer, weth.balanceOf(address(this)));
++        col.transfer(initializer, col.balanceOf(address(this)));
++    }
++
+     function unlockCallback(bytes calldata data) external returns (bytes memory) {
+         require(msg.sender == address(pool), "lock");
+-        (uint256 amount0, uint256 amount1) = abi.decode(data, (uint256, uint256));
+-        int256 liquidityDelta = int256(uint256(amount0));
++        (int256 liquidityDelta, uint256 amount0, uint256 amount1) = abi.decode(data, (int256, uint256, uint256));
+         pool.modifyLiquidity(liquidityDelta, amount0, amount1);
+         return "";
+     }
+@@ -138,7 +147,7 @@
+     function initializeCollection(uint256 amount0, uint256 amount1) external {
+         weth.transferFrom(msg.sender, address(impl), amount0);
+         col.transferFrom(msg.sender, address(impl), amount1);
+-        impl.initializeCollection(amount0, amount1);
++        impl.initializeCollection(msg.sender, amount0, amount1);
+     }
+ }
+ 

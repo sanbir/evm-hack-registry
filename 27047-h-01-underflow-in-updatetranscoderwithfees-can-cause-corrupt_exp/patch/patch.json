@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Compute the treasury reward cut with PreciseMathUtils",
+  "summary": "`updateTranscoderWithFees` now takes `treasuryRewards` with `PreciseMathUtils.percOf` (divisor 1e27), the scale `treasuryRewardCutRate` is stored in. A 10% cut (1e26) of 1000 FEE is 100 FEE, so `rewards - treasuryRewards` no longer underflows and the winning ticket can be redeemed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/livepeer/protocol/pull/624",
+    "note": "Code4rena 2023-08 Livepeer H-01 (code-423n4/2023-08-livepeer-findings#165) recommended replacing MathUtils.percOf with PreciseMathUtils.percOf. Livepeer confirmed the issue and shipped that change in protocol PR 624 (BondingManager.sol, commit 240b29f). This patch applies that call to the reduced PoC. The control helper updateTranscoderWithFeesFixed is left unchanged. Storage layout and the external interface are unchanged. The reduced model still sets rewards = _fees and transfers the full fee amount to the transcoder; the cut is accounted only in cumulativeFees, as in the original PoC."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27047-h-01-underflow-in-updatetranscoderwithfees-can-cause-corrupt.sol",
+      "patched": "patch/src/test/27047-h-01-underflow-in-updatetranscoderwithfees-can-cause-corrupt.sol"
+    }
+  ],
+  "test": "test/27047-h-01-underflow-in-updatetranscoderwithfees-can-cause-corrupt_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "redeem should underflow-revert",
+    "label": "Reverts with redeem should underflow-revert: the redeem pays the transcoder, so the run's buggy assertion fails and the ticket is not expired"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 140,
+    "title": "Fix: the treasury cut uses 1e27 precision",
+    "text": "treasuryRewards is PreciseMathUtils.percOf(rewards, 1e26). The divisor is 1e27, so a 1000 FEE reward yields a 100 FEE treasury cut instead of rewards * 1e20."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 279,
+      "title": "Same run: 1000 FEE is escrowed",
+      "text": "run() starts as before. The TicketBroker holds 1000 FEE for the round-9 winning ticket, and the transcoder's lastRewardRound is 8 while currentRound is 10."
+    },
+    {
+      "contract": "exploit",
+      "line": 285,
+      "title": "Redeem calls updateTranscoderWithFees",
+      "text": "redeemWinningTicket still transfers the 1000 FEE to BondingManager and calls updateTranscoderWithFees, because the previous-round reward was skipped."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 140,
+      "title": "Fix: the treasury cut uses 1e27 precision",
+      "text": "PreciseMathUtils.percOf(1000 FEE, 1e26) returns 100 FEE. MathUtils.percOf would have returned 1000 FEE * 1e20 and the next subtraction would have underflowed."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 143,
+      "title": "The subtraction leaves 900 FEE of rewards",
+      "text": "rewards - treasuryRewards is 900 FEE. cumulativeFees becomes 900 FEE, lastRewardRound advances to 10, and the transcoder is paid the 1000 FEE."
+    },
+    {
+      "contract": "exploit",
+      "line": 302,
+      "title": "The run required the redeem to revert",
+      "text": "redeemReverted is false, so require(redeemReverted) reverts with redeem should underflow-revert. The whole run rolls back: the ticket stays unexpired and the 1000 FEE is not locked."
+    }
+  ]
+}

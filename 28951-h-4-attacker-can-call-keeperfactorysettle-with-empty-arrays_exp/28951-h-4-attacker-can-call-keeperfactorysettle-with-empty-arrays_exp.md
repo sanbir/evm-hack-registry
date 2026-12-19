@@ -95,6 +95,42 @@ The attacker receives 35 DSU that was reserved for keepers, in one transaction, 
 
 Revert when `ids.length == 0` before the loop, as in the Sherlock recommendation. The revert happens inside the `keep` body, so the modifier does not pay. A non-empty settle still pays the caller who actually ran the callbacks.
 
+## Fix
+
+**Revert settle when the id array is empty.** `KeeperFactory.settle` adds `ids.length == 0` to the existing invalid-settle check. Storage layout and the external interface stay the same. This is the fix Perennial shipped ([perennial-v2#167](https://github.com/equilibria-xyz/perennial-v2/pull/167)).
+
+```diff
+         virtual
+         keep(settleKeepConfig(), msg.data, 0, "")
+     {
+-        // @> VULN: ids.length == 0 is not rejected, so keep pays for no settlement
++        // FIX: empty ids do no settlement, so keep must not pay (perennial-v2#167)
+         if (
++            ids.length == 0 ||
+             ids.length != markets.length ||
+             ids.length != versions.length ||
+             ids.length != maxCounts.length ||
+```
+
+**Why it stops the exploit.** `Exploit.run()` calls `settle` with four empty arrays. That condition is true, so the body reverts with `KeeperFactoryInvalidSettleError` and `keep` never claims a fee. The caller's DSU stays 0. A one-id settle still runs the oracle callback, pays the caller 7 DSU, and leaves 28 DSU of a 35 DSU pot.
+
+**Provenance.** Sherlock H-4 recommended this length check. Perennial merged the same check in [perennial-v2#167](https://github.com/equilibria-xyz/perennial-v2/pull/167); the mitigation review marks the issue Fixed. That PR also moves the calldata-stuffing comment onto the `encodeCall` line. This patch leaves that comment where it is.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/28951-h-4-attacker-can-call-keeperfactorysettle-with-empty-arrays.sol](patch/src/test/28951-h-4-attacker-can-call-keeperfactorysettle-with-empty-arrays.sol); [test/28951-h-4-attacker-can-call-keeperfactorysettle-with-empty-arrays_patch.sol](test/28951-h-4-attacker-can-call-keeperfactorysettle-with-empty-arrays_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 28951-h-4-attacker-can-call-keeperfactorysettle-with-empty-arrays_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_empty_settle_steals_keeper_fees` (control, original code) | PASS: 35 DSU stolen, 7 DSU per empty settle, 0 accounts settled |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `KeeperFactoryInvalidSettleError`; caller DSU stays 0; a funded pot keeps 35 DSU; last fee 0 |
+| `test_patched_honestSettleStillPays` (one-id settle) | PASS: 1 account settled, caller receives 7 DSU, pot left at 28 DSU |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed factory. "Go to the fix" stops on `ids.length == 0`, the check that reverts the empty call.
+
 ## How to reproduce
 
 ```bash

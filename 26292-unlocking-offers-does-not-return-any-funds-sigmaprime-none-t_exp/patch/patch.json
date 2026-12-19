@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Copy the locked amount before deleting the offer",
+  "summary": "`unlockOffer` copies `offers[id].amount` into `amountToUnlock` before `delete`. The touch and the purchase-token transfer use that local, so cancelling an offer pays the locked 1000 instead of 0.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/term-finance/term-finance-contracts/blob/7951c5b82d/contracts/TermAuctionOfferLocker.sol#L469-L478",
+    "note": "Sigma Prime TRM-02 (term1 review) says the retest of commit e883f0e resolved the bug by setting amountToUnlock = offers[id].amount before delete. That commit is not in the public history. The public initial import 7951c5b (2023-10-17) already has TermAuctionOfferLocker._unlock copying offers[id].amount into amountToUnlock, then deleting the offer, then passing the local to termRepoServicer.unlockOfferAmount. This reduction applies that copy. this.touch and cash.transfer stand in for unlockOfferAmount. OfferLockerFixed26292 is left as the PoC's control. No caller check was added."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26292-unlocking-offers-does-not-return-any-funds-sigmaprime-none-t.sol",
+      "patched": "patch/src/test/26292-unlocking-offers-does-not-return-any-funds-sigmaprime-none-t.sol"
+    }
+  ],
+  "test": "test/26292-unlocking-offers-does-not-return-any-funds-sigmaprime-none-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid",
+    "label": "Reverts with paid: unlock returns the full 1000, so the run's check that it paid 0 fails and the deposit is not left in the locker"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 53,
+    "title": "Fix: the amount is copied before delete",
+    "text": "amountToUnlock copies offers[id].amount before delete clears the slot. touch and the purchase-token transfer use that local, so the offeror is paid 1000 instead of 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Same run: 1000 is minted into the locker",
+      "text": "run() starts as before. The offeror's 1000 purchase tokens are minted into the locker. That is the amount unlock must return."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "The offer records the offeror and 1000",
+      "text": "offers[1] stores the offeror and the amount 1000. recorded is 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "The offeror unlocks",
+      "text": "unlockOffer is the cancel path. It should pay the offeror the full 1000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 53,
+      "title": "Fix: the amount is copied before delete",
+      "text": "amountToUnlock is offers[id].amount, 1000, read before delete. The slot can be cleared without zeroing the value that will be returned."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 59,
+      "title": "The locker transfers the copied 1000",
+      "text": "cash.transfer sends amountToUnlock to the offeror. The locker pays 1000 and keeps 0 of that deposit."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "The locker balance is 0",
+      "text": "stuck reads the locker's purchase-token balance and gets 0. The copied 1000 was transferred to the offeror, so paid is 1000. After the control locker also returns its 1000, require(paid == 0) reverts with paid and the whole run rolls back."
+    }
+  ]
+}

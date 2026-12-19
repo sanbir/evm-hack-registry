@@ -71,6 +71,40 @@ sequenceDiagram
 
 ## Fix
 
-Claim (or credit) a staked position's outstanding rewards before the bankrupt
-bucket's LP is zeroed / filtered out, so already-earned rewards are not lost when a
-bucket goes bankrupt.
+**Keep already-earned staking rewards after bucket bankruptcy.** `calculateRewards` and `_calculateAndClaimRewards` walk `getPositionIndexes` instead of `getPositionIndexesFiltered`, and `_calculateNextEpochRewards` skips a bucket only when that burn's timestamp is after the bucket's `bankruptcyTime`. The stake-time LP snapshot and the exchange rate already recorded for an earlier burn still count. Storage layout and the external interface are unchanged, and `getLP` still returns 0 for a bankrupt bucket, so the wiped shares stay unredeemable.
+
+```diff
+-        uint256[] memory positionIndexes = positionManager.getPositionIndexesFiltered(tokenId_);
++        // Bankrupt buckets stay in the list. Rewards use the stake-time LP snapshot,
++        // so a later bankruptcy must not drop AJNA already earned while the bucket was solvent.
++        uint256[] memory positionIndexes = positionManager.getPositionIndexes(tokenId_);
+```
+
+```diff
+             bucketIndex = positionIndexes_[i];
++            // This burn is after the bucket went bankrupt: the LP was already wiped,
++            // so later exchange-rate growth belongs to new lenders, not this stake.
++            if (_burnAfterBucketBankruptcy(tokenId_, bucketIndex, ajnaPool_, nextEpoch)) {
++                unchecked { ++i; }
++                continue;
++            }
+             BucketState memory bucketSnapshot = stakes[tokenId_].snapshot[bucketIndex];
+```
+
+**Why it stops the exploit.** The AJNA amount is `lpsAtStakeTime` times the exchange-rate increase already stored for that burn. Dropping the bucket from the index list was the only reason `calculateRewards` fell from 140.775803109829697076 AJNA to 0 after `settle`. The same burn is not after `bankruptcyTime`, so the patched manager still returns that amount and `unstake` pays it. The playground's `require(rewardAfter == 0)` then reverts with `expected rewards wiped after bankruptcy`.
+
+**Provenance.** [H-06](https://code4rena.com/reports/2023-05-ajna) (issue 329) recommended claiming rewards before `memorializePositions` zeroes tracked LP. Ajna disputed that, because it would couple `PositionManager` to `RewardsManager`, and [ajna-finance/audits](https://github.com/ajna-finance/audits) marks H-06 Acknowledged, not Fixed. No later protocol patch of this path was found. This PoC never memorializes again: the loss is `getPositionIndexesFiltered` hiding the stake snapshot. The patch applies that recommendation's intent inside `RewardsManager` only. It does not preserve redeemable LP.
+
+**Verified with Foundry.** Patched manager: [patch/src/src/ajna/src/RewardsManager.sol](patch/src/src/ajna/src/RewardsManager.sol). The playground exploit imports it from [patch/src/test/20074-h-06-the-lender-could-possibly-lose-unclaimed-rewards-in-cas.sol](patch/src/test/20074-h-06-the-lender-could-possibly-lose-unclaimed-rewards-in-cas.sol). Tests: [test/20074-h-06-the-lender-could-possibly-lose-unclaimed-rewards-in-cas_patch.sol](test/20074-h-06-the-lender-could-possibly-lose-unclaimed-rewards-in-cas_patch.sol).
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_H06_bankrupt_bucket_wipes_already_earned_rewards` (control, original code) | PASS: rewards fall from 140.775803109829697076 AJNA to 0; unstake pays 0 |
+| `test_patched_exploitBlocked` (same liquidation, patched code) | PASS: after bankruptcy, `calculateRewards` is still 140.775803109829697076 AJNA and `unstake` pays that amount; `getLP` stays 0 |
+| `test_patched_solventUnstakePaysAccruedRewards` (bucket never bankrupts) | PASS: unstake pays the same 140.775803109829697076 AJNA and the LP stays tracked |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed rewards manager. "Go to the fix" stops on `calculateRewards` after bankruptcy, where the earned AJNA is still returned and the wipe assertion reverts.

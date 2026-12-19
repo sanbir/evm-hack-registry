@@ -1,0 +1,36 @@
+--- a/test/29348-h-02-missing-debt-check-lets-users-start-a-debt-auction-of-n.sol
++++ b/test/29348-h-02-missing-debt-check-lets-users-start-a-debt-auction-of-n.sol
+@@ -118,21 +118,23 @@
+         safeEngine.settleDebt(rad);
+     }
+ 
+-    /// @notice Verbatim reduction of AccountingEngine.auctionDebt
+-    ///         (AccountingEngine.sol#L181-183). The insufficient-debt check
+-    ///         runs against the PRE-settle debt balance; `settleDebt` is then
+-    ///         free to consume all of the debt the check just validated, yet
+-    ///         the auction still proceeds at the full `debtAuctionBidSize`.
++    /// @notice Debt auction with Open Dollar's shipped ordering (PR 253):
++    ///         settle surplus first, then require the remaining bad debt to
++    ///         cover one `debtAuctionBidSize`. The amount settled is
++    ///         min(coin, unqueued debt), which is what
++    ///         `_settleDebt(..., coinBalance)` burns when it does not revert.
+     function auctionDebt() external returns (uint256 id) {
+         uint256 debtBalance = safeEngine.debtBalance(address(this));
+-        // @> VULN: checked BEFORE settling — validates the PRE-settle amount only
+-        // FIX: re-check `debtAuctionBidSize <= _unqueuedUnauctionedDebt(...)` AFTER settling
++        uint256 unqueued = _unqueuedUnauctionedDebt(debtBalance);
++        uint256 coinBalance = safeEngine.coinBalance(address(this));
++        uint256 toSettle = coinBalance < unqueued ? coinBalance : unqueued;
++        if (toSettle != 0) settleDebt(toSettle);
++        debtBalance = safeEngine.debtBalance(address(this));
++        // FIX: post-settle balance. Checking before the settle lets the auction
++        // start after that settle has already erased the debt it measured.
+         if (debtAuctionBidSize > _unqueuedUnauctionedDebt(debtBalance)) {
+             revert AccEng_InsufficientDebt();
+         }
+-        // @> VULN: settling with the FULL pre-settle unqueued/unauctioned amount can
+-        // zero out the very debt the check above just validated
+-        settleDebt(_unqueuedUnauctionedDebt(debtBalance));
+         totalOnAuctionDebt += debtAuctionBidSize;
+         id = debtAuctionHouse.startAuction(msg.sender, initialDebtAuctionMintedTokens, debtAuctionBidSize);
+     }

@@ -82,6 +82,44 @@ Collection shutdown cannot run. The 1000 floor tokens that were escrowed for hol
 
 After validating the new listing, set `_listings[collection][tokenId].created = uint40(block.timestamp)`, which is the line the Sherlock report adds.
 
+## Fix
+
+**Stamp relist created to the current block timestamp.** `Listings.relist` copies the caller's listing into storage, then sets `created` to `uint40(block.timestamp)`. That is the only change: the storage layout and the external interface stay as they are, and `ListingsFixed` is left unchanged.
+
+```diff
+     function relist(uint256 tokenId, Listing calldata listing) external {
+         Listing memory oldListing = listings[tokenId];
+         if (oldListing.owner == msg.sender) revert("CallerIsAlreadyOwner");
+-        // @> VULN: listing.created is stored from the caller and is not overwritten with block.timestamp
+         if (oldListing.owner == address(0)) revert("ListingNotAvailable");
+         listings[tokenId] = listing;
++        listings[tokenId].created = uint40(block.timestamp);
+     }
+```
+
+**Why it stops the exploit.** The run still calls `relist` with `created` set to `uint32.max` (4294967295) and a 30 day duration, then requires the stored value to be `uint32.max`. The new line stores `block.timestamp` instead. `Shutdown.execute` then sees `created + 30 days` inside `block.timestamp + 365 days`, so the live-listing check passes and the call pays the 1000 FLOOR back to the caller. `require(storedCreated == uint32.max, "created stamped")` reverts, and that payment rolls back. CollectionShutdown holds 0 FLOOR. The exploit contract still holds the 1000 FLOOR minted in its constructor.
+
+**Provenance.** This is the line [Sherlock issue 164](https://github.com/sherlock-audit/2024-08-flayer-judging/issues/164) adds after the storage assignment (`_listings[collection][tokenId].created = uint40(block.timestamp)`). The issue is labeled Sponsor Confirmed and Will Fix. The contest snapshot of `Listings.relist` still stores the calldata struct, and the issue does not link a fix commit or a redeployed source. Duplicate reports 192, 210, 429 and 554 recommend the same stamp. Issue 429 writes it on the memory struct before the store, so the tax payment and `ListingRelisted` would see the new timestamp. This model has no tax call, and shutdown reads storage, so the patch is the storage write from issue 164. Under via-IR the first entry of that line is `seed`'s return; the stamp is the second entry.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/41742-h-4-in-the-listingssolrelist-function-listingcreated-is-not.sol](patch/src/test/41742-h-4-in-the-listingssolrelist-function-listingcreated-is-not.sol);
+[test/41742-h-4-in-the-listingssolrelist-function-listingcreated-is-not_patch.sol](test/41742-h-4-in-the-listingssolrelist-function-listingcreated-is-not_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 41742-h-4-in-the-listingssolrelist-function-listingcreated-is-not_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_future_created_blocks_shutdown` (control, original code) | PASS: `created` is 4294967295, `execute` reverts, shutdown holds 1000 FLOOR |
+| `test_control_timestamp_created_pays_the_escrow` (control, `ListingsFixed`) | PASS: `created` is `block.timestamp`, the caller receives 1000 FLOOR, the escrow is empty |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `created stamped`; shutdown holds 0, the exploit keeps 1000 FLOOR |
+| `test_patched_relistStampsCreatedAndShutdownPays` (functionality) | PASS: the current owner still reverts with `CallerIsAlreadyOwner`; a relist that passes `uint32.max` stores `created` 1700000000 and `execute` pays 1000 FLOOR |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed listings contract. "Go to the fix" stops on `listings[tokenId].created = uint40(block.timestamp)`, the second time that line runs.
+
 ## How to reproduce
 
 ```bash

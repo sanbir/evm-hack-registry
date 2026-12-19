@@ -1,0 +1,22 @@
+--- a/test/40821-missing-accesscontrol-in-afterlockupdate-cantina-none-zerole.sol
++++ b/test/40821-missing-accesscontrol-in-afterlockupdate-cantina-none-zerole.sol
+@@ -86,11 +86,15 @@
+         }
+     }
+ 
++    modifier onlyZeroLocker() {
++        require(msg.sender == address(locker), "Unauthorized: caller is not ZeroLocker");
++        _;
++    }
++
+     /// @notice Update a user's registered balance after lock changes.
+-    ///         MUST only be callable by ZeroLocker — missing in vulnerable code.
+-    function afterLockUpdate(address _user) external {
+-        // FIX: require(msg.sender == address(locker), "Unauthorized");
+-        _updateRegisteredBalance(_user); // @> VULN: missing onlyZeroLocker — any caller can register balances
++    ///         Only ZeroLocker may call this.
++    function afterLockUpdate(address _user) external onlyZeroLocker {
++        _updateRegisteredBalance(_user);
+     }
+ 
+     function _updateRegisteredBalance(address user) internal {

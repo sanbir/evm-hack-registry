@@ -74,6 +74,50 @@ The offeror loses the use of 1,000 purchase tokens. The locker keeps them. The o
 
 Copy `offers[id].amount` into a local variable before `delete`, and pass that local to the token return. That is the change Term shipped in `e883f0e`.
 
+## Fix
+
+**Copy the locked amount before deleting the offer.** `unlockOffer` reads `offers[id].amount` into `amountToUnlock` before `delete`, and the touch and the purchase-token transfer use that local. That is the only change: the storage layout and the function signature stay as they are, and `OfferLockerFixed26292` is untouched.
+
+```diff
+     function unlockOffer(uint256 id, address offeror) external returns (uint256 paid) {
+-        Offer storage offerToUnlock = offers[id];
++        uint256 amountToUnlock = offers[id].amount;
++
+         delete offers[id];
+-        uint256 cleared = offerToUnlock.amount;
+-        // @> VULN: offerToUnlock is a storage pointer. delete already cleared it, so the amount handed to the return is 0.
+-        this.touch(cleared);
+-        if (cleared > 0) {
+-            cash.transfer(offeror, cleared);
++        // FIX: amountToUnlock is a value copy taken before delete, so the return is the locked amount.
++        this.touch(amountToUnlock);
++        if (amountToUnlock > 0) {
++            cash.transfer(offeror, amountToUnlock);
+         }
+-        paid = cleared;
++        paid = amountToUnlock;
+     }
+```
+
+**Why it stops the exploit.** The offeror locks 1,000 purchase tokens. On the original locker, `delete` clears the storage pointer and the transfer is asked for 0, so the locker keeps 1,000. With the copy, `unlockOffer` returns 1,000 and the locker balance of that deposit is 0. The run still requires `paid == 0`, so it reverts with `paid` and the whole run rolls back. A direct unlock of the same 1,000 on the patched locker pays the offeror 1,000 and leaves the locker empty.
+
+**Provenance.** This is the copy Term Finance shipped in `TermAuctionOfferLocker._unlock`: `uint256 amountToUnlock = offers[id].amount` before `delete`, then pass that local to `termRepoServicer.unlockOfferAmount` ([public import 7951c5b](https://github.com/term-finance/term-finance-contracts/blob/7951c5b82d/contracts/TermAuctionOfferLocker.sol#L469-L478)). Sigma Prime's term1 review (TRM-02) recommended that line, and the retest of commit `e883f0e` reported it resolved. That commit is not in the public history; the initial public import already contains the copy. In this reduction, `this.touch` and `cash.transfer` stand in for `unlockOfferAmount`. No caller check was added.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/26292-unlocking-offers-does-not-return-any-funds-sigmaprime-none-t.sol](patch/src/test/26292-unlocking-offers-does-not-return-any-funds-sigmaprime-none-t.sol); [test/26292-unlocking-offers-does-not-return-any-funds-sigmaprime-none-t_patch.sol](test/26292-unlocking-offers-does-not-return-any-funds-sigmaprime-none-t_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 26292-unlocking-offers-does-not-return-any-funds-sigmaprime-none-t_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_unlock_zero` (control, original code) | PASS: deposited 1000e18, paid 0, stuck 1000e18, control paid 1000e18, control left 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `paid`; a direct unlock pays 1000e18 and the locker holds 0 |
+| `test_patched_unlockReturnsLockedAmount` (functionality) | PASS: a missing offer pays 0 and leaves a 7 ether surplus; unlocking 42 ether pays 42 ether and leaves the surplus; a second unlock pays 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed locker. "Go to the fix" stops on the line that copies `offers[id].amount` into `amountToUnlock` before `delete`.
+
 ## How to reproduce
 
 ```bash

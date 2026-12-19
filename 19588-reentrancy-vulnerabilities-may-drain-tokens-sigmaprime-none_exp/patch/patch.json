@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Delete the vest before either token transfer",
+  "summary": "`stopVesting` now deletes `vests[vestId]` before either `_transferToken`, the reorder Sushi shipped in furo#17. A callback that re-enters reads an empty vest and reverts `NotOwner`, so the run's `require` of a 200 balance fails.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sushiswap/furo/pull/17",
+    "note": "Sigma Prime recommended deleting the vest before the external transfers, and also a reentrancy guard. The merged FuroVesting.stopVesting in PR 17 (b052ee80) only moves `delete vests[vestId]` above both `_transferToken` calls; that function has no guard. The patch applies that reorder to this reduction. The AuditVault summary's OpenZeppelin ReentrancyGuard sentence is the extra recommendation, not the change in the merged function. via-IR gives the inline delete no source-map step (the pre-fix delete has none either), so the fix locator is the re-entered NotOwner check, occurrence 2."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19588-reentrancy-vulnerabilities-may-drain-tokens-sigmaprime-none.sol",
+      "patched": "patch/src/test/19588-reentrancy-vulnerabilities-may-drain-tokens-sigmaprime-none.sol"
+    }
+  ],
+  "test": "test/19588-reentrancy-vulnerabilities-may-drain-tokens-sigmaprime-none_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "drained",
+    "label": "Reverts with drained: the vest is deleted first, the re-entered stopVesting hits NotOwner, and the owner is paid 100 rather than 200, so require(balance == 200) rolls the run back"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 102,
+    "occurrence": 2,
+    "title": "Fix: the re-entered stopVesting hits NotOwner",
+    "text": "The second stopVesting reads an empty vest. delete vests[vestId] already ran, so vest.owner is the zero address and this check reverts NotOwner. The token swallows that revert. The outer call pays only this vest's 100 shares, and run() reverts because the balance is not 200."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "Credit 200 shares to the vesting",
+      "text": "run() starts as before. The box holds this vest's 100 shares plus 100 that belong to someone else."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Seed vest 1",
+      "text": "One step has passed, so a single stopVesting owes 100 shares and returns nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "Owner calls stopVesting",
+      "text": "toBentoBox is false, so the box will withdraw the token to the owner."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Callback re-enters stopVesting",
+      "text": "The first withdrawal still notifies the owner. onTokens calls stopVesting again, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 102,
+      "occurrence": 2,
+      "title": "The re-entered call hits NotOwner",
+      "text": "The vest row is already empty, so vest.owner is the zero address and the second stopVesting reverts NotOwner. The token's low-level call swallows it."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "The run required a balance of 200",
+      "text": "The owner was paid 100, not 200, so require(balance == 200, \"drained\") reverts and the whole run rolls back. The box is not emptied."
+    }
+  ]
+}

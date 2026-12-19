@@ -1,0 +1,27 @@
+--- a/test/27536-h-46-toft-leveragedown-always-fails-if-toft-is-a-wrapper-for.sol
++++ b/test/27536-h-46-toft-leveragedown-always-fails-if-toft-is-a-wrapper-for.sol
+@@ -4982,6 +4982,9 @@
+         IUSDOBase.ILeverageSwapData calldata swapData,
+         IUSDOBase.ILeverageExternalContractsData calldata externalData
+     ) external payable {
++        // Native underlyings cannot be swapped on the destination. Refuse
++        // the send so the caller's TOFT is not burned into a stuck message.
++        require(erc20 != address(0), "TOFT_native");
+         bytes32 senderBytes = LzLib.addressToBytes32(msg.sender);
+         _debitFrom(msg.sender, lzEndpoint.getChainId(), senderBytes, amount);
+ 
+@@ -5108,6 +5111,14 @@
+         IUSDOBase.ILeverageLZData memory lzData,
+         address leverageFor
+     ) public payable {
++        // Native underlying is address(0). Approving it reverts and LayerZero
++        // parks the packet forever. Leverage-down is unsupported: hand the
++        // credited TOFT back to the user so the message can complete.
++        if (erc20 == address(0)) {
++            IERC20(address(this)).safeTransfer(leverageFor, amount);
++            return;
++        }
++
+         _unwrap(address(this), amount);
+ 
+         //swap to USDO

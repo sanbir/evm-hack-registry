@@ -1,0 +1,63 @@
+--- a/test/26347-h-2-liquidatepositionspartya-limits-partyb-loss-to-partyb-al.sol
++++ b/test/26347-h-2-liquidatepositionspartya-limits-partyb-loss-to-partyb-al.sol
+@@ -1,11 +1,10 @@
+ // SPDX-License-Identifier: MIT
+ pragma solidity 0.8.27;
+ 
+-/*  SYMMIO — liquidatePositionsPartyA caps each partyB loss at the allocated
+-    balance as of that position (Sherlock 2023-08, LiquidationFacetImpl).
+-    Loss of 960 against a 0 balance deducts 0. The later profit of 1,000 is
+-    added in full, so partyB withdraws 1,000. Netting both positions first
+-    leaves the fair 40. The extra 960 is other users' cash. */
++/*  SYMMIO — liquidatePositionsPartyA (Sherlock 2023-08, LiquidationFacetImpl).
++    Each position's signed upnl is added to one settlement sum. withdraw applies
++    that net, capping a loss at the allocated balance and leaving any unpaid
++    remainder in settlement. A -960 and a +1,000 settle to the fair 40. */
+ 
+ contract Cash26347 {
+     string public name = "Cash";
+@@ -30,6 +29,7 @@
+     Cash26347 public cash;
+     int256 public allocated;
+     uint256 public lastDeducted;
++    int256 public settlement;
+ 
+     constructor(Cash26347 c) {
+         cash = c;
+@@ -38,13 +38,10 @@
+     function liquidate(int256 upnl) external {
+         if (upnl < 0) {
+             uint256 amount = uint256(-upnl);
+-            uint256 bal = allocated > 0 ? uint256(allocated) : 0;
+-            uint256 amountToDeduct = amount < bal ? amount : bal;
+-            allocated -= int256(amountToDeduct);
+-            // @> VULN: the loss is capped by partyB's current allocated balance, so a loss that lands before a profit is dropped.
+-            lastDeducted = amountToDeduct;
++            settlement -= int256(amount); // FIX: book the full loss; the cap applies to the net in withdraw
++            lastDeducted = amount;
+         } else {
+-            allocated += upnl;
++            settlement += upnl;
+         }
+     }
+ 
+@@ -56,7 +53,18 @@
+     }
+ 
+     function withdraw(address to) external returns (uint256 paid) {
+-        require(allocated > 0, "zero");
++        if (settlement > 0) {
++            allocated += settlement;
++            settlement = 0;
++        } else if (settlement < 0) {
++            uint256 amount = uint256(-settlement);
++            uint256 bal = allocated > 0 ? uint256(allocated) : 0;
++            uint256 amountToDeduct = amount < bal ? amount : bal;
++            allocated -= int256(amountToDeduct);
++            lastDeducted = amountToDeduct;
++            settlement = -int256(amount - amountToDeduct);
++        }
++        if (allocated <= 0) return 0;
+         paid = uint256(allocated);
+         allocated = 0;
+         cash.transfer(to, paid);

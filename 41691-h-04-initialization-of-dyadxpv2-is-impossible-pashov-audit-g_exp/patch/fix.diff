@@ -1,0 +1,51 @@
+--- a/test/41691-h-04-initialization-of-dyadxpv2-is-impossible-pashov-audit-g.sol
++++ b/test/41691-h-04-initialization-of-dyadxpv2-is-impossible-pashov-audit-g.sol
+@@ -81,8 +81,8 @@
+ 
+ /*////////////////////////// vulnerable contract /////////////////////////////*/
+ 
+-/// @notice Reduced DyadXPv2. The initialize() body preserves the finding's
+-///         exact offending loop verbatim.
++/// @notice Reduced DyadXPv2. initialize() does not walk dnftSupply;
++///         syncNote(id) writes that one note's snapshot.
+ contract DyadXPv2 {
+     struct NoteXPData {
+         uint40 lastAction; //  packed with keroseneDeposited + lastXP into slot 0
+@@ -111,22 +111,22 @@
+     ///         once, inside upgradeToAndCall, and MUST fit in a single block.
+     function initialize(address) external {
+         require(!initialized, "already initialized"); // stand-in for OZ `initializer`
+-        initialized = true;
++        initialized = true; // FIX: O(1). syncNote(id) snapshots one note; dnftSupply is not walked.
++    }
+ 
+-        uint256 dnftSupply = DNFT.totalSupply();
+-
+-        // FIX: do NOT eagerly loop the entire dnftSupply on initialization.
+-        //      Populate noteData lazily on each note's first interaction (or in
+-        //      bounded, caller-paged batches) so init cost is O(1), not O(supply).
+-        for (uint256 i = 0; i < dnftSupply; ++i) { // @> VULN: unbounded loop over full DNFT supply (882 mainnet) -> initialize() burns >30M gas -> exceeds block gas limit -> upgrade permanently un-initializable
+-            noteData[i] = NoteXPData({
+-                lastAction: uint40(block.timestamp),
+-                keroseneDeposited: uint96(KEROSENE_VAULT.id2asset(i)),
+-                lastXP: noteData[i].lastXP,
+-                totalXP: noteData[i].lastXP,
+-                dyadMinted: DYAD.mintedDyad(i)
+-            });
+-        }
++    /// @notice Snapshot one note. Same fields the old initializer wrote, for a
++    ///         single id, so the cost does not grow with the DNFT supply.
++    function syncNote(uint256 i) external {
++        require(initialized, "not initialized");
++        require(i < DNFT.totalSupply(), "id out of range");
++        NoteXPData memory cur = noteData[i];
++        noteData[i] = NoteXPData({
++            lastAction: uint40(block.timestamp),
++            keroseneDeposited: uint96(KEROSENE_VAULT.id2asset(i)),
++            lastXP: cur.lastXP,
++            totalXP: cur.lastXP,
++            dyadMinted: DYAD.mintedDyad(i)
++        });
+     }
+ }
+ 

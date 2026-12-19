@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Increment the nonce before the value transfer",
+  "summary": "`process` now calls `commitNonce()` before the value transfer. A reentering `process` sees the next nonce, so the signature that authorized one payment no longer verifies and the second ether is not sent.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/getwax/bls-wallet/commit/e2ee017824504acbe6b9eb2874cc02c6a088641c",
+    "note": "Sigma Prime (finding in the July 2022 review of commit ce7f958) recommended moving incrementNonce() to before _performOperation(). BLS Wallet shipped that reorder in commit e2ee0178 (\"Increment nonce before operation - protect from relpay reentrancy\"): BLSWallet.performOperation calls incrementNonce() before this._performOperation. This PoC folds the gateway and the wallet into Gateway.process; the patch moves this.commitNonce() to before the value call, the same reorder, and leaves GatewayFixed unchanged. The synthetic payment still reverts the transaction if the call fails, so a failed honest payment rolls the nonce bump back with it. The protocol's try/catch around _performOperation was already present and is not part of this commit."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19279-operations-are-vulnerable-to-signature-replay-via-reentrancy.sol",
+      "patched": "patch/src/test/19279-operations-are-vulnerable-to-signature-replay-via-reentrancy.sol"
+    }
+  ],
+  "test": "test/19279-operations-are-vulnerable-to-signature-replay-via-reentrancy_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "nonce did not move twice",
+    "label": "Reverts with nonce did not move twice: the nested payment is rejected, the sink is paid once, and run() rolls back so the sink holds 0"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 30,
+    "title": "Fix: the nonce is consumed before the ether is sent",
+    "text": "commitNonce() now runs before the value transfer. nonce becomes 1 while the signature still only covers nonce 0, so the sink's nested process cannot pass the signature check."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "The wallet is funded with 2 ether",
+      "text": "run() receives 2 ether and forwards it to the gateway, the same funding as the vulnerable run. That is enough for two payments of the signed 1 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "process is called with the nonce-0 signature",
+      "text": "The signature was produced for nonce 0 and 1 ether. This outer call is the only one the attacker presents. The sink will present the same bytes again from receive."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 29,
+      "title": "The signature matches nonce 0",
+      "text": "recover uses the current nonce, which is still 0, and the signer is the owner. The 1 ether payment is allowed once."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 30,
+      "title": "Fix: the nonce is consumed before the call",
+      "text": "commitNonce() runs before the value transfer. nonce becomes 1. The signature still only covers nonce 0, and the 1 ether has not been sent yet."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 74,
+      "title": "The nested process is rejected",
+      "text": "receive calls process again with the same signature. The gateway's nonce is already 1, so the signature check reverts with sig and the sink's catch swallows it. No second ether moves."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "The run reverts because the nonce moved once",
+      "text": "The sink holds 1 ether and nonce is 1. run() requires the nonce to be 2, so it reverts with nonce did not move twice. The revert rolls the funding back: the sink keeps 0 and the gateway keeps 0."
+    }
+  ]
+}

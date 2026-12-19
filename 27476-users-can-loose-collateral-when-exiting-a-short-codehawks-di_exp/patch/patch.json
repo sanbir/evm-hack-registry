@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cancel the linked resting order before the exit bid",
+  "summary": "exitShort deactivates the order linked to the ShortRecord and returns its reserved margin before matching the buyback. The exit bid can no longer fill that order back into the same record, so a self-match cannot delete the record over a stale collateral snapshot.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-03-dittoeth/blob/95077a0/contracts/libraries/LibSRUtil.sol",
+    "note": "CodeHawks finding 27476 recommended if (e.ercDebt == e.ercFilled && short.ercDebt == e.ercDebt) before the full exit. By the 2024-03 DittoETH code, exitShort instead calls LibSRUtil.checkCancelShortOrder before createForcedBid, and that function cancels the partial short's own order when the shorter is the caller (LibOrders.cancelShort returns its margin). The docs state a primary exit is only for a FullyFilled short record, to prevent matching the caller's own short order. This reduction has no separate shortOrderId, so the patch finds the order by shortRecordId, credits ercAmount * price * COLLATERAL_MULTIPLIER back to the order's addr, and deactivates it. It does not denylist a caller. The snapshot comparison is unchanged, as in the shipped ExitShortFacet, because the linked order can no longer mutate the record during the match."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27476-users-can-loose-collateral-when-exiting-a-short-codehawks-di.sol",
+      "patched": "patch/src/test/27476-users-can-loose-collateral-when-exiting-a-short-codehawks-di.sol"
+    }
+  ],
+  "test": "test/27476-users-can-loose-collateral-when-exiting-a-short-codehawks-di_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "order not active",
+    "label": "Reverts with \"order not active\": the self-match never fills, the ShortRecord stays, and the 300 deposit is not paid out as 150"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/27476-users-can-loose-collateral-when-exiting-a-short-codehawks-di.sol",
+    "line": 182,
+    "title": "Fix: the linked resting order is deactivated",
+    "text": "Before the exit bid is matched, the order whose shortRecordId is this ShortRecord has its reserved margin credited and o.active set false. The bid's hint is that same order, so the match cannot fill it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/27476-users-can-loose-collateral-when-exiting-a-short-codehawks-di.sol",
+      "line": 279,
+      "title": "Sender deposits 300",
+      "text": "run() starts as before. Sender deposits 300, the full margin for a 100-unit short at price 1."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27476-users-can-loose-collateral-when-exiting-a-short-codehawks-di.sol",
+      "line": 280,
+      "title": "50 fills and 50 rests on the book",
+      "text": "createLimitShort fills 50 immediately. The ShortRecord is debt 50 and collateral 150. The other 50 rests as sender's own order, linked to that record."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27476-users-can-loose-collateral-when-exiting-a-short-codehawks-di.sol",
+      "line": 287,
+      "title": "Sender exits, hinting that resting order",
+      "text": "exitShort is called to buy back the 50 at the same price, with the resting order as the match hint."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/27476-users-can-loose-collateral-when-exiting-a-short-codehawks-di.sol",
+      "line": 182,
+      "title": "Fix: the linked resting order is deactivated",
+      "text": "The order's 150 of reserved margin is credited and o.active is set false before the bid is matched. The hint is this same order."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/27476-users-can-loose-collateral-when-exiting-a-short-codehawks-di.sol",
+      "line": 194,
+      "title": "The match reverts",
+      "text": "require(o.active) fails with order not active. The fill never runs, so no debt or collateral is added and the ShortRecord is not deleted. The revert rolls the exit back: the 300 deposit is not paid out as 150, and nothing is left stuck."
+    }
+  ]
+}

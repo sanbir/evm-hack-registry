@@ -1,0 +1,15 @@
+--- a/test/41745-h-7-user-can-pay-less-protected-listing-fees-sherlock-flayer.sol
++++ b/test/41745-h-7-user-can-pay-less-protected-listing-fees-sherlock-flayer.sol
+@@ -73,10 +73,10 @@
+     }
+ 
+     function dropAndCheckpoint(uint256 count) external returns (uint256 next) {
+-        // @> VULN: checkpointCount is stored as count - 1, the listing count after this unlock
++        // Checkpoint the live count, then return the count after this unlock.
+         require(msg.sender == address(this), "self");
++        if (checkpointCount != count) checkpointCount = count;
+         next = count - 1;
+-        checkpointCount = next;
+     }
+ }
+ 

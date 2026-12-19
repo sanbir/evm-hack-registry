@@ -1,0 +1,26 @@
+--- a/test/27820-nftmintsalemultiple-wont-work-if-other-minter-mints-tokens-w.sol
++++ b/test/27820-nftmintsalemultiple-wont-work-if-other-minter-mints-tokens-w.sol
+@@ -15,6 +15,8 @@
+     mapping(address => uint256) public balanceOf;
+ 
+     function setMinter(address minter_) external {
++        require(minter == address(0), "minter set");
++        require(minter_ != address(0), "zero minter");
+         minter = minter_;
+     }
+ 
+@@ -39,12 +41,13 @@
+         nft = nft_;
+         id = id_;
+         price = price_;
++        nft.setMinter(address(this));
+     }
+ 
+     function buyNFT(address recipient) external payable {
+         require(msg.value == price, "price");
+         uint256 tokenId = id;
+-        // @> VULN: mintWithId reverts when another minter already took this id.
++        // This sale is the only minter, so tokenId is still free.
+         nft.mintWithId(recipient, tokenId);
+         sold += 1;
+         collected += msg.value;

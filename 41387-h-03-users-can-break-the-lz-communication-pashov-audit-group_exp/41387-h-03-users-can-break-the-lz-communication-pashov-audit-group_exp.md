@@ -76,6 +76,47 @@ The pathway is stuck. Bob is not minted, which is what a reverting receiver shou
 
 Mint without a receiver hook, or reserve a fixed gas stipend for `_storeFailedMessage` before the external call. Do not forward `gasleft()`.
 
+## Fix
+
+**Reserve 30,000 gas for the failed-message store.** `_blockingLzReceive` encodes the inner call, then forwards `gasleft() - 30,000` (or `gasleft() / 64` when less than 30,000 remains). The storage layout and the external interface stay as they are.
+
+```diff
+     function _blockingLzReceive(address buyer) internal {
+-        (bool success,) = address(this).call{gas: gasleft()}(
+-            abi.encodeWithSelector(this.nonblockingLzReceive.selector, buyer)
+-        ); // @> VULN: gasleft() leaves only 1/64 gas if the callee burns its stipend, so the failure store cannot SSTORE
++        bytes memory payload = abi.encodeWithSelector(this.nonblockingLzReceive.selector, buyer);
++        // Keep 30,000 gas for the cold SSTORE in _storeFailedMessage. Do not forward gasleft().
++        uint256 gasAvailable = gasleft();
++        uint256 forwardGas = gasAvailable > 30_000 ? gasAvailable - 30_000 : gasAvailable / 64;
++        (bool success,) = address(this).call{gas: forwardGas}(payload);
+ 
+         if (!success) {
+             _storeFailedMessage();
+         }
+     }
+```
+
+**Why it stops the exploit.** Bob's hook still reverts, and the callee still burns the gas it was given. The caller keeps 30,000 gas, so `failedStored` increments to 1 and `lzReceive` returns. The endpoint leaves `blocked` false. `Exploit.run()` then reverts with `pathway not blocked`, and that revert rolls the delivery back. A direct `deliver` of Bob stores the failure (`failedStored` 1, Bob's balance 0, `delivered` 1) and the next buyer is minted 1 token (`delivered` 2, `blocked` false). An EOA on a fresh endpoint is minted 1 token with `failedStored` still 0.
+
+**Provenance.** Pashov H-03 recommends `mint` instead of `safeMint` so a buyer contract has no `onERC721Received` hook ([StationX security review](https://github.com/pashov/audits/blob/master/team/md/StationX-security-review.md)). No StationX fix commit is published. This model burns the stipend inside `nonblockingLzReceive` after the hook reverts and before `safeMint`, so a plain `mint` would leave that burn in place. The patch is the gas reserve in the Remediation section above, the same `gasleft() - 30000` accounting in the [HoneyJar review](https://github.com/pashov/audits/blob/master/team/md/HoneyJar-security-review.md) of `_blockingLzReceive`. On this 80,000-gas delivery the reserve covers the cold SSTORE, and an honest mint still completes.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/41387-h-03-users-can-break-the-lz-communication-pashov-audit-group.sol](patch/src/test/41387-h-03-users-can-break-the-lz-communication-pashov-audit-group.sol). [test/41387-h-03-users-can-break-the-lz-communication-pashov-audit-group_patch.sol](test/41387-h-03-users-can-break-the-lz-communication-pashov-audit-group_patch.sol) runs the same `Exploit` against it, plus a direct `deliver` of Bob and of an EOA.
+
+```bash
+cd 41387-h-03-users-can-break-the-lz-communication-pashov-audit-group_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_gas_burn_blocks_pathway` (control, original code) | PASS: pathway blocked, `failedStored` 0, Bob and the next buyer stay at 0, `delivered` 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `pathway not blocked`; `blocked` false, `failedStored` 0, balances 0, `delivered` 0 |
+| `test_patched_failureStoredAndNextBuyerMints` (grief, then the next buyer) | PASS: `failedStored` 1, Bob balance 0, next buyer balance 1, `delivered` 2, `blocked` false |
+| `test_patched_eoaBuyerMints` (honest buyer) | PASS: balance 1, `delivered` 1, `failedStored` 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed receiver. "Go to the fix" stops on the self-call that keeps 30,000 gas for `_storeFailedMessage`.
+
 ## How to reproduce
 
 ```bash

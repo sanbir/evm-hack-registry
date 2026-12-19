@@ -1,0 +1,13 @@
+--- a/test/20071-h-03-position-nft-can-be-spammed-with-insignificant-position.sol
++++ b/test/20071-h-03-position-nft-can-be-spammed-with-insignificant-position.sol
+@@ -220,8 +220,8 @@
+     }
+ 
+     /*//////////////////// memorializePositions (VERBATIM — the VULN) ////////////////////*/
+-    // NOTE: no `mayInteract` / owner / approval gate — anyone can call this for ANY tokenId.
+-    function memorializePositions(MemorializePositionsParams calldata params_) external {
++    // FIX: mayInteract — only the NFT owner or an approved operator may attach positions.
++    function memorializePositions(MemorializePositionsParams calldata params_) external mayInteract(poolKey[params_.tokenId], params_.tokenId) {
+         EnumerableSet.UintSet storage positionIndex = positionIndexes[params_.tokenId];
+ 
+         MockPool pool = MockPool(poolKey[params_.tokenId]);

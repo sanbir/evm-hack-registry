@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Close the order and guard setTradeOer before the refund",
+  "summary": "`setTradeOer` takes a `nonReentrant` lock and writes `orders[id].open = false` before the gold bonus and the ETH refund. A re-entered call reverts with `ReentrancyGuard: reentrant call`, so the 1 ETH order is paid once and the other 4 ETH stays in the post.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/AuditOne/2023-04-13-Lotaheros.md",
+    "note": "AuditOne's recommendation for this finding is OpenZeppelin ReentrancyGuard (or another method that makes the call atomic) on setTradeOer and cancelTradeOer. The Crelde repo at 3e345747 is unpublished, and AuditOne's page marks the high findings resolved without a public fix diff, so the shipped source was not copied. This reduction has no cancelTradeOer and no OpenZeppelin dependency; the patch inlines the v4 guard string and also closes the order before either transfer. Closing is required here because the reduction never writes open = false, so a later call would pay prev.price again even with a guard. That close-first order is the control in this folder and the write-up's remediation; the sibling finding 21014 states the same checks-effects-interactions recommendation for cancelTradeOer. The price update is left where it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/21013-settradeoer-and-canceltradeoer-functions-does-not-use-reentr.sol",
+      "patched": "patch/src/test/21013-settradeoer-and-canceltradeoer-functions-does-not-use-reentr.sol"
+    }
+  ],
+  "test": "test/21013-settradeoer-and-canceltradeoer-functions-does-not-use-reentr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "eth drained",
+    "label": "Reverts with eth drained: the reentered setTradeOer is refused, the seller receives 1 ETH and 100 gold, and the post keeps the other 4 ETH"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 39,
+    "occurrence": 5,
+    "title": "Fix: the reentered setTradeOer is refused",
+    "text": "The seller's receive calls setTradeOer again while the outer call still holds the lock and has already set orders[id].open = false. require(!_locked) fails with ReentrancyGuard: reentrant call, and the exploit's try/catch swallows it. The outer call pays the 1 ETH price and the 100 gold bonus once."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Seed the seller's 1 ETH order",
+      "text": "run() seeds order 1 for the seller at 1 ETH. The order stays open until setTradeOer closes it."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "Other sellers' 5 ETH is in the post",
+      "text": "The post already holds 500 gold. This 5 ETH is the escrow a repeated refund would spend."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Seller calls setTradeOer",
+      "text": "msg.value is 0, so the price is not replaced. The call takes the reentrancy lock on entry."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 62,
+      "title": "Fix: the order is closed before the refund",
+      "text": "orders[id].open is set false before the gold transfer and the ETH call. Storage no longer marks the order open when control leaves the post."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 64,
+      "title": "The refund calls the seller",
+      "text": "The post sends prev.price, 1 ETH, to the seller. The order is already closed and the reentrancy lock is still held."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 39,
+      "occurrence": 5,
+      "title": "Fix: the reentered call is refused",
+      "text": "receive calls setTradeOer again. The outer call still holds the lock, so require(!_locked) reverts with ReentrancyGuard: reentrant call. The try/catch swallows that revert."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "The seller was paid once: the run reverts",
+      "text": "The seller holds 1 ETH and 100 gold, not 5 ETH and 500 gold, so require(balance == 5 ether) reverts with eth drained. The whole run is rolled back and the post is not emptied."
+    }
+  ]
+}

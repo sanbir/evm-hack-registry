@@ -1,0 +1,128 @@
+--- a/src/connext/core/connext/facets/BridgeFacet.sol
++++ b/src/connext/core/connext/facets/BridgeFacet.sol
+@@ -5,23 +5,23 @@
+ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+ import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+ import {Address} from "@openzeppelin/contracts/utils/Address.sol";
+-import {TypedMemView} from "../../../nomad-core/libs/TypedMemView.sol";
+-import {TypeCasts} from "../../../nomad-core/contracts/XAppConnectionManager.sol";
++import {TypedMemView} from "../../../../../../src/connext/nomad-core/libs/TypedMemView.sol";
++import {TypeCasts} from "../../../../../../src/connext/nomad-core/contracts/XAppConnectionManager.sol";
+ 
+-import {BaseConnextFacet} from "./BaseConnextFacet.sol";
++import {BaseConnextFacet} from "../../../../../../src/connext/core/connext/facets/BaseConnextFacet.sol";
+ 
+-import {ConnextMessage} from "../libraries/ConnextMessage.sol";
+-import {AssetLogic} from "../libraries/AssetLogic.sol";
+-import {XCallArgs, ExecuteArgs, CallParams} from "../libraries/LibConnextStorage.sol";
+-import {LibCrossDomainProperty} from "../libraries/LibCrossDomainProperty.sol";
+-
+-import {PromiseRouter} from "../../promise/PromiseRouter.sol";
++import {ConnextMessage} from "../../../../../../src/connext/core/connext/libraries/ConnextMessage.sol";
++import {AssetLogic} from "../../../../../../src/connext/core/connext/libraries/AssetLogic.sol";
++import {XCallArgs, ExecuteArgs, CallParams} from "../../../../../../src/connext/core/connext/libraries/LibConnextStorage.sol";
++import {LibCrossDomainProperty} from "../../../../../../src/connext/core/connext/libraries/LibCrossDomainProperty.sol";
+ 
+-import {IBridgeToken} from "../interfaces/IBridgeToken.sol";
+-import {IExecutor} from "../interfaces/IExecutor.sol";
+-import {IWrapped} from "../interfaces/IWrapped.sol";
+-import {IAavePool} from "../interfaces/IAavePool.sol";
+-import {ISponsorVault} from "../interfaces/ISponsorVault.sol";
++import {PromiseRouter} from "../../../../../../src/connext/core/promise/PromiseRouter.sol";
++
++import {IBridgeToken} from "../../../../../../src/connext/core/connext/interfaces/IBridgeToken.sol";
++import {IExecutor} from "../../../../../../src/connext/core/connext/interfaces/IExecutor.sol";
++import {IWrapped} from "../../../../../../src/connext/core/connext/interfaces/IWrapped.sol";
++import {IAavePool} from "../../../../../../src/connext/core/connext/interfaces/IAavePool.sol";
++import {ISponsorVault} from "../../../../../../src/connext/core/connext/interfaces/ISponsorVault.sol";
+ 
+ contract BridgeFacet is BaseConnextFacet {
+   // ============ Libraries ============
+@@ -51,6 +51,7 @@
+   error BridgeFacet__reconcile_invalidAction();
+   error BridgeFacet__reconcile_alreadyReconciled();
+   error BridgeFacet__reconcile_noPortalRouter();
++  error BridgeFacet__settleAavePortal_repayFailed();
+   error BridgeFacet__execute_unapprovedSender();
+   error BridgeFacet__execute_maxRoutersExceeded();
+   error BridgeFacet__execute_notSupportedRouter();
+@@ -601,6 +602,10 @@
+       // ensure a router took on credit risk
+       if (pathLen != 1) revert BridgeFacet__reconcile_noPortalRouter();
+       toDistribute = _reconcileProcessPortal(amount, token, routers[0], transferId);
++      // Bridged funds stay in this contract while the Aave portal loan is unpaid.
++      if (s.portalDebt[transferId] + s.portalFeeDebt[transferId] != 0) {
++        toDistribute = 0;
++      }
+     }
+ 
+     if (pathLen != 0) {
+@@ -616,6 +621,32 @@
+     }
+ 
+     emit Reconciled(transferId, _origin, routers, token, amount, msg.sender);
++  }
++
++  /**
++   * @notice Repay outstanding Aave Portal debt with the bridged tokens this
++   *         contract held back from the router's withdrawable balance.
++   * @dev The tokens are already here and are sent to Aave, not to the caller.
++   * @param _transferId Transfer whose portal debt is being repaid
++   * @param _asset Adopted asset that backs the Aave loan
++   */
++  function settleAavePortal(bytes32 _transferId, address _asset) external {
++    uint256 backing = s.portalDebt[_transferId];
++    uint256 fee = s.portalFeeDebt[_transferId];
++    uint256 total = backing + fee;
++    if (total == 0) revert BridgeFacet__settleAavePortal_repayFailed();
++
++    SafeERC20.safeIncreaseAllowance(IERC20(_asset), s.aavePool, total);
++    (bool success, ) = s.aavePool.call(
++      abi.encodeWithSelector(IAavePool.backUnbacked.selector, _asset, backing, fee)
++    );
++    if (!success) {
++      SafeERC20.safeDecreaseAllowance(IERC20(_asset), s.aavePool, total);
++      revert BridgeFacet__settleAavePortal_repayFailed();
++    }
++
++    s.portalDebt[_transferId] = 0;
++    s.portalFeeDebt[_transferId] = 0;
+   }
+ 
+   /**
+--- a/test/25134-h-05-routers-are-not-enforced-to-repay-aave-portal-loan-code.sol
++++ b/test/25134-h-05-routers-are-not-enforced-to-repay-aave-portal-loan-code.sol
+@@ -2,14 +2,14 @@
+ pragma solidity 0.8.14;
+ 
+ // Real audited Connext facets (unmodified) — the same source the registry test deploys.
+-import {BridgeFacet} from "../src/connext/core/connext/facets/BridgeFacet.sol";
+-import {RoutersFacet} from "../src/connext/core/connext/facets/RoutersFacet.sol";
+-import {PortalFacet} from "../src/connext/core/connext/facets/PortalFacet.sol";
+-import {TokenRegistry} from "../src/connext/core/connext/helpers/TokenRegistry.sol";
+-import {ConnextMessage} from "../src/connext/core/connext/libraries/ConnextMessage.sol";
+-import {AssetLogic} from "../src/connext/core/connext/libraries/AssetLogic.sol";
+-import {ITokenRegistry} from "../src/connext/core/connext/interfaces/ITokenRegistry.sol";
+-import {IAavePool} from "../src/connext/core/connext/interfaces/IAavePool.sol";
++import {BridgeFacet} from "../connext/core/connext/facets/BridgeFacet.sol";
++import {RoutersFacet} from "../../../src/connext/core/connext/facets/RoutersFacet.sol";
++import {PortalFacet} from "../../../src/connext/core/connext/facets/PortalFacet.sol";
++import {TokenRegistry} from "../../../src/connext/core/connext/helpers/TokenRegistry.sol";
++import {ConnextMessage} from "../../../src/connext/core/connext/libraries/ConnextMessage.sol";
++import {AssetLogic} from "../../../src/connext/core/connext/libraries/AssetLogic.sol";
++import {ITokenRegistry} from "../../../src/connext/core/connext/interfaces/ITokenRegistry.sol";
++import {IAavePool} from "../../../src/connext/core/connext/interfaces/IAavePool.sol";
+ 
+ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+@@ -171,8 +171,8 @@
+     // 1) Draw the Aave Portal loan for the fast transfer and pay the user.
+     connext.takePortalLoan(TRANSFER_ID, AMOUNT, address(dai), ROUTER, USER);
+ 
+-    // 2) Slow message arrives; repayment to Aave fails, so the full amount is credited to
+-    //    the router and the portal debt is left outstanding (BridgeFacet._reconcileProcessPortal).
++    // 2) Slow message arrives; repayment to Aave fails, so the bridged amount is held
++    //    in the diamond and the portal debt stays outstanding (BridgeFacet._reconcile).
+     bytes memory message = connext.buildTransferMessage(
+       LOCAL_DOMAIN,
+       canonicalId,

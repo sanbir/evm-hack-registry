@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Charge each batch row from the attached ETH once",
+  "summary": "batchCommitToMint deducts spins * 1 ether from msg.value and _commitToMint forwards that amount instead of msg.value. A 1 ETH batch of two spins credits one ticket, pays the fee sink 1 ETH, and does not spend the next user's escrow.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Sofamon-security-review-August.md",
+    "note": "Pashov H-02 says to change batchCommitToMint and commitToMint so msg.value is not applied on every iteration, and gives no code. The fixes-review commit 355d37a537290225d81f6c11ff28a77e685f19a5 is in Sofamon/sofamon-v2-contracts, which returns GitHub 404. The deployed SofamonGachaMachine at https://basescan.org/address/0x33bac3ac8a84f0f210017013c902240354adba9c transfers an explicit per-row fee instead of msg.value, and trusts the commit controller to pass that fee. In this model the attacker is the controller and the machine already holds the next user's escrow, so an attacker-chosen fee would still drain it. The patch therefore prices each row at spins * 1 ether (the same UNIT the file's GachaMachineFixed control uses) and will not spend more than the ETH attached to the batch. Direct commitToMint still forwards its own msg.value once. Storage layout and the external interface are unchanged. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41366-h-02-use-of-msgvalue-inside-a-loop-pashov-audit-group-none-s.sol",
+      "patched": "patch/src/test/41366-h-02-use-of-msgvalue-inside-a-loop-pashov-audit-group-none-s.sol"
+    }
+  ],
+  "test": "test/41366-h-02-use-of-msgvalue-inside-a-loop-pashov-audit-group-none-s_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "two credits",
+    "label": "Reverts with two credits: the 1 ETH batch mints one ticket, so the run is rolled back and the fee sink keeps 0 ETH"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 61,
+    "occurrence": 2,
+    "title": "Fix: the second row is outside the attached ETH",
+    "text": "The first row costs 1 ETH and spends the whole budget. On the second row budget is 0 and cost is 1 ETH, so the loop breaks. That row is not credited and the next user's 1 ETH escrow is not transferred."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "The next user escrows 1 ETH",
+      "text": "run() books 1 ETH to the next user before the batch, the same opening step as the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 44,
+      "title": "The escrow is increased by the 1 ETH",
+      "text": "escrowOf[victim] becomes 1 ETH. That balance stays in the machine; the batch is no longer able to forward it."
+    },
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "One 1 ETH batch asks for two mints",
+      "text": "batchCommitToMint is called with two MintData rows and value 1 ETH, the price of a single spin."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 97,
+      "title": "The first row forwards 1 ETH",
+      "text": "_commitToMint transfers paid, which is this row's 1 ETH, not msg.value. The fee sink receives 1 ETH and the caller is credited one spin."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 61,
+      "occurrence": 2,
+      "title": "Fix: the second row is outside the budget",
+      "text": "budget is 0 and the next row costs 1 ETH, so the loop breaks. No second credit is minted and the escrow is not sent."
+    },
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "The run required two credits",
+      "text": "credits is 1, so require(credited == 2) reverts with two credits. The revert rolls the escrow and the fee payment back, and the sink keeps 0 ETH."
+    }
+  ]
+}

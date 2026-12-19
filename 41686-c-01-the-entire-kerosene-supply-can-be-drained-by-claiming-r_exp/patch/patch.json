@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Divide the reward product by 1e18",
+  "summary": "`_calculateRewards` divides `timeDiff * rewardsRate * liquidity * xp` by 1e18. On these inputs the preview is 1e9 wei instead of the 1e27 supply, so `Exploit.run` reverts before `claimRewards` and the holder is not paid.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Dyad-security-review.md",
+    "note": "Pashov C-01 says to scale XP down: divide by 1e18 after rewardsRate * liquidity, and again when multiplying by xp if XP is still that large. The fixes-review tree fe10994 and later UniswapV3Staking revisions leave the product unchanged, so this is the recommendation rather than a shipped commit. Dividing rewardsRate * liquidity by 1e18 first rounds this reduction's 1 wei of liquidity to 0 before XP is applied. DyadXPv2._computeXP divides by 1e18 once but multiplies by an accrual rate that starts at 1e25, so balanceOfNote is still wad-scaled by the kerosene deposit. The patch divides the full product by 1e18 once, the formula already in the synthetic file's comment and in the control test. One division pays 1e9 wei here; a second division is not applied."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41686-c-01-the-entire-kerosene-supply-can-be-drained-by-claiming-r.sol",
+      "patched": "patch/src/test/41686-c-01-the-entire-kerosene-supply-can-be-drained-by-claiming-r.sol"
+    }
+  ],
+  "test": "test/41686-c-01-the-entire-kerosene-supply-can-be-drained-by-claiming-r_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "preview is not the supply",
+    "label": "Reverts with preview is not the supply: the scaled preview is 1e9 wei, claimRewards never runs, and the holder keeps 1e27 kerosene"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "file": "test/41686-c-01-the-entire-kerosene-supply-can-be-drained-by-claiming-r.sol",
+    "line": 136,
+    "title": "Fix: the reward product is divided by 1e18",
+    "text": "currentRewards calls _calculateRewards. The return is timeDiff * rewardsRate * liquidity * xp / 1e18. With 1 second, rate 1, 1 wei of liquidity and XP of 1e27, that is 1e9 wei, not the supply. Exploit.run compares the preview to the supply and reverts, so the transfer never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41686-c-01-the-entire-kerosene-supply-can-be-drained-by-claiming-r.sol",
+      "line": 170,
+      "title": "The note's XP is set to the kerosene supply",
+      "text": "run() starts as before. balanceOfNote for note 1 becomes 1_000_000_000e18."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41686-c-01-the-entire-kerosene-supply-can-be-drained-by-claiming-r.sol",
+      "line": 171,
+      "title": "The rewards holder approves the staking contract",
+      "text": "The holder still holds the whole supply and approves UniswapV3Staking for it. Nothing has been transferred yet."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41686-c-01-the-entire-kerosene-supply-can-be-drained-by-claiming-r.sol",
+      "line": 173,
+      "title": "A 1 wei liquidity stake is opened, 1 second old",
+      "text": "openStake stores liquidity 1 and lastRewardTime = block.timestamp - 1. rewardsRate is 1."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/41686-c-01-the-entire-kerosene-supply-can-be-drained-by-claiming-r.sol",
+      "line": 136,
+      "title": "Fix: the preview is 1e9 wei, not the supply",
+      "text": "currentRewards reads _calculateRewards. 1 second * rate 1 * 1 wei * 1e27 XP / 1e18 = 1e9 wei. That is the value returned to the preview."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41686-c-01-the-entire-kerosene-supply-can-be-drained-by-claiming-r.sol",
+      "line": 175,
+      "title": "The preview check reverts",
+      "text": "require(preview == SUPPLY) fails with preview is not the supply. claimRewards is never called. The revert rolls the call back, and the holder still has 1e27 kerosene."
+    }
+  ]
+}

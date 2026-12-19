@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Size surplus auctions with WAD and skip the auction at 100%",
+  "summary": "auctionSurplus compares surplusTransferPercentage to WAD and sells surplusAmount.wmul(WAD - surplusTransferPercentage). At 100% (1e18) no auction is opened and only the 3e18 surplus is transferred, so the exploit's 297e18 check reverts and that transfer is rolled back.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/open-dollar/od-contracts/pull/254",
+    "note": "Open Dollar shipped this in PR 254 (commit 3e869efa0aab840c48636838fef4356d6039ec7f): the if and _amountToSell use WAD instead of ONE_HUNDRED_WAD. That commit still emits AuctionSurplus with wmul(ONE_HUNDRED_WAD - pct). This reduction stores that figure in lastAuctionAmountToSell rather than emitting it, so the patch applies WAD there too; otherwise the engine's recorded auction size stays about 99x while the auction house is correct. The Code4rena recommendation (finding 29347) is the same two substitutions and likewise leaves the emit on ONE_HUNDRED_WAD."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/29347-h-01-incorrect-calculations-for-surplus-auction-creation-cau.sol",
+      "patched": "patch/src/test/29347-h-01-incorrect-calculations-for-surplus-auction-creation-cau.sol"
+    }
+  ],
+  "test": "test/29347-h-01-incorrect-calculations-for-surplus-auction-creation-cau_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "inflated amountToSell not demonstrated",
+    "label": "Reverts with inflated amountToSell not demonstrated: no auction is opened, the 297e18 check fails, and the 3e18 transfer is rolled back"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 127,
+    "title": "Fix: 100% does not open a surplus auction",
+    "text": "surplusTransferPercentage is 1e18, and 1e18 < WAD is false. The auction branch is skipped, so startAuction is not called and amountToSell stays 0 instead of 297e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "Same call: auctionSurplus at 100%",
+      "text": "run() calls auctionSurplus with surplusTransferPercentage = 1e18 and surplusAmount = 3e18, the same inputs as the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 127,
+      "title": "Fix: the 100% branch is skipped",
+      "text": "The comparison is now surplusTransferPercentage < WAD. 1e18 < 1e18 is false, so no auction is created and amountToSell is not computed."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 142,
+      "title": "The full 3e18 is still transferred",
+      "text": "The transfer branch is unchanged: surplusAmount.wmul(1e18) is 3e18, and that amount is sent to extraSurplusReceiver. This transfer is inside the same call that is about to revert."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "The 297e18 check fails",
+      "text": "house.lastAmountToSell() is 0, not 297e18. require reverts with inflated amountToSell not demonstrated, so the auction stays uncreated and the 3e18 transfer is rolled back. The engine keeps its 3e18."
+    }
+  ]
+}

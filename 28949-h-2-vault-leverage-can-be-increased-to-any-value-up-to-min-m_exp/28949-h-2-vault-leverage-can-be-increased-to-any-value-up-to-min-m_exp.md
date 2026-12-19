@@ -82,6 +82,47 @@ sequenceDiagram
 
 Apply the invariant before mutating state: accrue interest before adding principal; reject duplicate signers; use checked casts and bounded lengths; validate token/target/DAO identities; use `nonReentrant`; enforce slippage and fee equality; and validate the canonical authority or ownership relationship described by the report.
 
+## Fix
+
+**Cap the redeem by closable, not closable times the buffer.** `quote` returns the collateral that can be redeemed. While the position stays open that amount is `closable`. When `closable` covers the whole position, the cap does not apply: the caller can take the collateral and the resulting leverage is 0. `run()` still uses the report's numbers (position 100, collateral 100, closable 49, leverage 2, buffer 2) and still requires the readout to exceed `leverage * buffer`. No state variable was added or reordered.
+
+```diff
+ contract Exploit { uint256 public newLeverage; bool public harmed; event Proof(uint256 leverage);
++    /// Collateral redeemed while a position remains open. Perennial's hotfix caps this
++    /// by `closable`, not `closable * LEVERAGE_BUFFER`. A full close is not capped.
++    function quote(uint256 currentPosition, uint256 currentCollateral, uint256 closable, uint256 leverage) public pure returns (uint256 maxRedeem, uint256 resulting) {
++        if (closable >= currentPosition) return (currentCollateral, 0);
++        maxRedeem = closable;
++        uint256 newPosition = currentPosition - closable;
++        uint256 newCollateral = currentCollateral - maxRedeem;
++        resulting = newPosition * leverage / newCollateral;
++    }
+     function run() external { uint256 currentPosition=100; uint256 currentCollateral=100; uint256 closable=49; uint256 leverage=2; uint256 buffer=2;
+-        // @> maxRedeem is limited by closable * LEVERAGE_BUFFER, although it is a collateral delta
+-        uint256 maxRedeem=closable*buffer; uint256 newPosition=currentPosition-closable; uint256 newCollateral=currentCollateral-maxRedeem; newLeverage=newPosition*leverage/newCollateral; harmed=newLeverage>leverage*buffer; emit Proof(newLeverage); require(harmed,"leverage bounded"); }
++        (, uint256 resulting) = quote(currentPosition, currentCollateral, closable, leverage); newLeverage=resulting; harmed=newLeverage>leverage*buffer; emit Proof(newLeverage); require(harmed,"leverage bounded"); }
+ }
+```
+
+**Why it stops the exploit.** The vulnerable formula sets the collateral delta to `closable * buffer` (98). The position only falls by 49, to 51, so collateral left is 2 and the readout is `51 * 2 / 2 = 51`. That is above `leverage * buffer` (4): `Proof` emits 51 and `harmed` is stored. The patched cap is 49, collateral left is 51, and the readout is `51 * 2 / 51 = 2`. `require(harmed, "leverage bounded")` reverts, so `newLeverage` stays 0 and `harmed` stays false.
+
+**Provenance.** This is the hotfix Equilibria shipped for Sherlock issue 7: [perennial-v2#156](https://github.com/equilibria-xyz/perennial-v2/pull/156) on v2.0, ported to `StrategyLib` in [perennial-v2#170](https://github.com/equilibria-xyz/perennial-v2/pull/170). Both drop `.mul(LEVERAGE_BUFFER)` on the closable amount and skip the cap when the whole position can be closed. The finding's sample instead applies the buffer to the remaining position's target collateral, which would allow leverage up to `leverage * LEVERAGE_BUFFER`. The patch follows the shipped formula. In this model collateral is already in the same units as position (both start at 100, and leverage is applied only in the readout), so the real contracts' `* price / leverage` conversion is not applied.
+
+**Verified with Foundry.** The patched contract is [patch/src/test/28949-h-2-vault-leverage-can-be-increased-to-any-value-up-to-min-m.sol](patch/src/test/28949-h-2-vault-leverage-can-be-increased-to-any-value-up-to-min-m.sol). [test/28949-h-2-vault-leverage-can-be-increased-to-any-value-up-to-min-m_patch.sol](test/28949-h-2-vault-leverage-can-be-increased-to-any-value-up-to-min-m_patch.sol) runs the same `Exploit.run()` against it.
+
+```bash
+cd evm-hack-registry/28949-h-2-vault-leverage-can-be-increased-to-any-value-up-to-min-m_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `Proof` emits leverage 51, `harmed` stored |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `leverage bounded`; `newLeverage` stays 0 and `harmed` stays false; `quote(100, 100, 49, 2)` returns cap 49 and leverage 2 |
+| `test_patched_partialAndFullRedemptions` (functionality) | PASS: redeeming 20 of 100 keeps leverage 2; redeeming 0 leaves leverage 2; position 80, collateral 100, closable 20 returns cap 20 and leverage 1; a full close returns cap 100 and leverage 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same `run()` against the fixed formula. "Go to the fix" stops on `maxRedeem = closable`.
+
 ## How to reproduce
 
 ```bash

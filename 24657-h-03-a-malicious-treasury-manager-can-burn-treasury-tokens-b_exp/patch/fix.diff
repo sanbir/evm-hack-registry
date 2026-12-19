@@ -1,0 +1,35 @@
+--- a/test/24657-h-03-a-malicious-treasury-manager-can-burn-treasury-tokens-b.sol
++++ b/test/24657-h-03-a-malicious-treasury-manager-can-burn-treasury-tokens-b.sol
+@@ -108,7 +108,7 @@
+     }
+ 
+     /// @notice Verbatim-shape _validateOrder from EIP1271Wallet.sol#L147-L188.
+-    ///         Does NOT check makerFee/takerFee == 0 (the bug).
++    ///         Requires makerFee == 0 and takerFee == 0.
+     function _validateOrder(Order memory order) private view {
+         address makerToken = order.makerToken;
+         address takerToken = order.takerToken;
+@@ -127,6 +127,10 @@
+ 
+         // TakerToken (proceeds) should always be WETH
+         require(takerToken == address(WETH), "taker token must be WETH");
++
++        // No fees allowed
++        require(order.makerFee == 0, "maker fee must be 0");
++        require(order.takerFee == 0, "taker fee must be 0");
+ 
+         address priceOracle = priceOracles[makerToken];
+ 
+@@ -148,12 +152,6 @@
+         uint256 makerPrice = (takerAmount * makerDecimals) / makerAmount;
+ 
+         require(makerPrice >= priceFloor, "slippage is too high");
+-
+-        // FIX: require(order.makerFee == 0 && order.takerFee == 0, "fees must be zero");
+-        // Malicious manager sets makerFee == amount maker receives so treasury nets 0.
+-        // Touch fees without requiring them zero (documents the missing check as executed):
+-        uint256 uncheckedFees = order.makerFee + order.takerFee; // @> VULN: fees never required to be 0
+-        uncheckedFees;
+     }
+ 
+     /// @notice isValidSignature-style gate used before fill.

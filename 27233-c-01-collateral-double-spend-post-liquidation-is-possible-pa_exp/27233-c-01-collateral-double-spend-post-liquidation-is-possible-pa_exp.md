@@ -161,6 +161,45 @@ Also decrement the borrower's `depositAmount` in the `Seize` branch:
  }
 ```
 
+## Fix
+
+**Decrement the borrower's depositAmount on Seize.** `assetTransferOnLoanAction`'s `Seize` branch now subtracts `amount` from the borrower's `depositAmount` in the same update that clears `lockedAmount` and credits the lender. That is the only change: the storage layout and the external interface stay as they are. This is the one-liner Lumin shipped ([commented audit results](https://medium.com/@lumin.finance/lumin-finance-smart-contract-audit-commented-results-e17c9b0fa1ea)).
+
+```diff
+     function assetTransferOnLoanAction(address from, address to, uint256 amount, AssetActionType action) internal {
+         UserDeposit storage userDepositFrom = depositOf[from];
+         UserDeposit storage userDepositTo = depositOf[to];
+         if (action == AssetActionType.Seize) {
+-            userDepositFrom.lockedAmount -= amount; // @> VULN: depositAmount is never decremented alongside lockedAmount
+-            // FIX: userDepositFrom.depositAmount -= amount;
++            userDepositFrom.lockedAmount -= amount;
++            userDepositFrom.depositAmount -= amount;
+             userDepositTo.depositAmount += amount;
+         }
+     }
+```
+
+**Why it stops the exploit.** The run deposits Carol's 1000 and Bob's 500, locks all of Bob's 500, then liquidates it to Alice. It then requires Bob's `depositAmount` to still be 500. After the fix that value is 0, so `run()` reverts with `bob deposit wrongly decremented - bug not present` before Alice or Bob withdraws. The revert rolls the call back: Bob's recovered amount is 0 and the pool's token balance is 0, so Carol is not short. On a completed liquidation of the same 500, Bob's `withdraw(500)` reverts with `insufficient free balance`, Alice withdraws 500, and Carol withdraws her 1000, leaving the pool at 0. A seize of 200 out of a 500 deposit leaves Bob a withdrawable remainder of 300.
+
+**Provenance.** Pashov marks C-01 Resolved and recommends `userDepositFrom.depositAmount -= amount` in the Seize branch ([Lumin security review](https://github.com/pashov/audits/blob/master/solo/pdf/Lumin-security-review.pdf)). Lumin's 1 November 2023 comment says the shipped fix is that one-liner: the borrower's deposits are deducted when the loan is liquidated. No public contract repository or fix commit was found, so the patch is that line and nothing else.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/27233-c-01-collateral-double-spend-post-liquidation-is-possible-pa.sol](patch/src/test/27233-c-01-collateral-double-spend-post-liquidation-is-possible-pa.sol);
+[test/27233-c-01-collateral-double-spend-post-liquidation-is-possible-pa_patch.sol](test/27233-c-01-collateral-double-spend-post-liquidation-is-possible-pa_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 27233-c-01-collateral-double-spend-post-liquidation-is-possible-pa_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_CollateralDoubleSpendPostLiquidation` (control, original code) | PASS: Bob double-spends 500; Carol's 1000 claim exceeds the pool's 500 balance by 500 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `bob deposit wrongly decremented - bug not present`; Bob recovered 0; pool balance 0 |
+| `test_patched_liquidationPaysLenderAndLeavesDepositorWhole` (functionality) | PASS: a full seize of 500 leaves Bob's deposit at 0 and credits Alice 500; Carol withdraws 1000 and the pool ends at 0; a seize of 200 leaves Bob a remainder of 300 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on `userDepositFrom.depositAmount -= amount` in the Seize branch.
+
 ## How to reproduce
 
 ```bash

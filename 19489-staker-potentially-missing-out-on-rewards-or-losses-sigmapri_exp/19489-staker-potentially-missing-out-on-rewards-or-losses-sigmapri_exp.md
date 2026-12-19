@@ -73,6 +73,48 @@ The staker is paid 100e18 instead of 110e18. The 10e18 reward stays in the pool 
 
 Call `updateStrategyRewards` before pricing a withdrawal, so `totalStaked` includes the pending gain.
 
+## Fix
+
+**Fold pending rewards in before a withdrawal is priced.** `withdraw` calls `updateStrategyRewards` before it prices the shares, so `totalStaked` includes `pendingReward`. That is the only change: the storage layout and the external interface stay as they are, and `StakingPoolFixed` is left unchanged.
+
+```diff
+     function withdraw(address who) external virtual {
++        // FIX: fold pending rewards into totalStaked before the shares are priced.
++        updateStrategyRewards();
+         uint256 assets = sharesOf[who] * totalStaked / totalShares;
+         sharesOf[who] = 0;
+         _pay(who, assets);
+     }
+
+     function _pay(address who, uint256 assets) internal virtual {
+-        // @> VULN: the payout uses totalStaked and skips pendingReward, so the staker misses the strategy gain.
+         asset.transfer(who, assets);
+-        // FIX: call updateStrategyRewards before pricing the withdrawal.
+     }
+```
+
+**Why it stops the exploit.** The staker holds 100e18 of a 1000e18 pool, ten percent, and the strategy has earned 100e18 that is still pending. The fair payout is 110e18. `withdraw` now adds that 100e18 to `totalStaked` before the multiplication, so the transfer is 110e18 and `pendingReward` is 0. The run then requires the payout to be the bare stake (`require(paid == STAKE, "paid is not 100e18")`). That check fails, the whole run reverts, and the short payment is rolled back. The same positions, withdrawn directly on the patched pool, pay 110e18.
+
+**Provenance.** This is Sigma Prime's recommendation in the [Linkpool review](https://github.com/sigp/public-audits/blob/master/linkpool/linkpool-2/review.pdf): call `updateStrategyRewards` on the strategies before `withdraw`. The report's resolution says the team added `SlashingKeeper`, which updates rewards only when there is a loss. A profit is still left out of `totalStaked` until something else calls the update, so a staker who withdraws first still misses it. The synthetic pool has one pending gain, so the patch calls its `updateStrategyRewards()` at the start of `StakingPool.withdraw`, the same call `StakingPoolFixed` already uses for the control. The compiler inlines that call, so the traced line is `totalStaked += pendingReward` inside `updateStrategyRewards`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/19489-staker-potentially-missing-out-on-rewards-or-losses-sigmapri.sol](patch/src/test/19489-staker-potentially-missing-out-on-rewards-or-losses-sigmapri.sol);
+[test/19489-staker-potentially-missing-out-on-rewards-or-losses-sigmapri_patch.sol](test/19489-staker-potentially-missing-out-on-rewards-or-losses-sigmapri_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 19489-staker-potentially-missing-out-on-rewards-or-losses-sigmapri_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_withdraw_pays_100e18_instead_of_110e18` (control, original code) | PASS: paid 100e18, fair 110e18, `pendingReward` still 100e18 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `paid is not 100e18`; the same withdrawal pays 110e18 and `pendingReward` is 0 |
+| `test_patched_withdrawPaysFairShare` (functionality) | PASS: with nothing pending the stake comes back as 100e18; with the reward the staker is paid 110e18 and the other staker 990e18, and the pool balance is 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed pool. "Go to the fix" stops on `totalStaked += pendingReward`, the update `withdraw` now runs before it prices the shares.
+
 ## How to reproduce
 
 ```bash

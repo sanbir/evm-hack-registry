@@ -1,0 +1,24 @@
+--- a/test/20227-h-04-kangaroovaultremovecollateral-updates-storage-without-a.sol
++++ b/test/20227-h-04-kangaroovaultremovecollateral-updates-storage-without-a.sol
+@@ -183,9 +183,8 @@
+         emit AddCollateral(positionData.positionId, additionalCollateral);
+     }
+ 
+-    /// @notice Remove collateral from the position. VERBATIM reduction of the
+-    ///         vulnerable Polynomial removeCollateral — it updates accounting
+-    ///         but never calls EXCHANGE.removeCollateral.
++    /// @notice Remove collateral from the position. Accounting is decremented
++    ///         and the same amount is pulled back from the Exchange.
+     function removeCollateral(uint256 collateralToRemove) external requiresAuth nonReentrant {
+         (uint256 markPrice,) = LIQUIDITY_POOL.getMarkPrice();
+         uint256 minColl = positionData.shortAmount.mulWadDown(markPrice);
+@@ -194,7 +193,8 @@
+         require(positionData.totalCollateral >= minColl + collateralToRemove);
+ 
+         usedFunds -= collateralToRemove;
+-        positionData.totalCollateral -= collateralToRemove; // @> VULN: EXCHANGE.removeCollateral is never called, so no collateral is retrieved
++        positionData.totalCollateral -= collateralToRemove;
++        EXCHANGE.removeCollateral(positionData.positionId, collateralToRemove);
+ 
+         emit RemoveCollateral(positionData.positionId, collateralToRemove);
+     }

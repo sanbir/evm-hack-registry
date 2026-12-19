@@ -76,6 +76,53 @@ The bidder receives 1000 purchase tokens while the collateral only covers half o
 
 Value `bidAmount * bidPrice / 1e18` before the shortfall comparison, which is what the retest of commit `e883f0e` describes.
 
+## Fix
+
+**Price the repurchase before the initial collateral check.** `_isInInitialCollateralShortFall` names the bid price and passes `bidAmount * bidPrice / 1e18` to `usdValueOfTokens`. Storage layout and the external interface stay the same. `TermAuctionBidLockerFixed` in the same file is unchanged.
+
+```diff
+-    /// Quoted check: repurchase USD value is `usdValueOfTokens(purchaseToken, bidAmount)`.
+-    function _isInInitialCollateralShortFall(uint256 bidAmount, uint256, uint256 collateral)
++    /// Repurchase USD value is `usdValueOfTokens(purchaseToken, bidAmount * bidPrice / 1e18)`.
++    function _isInInitialCollateralShortFall(uint256 bidAmount, uint256 bidPrice, uint256 collateral)
+         external
+         view
+         returns (bool)
+     {
+         require(msg.sender == address(this), "only self");
+-        // @> VULN: repurchase USD value uses bidAmount and ignores the submitted bid price
+-        Exp memory repurchasePriceUSDValue = termPriceOracle.usdValueOfTokens(purchaseToken, bidAmount);
++        // FIX: price the repurchase (bidAmount * bidPrice / 1e18) before the oracle call
++        Exp memory repurchasePriceUSDValue = termPriceOracle.usdValueOfTokens(purchaseToken, bidAmount * bidPrice / 1e18);
+         uint256 repurchase = repurchasePriceUSDValue.mantissa;
+         bool shortfall = collateral < repurchase;
+         return shortfall;
+```
+
+**Why it stops the exploit.** The attack posts 1000 collateral for a 1000-token bid at price 2. The repurchase is now 2000, so `collateral < repurchase` is true, `lockBid` refunds and returns false, and `run()` reverts with `accepted`. The attacker ends with 0 purchase tokens. The locker still holds its 1000, and the attacker still holds the 1000 collateral.
+
+**Provenance.** Sigma Prime TRM-13 says the retest of commit `e883f0e` made `_isInInitialCollateralShortFall` take the repurchase price into account ([report](https://github.com/sigp/public-audits/blob/master/term-finance/term1/review.pdf)). That commit is not in the public `term-finance-contracts` history. From tag 0.5.25 on, the initial check still values only `bidAmount`, because the live bid price is a hash until reveal; the rate is applied later in `_isInMaintenanceCollateralShortFall` as `bidAmount * (1 + dayCountFraction * bidPrice)`. This model has no reveal step and no day-count fraction, and its price is the repurchase multiple the PoC already uses (price 2 is a 2000 repurchase). The patch applies that multiple before the oracle call. It is the same math as `TermAuctionBidLockerFixed`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/26301-bid-price-not-accounted-for-in-isininitialcollateralshortfa.sol](patch/src/test/26301-bid-price-not-accounted-for-in-isininitialcollateralshortfa.sol);
+[test/26301-bid-price-not-accounted-for-in-isininitialcollateralshortfa_patch.sol](test/26301-bid-price-not-accounted-for-in-isininitialcollateralshortfa_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 26301-bid-price-not-accounted-for-in-isininitialcollateralshortfa_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_undercollateralized_bid_receives_principal` (control, original code) | PASS: the bidder receives 1000 purchase tokens, `released` is 1000, and the priced gap is 1000 |
+| `test_control_priced_repurchase_rejects_bid` (original priced control) | PASS: the bid is rejected, the 1000 principal stays in the locker, and the 1000 collateral is refunded |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `accepted`; attacker purchase balance 0, locker keeps 1000000000000000000000, attacker keeps 1000000000000000000000 collateral |
+| `test_patched_coveredRepurchaseReleasesPrincipal` (functionality) | PASS: 2000 collateral against a 1000 bid at price 2 is accepted; 1000000000000000000000 principal is released and 2000000000000000000000 collateral stays locked |
+| `test_patched_shortfallRefundsCollateral` (functionality) | PASS: `lockBid` returns false; priced repurchase 2000000000000000000000, principal stays 1000000000000000000000, collateral refunded 1000000000000000000000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed locker. "Go to the fix" stops on the `usdValueOfTokens` call that now receives `bidAmount * bidPrice / 1e18`.
+
 ## How to reproduce
 
 ```bash

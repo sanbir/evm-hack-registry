@@ -1,0 +1,23 @@
+--- a/test/41385-h-01-bypassing-maxtokensperuser-limits-for-erc721-dao-pashov.sol
++++ b/test/41385-h-01-bypassing-maxtokensperuser-limits-for-erc721-dao-pashov.sol
+@@ -80,6 +80,7 @@
+ contract Factory {
+     ERC721DAO public dao;
+     uint256 public distributionAmount;
++    bool private entered;
+ 
+     constructor(ERC721DAO _dao) {
+         dao = _dao;
+@@ -94,9 +95,12 @@
+     }
+ 
+     function buyGovernanceTokenERC721DAO(address buyer, uint256 amount) external {
++        require(!entered, "reentered");
++        entered = true;
+         uint256 held = dao.balanceOf(buyer);
+         if (held + amount > dao.maxTokensPerUser()) revert ERC721DAO.MaxTokensMintedForUser(buyer);
+         dao.mintToken(buyer, "", amount);
++        entered = false;
+     }
+ }
+ 

@@ -1,0 +1,19 @@
+--- a/test/28529-reward-sniffing-mixbytes-none-nucypher-markdown.sol
++++ b/test/28529-reward-sniffing-mixbytes-none-nucypher-markdown.sol
+@@ -171,6 +171,7 @@
+     }
+ 
+     function withdrawAll() public {
++        require(escrow.getAllTokens(address(this)) == 0, "Withdraw deposit and reward must be enabled");
+         uint256 balance = token.balanceOf(address(this));
+ 
+         Delegator storage delegator = delegators[msg.sender];
+@@ -196,7 +197,7 @@
+         delegator.withdrawnReward = 0;
+         delegator.depositedTokens = 0;
+ 
+-        // @> VULN: the reward inside `value` is paid and is not added to totalWithdrawnReward.
++        // Paid only after the escrow stake is zero, so staked tokens are not free reward.
+         token.safeTransfer(msg.sender, value);
+ 
+         totalWithdrawnETH = totalWithdrawnETH.sub(delegator.withdrawnETH);

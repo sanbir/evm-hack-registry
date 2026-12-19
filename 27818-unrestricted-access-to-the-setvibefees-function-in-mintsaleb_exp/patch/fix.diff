@@ -1,0 +1,31 @@
+--- a/test/27818-unrestricted-access-to-the-setvibefees-function-in-mintsaleb.sol
++++ b/test/27818-unrestricted-access-to-the-setvibefees-function-in-mintsaleb.sol
+@@ -12,6 +12,8 @@
+ 
+ contract MintSaleBase {
+     uint256 public constant BPS = 10000;
++    // FIX: protocol admin. Exploit deploys this sale, so owner must not be msg.sender.
++    address internal constant PROTOCOL_OWNER = 0x0000000000000000000000000000000000000e01;
+ 
+     address public masterContract;
+     address public owner;
+@@ -22,16 +24,17 @@
+     modifier onlyMasterContractOwner() {
+         if (masterContract != address(0)) {
+             require(msg.sender == MintSaleBase(masterContract).owner(), "not owner");
++        } else {
++            require(msg.sender == owner, "not owner");
+         }
+         _;
+     }
+ 
+     constructor() {
+-        owner = msg.sender;
++        owner = PROTOCOL_OWNER;
+     }
+ 
+     function setVibeFees(address vibeTreasury_, uint256 feeTake_) external onlyMasterContractOwner {
+-        // @> VULN: masterContract is 0, so this write is not limited to owner().
+         vibeTreasury = vibeTreasury_;
+         feeTake = feeTake_;
+     }

@@ -1,0 +1,55 @@
+--- a/test/41091-h-05-exposed-removecredidperaddress-addcredidperaddress-al.sol
++++ b/test/41091-h-05-exposed-removecredidperaddress-addcredidperaddress-al.sol
+@@ -52,7 +52,7 @@
+     }
+ 
+     // Function to add a new credId to the address's list
+-    function _addCredIdPerAddress(uint256 credId_, address sender_) public {
++    function _addCredIdPerAddress(uint256 credId_, address sender_) internal {
+         // Add the new credId to the array
+         _credIdsPerAddress[sender_].push(credId_);
+         // Store the index of the new credId
+@@ -62,7 +62,7 @@
+     }
+ 
+     // Function to remove a credId from the address's list
+-    function _removeCredIdPerAddress(uint256 credId_, address sender_) public {
++    function _removeCredIdPerAddress(uint256 credId_, address sender_) internal {
+         // Check if the array is empty
+         if (_credIdsPerAddress[sender_].length == 0) revert EmptyArray();
+ 
+@@ -73,10 +73,10 @@
+ 
+         // Verify that the credId at the index matches the one we want to remove
+         uint256 credIdToRemove = _credIdsPerAddress[sender_][indexToRemove];
+-        // @> VULN: these helpers are PUBLIC — any caller can pass an arbitrary
+-        // sender_ and strip / reorder that user's credId list, desyncing the
+-        // index map so a later legitimate remove reverts WrongCredId/bounds.
+-        // FIX: make both functions internal (only callable from buy/sell paths).
++        // FIX: these helpers are internal — only buyShareCred / sellShareCred
++        // can pass sender_. An outside call has no selector, so it cannot
++        // strip or reorder a user's credId list or desync the index map.
++        // A legitimate full sell still removes through this function.
+         if (credId_ != credIdToRemove) revert WrongCredId();
+ 
+         // Get the last element in the array
+@@ -148,7 +148,7 @@
+         require(cred.shares(address(victim), CRED_ID) == 10, "victim has no shares");
+ 
+         // === attack: anyone can strip the victim's credId from their list ===
+-        cred._removeCredIdPerAddress(CRED_ID, address(victim));
++        ICredHelpersV1(address(cred))._removeCredIdPerAddress(CRED_ID, address(victim));
+ 
+         require(cred.credCount(address(victim)) == 0, "list not stripped");
+         // Shares are STILL there — only the bookkeeping list was corrupted.
+@@ -167,3 +167,10 @@
+         require(cred.shares(address(victim), CRED_ID) == 10, "shares frozen on victim");
+     }
+ }
++
++// The pre-fix public entry point. The attacker keeps sending the same calldata
++// (same selector and arguments) as in the vulnerable run; the patched Cred no
++// longer exposes it.
++interface ICredHelpersV1 {
++    function _removeCredIdPerAddress(uint256 credId_, address sender_) external;
++}

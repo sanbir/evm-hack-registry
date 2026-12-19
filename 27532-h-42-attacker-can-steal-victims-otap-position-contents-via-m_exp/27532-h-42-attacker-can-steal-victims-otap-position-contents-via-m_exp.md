@@ -84,6 +84,36 @@ Theft of twAML-locked oTAP position contents (YieldBox shares behind tOLP).
 - severity: high
 - platform: code4rena
 
+## Fix
+
+**Require the caller to be the account being exited or unlocked.** `exitPositionAndRemoveCollateral` reverts unless `user` is `msg.sender`. The function's arguments and the contract's storage layout are unchanged.
+
+```diff
+    ) external {
++        require(user == msg.sender, "Magnetar: not authorized");
+        uint256 tOLPId = 0;
+        if (data.exitData.exit) {
+            require(data.exitData.oTAPTokenID > 0, "Magnetar: oTAPTokenID 0");
+```
+
+**Why it stops the exploit.** `run()`'s first call passes the victim as `user` while the exploit contract is `msg.sender`. The new check reverts with `Magnetar: not authorized` before `safeTransferFrom` and before either `unlock`. The victim still owns oTAP 1, the 1000 shares stay locked in tOLP, and the attacker's share balance stays 0.
+
+**Provenance.** This is the authorization check recommended in [Code4rena 2023-07 Tapioca H-42](https://github.com/code-423n4/2023-07-tapioca-findings/issues/936) (finding 27532). Tapioca confirmed that issue. The later Magnetar rewrite enforces the same condition in `_checkSender`, with an extra allowance for a Cluster-whitelisted caller. This reduction has no Cluster. The recommendation also says not to accept arbitrary targets; a target allowlist stored on this module would be chosen by the exploit that deploys it, so it is not part of the patch. The patch is not a caller denylist.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/27532-h-42-attacker-can-steal-victims-otap-position-contents-via-m.sol](patch/src/test/27532-h-42-attacker-can-steal-victims-otap-position-contents-via-m.sol). [test/27532-h-42-attacker-can-steal-victims-otap-position-contents-via-m_patch.sol](test/27532-h-42-attacker-can-steal-victims-otap-position-contents-via-m_patch.sol) runs the same `Exploit` against it. The control is the original test.
+
+```bash
+cd 27532-h-42-attacker-can-steal-victims-otap-position-contents-via-m_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_steal_otap_shares_via_magnetar` (control, original code) | PASS: attacker balance equals 1000 shares |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Magnetar: not authorized`; oTAP stays with the victim; 1000 shares stay locked |
+| `test_patched_ownerExitUnlocksSharesToSelf` (owner exit and unlock) | PASS: the owner receives 1000 shares and the oTAP is consumed |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed module. "Go to the fix" stops on the `user == msg.sender` check that reverts.
+
 ## Sources
 
 - [AuditVault finding #27532](https://github.com/Auditware/AuditVault/blob/main/findings/27532-h-42-attacker-can-steal-victims-otap-position-contents-via-m.md)

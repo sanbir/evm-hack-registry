@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear the helper's allowance when addFunds reverts",
+  "summary": "The catch in `fulfill` still pays the user, then `approve(callTo, 0)`. A failed helper no longer keeps the 1000 approval, so it cannot `transferFrom` the next deposit.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/connext/monorepo/pull/39",
+    "note": "Code4rena H-05 recommended resetting the approval when IFulfillHelper fails, or placing it inside the try/catch. Connext shipped the reset in nxtp PR 39 (monorepo commit c67e4a1): FulfillInterpreter.execute increases the allowance, and on a failed external call transfers to the fallback then decreaseERC20Allowance(callTo, amount). This PoC sets the allowance with approve(callTo, toSend), and a reverting addFunds rolls back any spend, so the allowance is still exactly toSend. approve(callTo, 0) is that decrease. TransactionManagerFixed, the control already in the file, is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/25506-h-05-approval-is-not-reset-if-the-call-to-ifulfillhelper-fai.sol",
+      "patched": "patch/src/test/25506-h-05-approval-is-not-reset-if-the-call-to-ifulfillhelper-fai.sol"
+    }
+  ],
+  "test": "test/25506-h-05-approval-is-not-reset-if-the-call-to-ifulfillhelper-fai_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "allowance left",
+    "label": "Reverts with allowance left: the catch cleared the 1000 approval, so the run never pulls the next deposit"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 78,
+    "occurrence": 3,
+    "title": "Fix: the catch clears the helper's allowance",
+    "text": "addFunds reverted and the 1000 was sent to the user. The helper did not spend the approval, so approve(callTo, 0) sets that allowance back to 0 before fulfill returns."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Same attack: fund the bridge with 1000",
+      "text": "run() mints 1000 NEXT to the bridge, the amount fulfill will try to hand to the helper."
+    },
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Fulfill through the helper",
+      "text": "The bridge approves the helper, then calls addFunds. The helper reverts, so the catch runs."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 74,
+      "title": "The helper is approved for 1000",
+      "text": "approve(callTo, toSend) still runs before the external call. The allowance is 1000 until the catch clears it."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 77,
+      "title": "The catch pays the user",
+      "text": "addFunds reverted. The 1000 is transferred to the user, the same fallback as before."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 78,
+      "occurrence": 3,
+      "title": "Fix: the allowance is set back to 0",
+      "text": "The helper never spent the approval, so approve(callTo, 0) clears it. fulfill returns with allowance(bridge, helper) equal to 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "The leftover-allowance check reverts",
+      "text": "run() requires the allowance to still be 1000. It is 0, so the call reverts with allowance left. The mint, the payment and the later pull are rolled back: the sink holds 0 and the bridge is not drained."
+    }
+  ]
+}

@@ -72,6 +72,44 @@ The account that asked for one restoration of 100 loses the second 100 as well. 
 
 Put a nonce in RestoreData, or store that the signature was used, and reject the second restore.
 
+## Fix
+
+**Record the restore digest and reject a second use.** `restore` stores `keccak256(abi.encode(account, amount))` after the signer check and reverts with `replay` if that digest is already stored. The signature check, the credit debit, and the transfer are unchanged. One mapping is appended; nothing else in the layout or the `restore` arguments changes.
+
+```diff
+     mapping(address => uint256) public credit;
++    mapping(bytes32 => bool) public used;
+
+     function restore(address account, uint256 amount, bytes calldata sig) external {
+         bytes32 hash = keccak256(abi.encode(account, amount));
+         require(_recover(hash, sig) == account, "signer");
++        if (used[hash]) revert("replay");
++        used[hash] = true;
+         credit[account] -= amount;
+-        // @> VULN: RestoreData has no nonce and is not rooted to a single RestorationTX.
+         token.transfer(msg.sender, amount);
+     }
+```
+
+**Why it stops the exploit.** `run()` submits the same signature twice. The first call records the digest and would transfer 100. The second call hits `if (used[hash]) revert("replay")` and reverts the whole `run()`, so the server's balance stays 0 and the credit write does not remain. A different signed amount is a different digest: after a first payment of 100, a signed request for 50 still pays, and the server holds 150 with 50 of credit left.
+
+**Provenance.** Spearbit's recommendation is to add a nonce to `RestoreData`, root the signature to one restoration transaction, or allow only one restoration per account. The report URL cited by the finding (`Overprotocol-Spearbit-vCISO-May-2024.pdf`) no longer resolves. The public kairos `ethanos` branch (`core/types/restore_data.go` at `20f5871e52`, and `EVM.Restore`) still does not record the message, so this is that recommendation applied here. A nonce inside the digest would reject the precomputed signature this model uses. The PoC's control contract sets `used[account]`, which also blocks a later different request; this patch records the digest instead.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/40983-malicious-restoration-servers-can-replay-restoredata-message.sol](patch/src/test/40983-malicious-restoration-servers-can-replay-restoredata-message.sol). [test/40983-malicious-restoration-servers-can-replay-restoredata-message_patch.sol](test/40983-malicious-restoration-servers-can-replay-restoredata-message_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 40983-malicious-restoration-servers-can-replay-restoredata-message_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_second_restore_moves_100` (control, original code) | PASS: first move 100, second move 100, server balance 200, credit 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `replay`; server balance 0, credit 0 |
+| `test_patched_firstRestorePaysOnce` (functionality) | PASS: first payment 100, the same digest reverts, a signed request for 50 pays; credit left 50, server holds 150 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed desk. "Go to the fix" stops on `if (used[hash]) revert("replay")`, where the second restore reverts.
+
 ## How to reproduce
 
 ```bash

@@ -80,6 +80,50 @@ The vault's early redeem returns 150 RA instead of 1,500 RA. The missing 1,350 R
 
 Pass the preview's minimum RA and CT into `removeLiquidity` and `swapExactTokensForTokens`, and pass a deadline that is not `block.timestamp`. That is the fix the contest recommended and the team applied in Cork pull 76, aside from the deadline item they left open.
 
+## Fix
+
+**Revert early redeem when RA is below the issuance preview.** `redeemEarly` still calls `removeLiquidity` and `swapExactTokensForTokens` with minimums of 0. After both calls it requires the RA received to be at least the amount that same LP returns against the reserves `seed` stored in `issuedRa`. `issuedRa` is appended on `Pool` and latched on the first `seed`. `redeemEarly()` keeps its signature. This is the check Cork shipped in [PR 69](https://github.com/Cork-Technology/Depeg-swap/pull/69).
+
+```diff
+     mapping(address => uint256) public lpOf;
++    uint256 public issuedRa;
+
+         lpOf[market] = raReserve / 2;
++        if (issuedRa == 0) {
++            require(ctReserve == raReserve, "issued");
++            issuedRa = raReserve;
++        }
+
+             // FIX: pass amountOutMin from the preview and a deadline ahead of this block.
+         }
++        // Cork checks the RA received after both router calls. The floor is this LP
++        // priced against the reserves seed recorded, which a redeem preview would have quoted.
++        uint256 issued = pool.issuedRa();
++        uint256 minRa = lp + (lp * (issued - lp)) / issued;
++        require(raAmt >= minRa, "InsufficientOutputAmount");
+         raGot = raAmt;
+```
+
+**Why it stops the exploit.** The sandwich moves the pool to 200 RA and 20,000 CT before `redeemEarly`. The router calls then return 100 RA from the LP burn and 50 RA from the CT sale, 150 RA in total. The floor for the vault's 1,000 LP against the recorded 2,000/2,000 reserves is 1,500 RA. `run()` reverts with `InsufficientOutputAmount`, and the burn, the sale and the front-run roll back. The vault still holds 1,000 LP, `raGot` is 0, and the attacker still holds 18,000 CT. The same redeem on a fresh 2,000/2,000 pool returns 1,500 RA and passes the check.
+
+**Provenance.** Cork [PR 69](https://github.com/Cork-Technology/Depeg-swap/pull/69) checks the RA received after the AMM calls and reverts `InsufficientOutputAmount` when it is below the caller's `amountOutMin`. The router minimums stay 0. [PR 76](https://github.com/Cork-Technology/Depeg-swap/pull/76) later passes a caller deadline into those router calls. This model's router ignores its deadline argument, and the demonstrated sandwich is a single transaction, so the patch is the RA check. `redeemEarly()` takes no `amountOutMin`, and the PoC's caller is the attacker, so the floor is the issuance preview: the RA this LP returns at the 1:1 reserves `seed` recorded, which is the control redeem of 1,500 RA. `issuedRa` latches on the first `seed`. The Remediation section describes preview minimums passed into the router calls and says the deadline was left open. The shipped slippage fix is the post-swap check in PR 69, and PR 76 is what adds the deadline.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41475-h-1-lack-of-slippage-protection-leads-to-loss-of-protocol-fu.sol](patch/src/test/41475-h-1-lack-of-slippage-protection-leads-to-loss-of-protocol-fu.sol). [test/41475-h-1-lack-of-slippage-protection-leads-to-loss-of-protocol-fu_patch.sol](test/41475-h-1-lack-of-slippage-protection-leads-to-loss-of-protocol-fu_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 41475-h-1-lack-of-slippage-protection-leads-to-loss-of-protocol-fu_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_zero_slippage_redeems_150_ra` (control, original code) | PASS: vault receives 150 RA; attacker CT is 19,459.459459459459459459, profit 1,459.459459459459459459 |
+| `test_control_unskewed_redeem_returns_1500_ra` (original code) | PASS: the unskewed redeem returns 1,500 RA |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `InsufficientOutputAmount`; vault LP stays 1,000, `raGot` stays 0, attacker CT stays 18,000 |
+| `test_patched_unskewedRedeemReturns1500Ra` (honest redeem) | PASS: the unskewed redeem returns 1,500 RA and the other LP holder keeps 1,000 LP |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the `InsufficientOutputAmount` check, where 150 RA is below the 1,500 RA floor.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,25 @@
+--- a/test/26042-h-08-due-to-inadequate-checks-an-adversary-can-call-branchbr.sol
++++ b/test/26042-h-08-due-to-inadequate-checks-an-adversary-can-call-branchbr.sol
+@@ -117,8 +117,13 @@
+         port = address(this); // simplified: agent holds deposits
+     }
+ 
+-    /// @dev VERBATIM — no owner check (the bug).
++    error NotDepositOwner();
++
++    /// @dev Only the deposit's owner may retrieve it.
+     function retrieveDeposit(uint32 _depositNonce) external payable {
++        //Check if deposit belongs to message sender
++        if (getDeposit[_depositNonce].owner != msg.sender) revert NotDepositOwner();
++
+         //Encode Data for cross-chain call.
+         bytes memory packedData = abi.encodePacked(
+             bytes1(0x08),
+@@ -128,7 +133,6 @@
+         );
+         //Update State and Perform Call
+         _sendRetrieveOrRetry(packedData);
+-        // FIX: require(msg.sender == getDeposit[_depositNonce].owner, "not owner");
+     }
+ 
+     function _sendRetrieveOrRetry(bytes memory packedData) internal {

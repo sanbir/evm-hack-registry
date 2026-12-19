@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Set stored_balances from the pre-transfer live balance",
+  "summary": "`removeLiquidity` now sets `storedBalances` to the pre-transfer `balanceOf` minus the amount sent, instead of subtracting that amount from the stale stored figure. A positive rebase is included in the live balance, so the update cannot underflow and the LP is paid.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/curvefi/stableswap-ng/commit/5207bd1cf5d476652d8071d3a615c5af82fd5ceb",
+    "note": "MixBytes recommended that stored_balances account for rebases and gave no sample. Curve's commit 5207bd1 (2023-09-14, message \"mixbytes auditor comment. fix: gulp while transfer out; but gulp into stored_balances\") caches balanceOf before the transfer and assigns stored_balances = coin_balance - amount, replacing stored_balances -= amount, in both CurveStableSwapNG and CurveStableSwapMetaNG. The same commit adds test_rebase: donate tokens, then remove_liquidity must not revert. Commit cf74a8869218 (2023-11-27) later limits that gulp to pools that contain rebasing tokens; non-rebasing pools subtract as before. This reduction's coin is rebasing, so the patch always uses the gulp assignment. The file already reads live before the transfer; only the stored update changes. The syncRewards flag, constructor, and storage layout stay, so the exploit still compiles. The flag is no longer what lets a withdrawal succeed."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27687-rebasing-rewards-will-get-stuck-on-the-contract-mixbytes-non.sol",
+      "patched": "patch/src/test/27687-rebasing-rewards-will-get-stuck-on-the-contract-mixbytes-non.sol"
+    }
+  ],
+  "test": "test/27687-rebasing-rewards-will-get-stuck-on-the-contract-mixbytes-non_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reverted",
+    "label": "Reverts with reverted: the withdrawal pays 1100 and sets stored_balances to 0, so the run's check that removal failed does not hold"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 58,
+    "title": "Fix: stored_balances is the live balance minus the amount sent",
+    "text": "removeLiquidity cached the pool's balanceOf, 1100, before the transfer. It pays that 1100 to the LP and sets storedBalances to 1100 - 1100. The old storedBalances -= 1100 started from 1000 and underflowed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "Same run: deposit 1000",
+      "text": "run() starts as before. The LP's 1000 is minted into the pool and stored_balances is set to 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "The coin rebases by 100",
+      "text": "Another 100 is minted to the pool. stored_balances is still 1000. The live balance is 1100."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "The live balance is 1100",
+      "text": "balanceOf(pool) is principal plus reward. A full withdrawal pays that whole balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "The LP removes liquidity",
+      "text": "removeLiquidity computes the payout from the live balance, 1100, and transfers it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 58,
+      "title": "Fix: stored_balances becomes 0",
+      "text": "storedBalances is set to the pre-transfer live balance minus the amount sent: 1100 - 1100. The subtraction from the stale 1000 never happens, so the call does not revert and the LP is paid 1100."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "The run still requires the removal to have failed",
+      "text": "Removal succeeded, so removeReverted is false. require(removeReverted, \"reverted\") reverts and the whole run is rolled back. Nothing is left stuck in a pool."
+    }
+  ]
+}

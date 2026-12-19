@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the pending performance fee from the open share price",
+  "summary": "While a position is open, getTokenPrice subtracts premiumCollected.mulWadDown(performanceFee), the same fee _resetTrade charges on close. The open price is 1.4e18 instead of 1.5e18, so Exploit.run reverts on its inflated-price check before either holder is paid.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2023-03-polynomial-findings/issues/161",
+    "note": "Code4rena H-05 (peakbolt) recommends adding premiumCollected.mulWadDown(performanceFee) to the getTokenPrice subtraction so it matches _resetTrade. Polynomial (mubaris) confirmed. Findings commit 591b33a only files the issue; the contest source repo is gone and no separate fix commit was found. The patch is that one-line change."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20228-h-05-uneven-deduction-of-performance-fee-causes-some-kangaro.sol",
+      "patched": "patch/src/test/20228-h-05-uneven-deduction-of-performance-fee-causes-some-kangaro.sol"
+    }
+  ],
+  "test": "test/20228-h-05-uneven-deduction-of-performance-fee-causes-some-kangaro_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "open price wrong",
+    "label": "Reverts with open price wrong: the open price is 1.4e18 once the fee is reserved, so neither holder withdraws and the vault keeps its 30e18 sUSD"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 188,
+    "title": "Fix: the open price subtracts the pending performance fee",
+    "text": "getTokenPrice subtracts premiumCollected.mulWadDown(performanceFee) along with usedFunds and the short's mark value. On 10e18 of premium at a 20% fee that is 2e18, so the open position is worth 28e18 and the share price is 1.4e18, not 1.5e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 271,
+      "title": "Same run: both holders still have 10e18 shares",
+      "text": "run() starts as before. Holders 2 and 3 each hold 10e18 shares from equal 10e18 deposits, and the vault still holds 30e18 sUSD."
+    },
+    {
+      "contract": "exploit",
+      "line": 275,
+      "title": "The run reads the open-position price",
+      "text": "The position is still open, with 10e18 of premium collected and performanceFee at 20%. The run asks getTokenPrice and then requires that price to be the old 1.5e18."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 187,
+      "title": "The premium is still counted in full",
+      "text": "totalValue starts at totalFunds + premiumCollected + totalMargin + totalCollateral: 20e18 + 10e18 = 30e18. Margin, collateral and the short are zero in this setup."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 188,
+      "title": "Fix: 2e18 of performance fee comes off that value",
+      "text": "The subtraction now includes premiumCollected.mulWadDown(performanceFee), which is 2e18. totalValue is 28e18, the same net the close will leave after the fee."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 190,
+      "title": "The share price returned is 1.4e18",
+      "text": "28e18 divided by the 20e18 supply is 1.4e18. Each 10e18-share holder is priced at 14e18, fee included."
+    },
+    {
+      "contract": "exploit",
+      "line": 276,
+      "title": "The inflated-price check reverts",
+      "text": "require(priceOpen == 1.5e18) fails with open price wrong. The run stops before either withdrawal and before _resetTrade, so both holders keep 10e18 shares, the fee sink holds 0, and the vault keeps 30e18 sUSD."
+    }
+  ]
+}

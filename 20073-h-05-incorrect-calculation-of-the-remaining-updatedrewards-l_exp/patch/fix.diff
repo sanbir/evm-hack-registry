@@ -1,0 +1,73 @@
+--- a/src/ajna/src/RewardsManager.sol
++++ b/src/ajna/src/RewardsManager.sol
+@@ -7,21 +7,21 @@
+ import { ReentrancyGuard } from '@openzeppelin/contracts/security/ReentrancyGuard.sol';
+ import { SafeERC20 }       from '@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol';
+ 
+-import { IPool }                        from './interfaces/pool/IPool.sol';
+-import { IPositionManager }             from './interfaces/position/IPositionManager.sol';
+-import { IPositionManagerOwnerActions } from './interfaces/position/IPositionManagerOwnerActions.sol';
++import { IPool }                        from '../../../../../src/ajna/src/interfaces/pool/IPool.sol';
++import { IPositionManager }             from '../../../../../src/ajna/src/interfaces/position/IPositionManager.sol';
++import { IPositionManagerOwnerActions } from '../../../../../src/ajna/src/interfaces/position/IPositionManagerOwnerActions.sol';
+ import {
+     IRewardsManager,
+     IRewardsManagerOwnerActions,
+     IRewardsManagerState,
+     IRewardsManagerDerivedState
+-} from './interfaces/rewards/IRewardsManager.sol';
+-import { StakeInfo, BucketState } from './interfaces/rewards/IRewardsManagerState.sol';
+-
+-import { PositionManager } from './PositionManager.sol';
++} from '../../../../../src/ajna/src/interfaces/rewards/IRewardsManager.sol';
++import { StakeInfo, BucketState } from '../../../../../src/ajna/src/interfaces/rewards/IRewardsManagerState.sol';
+ 
+-import { Maths } from './libraries/internal/Maths.sol';
++import { PositionManager } from '../../../../../src/ajna/src/PositionManager.sol';
+ 
++import { Maths } from '../../../../../src/ajna/src/libraries/internal/Maths.sol';
++
+ /**
+  *  @title  Rewards (staking) Manager contract
+  *  @notice Pool lenders can optionally mint `NFT` that represents their positions.
+@@ -546,7 +546,7 @@
+         if (rewardsClaimedInEpoch_ + newRewards_ > rewardsCapped) {
+ 
+             // set claim reward to difference between cap and reward
+-            newRewards_ = rewardsCapped - rewardsClaimedInEpoch_;
++            newRewards_ = rewardsClaimedInEpoch_ > rewardsCapped ? 0 : rewardsCapped - rewardsClaimedInEpoch_;
+         }
+     }
+ 
+@@ -722,7 +722,7 @@
+                 // update total tokens claimed for updating bucket exchange rates tracker
+                 if (rewardsClaimedInEpoch + updatedRewards_ >= rewardsCap) {
+                     // if update reward is greater than cap, set to remaining difference
+-                    updatedRewards_ = rewardsCap - rewardsClaimedInEpoch;
++                    updatedRewards_ = rewardsClaimedInEpoch > rewardsCap ? 0 : rewardsCap - rewardsClaimedInEpoch;
+                 }
+ 
+                 // accumulate the full amount of additional rewards
+--- a/test/20073-h-05-incorrect-calculation-of-the-remaining-updatedrewards-l.sol
++++ b/test/20073-h-05-incorrect-calculation-of-the-remaining-updatedrewards-l.sol
+@@ -14,13 +14,13 @@
+ pragma solidity 0.8.14;
+ 
+ import { ERC20 } from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+-import { ERC20Pool }         from "../src/ajna/src/ERC20Pool.sol";
+-import { ERC20PoolFactory }  from "../src/ajna/src/ERC20PoolFactory.sol";
+-import { ERC721PoolFactory } from "../src/ajna/src/ERC721PoolFactory.sol";
+-import { PositionManager }   from "../src/ajna/src/PositionManager.sol";
+-import { RewardsManager }    from "../src/ajna/src/RewardsManager.sol";
+-import { IPositionManager }  from "../src/ajna/src/interfaces/position/IPositionManager.sol";
+-import { IPositionManagerOwnerActions } from "../src/ajna/src/interfaces/position/IPositionManagerOwnerActions.sol";
++import { ERC20Pool }         from "../../../src/ajna/src/ERC20Pool.sol";
++import { ERC20PoolFactory }  from "../../../src/ajna/src/ERC20PoolFactory.sol";
++import { ERC721PoolFactory } from "../../../src/ajna/src/ERC721PoolFactory.sol";
++import { PositionManager }   from "../../../src/ajna/src/PositionManager.sol";
++import { RewardsManager }    from "../src/ajna/src/RewardsManager.sol"; // patched copy
++import { IPositionManager }  from "../../../src/ajna/src/interfaces/position/IPositionManager.sol";
++import { IPositionManagerOwnerActions } from "../../../src/ajna/src/interfaces/position/IPositionManagerOwnerActions.sol";
+ 
+ contract MintableToken is ERC20 {
+     constructor(string memory n, string memory s) ERC20(n, s) {}

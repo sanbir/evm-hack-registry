@@ -1,0 +1,20 @@
+--- a/test/19489-staker-potentially-missing-out-on-rewards-or-losses-sigmapri.sol
++++ b/test/19489-staker-potentially-missing-out-on-rewards-or-losses-sigmapri.sol
+@@ -64,15 +64,15 @@
+     }
+ 
+     function withdraw(address who) external virtual {
++        // FIX: fold pending rewards into totalStaked before the shares are priced.
++        updateStrategyRewards();
+         uint256 assets = sharesOf[who] * totalStaked / totalShares;
+         sharesOf[who] = 0;
+         _pay(who, assets);
+     }
+ 
+     function _pay(address who, uint256 assets) internal virtual {
+-        // @> VULN: the payout uses totalStaked and skips pendingReward, so the staker misses the strategy gain.
+         asset.transfer(who, assets);
+-        // FIX: call updateStrategyRewards before pricing the withdrawal.
+     }
+ }
+ 

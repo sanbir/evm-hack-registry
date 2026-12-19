@@ -78,6 +78,43 @@ The offeror is short 4,900 purchase tokens. Those tokens sit in the auction with
 
 Pass `unrevealedOffers[i].amount` to the refund. Do not index `sortedOffers` with the unrevealed-offer index.
 
+## Fix
+
+**Refund the unrevealed offer's own amount.** `cancel` passes `unrevealedAmount[i]` to `_pay` instead of `sortedAmount[i]`. That is the only change: the storage layout, the interface, `_pay`, and `CancelAuctionFixed26293` are as before. This is the argument [TermAuction.cancelAuction](https://github.com/term-finance/term-finance-contracts/blob/main/contracts/TermAuction.sol) passes for an unrevealed offer (`unrevealedOffers[i].amount`).
+
+```diff
+     function cancel() external returns (uint256 refunded) {
+         for (uint256 i = 0; i < count; i++) {
+-            // @> VULN: sortedOffers[i].amount is refunded. The unrevealed offer's own amount is not.
+-            refunded = _pay(unrevealedOfferor[i], sortedAmount[i]);
++            // FIX: refund the unrevealed offer's own amount, not sortedOffers[i].amount.
++            refunded = _pay(unrevealedOfferor[i], unrevealedAmount[i]);
+         }
+     }
+```
+
+**Why it stops the exploit.** The run locks 5,000 and records a revealed amount of 100 at the same index. `cancel` used to transfer 100 and leave 4,900 in the auction. It now transfers 5,000. The run then requires `refunded == 100`, which fails with `refunded`, and the whole run is rolled back, so the 4,900 does not stay in the auction. The same inputs, without that check, return 5,000 to the offeror and leave 0 in the auction.
+
+**Provenance.** Sigma Prime TRM-03 says the cancel loop must pass `unrevealedOffers[i].amount`. The report's resolution says a retest of commit `e883f0e` confirmed that. That hash is not in the public [term-finance-contracts](https://github.com/term-finance/term-finance-contracts) history, which starts at the 2023-10-17 import `7951c5b`; that import already passes `unrevealedOffers[i].amount` in `cancelAuction` and `completeAuction`. The patch is that one-argument change in this reduction. `CancelAuctionFixed26293` is left as the existing control.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/26293-cancelling-an-auction-refunds-the-wrong-amount-for-unreveale.sol](patch/src/test/26293-cancelling-an-auction-refunds-the-wrong-amount-for-unreveale.sol);
+[test/26293-cancelling-an-auction-refunds-the-wrong-amount-for-unreveale_patch.sol](test/26293-cancelling-an-auction-refunds-the-wrong-amount-for-unreveale_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 26293-cancelling-an-auction-refunds-the-wrong-amount-for-unreveale_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_wrong_refund` (control, original code) | PASS: parked 5000e18, refunded 100e18, stuck 4900e18, control refund 5000e18, control left 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `refunded`; the same inputs then refund 5000e18 and leave 0 in the auction |
+| `test_patched_cancelRefundsUnrevealedAmount` (functionality) | PASS: matching amounts refund 5000e18 and empty the auction; an unrevealed amount of 2500e18 against a revealed 100e18 refunds 2500e18 and leaves 2500e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed cancel. "Go to the fix" stops on the `_pay` call that now passes `unrevealedAmount[i]`.
+
 ## How to reproduce
 
 ```bash

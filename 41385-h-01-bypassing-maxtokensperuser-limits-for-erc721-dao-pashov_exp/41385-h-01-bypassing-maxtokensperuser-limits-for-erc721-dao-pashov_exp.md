@@ -83,6 +83,43 @@ The buyer holds 20 ERC721 governance tokens. The DAO set the per-user cap at 15.
 
 Put a reentrancy lock around `buyGovernanceTokenERC721DAO`, or mint with `_mint` and update the accounted balance before any external call. The report recommends a reentrancy guard or checks-effects-interactions.
 
+## Fix
+
+**Lock `buyGovernanceTokenERC721DAO` until the purchase finishes.** The buy sets `entered` before `mintToken` and clears it after the purchase returns. One bool is appended after `distributionAmount`. The function signature stays the same, and `ERC721DAO`, `FactoryGuarded`, and `Exploit` stay as they were.
+
+```diff
+     uint256 public distributionAmount;
++    bool private entered;
+
+     function buyGovernanceTokenERC721DAO(address buyer, uint256 amount) external {
++        require(!entered, "reentered");
++        entered = true;
+         uint256 held = dao.balanceOf(buyer);
+         if (held + amount > dao.maxTokensPerUser()) revert ERC721DAO.MaxTokensMintedForUser(buyer);
+         dao.mintToken(buyer, "", amount);
++        entered = false;
+     }
+```
+
+**Why it stops the exploit.** The buyer asks for 10, `_safeMint` delivers id 1, and `onERC721Received` asks for another 10 while the balance is 1. The outer buy still holds the lock, so the nested call reverts with `reentered`. `Exploit` does not catch that revert, so `run()` reverts with it. The buyer holds 0 tokens, `_tokenIdTracker` stays 0, and `maxTokensPerUser` stays 15. An honest buy of 10 and then 5 still reaches exactly 15, and one more token reverts with `MaxTokensMintedForUser`. A receiver that swallows the nested buy keeps the first 10.
+
+**Provenance.** Pashov H-01 recommends a reentrancy guard or checks-effects-interactions ([StationX security review](https://github.com/pashov/audits/blob/master/team/md/StationX-security-review.md)). The published report includes no sponsor fix commit, and `StationX-Network/smartcontract` at `de6dbb69` is not a public repository. This patch is the guard, the same lock already used by this PoC's `FactoryGuarded` control. The bool sits after `distributionAmount`.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41385-h-01-bypassing-maxtokensperuser-limits-for-erc721-dao-pashov.sol](patch/src/test/41385-h-01-bypassing-maxtokensperuser-limits-for-erc721-dao-pashov.sol). [test/41385-h-01-bypassing-maxtokensperuser-limits-for-erc721-dao-pashov_patch.sol](test/41385-h-01-bypassing-maxtokensperuser-limits-for-erc721-dao-pashov_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 41385-h-01-bypassing-maxtokensperuser-limits-for-erc721-dao-pashov_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reenter_mints_20_when_max_is_15` (control, original code) | PASS: balance 20, `maxTokensPerUser` 15 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `reentered`; balance 0; `_tokenIdTracker` 0; max 15 |
+| `test_patched_honestBuyRespectsCap` (honest buys) | PASS: an EOA and a contract buyer each hold 15, and a 16th token reverts; a receiver that swallows the nested buy holds 10 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed factory. "Go to the fix" stops on `require(!entered)`, which reverts the nested buy.
+
 ## How to reproduce
 
 ```bash

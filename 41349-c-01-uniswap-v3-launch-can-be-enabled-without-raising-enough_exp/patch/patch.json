@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Gate the Uniswap v3 launch on tokens sold",
+  "summary": "enableUniswapV3Launch now requires sold[tokenId] >= TOKENS_FOR_LIQUIDITY (835) instead of unit price >= 820. A buy of 820 tokens no longer commits the launch, so the 15 ETH gap is not taken from the other token's reserve.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Groupcoin-security-review.md",
+    "note": "Pashov C-01 recommends gating enableUniswapV3Launch on the Groupcoin totalSupply so enough ETH has been paid to cover token1Amount. The reviewed tree (ControlCplusControlV/groupcoin at ebcf64a) returns 404 and the report has no fix commit, so this is the recommendation rather than a shipped patch. This reduction has no Groupcoin ERC20; sold[tokenId] is the tokens purchased, which is what totalSupply would count before the liquidity mint. The check is the one already noted in the PoC. Pricing here is 1 ETH per token, so 835 sold means raised ETH equals the 835 ETH the pool takes and the shortfall is 0. otherRaised is not touched. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41349-c-01-uniswap-v3-launch-can-be-enabled-without-raising-enough.sol",
+      "patched": "patch/src/test/41349-c-01-uniswap-v3-launch-can-be-enabled-without-raising-enough.sol"
+    }
+  ],
+  "test": "test/41349-c-01-uniswap-v3-launch-can-be-enabled-without-raising-enough_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not enough sold",
+    "label": "Reverts with not enough sold: 820 tokens were bought and liquidity needs 835, so the launch does not commit and the pool receives no ETH"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/41349-c-01-uniswap-v3-launch-can-be-enabled-without-raising-enough.sol",
+    "line": 81,
+    "title": "Fix: 820 sold is short of the 835 the pool needs",
+    "text": "enableUniswapV3Launch requires sold[tokenId] >= TOKENS_FOR_LIQUIDITY. This token has sold 820. The require reverts with not enough sold before any ETH is moved, so the other reserve is not reduced and the pool is not funded."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41349-c-01-uniswap-v3-launch-can-be-enabled-without-raising-enough.sol",
+      "line": 107,
+      "title": "Another token's reserve is credited 20 ETH",
+      "text": "run() starts as before. That 20 ETH was raised by a different Groupcoin and is sitting in the factory."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41349-c-01-uniswap-v3-launch-can-be-enabled-without-raising-enough.sol",
+      "line": 110,
+      "title": "820 tokens of this Groupcoin are bought",
+      "text": "The report's gap is 8,200,000 sold against about 8,357,142 required. Here that ratio is 820 against 835. Raised ETH is 820."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/41349-c-01-uniswap-v3-launch-can-be-enabled-without-raising-enough.sol",
+      "line": 77,
+      "title": "This token's raise is 820 ETH",
+      "text": "buy() adds the payment to raised[1]. The other reserve is still 20 ETH. Nothing has been sent to the pool."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41349-c-01-uniswap-v3-launch-can-be-enabled-without-raising-enough.sol",
+      "line": 111,
+      "title": "enableUniswapV3Launch is called",
+      "text": "The same call as before. Unit price would be 820, which used to meet the threshold. Buys of this token close only if the launch commits."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/41349-c-01-uniswap-v3-launch-can-be-enabled-without-raising-enough.sol",
+      "line": 81,
+      "title": "Fix: 820 sold is short of 835",
+      "text": "sold[1] is 820 and TOKENS_FOR_LIQUIDITY is 835. The require reverts with not enough sold. The 15 ETH is not taken from the other reserve, the pool stays at 0, and the whole run rolls back."
+    }
+  ]
+}

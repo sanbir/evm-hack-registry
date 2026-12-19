@@ -1,0 +1,14 @@
+--- a/test/41350-c-02-tokens-can-be-launched-to-uniswap-v3-anytime-allowing-t.sol
++++ b/test/41350-c-02-tokens-can-be-launched-to-uniswap-v3-anytime-allowing-t.sol
+@@ -58,10 +58,9 @@
+     }
+ 
+     function launchGroupCoinToUniswapV3(uint256 tokenId) external {
+-        if (block.number <= commitLaunch[tokenId]) { // @> VULN: unset commitLaunch[tokenId] is 0, so this passes once block.number > 0
++        if (block.number <= commitLaunch[tokenId] || commitLaunch[tokenId] == 0) { // FIX: unset commitLaunch[tokenId] is 0, so a token that was never enabled cannot launch
+             revert CantLaunchPoolYet();
+         }
+-        // FIX: if (block.number <= commitLaunch[tokenId] || commitLaunch[tokenId] == 0) revert CantLaunchPoolYet();
+         uint256 amount = eth.balanceOf(address(this));
+         eth.transfer(msg.sender, amount);
+         drained = amount;

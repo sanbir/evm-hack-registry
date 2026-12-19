@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the caller to own the jar before burning it",
+  "summary": "`_debitFrom` now reverts with `OwnerNotCaller` unless `honeyJar.ownerOf(_tokenId)` is the caller, then burns. The attacker's `sendFrom` reverts, so jar 7 stays with the victim and the 1000 USDC stays claimable.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/0xHoneyJar/honeyjar-contracts-v2/blob/89186ce4a7b83a668a0881de8ad6531195275741/src/HoneyJarPortal.sol#L132-L136",
+    "note": "Pashov C-02 says the `_from != _msgSender()` check does not read the owner, and that the code should check the caller owns the NFT about to be burned. HoneyJar shipped that check in HoneyJarPortal (commit 89186ce): `if (honeyJar.ownerOf(_tokenId) != _msgSender()) revert OwnerNotCaller()` and then `honeyJar.burn`. This PoC already has `_msgSender` and `OwnerNotCaller` and burns, so the patch is that check verbatim and drops the redundant `_from` comparison, as the shipped function does. Storage layout and the external interface are unchanged. HoneyJarPortalFixed is left as the control wrote it. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20610-c-02-anyone-can-burn-any-nft-in-the-honeyjarportal-pashov-no.sol",
+      "patched": "patch/src/test/20610-c-02-anyone-can-burn-any-nft-in-the-honeyjarportal-pashov-no.sol"
+    }
+  ],
+  "test": "test/20610-c-02-anyone-can-burn-any-nft-in-the-honeyjarportal-pashov-no_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "OwnerNotCaller()",
+    "label": "Reverts with OwnerNotCaller: jar 7 stays with the victim and its 1000 USDC can still be claimed"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 68,
+    "title": "Fix: the caller does not own the jar",
+    "text": "ownerOf(7) is the victim and _msgSender() is the attacker, so _debitFrom reverts with OwnerNotCaller before burn. The jar is not destroyed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "The victim holds jar 7",
+      "text": "run() mints jar 7 to the victim. The attacker is not the owner and is not approved."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "The backing record is 1000",
+      "text": "setBacking records 1000 USDC against jar 7. Only the current owner can claim it."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "1000 USDC is paid into the jar",
+      "text": "The NFT contract receives 1000 USDC. Burning the jar would leave that balance with nobody able to claim it."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "ownerOf is the victim",
+      "text": "ownerOf(7) is the victim. The attacker is not that address."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 68,
+      "title": "Fix: the caller does not own the jar",
+      "text": "sendFrom reaches the owner check. ownerOf(7) is the victim and _msgSender() is the attacker, so _debitFrom reverts with OwnerNotCaller. burn does not run."
+    }
+  ]
+}

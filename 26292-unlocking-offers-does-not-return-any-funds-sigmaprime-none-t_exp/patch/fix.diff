@@ -1,0 +1,25 @@
+--- a/test/26292-unlocking-offers-does-not-return-any-funds-sigmaprime-none-t.sol
++++ b/test/26292-unlocking-offers-does-not-return-any-funds-sigmaprime-none-t.sol
+@@ -50,15 +50,15 @@
+     }
+ 
+     function unlockOffer(uint256 id, address offeror) external returns (uint256 paid) {
+-        Offer storage offerToUnlock = offers[id];
++        uint256 amountToUnlock = offers[id].amount;
++
+         delete offers[id];
+-        uint256 cleared = offerToUnlock.amount;
+-        // @> VULN: offerToUnlock is a storage pointer. delete already cleared it, so the amount handed to the return is 0.
+-        this.touch(cleared);
+-        if (cleared > 0) {
+-            cash.transfer(offeror, cleared);
++        // FIX: amountToUnlock is a value copy taken before delete, so the return is the locked amount.
++        this.touch(amountToUnlock);
++        if (amountToUnlock > 0) {
++            cash.transfer(offeror, amountToUnlock);
+         }
+-        paid = cleared;
++        paid = amountToUnlock;
+     }
+ }
+ 

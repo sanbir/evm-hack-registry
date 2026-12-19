@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject position ownership transfers to the zero address",
+  "summary": "`transferOwnership` now requires `newOwner != address(0x0)`, the check Frankencoin added in `Ownable.setOwner`. The owner's `transferOwnership(address(0))` reverts before `end()` can be bricked, so the winning bid and the challenger's collateral are not locked in the hub.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Frankencoin-ZCHF/Frankencoin/commit/4ee5e07ded87ebdd6ecbf9952d94f7614058191b",
+    "note": "Code4rena H-04 (finding 670) recommends disallowing a transfer of position ownership to addr(0). Frankencoin confirmed and shipped require(newOwner != address(0x0)) in Ownable.setOwner on 2023-05-03 (commit 4ee5e07, message \"disallow 0x0 owner\"). This synthetic Position inlines that check into transferOwnership, with no revert string, matching the commit. The write-up's optional skip-or-burn of excess when owner is zero was not what shipped; ownership can no longer be zero, so end()'s refund path is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20019-h-04-transfer-position-ownership-to-addr0-to-dos-end-challen.sol",
+      "patched": "patch/src/test/20019-h-04-transfer-position-ownership-to-addr0-to-dos-end-challen.sol"
+    }
+  ],
+  "test": "test/20019-h-04-transfer-position-ownership-to-addr0-to-dos-end-challen_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts with empty data: transferOwnership(address(0)) hits require(newOwner != address(0x0)), and the 1060 ZCHF bid plus 1e18 challenger collateral are not left locked"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 129,
+    "title": "Fix: transfer to address(0) is rejected",
+    "text": "require(newOwner != address(0x0)) fails. Ownership stays with the exploit, end() never runs, and the call reverts with empty data. The 1060e18 bid and the 1e18 challenger collateral roll back out of the hub."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 307,
+      "title": "Challenge opens and collateral is escrowed",
+      "text": "run() starts as before. The challenger escrows 1e18 collateral into the hub."
+    },
+    {
+      "contract": "exploit",
+      "line": 308,
+      "title": "The winning bid of 1060 ZCHF is locked",
+      "text": "The bidder transfers 1060e18 ZCHF into the hub. Settlement would need 1053e18, so 7e18 of excess would be refunded to the owner."
+    },
+    {
+      "contract": "exploit",
+      "line": 309,
+      "title": "The hub holds the full bid",
+      "text": "The bid check passes: the hub's ZCHF balance is 1060e18, and the challenger's 1e18 collateral is escrowed beside it."
+    },
+    {
+      "contract": "exploit",
+      "line": 313,
+      "title": "The owner calls transferOwnership(address(0))",
+      "text": "Facing the challenge, the position owner calls transferOwnership(address(0)), the same call as the vulnerable run."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 129,
+      "title": "Fix: transfer to address(0) is rejected",
+      "text": "require(newOwner != address(0x0)) fails and the call reverts with empty data. end() is never reached, so the bid and the challenger collateral are not left locked in the hub."
+    }
+  ]
+}

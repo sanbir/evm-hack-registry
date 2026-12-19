@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject orders whose makerFee or takerFee is not zero",
+  "summary": "`_validateOrder` now requires `makerFee` and `takerFee` to be zero, the checks Notional added in staked-note. An order that sets `makerFee` to the full WETH proceeds reverts before any token moves, so the treasury keeps its COMP.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/notional-finance/staked-note/commit/dcab4a16cd9f4610796b54a270a71fa05ac8475d",
+    "note": "Notional confirmed the Code4rena recommendation and shipped it in staked-note commit dcab4a1: after the taker-token check, require makerFeeAmount == 0 (\"maker fee must be 0\") and takerFeeAmount == 0 (\"taker fee must be 0\"). The synthetic order already carries makerFee and takerFee, so this patch adds those two requires and does not add the production decoder offsets. The lines that summed the fees without checking them are removed."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/24657-h-03-a-malicious-treasury-manager-can-burn-treasury-tokens-b.sol",
+      "patched": "patch/src/test/24657-h-03-a-malicious-treasury-manager-can-burn-treasury-tokens-b.sol"
+    }
+  ],
+  "test": "test/24657-h-03-a-malicious-treasury-manager-can-burn-treasury-tokens-b_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "maker fee must be 0",
+    "label": "Reverts with maker fee must be 0: treasury keeps its 100 COMP and still holds 0 WETH"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 132,
+    "title": "Fix: makerFee must be zero",
+    "text": "require(order.makerFee == 0) fails: this order sets makerFee to 50e18, the full WETH proceeds. Validation reverts with maker fee must be 0 before fillOrder, so the treasury still holds 100 COMP and 0 WETH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 230,
+      "title": "Same attack: treasury holds 100 COMP",
+      "text": "run() checks the wallet holds 100 COMP and 0 WETH, the same setup as the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 235,
+      "title": "The order sets makerFee to the WETH proceeds",
+      "text": "The order is built here: sell 100 COMP for 50 WETH, fee recipient the manager, makerFee 50e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 246,
+      "title": "Validation is requested",
+      "text": "The manager calls validateOrder on that order, the same call the vulnerable run used."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 132,
+      "title": "Fix: makerFee must be zero",
+      "text": "require(order.makerFee == 0) fails. The call reverts with maker fee must be 0. fillOrder never runs, and the treasury still has 100 COMP."
+    }
+  ]
+}

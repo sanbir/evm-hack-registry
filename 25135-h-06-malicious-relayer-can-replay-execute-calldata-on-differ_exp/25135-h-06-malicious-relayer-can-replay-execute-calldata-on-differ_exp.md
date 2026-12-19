@@ -77,6 +77,46 @@ Router liquidity on the second domain is paid out and cannot be reconciled, beca
 
 In the sanity checks, require `args.params.destinationDomain == domain` before marking the transfer spent or sending liquidity.
 
+## Fix
+
+**Reject execute unless this facet is the destination domain.** `execute` now requires `CallParams.destinationDomain` to equal this facet's `domain` before `executed` is set or liquidity is sent. The storage layout and the `execute` signature are unchanged. This is the check Connext shipped ([bc241f8](https://github.com/connext/nxtp/commit/bc241f8d9ca5ca7d9598c7b40affa9a416580cc6)).
+
+```diff
+-    /// BridgeFacet.execute. Domain is not compared to params.destinationDomain.
++    /// BridgeFacet.execute. Only the destination domain may pay this facet's liquidity.
+     function execute(ExecuteArgs calldata _args) external {
++        require(_args.params.destinationDomain == domain, "domain");
+         (uint32 tokenDomain, bytes32 tokenId) = registry.getTokenId(_args.local);
+         bytes32 transferId = _calculateTransferId(_args, tokenId, tokenDomain);
+         require(_args.routerSignatures[0] == transferId, "router sig");
+         require(!executed[transferId], "replayed");
+         executed[transferId] = true;
+         seenDomain = domain;
+-        // @> VULN: s.domain is not checked against CallParams.destinationDomain
+         require(usdc.transfer(_args.params.recipient, _args.amount), "pay");
+         paidOut += _args.amount;
+     }
+```
+
+**Why it stops the exploit.** `run()` still calls Optimism, whose `domain` is 10, and that call passes. It then calls Polygon with the same signature and destination domain 10. Polygon's `domain` is 137, so the new require reverts with `domain` before that facet marks the id spent or transfers USDC. The revert unwinds `run()`, so the Optimism payout rolls back too. The recipient's USDC balance is 0 and each facet still holds 1000 USDC.
+
+**Provenance.** Commit bc241f8 inserts `if (_args.params.destinationDomain != s.domain) revert BridgeFacet__execute_wrongDomain();` in `_executeSanityChecks`. The sponsor rejected the report's sequencer-signature recommendation and confirmed this comparison. This model has no custom errors, so the comparison is `require(..., "domain")`. `BridgeFacetFixed`, already used by the control test, is unchanged.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/25135-h-06-malicious-relayer-can-replay-execute-calldata-on-differ.sol](patch/src/test/25135-h-06-malicious-relayer-can-replay-execute-calldata-on-differ.sol). [test/25135-h-06-malicious-relayer-can-replay-execute-calldata-on-differ_patch.sol](test/25135-h-06-malicious-relayer-can-replay-execute-calldata-on-differ_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 25135-h-06-malicious-relayer-can-replay-execute-calldata-on-differ_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_same_transfer_pays_both_domains` (control, original code) | PASS: recipient balance 2000 USDC, each facet `paidOut` 1000 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `domain`; recipient USDC 0; each facet still holds 1000 USDC; both `paidOut` values stay 0 |
+| `test_patched_destinationPaysOnce` (functionality) | PASS: the destination domain pays 1000 USDC once; a repeat reverts `replayed`; the other domain reverts `domain` and keeps its 1000 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed facet. "Go to the fix" stops on Polygon's domain check, which reverts with `domain`.
+
 ## How to reproduce
 
 ```bash

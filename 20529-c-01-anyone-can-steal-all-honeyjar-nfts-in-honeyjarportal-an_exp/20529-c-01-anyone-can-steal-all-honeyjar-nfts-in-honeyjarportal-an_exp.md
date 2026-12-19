@@ -75,6 +75,37 @@ The collector loses HoneyJar #1. The attacker is the new owner and withdraws the
 
 In `_debitFrom`, require `honeyJar.ownerOf(_tokenId) == msg.sender` before `safeTransferFrom`. That is the check in the report. The control above uses it: the attacker is rejected, the backing stays put, and the owner's own `sendFrom` still completes.
 
+## Fix
+
+**Require the caller to own the jar before the portal pulls it.** `_debitFrom` now requires `honeyJar.ownerOf(_tokenId) == msg.sender` before `safeTransferFrom`. Storage layout and the external interface stay as they are. This is the owner check HoneyJar shipped in [`HoneyJarPortal`](https://github.com/0xHoneyJar/honeyjar-contracts-v2/blob/89186ce4a7b83a668a0881de8ad6531195275741/src/HoneyJarPortal.sol#L132-L136): `if (honeyJar.ownerOf(_tokenId) != _msgSender()) revert OwnerNotCaller()`.
+
+```diff
+     function _debitFrom(address _from, uint16, bytes memory, uint256 _tokenId) internal virtual {
+-        // @> VULN: safeTransferFrom checks the portal's approval, not that msg.sender owns the jar
++        require(honeyJar.ownerOf(_tokenId) == msg.sender, "not owner"); // FIX: only the owner may pull the jar
+         honeyJar.safeTransferFrom(_from, address(this), _tokenId);
+     }
+```
+
+**Why it stops the exploit.** The attacker calls `sendFrom` with `_from` set to the collector. The portal is an approved operator, so `safeTransferFrom` would move jar #1. The new require compares `msg.sender` (the attacker) with `ownerOf(1)` (the collector) and reverts with `not owner`. `run()` reverts with that reason, the mint rolls back, and the attacker's USDC balance stays 0. The same `sendFrom` after a mint leaves jar #1 with the collector and 1000000000000000000000 wei (1000 USDC) in the jar contract.
+
+**Provenance.** Pashov C-01 recommends checking that the owner of the token is `msg.sender` ([BearCave review](https://github.com/pashov/audits/blob/e615d8a5319647f95e217616d21770b3d8372f50/solo/md/BearCave-security-review.md)). The shipped `HoneyJarPortal._debitFrom` makes that check with `_msgSender()` and `OwnerNotCaller`, then burns. This PoC quotes the audited body, which locks the jar with `safeTransferFrom` and delivers it in the same `sendFrom`, and the file has no `Context._msgSender`. The patch writes the check as `require(ownerOf == msg.sender, "not owner")`, the predicate the protocol shipped and the string this PoC's control already uses, and keeps `safeTransferFrom` so the owner's send still hands the jar to the recipient. `HoneyJarPortalFixed` is unchanged.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/20529-c-01-anyone-can-steal-all-honeyjar-nfts-in-honeyjarportal-an.sol](patch/src/test/20529-c-01-anyone-can-steal-all-honeyjar-nfts-in-honeyjarportal-an.sol). [test/20529-c-01-anyone-can-steal-all-honeyjar-nfts-in-honeyjarportal-an_patch.sol](test/20529-c-01-anyone-can-steal-all-honeyjar-nfts-in-honeyjarportal-an_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 20529-c-01-anyone-can-steal-all-honeyjar-nfts-in-honeyjarportal-an_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_anyone_pulls_approved_jar_and_takes_backing` (control, original code) | PASS: attacker received jar #1 and 1000000000000000000000 wei; jar USDC balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `not owner`; the same `sendFrom` leaves the collector as `ownerOf(1)` and 1000000000000000000000 wei in the jar |
+| `test_patched_ownerCanSendOwnJar` (owner send) | PASS: the owner's `sendFrom` delivers jar #1 to the recipient; 1000000000000000000000 wei stays in the jar |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed portal. "Go to the fix" stops on the `require` in `_debitFrom` that reverts with `not owner`.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Burn only the powerPerp value of the collateral the liquidator receives",
+  "summary": "When the underwater cap returns less than claim plus bonus, Exchange burns `totalCollateralReturned * collateralPrice / markPrice` instead of the full `debtRepaying`, and never more than the debt. A solvent liquidation still burns `debtRepaying` and still pays the bonus.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2023-03-polynomial",
+    "note": "Code4rena H-01 (#20224, issue 226) recommends burning the powerPerp equivalent of the collateral actually received. mubaris confirmed the issue; the thread and the report contain no fix commit. Polynomial-Protocol/fx-contracts is a later perps stack and has no Exchange._liquidate or powerPerp.burn. The patch follows that recommendation. A solvent return includes the 10% liquidation bonus, so the burn is reduced only when returned collateral is below claim+bonus; otherwise it stays debtRepaying. Burning the gross collateral value on every call would charge a solvent liquidator for their own bonus. shortAmount is still reduced by debtRepaying and pool.liquidate still takes debtRepaying: the shortfall is not taken from the liquidator."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20224-h-01-exchange-liquidate-function-can-cause-liquidator-to-bur.sol",
+      "patched": "patch/src/test/20224-h-01-exchange-liquidate-function-can-cause-liquidator-to-bur.sol"
+    }
+  ],
+  "test": "test/20224-h-01-exchange-liquidate-function-can-cause-liquidator-to-bur_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "did not burn full debtRepaying",
+    "label": "Reverts with did not burn full debtRepaying: the liquidator is charged 125e18 powerPerp for 500e18 collateral, not the full 1000e18, and the run rolls back"
+  },
+  "fix": {
+    "contract": "0xb152d0152c2abacf72998b93d9e3eb276607a60a",
+    "line": 239,
+    "title": "Fix: the burn is the collateral's powerPerp value",
+    "text": "The cap already returned 500e18 collateral. markPrice is 1e18 and collateralPrice is 0.25e18, so toBurn becomes 500e18 * 0.25e18 / 1e18 = 125e18, not the 1000e18 debtRepaying the liquidator asked to repay."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 309,
+      "title": "Same attack: liquidator repays 1000e18",
+      "text": "run() calls liquidator.liquidate(1, 1000e18) against the short that has 500e18 collateral left after the price crash."
+    },
+    {
+      "contract": "0xb152d0152c2abacf72998b93d9e3eb276607a60a",
+      "line": 220,
+      "title": "Collateral returned is still capped",
+      "text": "shortCollateral.liquidate prices a 4400e18 claim-plus-bonus and caps it to the 500e18 still in the position. That transfer is unchanged."
+    },
+    {
+      "contract": "0xb152d0152c2abacf72998b93d9e3eb276607a60a",
+      "line": 239,
+      "title": "Fix: burn size follows the collateral received",
+      "text": "500e18 collateral at collateralPrice 0.25e18 and markPrice 1e18 is 125e18 powerPerp. toBurn is set to 125e18, below the 4400e18 solvent return, and it is under the 1000e18 debt."
+    },
+    {
+      "contract": "0xb152d0152c2abacf72998b93d9e3eb276607a60a",
+      "line": 242,
+      "title": "125e18 powerPerp is burned",
+      "text": "powerPerp.burn(msg.sender, toBurn) burns 125e18 from the liquidator. They keep the other 875e18. The position's short is still reduced by the full 1000e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 315,
+      "title": "The run still requires a 1000e18 burn",
+      "text": "ppBurned is 125e18, so require(ppBurned == DEBT_REPAYING) reverts with did not burn full debtRepaying. The burn and the collateral transfer roll back; the liquidator still holds 1000e18 powerPerp and 0 collateral."
+    }
+  ]
+}

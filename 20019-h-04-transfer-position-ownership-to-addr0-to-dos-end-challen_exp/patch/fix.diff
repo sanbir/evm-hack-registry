@@ -1,0 +1,10 @@
+--- a/test/20019-h-04-transfer-position-ownership-to-addr0-to-dos-end-challen.sol
++++ b/test/20019-h-04-transfer-position-ownership-to-addr0-to-dos-end-challen.sol
+@@ -126,6 +126,7 @@
+     function transferOwnership(address newOwner) external onlyOwner {
+         // @> VULN (enabler): ownership may be set to address(0) — nothing forbids it.
+         // FIX: require(newOwner != address(0)).
++        require(newOwner != address(0x0));
+         owner = newOwner;
+     }
+ 

@@ -146,6 +146,41 @@ Check `config.enabled` before drawing down `availablePrincipal`:
      ...
 ```
 
+## Fix
+
+**Reject createLoan on a disabled loan config.** `createLoan` now requires `config.enabled` before it draws down `availablePrincipal`. That is the only behavior change: the storage layout and the external interface are unchanged.
+
+```diff
+     /// @notice Reduction of LoanManager::createLoan. `config.enabled` is
+-    ///         fetched into `config` but NEVER checked before drawing down
+-    ///         `availablePrincipal` — the exact bug the finding blames.
++    ///         checked before any principal is drawn, so a disabled config
++    ///         cannot fund a new loan.
+     function createLoan(uint256 configId, uint256 principalAmount) external returns (uint256 loanId) {
+-        LoanConfig storage config = loanConfigs[configId]; // @> VULN: config.enabled is fetched but never checked below
++        LoanConfig storage config = loanConfigs[configId];
++        require(config.enabled, "config disabled");
+         require(principalAmount <= config.availablePrincipal, "exceeds available principal");
+```
+
+**Why it stops the exploit.** Alice disables her config, then Bob calls `createLoan(configId, 500)`. The new check fails because `enabled` is false, and the call reverts with `config disabled` before `availablePrincipal` is reduced. No loan is booked and Bob receives nothing. In this run the deposit happens inside `run()`, so the revert also rolls Alice's 1000 back: Bob's balance stays 0 and `loanCounter` stays 0. When the allocation is already in the manager, the same check leaves it there — a config disabled before any borrow still returns the full 1000 on `withdrawAvailable`.
+
+**Provenance.** Lumin's post-audit note says H-01 was fixed by adding the enabled validation when creating new loans ([Lumin Finance, 1 Nov 2023](https://medium.com/@lumin.finance/lumin-finance-smart-contract-audit-commented-results-e17c9b0fa1ea)). That note does not include the patched source or a commit, and the Pashov report does not link the client repo. The check is the one the report recommends: revert in `LoanManager::createLoan` when the config is not enabled. The revert string `config disabled` is not from either write-up.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/27234-h-01-disabled-lenders-loan-configuration-can-be-used-by-a-bo.sol](patch/src/test/27234-h-01-disabled-lenders-loan-configuration-can-be-used-by-a-bo.sol); [test/27234-h-01-disabled-lenders-loan-configuration-can-be-used-by-a-bo_patch.sol](test/27234-h-01-disabled-lenders-loan-configuration-can-be-used-by-a-bo_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_DisabledLoanConfigCanStillBeUsed` (control, original code) | PASS: Bob borrows 500 from the disabled config; Alice reclaims 500 of 1000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `config disabled`; Bob's balance is 0 and `loanCounter` is 0 |
+| `test_patched_enabledConfigLendsAndDisableStopsNewLoans` (functionality) | PASS: an enabled config pays 400, a borrow over the cap reverts, disabling blocks a further 100, re-enabling pays 200 more, the unlent 400 is returned, and a config disabled first returns the full 1000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `createLoan`. "Go to the fix" stops on `require(config.enabled)`, which reverts the borrow.
+
 ## How to reproduce
 
 ```bash

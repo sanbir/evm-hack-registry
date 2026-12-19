@@ -68,6 +68,54 @@ A stranger who never locked tokens receives 100e18 from the guild. Every later c
 
 Floor the creation power at a non-zero lock. `totalLocked == 0` must not make `0 >= 0` a passing check.
 
+## Fix
+
+**Reject proposal creation when the locked base is below the minimum.** `createProposal` now requires `totalLocked >= minimumTokensLockedForProposalCreation` before the existing percentage check. The floor in this model is 1 ether. `getVotingPowerForProposalCreation` is still `totalLocked / 100`, `createProposal`'s arguments are unchanged, and `asset`, `totalLocked`, and `locked` keep their slots. This is the tokens check DXdao shipped ([PR #182](https://github.com/DXgovernance/dxdao-contracts/pull/182)).
+
+```diff
+     mapping(address => uint256) public locked;
++    // DXdao PR #182. This model has no setConfig, so the floor is the control's 1 ether.
++    uint256 public constant minimumTokensLockedForProposalCreation = 1 ether;
+
+     constructor(Asset _asset) {
+         asset = _asset;
+     }
+
+     function getVotingPowerForProposalCreation() public view returns (uint256) {
+         return totalLocked / 100;
+     }
+
+     function createProposal(address to, uint256 amount) external virtual {
++        // FIX: a zero locked base must not pass creation. Same check as DXdao PR #182.
++        require(totalLocked >= minimumTokensLockedForProposalCreation, "ERC20Guild: Not enough tokens locked to create a proposal");
+         require(locked[msg.sender] >= getVotingPowerForProposalCreation(), "create");
+         _pay(to, amount);
+     }
+```
+
+**Why it stops the exploit.** The attack still mints 100e18 to the guild while `totalLocked` is 0, reads creation power 0, and calls `createProposal` with an empty lock. The new require runs first: 0 is below 1 ether, so `run()` reverts with `ERC20Guild: Not enough tokens locked to create a proposal`. The mint rolls back, `taken` stays 0, and the stranger's balance stays 0. The old `0 >= 0` comparison never runs.
+
+**Provenance.** DXdao's [PR #182](https://github.com/DXgovernance/dxdao-contracts/pull/182) adds `minimumTokensLockedForProposalCreation` and `minimumMembersForProposalCreation`, both checked at the start of `createProposal`. Sigma Prime called that a partial fix because both values default to 0 until `setConfig`. This model has no members and no `setConfig`, so the patch keeps only the tokens check and uses the control's 1 ether (`GuildFixed.MIN_LOCK`) instead of 0. A zero default would leave this attack working. With a 1 ether floor, any base that passes has creation power of at least 0.01 ether, so a caller with an empty lock also fails the unchanged percentage check. `GuildFixed` is left as the control wrote it.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/19347-zero-totallocked-allows-everyone-to-create-proposals-sigmapr.sol](patch/src/test/19347-zero-totallocked-allows-everyone-to-create-proposals-sigmapr.sol);
+[test/19347-zero-totallocked-allows-everyone-to-create-proposals-sigmapr_patch.sol](test/19347-zero-totallocked-allows-everyone-to-create-proposals-sigmapr_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 19347-zero-totallocked-allows-everyone-to-create-proposals-sigmapr_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_zero_lock_pays_the_stranger_100e18` (control, original code) | PASS: stranger with no lock receives 100e18 and the guild balance goes to 0 |
+| `test_control_requires_a_lock` (control, `GuildFixed`) | PASS: the same call is rejected and the guild keeps 100e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `ERC20Guild: Not enough tokens locked to create a proposal`; stranger balance 0, guild balance 0 |
+| `test_patched_memberWithEnoughLockCanCreateProposal` (functionality) | PASS: a member with a 1e18 lock against a 100e18 base (creation power 1e18) is paid 10e18; a stranger with no lock reverts `create` and receives 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed guild. "Go to the fix" stops on the `totalLocked` minimum check that reverts before the old `0 >= 0` comparison.
+
 ## How to reproduce
 
 ```bash

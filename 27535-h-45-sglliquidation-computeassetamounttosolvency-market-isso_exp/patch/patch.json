@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Convert the collateral share to an amount before applying rates",
+  "summary": "`_isSolvent` now calls `yieldBox.toAmount` on the raw collateral share, then multiplies by `(EXCHANGE_RATE_PRECISION / FEE_PRECISION) * collateralizationRate`. A dust share that converts to 0 is worth 0, so `borrow` of 100 reverts with `insolvant` and `userBorrowPart` stays 0.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2023-07-tapioca-findings/issues/915",
+    "note": "Code4rena 2023-07-tapioca H-45 (zzzitron), confirmed by 0xRektora. The recommendation is to value collateral the way BigBang._updateBorrowAndCollateralShare and Market._computeMaxAndMinLTVInAsset already do: yieldBox.toAmount(share) first, then the exchange and collateralization rates. No fix commit is linked on the issue, and Tapioca-DAO/tapioca-bar-audit is no longer public, so this patch is the recommendation applied to the PoC's _isSolvent (the only one of the three functions this reduction contains). The rate factors and the comparison are unchanged; only the conversion order moves."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27535-h-45-sglliquidation-computeassetamounttosolvency-market-isso.sol",
+      "patched": "patch/src/test/27535-h-45-sglliquidation-computeassetamounttosolvency-market-isso.sol"
+    }
+  ],
+  "test": "test/27535-h-45-sglliquidation-computeassetamounttosolvency-market-isso_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "insolvant",
+    "label": "Reverts with insolvant: the dust share converts to 0, the 100-unit borrow is rejected, and userBorrowPart stays 0"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 59,
+    "title": "Fix: toAmount runs on the raw share",
+    "text": "yieldBox.toAmount is called on userCollateralShare, which is 1e8 - 1. That divides by 1e8 and rounds down to 0. The rate factors then multiply 0, so collateralValue is 0 and 0 / exchangeRate is not >= the 100 just borrowed. borrow's require reverts with insolvant and the debt write is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "Same attack: read the real collateral amount",
+      "text": "run() starts as before. correctCollateralAmount asks yieldBox.toAmount for the raw share 1e8 - 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "The real amount is 0",
+      "text": "toAmount rounds the dust share down to 0, and the require that it is 0 passes."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "The attack still tries to borrow 100",
+      "text": "market.borrow(address(this), 100) is the same call. borrow records 100 of debt and then asks _isSolvent."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 59,
+      "title": "Fix: the share is converted before the rates",
+      "text": "toAmount(1e8 - 1) is 0. Multiplying that amount by (EXCHANGE_RATE_PRECISION / FEE_PRECISION) * collateralizationRate stays 0, so the position is not solvent."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 65,
+      "title": "0 does not cover the 100",
+      "text": "collateralValue / exchangeRate is 0, and 0 >= 100 is false, so _isSolvent returns false."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 76,
+      "occurrence": 3,
+      "title": "borrow reverts, debt stays 0",
+      "text": "require(_isSolvent(...), \"insolvant\") reverts. The whole run is rolled back: userBorrowPart is 0 and the dust share is still worth 0."
+    }
+  ]
+}

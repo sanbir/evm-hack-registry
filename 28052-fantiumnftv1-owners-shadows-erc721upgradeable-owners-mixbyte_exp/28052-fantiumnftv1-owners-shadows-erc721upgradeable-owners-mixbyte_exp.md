@@ -74,6 +74,45 @@ Alice owns token 1000000 according to ERC721 and cannot move it. The 1000000 sal
 
 Delete `FantiumNFTV1._owners`. Implement `exists` with `ownerOf(tokenId) != address(0)`, which is the single ERC721 owner mapping.
 
+## Fix
+
+**Read the ERC721 owner in exists.** `FantiumNFTV1` no longer declares its own `_owners` mapping, and `exists` returns `ownerOf(tokenId) != address(0)`. `token` and `proceeds` stay in the same slots, and the external functions are unchanged. This is the check Fantium shipped: the verified Polygon `FantiumNFT` drops the shadow mapping and uses ERC721 `_exists`, which is owner != address(0).
+
+```diff
+-    // Child mapping. Same name as ERC721Upgradeable._owners, different slot.
+-    mapping(uint256 => address) internal _owners;
+-
+     constructor(Proceeds token_) {
+         token = token_;
+     }
+
+     function exists(uint256 _tokenId) public view returns (bool) {
+-        // @> VULN: reads FantiumNFTV1._owners, which mint never writes
+-        return _owners[_tokenId] != address(0);
++        // FIX: ownerOf reads ERC721Upgradeable._owners, the mapping mint writes.
++        return ownerOf(_tokenId) != address(0);
+     }
+```
+
+**Why it stops the exploit.** `run()` mints token 1000000 to Alice and then requires `exists` to be false. `exists` now reads the ERC721 owner, which is Alice, so that require reverts with `exists`. The mint, the transfer and the claim roll back. The proceeds balance of the NFT stays 0, and token 1000000 is not left minted. An honest call still pays Alice 1000000 and lets her transfer the token to Bob. A non-owner transfer returns false.
+
+**Provenance.** MixBytes recommended deleting the shadow mapping and using `ownerOf`, and marked the finding fixed in commit `fdb089fa` ([report](https://github.com/mixbytes/audits_public/blob/master/Fantium/Fantium/README.md#4-fantiumnftv1_owners-shadows-erc721upgradeable_owners)). That repository now returns 404. The verified Polygon contract `FantiumNFT` at `0x3fd236481d02C90C093f90792539318DE2b0007D` has no shadowed `_owners` and uses ERC721 `_exists`. This model has no `_exists`, so `exists` uses `ownerOf(tokenId) != address(0)`, the same check. The removed mapping was the last state variable, so earlier slots do not move. `FantiumOneOwner` is the control and is unchanged.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/28052-fantiumnftv1-owners-shadows-erc721upgradeable-owners-mixbyte.sol](patch/src/test/28052-fantiumnftv1-owners-shadows-erc721upgradeable-owners-mixbyte.sol). [test/28052-fantiumnftv1-owners-shadows-erc721upgradeable-owners-mixbyte_patch.sol](test/28052-fantiumnftv1-owners-shadows-erc721upgradeable-owners-mixbyte_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 28052-fantiumnftv1-owners-shadows-erc721upgradeable-owners-mixbyte_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_shadow_locks_real_owner_of_token_1000000` (control, original code) | PASS: exists false, transfer and claim fail, 1000000 proceeds stuck, owner stays Alice |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `exists`; NFT proceeds balance 0, Alice unpaid, token 1000000 not left minted |
+| `test_patched_ownerCanClaimAndTransfer` (owner can claim and transfer) | PASS: exists true, Alice receives 1000000, token 1000000 moves to Bob, non-owner transfer returns false |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `exists`. "Go to the fix" stops on the `ownerOf` read that now returns Alice.
+
 ## How to reproduce
 
 ```bash

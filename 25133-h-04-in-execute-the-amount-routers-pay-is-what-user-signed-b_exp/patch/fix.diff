@@ -1,0 +1,65 @@
+--- a/test/25133-h-04-in-execute-the-amount-routers-pay-is-what-user-signed-b.sol
++++ b/test/25133-h-04-in-execute-the-amount-routers-pay-is-what-user-signed-b.sol
+@@ -5,10 +5,10 @@
+     (Code4rena 2022-06-connext, finding #25133, H-04)
+ 
+     SYNTHETIC, cheatcode-free reduction for the EVM Playground.
+-    Root cause: xcall swaps adopted→local with slippage, bridges bridgedAmt, but
+-    execute/_handleExecuteLiquidity debits routers by the user-signed amount.
+-    Reconcile credits only action.amnt() (= bridgedAmt). Routers lose the gap.
+-    Vulnerable debit of _args.amount preserved (@> VULN). */
++    Origin xcall can bridge less than the signed amount (swap slippage). The fast
++    path debits routers the fee-adjusted bridgedAmount, which reconcile credits
++    back. The user-signed amount is not what routers pay.
++    Connext's fix hashes bridgedAmt into the transfer id (commit f41a156). */
+ 
+ /// @dev Minimal local asset (bridged representation).
+ contract MockToken {
+@@ -40,8 +40,8 @@
+     address recipient;
+ }
+ 
+-/// @notice Reduced BridgeFacet: xcall slip → execute debit routers by signed amount
+-///         → reconcile credits bridgedAmt only.
++/// @notice Reduced BridgeFacet: fast-path debit uses the bridged message amount.
++///         Reconcile credits that same bridgedAmt.
+ contract BridgeFacet {
+     mapping(address => mapping(address => uint256)) public routerBalances; // router => token => bal
+     mapping(bytes32 => address[]) public routedTransfers;
+@@ -59,7 +59,7 @@
+         // Canonical escrow / mint on remote omitted — destination reconcile mints bridgedAmt.
+     }
+ 
+-    /// @dev Destination fast path: routers front liquidity based on ExecuteArgs.amount.
++    /// @dev Destination fast path: routers front the bridged amount, minus the fee.
+     function execute(bytes32 transferId, ExecuteArgs calldata args) external {
+         _handleExecuteLiquidity(transferId, true, args);
+         // deliver to recipient (fee-adjusted) — omitted for focus on router debit
+@@ -71,13 +71,13 @@
+         bool _isFast,
+         ExecuteArgs calldata _args
+     ) private returns (uint256, address) {
+-        uint256 toSwap = _args.amount;
++        uint256 toSwap = bridgedAmount[_transferId];
+ 
+         if (_isFast) {
+             uint256 pathLen = _args.routers.length;
+ 
+-            // Calculate amount that routers will provide with the fast-liquidity fee deducted.
+-            toSwap = _getFastTransferAmount(_args.amount, LIQ_FEE_NUM, LIQ_FEE_DEN);
++            // Liquidity fee on the bridged message amount, not the user-signed amount.
++            toSwap = _getFastTransferAmount(bridgedAmount[_transferId], LIQ_FEE_NUM, LIQ_FEE_DEN);
+ 
+             // Save the addresses of all routers providing liquidity for this transfer.
+             routedTransfers[_transferId] = _args.routers;
+@@ -86,8 +86,8 @@
+                 // for each router, assert they are approved, and deduct liquidity
+                 uint256 routerAmount = toSwap / pathLen;
+                 for (uint256 i; i < pathLen; ) {
+-                    // decrement routers liquidity — FIX: debit using bridgedAmt (message amount), not signed amount
+-                    routerBalances[_args.routers[i]][_args.local] -= routerAmount; // @> VULN: debit uses _args.amount (signed), not bridgedAmt
++                    // decrement routers liquidity by the fee-adjusted bridged amount
++                    routerBalances[_args.routers[i]][_args.local] -= routerAmount;
+ 
+                     unchecked {
+                         i++;

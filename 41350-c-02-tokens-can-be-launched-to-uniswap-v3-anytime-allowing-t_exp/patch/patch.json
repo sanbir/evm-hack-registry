@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert the Uniswap v3 launch when commitLaunch is still zero",
+  "summary": "launchGroupCoinToUniswapV3 now reverts with CantLaunchPoolYet when commitLaunch[tokenId] is 0, as well as when the commit is the current block. A token that never called enableUniswapV3Launch cannot take the factory's 2 ETH.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Groupcoin-security-review.md",
+    "note": "Pashov C-02 recommends `block.number <= commitLaunch[tokenId] || commitLaunch[tokenId] == 0`. The report names a fixes-review tree at ControlCplusControlV/groupcoin commit 5b2a6cc9198f3af50fffa082e64225d5ce91db0d, but that repository is not public (GitHub 404), so the shipped diff could not be checked. The patch applies the recommendation verbatim to this reduction. Storage layout and the external interface are unchanged. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41350-c-02-tokens-can-be-launched-to-uniswap-v3-anytime-allowing-t.sol",
+      "patched": "patch/src/test/41350-c-02-tokens-can-be-launched-to-uniswap-v3-anytime-allowing-t.sol"
+    }
+  ],
+  "test": "test/41350-c-02-tokens-can-be-launched-to-uniswap-v3-anytime-allowing-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CantLaunchPoolYet",
+    "label": "Reverts with CantLaunchPoolYet: the factory keeps its 2 ETH and drained stays 0"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 62,
+    "title": "Fix: an unset commit reverts the launch",
+    "text": "commitLaunch[tokenId] is still 0 because enableUniswapV3Launch never ran. The gate now treats 0 as unset, so CantLaunchPoolYet fires before the factory can transfer its 2 ETH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "A Groupcoin is created and not enabled",
+      "text": "run() starts as before. launchGroupCoin assigns a token id and does not call enableUniswapV3Launch, so the commit slot stays at its zero default."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 52,
+      "title": "The new token id is stored with commitLaunch still 0",
+      "text": "nextId is incremented and returned. Nothing writes commitLaunch[tokenId]."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "The commit slot is still zero",
+      "text": "The run checks commitLaunch(tokenId) == 0. That check still passes: enable was never called."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "launchGroupCoinToUniswapV3 is called anyway",
+      "text": "The factory already holds the 2 ETH the report deals in, liquidity reserved for other tokens."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "title": "The gate sees a zero commit",
+      "text": "block.number is past 0, so block.number <= commitLaunch is still false. commitLaunch[tokenId] == 0 is true, so the combined condition reverts."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 62,
+      "title": "Fix: CantLaunchPoolYet stops the transfer",
+      "text": "The launch reverts before eth.transfer. The call rolls back: drained stays 0, the caller receives nothing, and the factory keeps its 2 ETH."
+    }
+  ]
+}

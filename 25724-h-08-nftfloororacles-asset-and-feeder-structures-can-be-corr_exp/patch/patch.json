@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store asset and feeder indices as uint32",
+  "summary": "FeederRegistrar.index and FeederPosition.index widen from uint8 to uint32, and the add and remove paths keep that width. Asset #257 stores index 256, so removeAsset deletes its own slot instead of assets[0].",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2022-11-paraspace",
+    "note": "Code4rena 2022-11 ParaSpace H-08 (Jeiwan, issue 482) recommends uint32 for both index fields and for the casts in _addAsset and _addFeeder. The contest snapshot and the finding thread still have uint8; no shipped fix commit was found. The optional swap-and-pop for assets is not applied: the demonstrated bug is the truncating cast, and _removeFeeder's existing swap does not update the moved feeder's index (a separate finding). The locals that read the index are widened too, otherwise the read would truncate again. The exploit's buggyAsset257Index observation widens from uint8 to uint32 so the patched file compiles against the public getter; addAssets/removeAsset calls are unchanged. Field order is unchanged. Each index stays in its existing packed slot; only the width changes, which a fresh deploy can do. NFTFloorOracleFixed is left as the PoC's control."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/25724-h-08-nftfloororacles-asset-and-feeder-structures-can-be-corr.sol",
+      "patched": "patch/src/test/25724-h-08-nftfloororacles-asset-and-feeder-structures-can-be-corr.sol"
+    }
+  ],
+  "test": "test/25724-h-08-nftfloororacles-asset-and-feeder-structures-can-be-corr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "asset #1 array slot not corrupted",
+    "label": "Reverts with asset #1 array slot not corrupted: assets[0] is still asset #1, and no CORRUPT-ASSET is minted"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 176,
+    "occurrence": 1541,
+    "title": "Fix: asset #257 stores index 256",
+    "text": "The 257th call to _addAsset writes uint32(assets.length - 1), which is 256. The old uint8 cast stored 0 and aliased asset #1's slot."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 354,
+      "title": "Same attack: register 257 assets",
+      "text": "run() deploys NFTFloorOracle and calls addAssets with the same 257 addresses. Asset #1 is still stored at assets[0]."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 176,
+      "occurrence": 1541,
+      "title": "Fix: asset #257 stores index 256",
+      "text": "On the 257th asset the index write is uint32(256). It no longer wraps to 0, so it does not collide with asset #1."
+    },
+    {
+      "contract": "exploit",
+      "line": 358,
+      "title": "removeAsset is called on asset #257",
+      "text": "The exploit still calls removeAsset(asset257), the call that used to delete assets[0]."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 193,
+      "title": "The removal zeroes slot 256",
+      "text": "_removeAsset reads the uint32 index 256 and delete assets[256] clears asset #257's own slot. assets[0] stays asset #1, and asset #1 stays registered."
+    },
+    {
+      "contract": "exploit",
+      "line": 375,
+      "title": "The corruption check reverts",
+      "text": "require(buggySlotZeroed) fails with asset #1 array slot not corrupted. The 1 ether CORRUPT-ASSET mint never runs, so the sink balance stays 0."
+    }
+  ]
+}

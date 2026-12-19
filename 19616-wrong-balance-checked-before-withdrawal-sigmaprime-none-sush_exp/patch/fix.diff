@@ -1,0 +1,15 @@
+--- a/test/19616-wrong-balance-checked-before-withdrawal-sigmaprime-none-sush.sol
++++ b/test/19616-wrong-balance-checked-before-withdrawal-sigmaprime-none-sush.sol
+@@ -56,9 +56,9 @@
+         if (action == ACTION_DST_WITHDRAW_FROM_BENTOBOX) {
+             (address token, address to, uint256 amount, uint256 shares) =
+                 abi.decode(data, (address, address, uint256, uint256));
+-            if (amount == 0) {
+-                // @> VULN: wallet balance, not bento.balanceOf(token, address(this))
+-                amount = Asset(token).balanceOf(address(this));
++            if (amount == 0 && shares == 0) {
++                // FIX: BentoBox shares, not the wallet balance
++                shares = bento.balanceOf(token, address(this));
+             }
+             lastAmount = amount;
+             lastShares = shares;

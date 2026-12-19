@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the borrow fee with one final division",
+  "summary": "`charge` multiplies collateral, `MAX_FEE`, interest and the year, then divides once by reserves and `DENOM`. The whole-percent utilization and the integer rate are not computed, so the LP is paid `11281831743780000000000` instead of `9467280000000000000000`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/sherlock-audit/2024-08-velar-artha-judging/issues/66",
+    "note": "Sherlock issue 66 recommends raising DENOM from 1e9 to 1e12 and scaling percentages by 100_000 instead of 100. That sample still stores an integer rate before apply. The sponsor fix is cited as https://github.com/Velar-co/gl-sherlock/pull/3, which returns 404, so the shipped diff could not be copied. This reduction folds utilization, scale and apply into one charge() with fixed inputs. Its FeeEngineFixed control and the write-up remediation already use one final division, collateral * MAX_FEE * interest * blocks / (reserves * DENOM), which pays 11281831743780000000000 on these inputs and removes both early truncations. The patch applies that formula to FeeEngine.charge. Storage layout and the external interface are unchanged. FeeEngineFixed is left as the control."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41278-h-1-fee-precision-loss-disrupts-liquidations-and-causes-loss.sol",
+      "patched": "patch/src/test/41278-h-1-fee-precision-loss-disrupts-liquidations-and-causes-loss.sol"
+    }
+  ],
+  "test": "test/41278-h-1-fee-precision-loss-disrupts-liquidations-and-causes-loss_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy",
+    "label": "Reverts with buggy: charge pays 11281.83174378e18, not 9467.28e18, so no shortfall is marked and the LP transfer is rolled back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 82,
+    "title": "Fix: one division pays the fair fee",
+    "text": "fee is (100_000e18 * 65 * 1_099_999e18 * 15_778_800) / (10_000_000e18 * 1e9) = 11281831743780000000000. Utilization is not truncated to 10 and the rate is not stored as 6."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Same charge: one year of borrow fees",
+      "text": "run() calls charge() as before. Collateral is 100_000e18. Open interest is 1_099_999e18. Reserves are 10_000_000e18. MAX_FEE is 65. DENOM is 1e9. The year is 15_778_800 blocks."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 82,
+      "title": "Fix: one division, no whole-percent rate",
+      "text": "The fee is collateral * 65 * interest * blocks / (reserves * DENOM) = 11281831743780000000000. There is no step that stores utilization 10 or rate 6."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 84,
+      "title": "The fair fee is transferred",
+      "text": "11281.83174378e18 of collateral goes to the LP receiver. The engine keeps the other 88718.16825622e18 until the run reverts."
+    },
+    {
+      "contract": "exploit",
+      "line": 149,
+      "title": "The shortfall stored is zero",
+      "text": "shortfall is set from fairPaid minus the fee just charged. Both are 11281831743780000000000, so the gap is 0. The mint that follows sends 0 UNPAID to the sink."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "The short-fee check reverts",
+      "text": "require(fee == BUGGY) fails: fee is 11281831743780000000000, not 9467280000000000000000. The revert undoes the transfer. The sink holds 0 UNPAID and the engine still has 100_000e18."
+    }
+  ]
+}

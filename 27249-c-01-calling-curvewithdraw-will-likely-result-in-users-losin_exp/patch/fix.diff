@@ -1,0 +1,20 @@
+--- a/test/27249-c-01-calling-curvewithdraw-will-likely-result-in-users-losin.sol
++++ b/test/27249-c-01-calling-curvewithdraw-will-likely-result-in-users-losin.sol
+@@ -1291,8 +1291,17 @@
+      * @param _pool Address of the pool
+      */
+     function withdraw(uint256 _amount, uint256[2] calldata _minAmounts, ICurvePool _pool) external payable {
++        uint256 balanceBefore = address(this).balance;
++
+         _pool.remove_liquidity(_amount, _minAmounts);
+ 
++        uint256 balanceAfter = address(this).balance;
++
++        if (balanceAfter > balanceBefore) {
++            // Calculate the ETH received and wrap it to WETH
++            weth.deposit{value: balanceAfter - balanceBefore}();
++        }
++
+         emit Withdraw(msg.sender, address(_pool));
+     }
+ 

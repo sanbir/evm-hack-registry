@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Unlock linearly and stop applying unlockExponent",
+  "summary": "`_getWithdrawableAmount` sets `factor` to `deltaTimeNormalized` instead of `deltaTimeNormalized ** unlockExponent`. Exponent 0 no longer leaves the factor at 1, so a lock is not stuck at `total/1e8`, and an exponent above 1 no longer saturates the cap after a small fraction of the period. The stored exponent and the constructor argument stay.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Pashov%20Audit%20Group/2022-11-01-Zerem.md",
+    "note": "Pashov H-01 recommends redesigning unlockExponent or hardcoding the linear case (exponent 1). The client response is \"Fixed by removing the unlockExponent logic\". hananbeer/zerem src/Zerem.sol on main (e784851, 2023-04-11) still computes deltaTimeNormalized ** unlockExponent; the 2022-11-22 Update Zerem.sol commit only deleted an unused _getWithdrawableAmount_old. The patch follows that stated removal: the formula is the linear schedule. unlockExponent remains a stored constructor argument so the storage layout and the external interface do not change. Exponent 0 is no longer the README's immediate full unlock after the delay; it vests linearly and pays the full balance at the end of unlockPeriodSec."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20308-h-01-the-unlockexponent-does-not-work-as-intended-when-it-is.sol",
+      "patched": "patch/src/test/20308-h-01-the-unlockexponent-does-not-work-as-intended-when-it-is.sol"
+    }
+  ],
+  "test": "test/20308-h-01-the-unlockexponent-does-not-work-as-intended-when-it-is_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "only total/1e8",
+    "label": "Reverts with only total/1e8: the same-block claim pays 0, not total/1e8, so the 1e18 lock is rolled back and the vault keeps nothing"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 75,
+    "title": "Fix: the factor is the elapsed fraction, which is 0",
+    "text": "factor is deltaTimeNormalized, not deltaTimeNormalized to the power unlockExponent. This claim is in the same block as the lock, so the elapsed fraction is 0 and the unlocked amount is 0 rather than 1e18/1e8. The run then requires the old 1e10 payout and reverts, rolling the lock back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "1e18 tokens are locked with unlockExponent 0",
+      "text": "run() still mints 1e18, approves the vault and locks it. unlockDelaySec is 0 and unlockPeriodSec is 100000. The constructor still stores exponent 0; the formula no longer reads it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "title": "The vault records the full locked amount",
+      "text": "totalAmount is 1e18 and claimed is 0. The claim that follows is in the same block, so no time has elapsed on the linear schedule."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "The holder claims",
+      "text": "claim() calls _getWithdrawableAmount and transfers only the unlocked part, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 75,
+      "title": "Fix: the factor is the elapsed fraction, which is 0",
+      "text": "factor is deltaTimeNormalized, not deltaTimeNormalized ** 0. deltaTime is 0, so the factor is 0 instead of 1. The cap does not run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 79,
+      "title": "Unlocked amount is 0, not total/1e8",
+      "text": "totalUnlockedAmount = (1e18 * 0) / 1e8 = 0. The old power left the factor at 1 and paid 10000000000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 86,
+      "title": "The transfer sends 0",
+      "text": "paid is unlocked minus claimed, which is 0. The 1e18 is still in the vault at this step. The require below rolls the lock back."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "The run requires the old 1e10 payout and reverts",
+      "text": "require(paid == TOTAL / precision) fails with only total/1e8. The mint, the lock and the claim are rolled back, so the vault holds 0 and nothing is stuck."
+    }
+  ]
+}

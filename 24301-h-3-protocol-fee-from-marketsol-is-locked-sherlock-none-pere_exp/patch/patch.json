@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the protocol fee to the factory owner",
+  "summary": "claimFee pays factory().owner() instead of the factory, and MarketFactory.fund is removed, as Perennial shipped. The 250 TOK stays in the market until the owner claims it, so the factory never holds a fee it cannot forward.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/equilibria-xyz/perennial-v2/pull/79",
+    "note": "Sherlock recommended a withdraw that sends the factory's token balance to the treasury. Perennial instead changed Market.claimFee to pass factory().owner() and deleted MarketFactory.fund (PR 79, merge 663fab9). The synthetic factory does not inherit Factory/UOwnable, so the patch adds owner, set to the deployer in the constructor, which is how that base initializes. The PoC's TREASURY constant is only the destination of the unpatched control's withdraw; the shipped recipient is the factory owner. Because fund is gone, the patched Exploit reaches the old selector through IMarketFactoryV1."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/24301-h-3-protocol-fee-from-marketsol-is-locked-sherlock-none-pere.sol",
+      "patched": "patch/src/test/24301-h-3-protocol-fee-from-marketsol-is-locked-sherlock-none-pere.sol"
+    }
+  ],
+  "test": "test/24301-h-3-protocol-fee-from-marketsol-is-locked-sherlock-none-pere_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on fund: the 250 TOK stays in the market and the factory balance stays 0"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 192,
+    "title": "Fix: fund no longer exists, so the claim reverts",
+    "text": "The exploit sends the same fund(market) call as before. The patched MarketFactory has no fund function and no fallback, so the call reverts with empty data. claimFee never runs, the market still escrows 250 TOK, and protocolFee stays 250 TOK. The factory balance stays 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "Same attack: the market still escrows 250 TOK",
+      "text": "run() starts exactly as before. The settlement token balance of the market is the full accrued fee, 250 TOK."
+    },
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "protocolFee on the market is 250 TOK",
+      "text": "The global fee record still matches the escrow. Nothing has been claimed."
+    },
+    {
+      "contract": "exploit",
+      "line": 186,
+      "title": "MarketFactory holds no TOK yet",
+      "text": "Before the claim, the factory balance is 0. On the original code this is the address the fee would be pushed to."
+    },
+    {
+      "contract": "exploit",
+      "line": 189,
+      "title": "The treasury has not been paid",
+      "text": "The protocol treasury balance is 0, the same starting point as the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "The same fund call goes out",
+      "text": "The caller sends fund(market) to the factory, the same selector and argument as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "Fix: the call reverts",
+      "text": "MarketFactory.fund was removed, and claimFee now pays the factory owner only when that owner calls it. No function matches fund, so the call reverts with empty data. The 250 TOK stays in the market and the factory balance stays 0."
+    }
+  ]
+}

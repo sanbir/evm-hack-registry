@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear stakedAt when a Prime holder withdraws all XVS",
+  "summary": "withdrawAll now sets stakedAt to 0 when the caller still holds a Prime token, as Venus did in xvsUpdated. The later claim sees a zero timestamp and reverts, so no revocable token is minted with an empty stake.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/VenusProtocol/venus-protocol/commit/9d318165333b5ae4d2350a4b674d7d7237066642",
+    "note": "Code4rena recommended delete stakedAt inside the irrevocable issue branch, and the write-up Remediation repeats that. Venus instead stopped treating issue and claim as the writers of stakedAt and set it to 0 in xvsUpdated when a token holder is no longer eligible (commit 9d31816, test \"stake, issue and unstake\"). Their test expects stakedAt to stay non-zero across issue(true) and to become 0 only after the full XVS withdrawal; claim then reverts IneligibleToClaim. This reduction has no XVS vault callback, so that new assignment lives in withdrawAll, which is the full-exit stake update. The no-token ineligible branch already cleared stakedAt before this commit and is not what this attack hits, so it is not added. Revocable issue and claim are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/28832-h-01-primesol-user-can-claim-prime-token-without-having-any.sol",
+      "patched": "patch/src/test/28832-h-01-primesol-user-can-claim-prime-token-without-having-any.sol"
+    }
+  ],
+  "test": "test/28832-h-01-primesol-user-can-claim-prime-token-without-having-any_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "IneligibleToClaim",
+    "label": "Reverts with IneligibleToClaim: withdrawing 10,000 ether while the irrevocable token exists clears stakedAt, so claim mints nothing"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 19,
+    "title": "Fix: full withdrawal clears the staking clock",
+    "text": "withdrawAll sets stake to 0 and, because the irrevocable Prime token still exists, sets stakedAt to 0. The timestamp from the original deposit can no longer satisfy claim."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Same attack: stake 10,000 ether",
+      "text": "run() deposits 10,000 ether. deposit writes stakedAt because it was zero, the same first step as the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 60,
+      "title": "Protocol issues an irrevocable Prime",
+      "text": "issue(true) runs before the 90-day period ends. This path still does not write stakedAt."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 31,
+      "title": "Irrevocable mint leaves the old timestamp",
+      "text": "The mint stores the irrevocable token and leaves stakedAt at the deposit time. Venus did not add a delete on this line."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 19,
+      "title": "Fix: the exit clears stakedAt",
+      "text": "withdrawAll zeroes the stake. The irrevocable token is still there, so the new check sets stakedAt to 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "The irrevocable token is burned",
+      "text": "burn deletes the token. The staking clock is already 0, so burning it does not restore eligibility."
+    },
+    {
+      "contract": "exploit",
+      "line": 63,
+      "title": "One hundred days pass",
+      "text": "elapse(100 days) moves the local clock past the original 90-day staking period. There is still no stake and no timestamp."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 46,
+      "title": "claim rejects the empty timestamp",
+      "text": "claim requires stakedAt != 0 and reverts with IneligibleToClaim. No revocable Prime token is minted, and run() reverts with it."
+    }
+  ]
+}

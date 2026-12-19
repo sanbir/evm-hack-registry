@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Advance the slash loop counter on every iteration",
+  "summary": "`++i` in `slashQueuedWithdrawal` now runs after the if/else, as EigenLayer did for H-205. A strategy named in `indicesToSkip` is not withdrawn, and the loop still moves on, so a reverting strategy can be skipped while the others are slashed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Layr-Labs/eigenlayer-contracts/commit/2cbb4ee5f729a262dde0785a122422022d6f8132",
+    "note": "Siddhartha Jagannath (Sidu28), who confirmed Code4rena issue 205, committed this brace move on 2023-05-11 (\"H-205: relocated incrementor for slashQueuedWithdrawal loop\"). The audit recommendation is the same diff. The patch applies that change to this reduction's loop and nothing else: no storage, no interface change."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20057-h-02-it-is-impossible-to-slash-queued-withdrawals-that-conta.sol",
+      "patched": "patch/src/test/20057-h-02-it-is-impossible-to-slash-queued-withdrawals-that-conta.sol"
+    }
+  ],
+  "test": "test/20057-h-02-it-is-impossible-to-slash-queued-withdrawals-that-conta_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "indicesToSkip NOT ignored - bug absent",
+    "label": "Reverts with indicesToSkip NOT ignored - bug absent: the skipped strategy is not withdrawn, so the run's check that the skip was ignored fails and nothing is paid out"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 138,
+    "title": "Fix: the loop counter advances on a skipped index",
+    "text": "`++i` now runs after the if/else. Index 0 is in `indicesToSkip`, so `withdraw` is not called, and `i` still goes from 0 to 1. The loop ends. The benign strategy keeps its 1e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 199,
+      "title": "Same attack: indicesToSkip is [0]",
+      "text": "`run()` builds a one-strategy queue and sets `indicesToSkip[0] = 0`, intending to skip the only strategy. That benign strategy holds 1e18 of its token."
+    },
+    {
+      "contract": "exploit",
+      "line": 202,
+      "title": "The owner calls slashQueuedWithdrawal",
+      "text": "The call is the same as the vulnerable run: recipient `0x4EC1`, the one-strategy queue, tokens, and `indicesToSkip = [0]`."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 124,
+      "title": "Index 0 matches the skip list",
+      "text": "`i` is 0 and `indicesToSkip[0]` is 0, so the skip branch runs. Only `indicesToSkipIndex` advances. `withdraw` is not called."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 138,
+      "title": "Fix: i advances on the skipped iteration",
+      "text": "`++i` now sits after the if/else, so the skipped index still increments `i` from 0 to 1. The loop condition fails and `slashQueuedWithdrawal` returns. `strategies[0].withdraw` was never called."
+    },
+    {
+      "contract": "exploit",
+      "line": 207,
+      "title": "The recipient received nothing",
+      "text": "`recipientAfter - recipientBefore` is 0, so `skipWasIgnored` is false. The 1e18 stays on the benign strategy."
+    },
+    {
+      "contract": "exploit",
+      "line": 208,
+      "title": "The run reverts because the skip was honored",
+      "text": "`require(skipWasIgnored)` fails with `indicesToSkip NOT ignored - bug absent`. The call rolls back. The recipient's balance stays 0 and the malicious strategy still holds its 5e18 shares."
+    }
+  ]
+}

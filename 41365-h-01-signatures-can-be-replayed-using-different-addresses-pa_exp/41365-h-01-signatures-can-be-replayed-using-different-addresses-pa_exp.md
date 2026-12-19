@@ -95,3 +95,39 @@ cd 41365-h-01-signatures-can-be-replayed-using-different-addresses-pa_exp && for
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **one signer-authorized signature replayed from three fresh nonce-0 accounts mints 15 spins where only 5 were authorized — 10 unauthorized**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Bind commitToMint's signer digest to msg.sender.** The hash the `signer` authorizes now includes `msg.sender` after `minter`. Storage layout and the function arguments are unchanged. A signature is valid only for the address that was signed, and the per-caller nonce still increments only after that check passes.
+
+```diff
+     function commitToMint(uint256 _collectionId, uint256 spins, address minter, bytes memory signature) public payable returns (uint256 ticketNonce) {
+         if (msg.sender != commitController) {
+             uint256 nonce = userNonce[msg.sender];
+-            bytes32 hash = keccak256(abi.encodePacked(_collectionId, spins, nonce, msg.value, minter)); // @> VULN: signed hash omits msg.sender, so the SAME signer signature validates from any fresh account (nonce 0) — replayable across different addresses
++            bytes32 hash = keccak256(abi.encodePacked(_collectionId, spins, nonce, msg.value, minter, msg.sender)); // bound to the caller: one signature is not valid from another address
+             bytes32 signedHash = hash.toEthSignedMessageHash();
+             address approved = ECDSA.recover(signedHash, signature);
+```
+
+**Why it stops the exploit.** The attack submits one precomputed signature, signed over `(collectionId=1, spins=5, nonce=0, value=0, minter=attacker)` with no caller, from three fresh nonce-0 accounts. The new digest does not match that signature, so the first `commitToMint` reverts with `NotApproved()` before `rng.rng()`, the nonce update, or the ticket write. No ticket is stored, `unauthorizedSpins` stays 0, and the sink's marker balance stays 0. On the unpatched code the same `run()` mints 3 tickets (15 spins) and records 10 unauthorized spins (`10e18`) at the sink.
+
+**Provenance.** This is the change recommended in Pashov Audit Group's Sofamon August review, [H-01](https://github.com/pashov/audits/blob/master/team/md/Sofamon-security-review-August.md): append `msg.sender` to the `commitToMint` digest so the signature is bound to the executor. The report names fixes-review commit `355d37a537290225d81f6c11ff28a77e685f19a5` on `Sofamon/sofamon-v2-contracts`; that repository is not public, and the published finding still shows only this recommendation. The patch is that one field.
+
+**Verified with Foundry.** The patched copy is
+[patch/src/test/41365-h-01-signatures-can-be-replayed-using-different-addresses-pa.sol](patch/src/test/41365-h-01-signatures-can-be-replayed-using-different-addresses-pa.sol);
+[test/41365-h-01-signatures-can-be-replayed-using-different-addresses-pa_patch.sol](test/41365-h-01-signatures-can-be-replayed-using-different-addresses-pa_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd ~/RustroverProjects/audits/evm-hack-registry/41365-h-01-signatures-can-be-replayed-using-different-addresses-pa_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_signatureReplayAcrossAddresses` (control, original code) | PASS: 3 tickets, 3 senders, 15 spins granted, 10 unauthorized, sink `10e18` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `NotApproved()`; ticket count 0, sink 0, marker supply 0 |
+| `test_patched_boundSignatureCommitsOnce` (honest commit) | PASS: a signature bound to the caller mints one ticket of 5 spins and sets that caller's nonce to 1; the same bytes from another nonce-0 account revert `NotApproved()` and leave that nonce at 0; a nonce-1 commit paying 1 ether forwards 1 ether to `protocolFeeTo` and writes a second ticket of 5 spins |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed minter. "Go to the fix" stops on the `revert NotApproved()` that rejects the sender-less signature.

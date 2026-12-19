@@ -1,0 +1,13 @@
+--- a/test/19564-strict-equality-causes-token-purchase-failure-sigmaprime-non.sol
++++ b/test/19564-strict-equality-causes-token-purchase-failure-sigmaprime-non.sol
+@@ -80,8 +80,8 @@
+             royalties.recordRoyalties(entities[i], owed);
+         }
+         totalPaid = paid;
+-        // @> VULN: rounded legs sum to 10000, so == 10001 reverts and the NFT is not delivered
+-        require(paid == purchaseCost, "Royalties payment not calculated correctly");
++        // FIX: rounding may drop a unit; accept a total that does not exceed the payment
++        require(purchaseCost >= paid, "Royalties payment not calculated correctly");
+         nft.transfer(buyer, tokenId);
+         delivered = true;
+     }

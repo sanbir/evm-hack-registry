@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the caller to be the YieldBox owner in withdrawToChain",
+  "summary": "`withdrawToChain` now reverts unless `msg.sender` is `from`, the same `_checkSender` check MagnetarV2 already used on other entries. A third party can no longer pass the victim as `from` and pull shares the victim approved to Magnetar.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2023-07-tapioca-findings/issues/1019",
+    "note": "H-38 (sponsor confirmed) says to add approval checks on every Magnetar function that acts for a caller-supplied from. The audited MagnetarV2 already had that check as _checkSender: require(_from == msg.sender, \"MagnetarV2: operator not approved\"), and applied it on some entries but not withdrawToChain. The write-up comment operators[from][msg.sender] is not that helper; market updateOperator approves Magnetar itself. The 2024 rewrite also allows cluster.isWhitelisted callers. That allowlist is not added here: this reduced contract has no Cluster, the exploit deploys Magnetar, and a caller list is not the check."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27528-h-38-magnetar-contract-has-no-approval-checking-code4rena-ta.sol",
+      "patched": "patch/src/test/27528-h-38-magnetar-contract-has-no-approval-checking-code4rena-ta.sol"
+    }
+  ],
+  "test": "test/27528-h-38-magnetar-contract-has-no-approval-checking-code4rena-ta_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "MagnetarV2: operator not approved",
+    "label": "Reverts with MagnetarV2: operator not approved: the victim keeps 1000 USDO in YieldBox and the attacker balance stays 0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 102,
+    "title": "Fix: withdrawToChain rejects a caller who is not from",
+    "text": "require(msg.sender == from) fails. The attacker contract is not the victim, so the call reverts with MagnetarV2: operator not approved before YieldBox.withdraw. The victim's 1000 USDO stays in YieldBox and the attacker's token balance stays 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "Same attack: the victim still holds 1000 USDO",
+      "text": "run() starts as before. The victim's YieldBox balance is 1000 USDO and the attacker's token balance is 0. Magnetar is still the victim's approved YieldBox operator."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "The attacker is empty before the call",
+      "text": "The second check passes: the exploit contract holds no USDO yet. The drain has not happened."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "The attacker calls withdrawToChain with from=victim",
+      "text": "The exploit passes the victim as from and itself as receiver, the same call that used to pull all 1000 USDO."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 102,
+      "title": "Fix: the caller is not the position owner",
+      "text": "withdrawToChain requires msg.sender == from. The caller is the exploit, not the victim, so it reverts with MagnetarV2: operator not approved. YieldBox.withdraw never runs, the victim keeps 1000 USDO, and the attacker receives nothing."
+    }
+  ]
+}

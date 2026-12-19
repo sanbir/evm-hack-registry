@@ -47,6 +47,48 @@ sequenceDiagram
     S-->>V: balance = 0, totalSupply = 0, era++
 ```
 
+## Fix
+
+**Start a new era only when a seizure empties the stake pool.** `seizeRSR` still removes a pro-rata share of RSR from `stakeRSR` and `draftRSR`. `beginEra()` runs only when `stakeRSR` is zero, and `beginDraftEra()` runs only when `draftRSR` is zero. Storage layout and the external interface stay the same.
+
+```diff
+         }
+-        if (stakeRSR == 0 || stakeRate > MAX_STAKE_RATE) {
++        // Only an empty stake pool starts a new era. Crossing MAX_STAKE_RATE while
++        // RSR remains must not confiscate the rest or zero stRSR balances.
++        if (stakeRSR == 0) {
+             seizedRSR += stakeRSR;
+             beginEra();
+         }
+```
+
+```diff
+-        if (draftRSR == 0 || draftRate > MAX_DRAFT_RATE) {
++        // Same rule for drafts: a high draftRate is not an empty withdrawal queue.
++        if (draftRSR == 0) {
+             seizedRSR += draftRSR;
+             beginDraftEra();
+         }
+```
+
+**Why it stops the exploit.** The second stake leaves the victim with 952380953380952380952380953 stRSR backed by 1000000001050000000 RSR. The 10% seizure transfers 100000000105000000 RSR and leaves `stakeRSR` at 900000000945000000, so `beginEra()` does not run. `currentEra` stays 1 and the victim's balance stays 952380953380952380952380953. `proven` is false, so `run()` reverts with `era-reset wipe not demonstrated`. Profit stays 0.
+
+**Provenance.** Code4rena H-02 recommended letting stakers migrate balances into a new era. Reserve's mitigation review points at [PR 888](https://github.com/reserve-protocol/protocol/pull/888), which adds governance `resetStakes()` for a rate outside [1e-6, 1e6]. That function leaves the `stakeRate > MAX_STAKE_RATE` branch in `seizeRSR` in place, including on current `StRSR.sol`, so this 10% seizure would still wipe the era. This patch deletes that branch, and the same branch for drafts. The root-cause section describes PR 888 as replacing the implicit reset; the merged change adds `resetStakes()` and keeps the implicit reset. Unmodified copies of the interfaces and helpers live under `patch/src` so the patched `StRSR` keeps its original relative imports.
+
+**Verified with Foundry.** Patched contract: [patch/src/src/reserve/target/p1/StRSR.sol](patch/src/src/reserve/target/p1/StRSR.sol). The playground exploit imports it through [patch/src/test/27332-h-02-a-new-era-might-be-triggered-despite-a-significant-valu.sol](patch/src/test/27332-h-02-a-new-era-might-be-triggered-despite-a-significant-valu.sol). Tests: [test/27332-h-02-a-new-era-might-be-triggered-despite-a-significant-valu_patch.sol](test/27332-h-02-a-new-era-might-be-triggered-despite-a-significant-valu_patch.sol).
+
+```bash
+forge test --offline -vv --match-path 'test/27332*'
+```
+
+| Test | Result |
+|---|---|
+| `test_small_seizure_wipes_large_staked_position` (control, original code) | PASS: the 10% seizure advances the era, `totalSupply` is 0, and the victim balance is 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: victim stRSR stays 952380953380952380952380953, era stays 1, RSR left is 900000000945000000; `run()` reverts with `era-reset wipe not demonstrated` |
+| `test_patched_stakeSeizureAndEmptyPool` (stake, modest seizure, unstake, empty pool) | PASS: 1 RSR mints 1e18 stRSR at exchange rate 1e18; a 0.1 RSR seizure leaves `stakeRSR` at 900000000000000000; unstake of 0.4e18 stRSR leaves 0.6e18; seizing the remaining RSR advances the era to 2 and clears the supply |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `seizeRSR`. "Go to the fix" stops on the 10% `seizeRSR` call, which returns with the era unchanged, and the wipe check then reverts with `era-reset wipe not demonstrated`.
+
 ## Reproduction
 
 ```bash

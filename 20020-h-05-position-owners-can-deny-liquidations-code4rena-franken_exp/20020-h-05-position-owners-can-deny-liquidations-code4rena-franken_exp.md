@@ -158,6 +158,66 @@ and restrict when a repriced position can be challenged so that a challenge can 
 target a position that was once validly priced. This prevents an owner from moving
 `price` into the range where the challenge-resolution arithmetic overflows.
 
+## Fix
+
+**Let an overflowing liquidation price settle instead of reverting.** `tryAvertChallenge` returns false when `price * _collateralAmount` would overflow, and `notifyChallengeSucceeded` repays `minted` instead of computing `price * _size / 1e18`. `adjustPrice` is unchanged, and so are the storage layout and the external interface. This is the fix Frankencoin shipped ([856c7a9](https://github.com/Frankencoin-ZCHF/Frankencoin/commit/856c7a9d92069aee2549d58da7a7ce81a1de42b8)).
+
+```diff
+     function tryAvertChallenge(uint256 _collateralAmount, uint256 _bidAmountZCHF) external onlyHub returns (bool) {
+         if (block.timestamp >= expiration) {
+             return false; // position expired, let every challenge succeed
+-        } else if (_bidAmountZCHF * ONE_DEC18 >= price * _collateralAmount) { // @> VULN: price * amount overflows when price huge (Position.sol:L307)
+-            challengedAmount -= _collateralAmount;
+-            return true;
+         } else {
+-            return false;
++            uint256 p_ = price;
++            if (_collateralAmount > 0 && type(uint256).max / _collateralAmount < p_) {
++                return false; // FIX: price * amount would overflow; let the challenge succeed (856c7a9)
++            } else if (_bidAmountZCHF * ONE_DEC18 >= p_ * _collateralAmount) {
++                challengedAmount -= _collateralAmount;
++                return true;
++            } else {
++                return false;
++            }
+         }
+     }
+```
+
+```diff
+-        uint256 volumeZCHF = _mulD18(price, _size); // @> VULN: price * size overflows when price huge (Position.sol:L347)
+-        uint256 repayment = minted < volumeZCHF ? minted : volumeZCHF;
++        // FIX: Frankencoin 856c7a9 — do not multiply an absurd price.
++        uint256 volumeZCHF;
++        uint256 repayment = minted;
++        uint256 p_ = price;
++        if (_size > 0 && type(uint256).max / _size > p_) {
++            volumeZCHF = p_ * _size / ONE_DEC18;
++            if (repayment * ONE_DEC18 > p_ * _size) repayment = volumeZCHF;
++        }
+         minted -= repayment;
+```
+
+**Why it stops the exploit.** `run()` still sets both prices to `type(uint256).max` and the challenger still escrows `2e18`. `end()` now gets past `notifyChallengeSucceeded` (repayment stays `0`, which is `minted`), so `require(endReverted)` fails with `end() should have reverted`. The whole `run()` reverts and the hub is left holding nothing; the challenger still has `2e18`. A bid of `10_000 ether` on the open challenge returns false instead of reverting. Called on their own, both `end()` calls at the max price return the escrow: after the second challenge period the challenger holds `2e18` again and the hub holds `0`.
+
+**Provenance.** Code4rena H-05 does not include a recommended patch. The Remediation section above describes a price cap; that is closer to H-06. The patch is Frankencoin's commit [856c7a9](https://github.com/Frankencoin-ZCHF/Frankencoin/commit/856c7a9d92069aee2549d58da7a7ce81a1de42b8) ("guard against absurdly high prices"), limited to the two multiplications. `adjustPrice` stays unbounded. The synthetic function still returns `volumeZCHF` when `price * _size` fits (the protocol dropped that return value); `MintingHub` ignores it. When the product does not fit, `volumeZCHF` stays `0` and repayment stays `minted`.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/20020-h-05-position-owners-can-deny-liquidations-code4rena-franken.sol](patch/src/test/20020-h-05-position-owners-can-deny-liquidations-code4rena-franken.sol). [test/20020-h-05-position-owners-can-deny-liquidations-code4rena-franken_patch.sol](test/20020-h-05-position-owners-can-deny-liquidations-code4rena-franken_patch.sol) runs the same `Exploit` against it. The original tests are the control.
+
+```bash
+cd ~/RustroverProjects/audits/evm-hack-registry/20020-h-05-position-owners-can-deny-liquidations-code4rena-franken_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_maxPrice_locks_challenger_collateral` (control, original code) | PASS: `end` and `bid` revert; hub holds `2e18`, challenger holds `0` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `end() should have reverted`; challenger keeps `2e18`, hub holds `0` |
+| `test_patched_sanePriceSettlesAndBidAverts` (functionality) | PASS: `end` returns `1e18`; a bid of `1e18 - 1` does not avert; a bid of `1e18` does, and the bidder receives `1e18` of position collateral |
+| `test_patched_maxPriceChallengeSettles` (functionality) | PASS: at `type(uint256).max`, `end` returns `1e18`; a bid of `10_000 ether` does not revert or avert; after the challenge period the second `end` returns the rest, hub holds `0`, challenger holds `2e18` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the check in `notifyChallengeSucceeded` that skips `price * size` when that product would overflow.
+
 ## How to reproduce
 
 ```bash

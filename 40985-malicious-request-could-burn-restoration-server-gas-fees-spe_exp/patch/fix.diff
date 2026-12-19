@@ -1,0 +1,20 @@
+--- a/test/40985-malicious-request-could-burn-restoration-server-gas-fees-spe.sol
++++ b/test/40985-malicious-request-could-burn-restoration-server-gas-fees-spe.sol
+@@ -41,13 +41,13 @@
+     }
+ 
+     function fulfill(address target) external {
++        // A contract target is rejected before the fee is spent.
++        if (target.code.length != 0) {
++            revert("restoration is disabled for contract account");
++        }
+         require(balance >= FEE, "server balance");
+         balance -= FEE;
+-        // @> VULN: a contract target is not rejected before the server's fee is spent.
+         token.transfer(stuck, FEE);
+-        if (target.code.length != 0) {
+-            return;
+-        }
+     }
+ 
+     function fulfillChecked(address target) external {

@@ -1,0 +1,46 @@
+--- a/test/27476-users-can-loose-collateral-when-exiting-a-short-codehawks-di.sol
++++ b/test/27476-users-can-loose-collateral-when-exiting-a-short-codehawks-di.sol
+@@ -147,18 +147,40 @@
+         require(short.owner == msg.sender, "not owner");
+         require(short.exists, "no such short");
+ 
++        // Take the linked resting order off the book before the exit bid, so
++        // the bid cannot fill that order back into this same ShortRecord.
++        _cancelLinkedRestingOrder(shortRecordId);
++
+         uint256 snapshotDebt = short.ercDebt; // taken BEFORE the match
+         uint256 snapshotCollateral = short.collateral; // taken BEFORE the match
+ 
+         uint256 ercFilled = _matchBid(hintOrderId, buyBackAmount, price);
+ 
+-        // @audit if the debt is fully filled, the short record is deleted
++        // Full exit. The linked resting order was cancelled above, so this
++        // match cannot have added debt or collateral to this record.
+         if (snapshotDebt == ercFilled) {
+             // Full Exit
+-            ethEscrowed[msg.sender] += snapshotCollateral; // @> VULN: disburses the STALE pre-match collateral snapshot, not short.collateral's post-match (possibly self-match-inflated) value
+-            delete shortRecords[shortRecordId]; // deletes the ShortRecord entirely - any collateral a self-match just added is now unrecoverable
++            ethEscrowed[msg.sender] += snapshotCollateral;
++            delete shortRecords[shortRecordId];
+         } else {
+             short.ercDebt -= ercFilled;
++        }
++    }
++
++    /// @dev Reduction of LibSRUtil.checkCancelShortOrder together with the
++    ///      margin return in LibOrders.cancelShort. This model has no separate
++    ///      shortOrderId argument, so the order is the one whose shortRecordId
++    ///      is the record being exited. Its reserved margin is credited back
++    ///      and it is deactivated before the exit bid is matched.
++    function _cancelLinkedRestingOrder(uint256 shortRecordId) private {
++        uint256 n = nextOrderId;
++        for (uint256 id = 1; id < n; id++) {
++            Order storage o = shorts[id];
++            if (o.active && o.shortRecordId == shortRecordId) {
++                ethEscrowed[o.addr] += o.ercAmount * o.price * COLLATERAL_MULTIPLIER;
++                o.ercAmount = 0;
++                o.active = false;
++            }
+         }
+     }
+ 

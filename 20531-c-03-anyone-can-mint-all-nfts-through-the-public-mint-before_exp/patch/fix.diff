@@ -1,0 +1,10 @@
+--- a/test/20531-c-03-anyone-can-mint-all-nfts-through-the-public-mint-before.sol
++++ b/test/20531-c-03-anyone-can-mint-all-nfts-through-the-public-mint-before.sol
+@@ -72,6 +72,7 @@
+     function _canMintHoneyJar(uint8 bundleId_, uint256 amount_) internal view {
+         SlumberParty storage party = slumberParties[bundleId_];
+         require(party.bundleId == bundleId_, "InvalidBundle");
++        if (party.publicMintTime == 0) revert("NotSleeping");
+         require(minted[bundleId_] + amount_ <= mintConfig.maxHoneyJar, "MekingTooManyHoneyJars");
+         require(amount_ > 0, "ZeroMint");
+     }

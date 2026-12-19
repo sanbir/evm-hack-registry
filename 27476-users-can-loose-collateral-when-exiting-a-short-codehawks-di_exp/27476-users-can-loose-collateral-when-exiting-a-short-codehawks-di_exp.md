@@ -178,6 +178,68 @@ pre-match snapshot, per the finding's own recommendation:
 (or, more robustly, re-read `short.ercDebt`/`short.collateral` fresh after
 the match completes, rather than relying on any pre-match snapshot at all.)
 
+## Fix
+
+**Cancel the linked resting order before the exit bid.** `exitShort` now takes the order whose `shortRecordId` is the record being exited off the book, credits that order's reserved margin back to its `addr`, and deactivates it before `_matchBid`. Storage layout and the external interface are unchanged. The pre-match debt and collateral snapshots are still what a full exit disburses, which is safe once that order can no longer be the fill. This is the fix DittoETH shipped: [`LibSRUtil.checkCancelShortOrder`](https://github.com/code-423n4/2024-03-dittoeth/blob/95077a0/contracts/libraries/LibSRUtil.sol) cancels a partial short's own order before `createForcedBid`, and [`cancelShort`](https://github.com/code-423n4/2024-03-dittoeth/blob/95077a0/contracts/libraries/LibOrders.sol) returns its margin.
+
+```diff
+         require(short.exists, "no such short");
+
++        // Take the linked resting order off the book before the exit bid, so
++        // the bid cannot fill that order back into this same ShortRecord.
++        _cancelLinkedRestingOrder(shortRecordId);
++
+         uint256 snapshotDebt = short.ercDebt; // taken BEFORE the match
+         uint256 snapshotCollateral = short.collateral; // taken BEFORE the match
+
+         uint256 ercFilled = _matchBid(hintOrderId, buyBackAmount, price);
+
+-        // @audit if the debt is fully filled, the short record is deleted
++        // Full exit. The linked resting order was cancelled above, so this
++        // match cannot have added debt or collateral to this record.
+         if (snapshotDebt == ercFilled) {
+             // Full Exit
+-            ethEscrowed[msg.sender] += snapshotCollateral; // @> VULN: disburses the STALE pre-match collateral snapshot, not short.collateral's post-match (possibly self-match-inflated) value
+-            delete shortRecords[shortRecordId]; // deletes the ShortRecord entirely - any collateral a self-match just added is now unrecoverable
++            ethEscrowed[msg.sender] += snapshotCollateral;
++            delete shortRecords[shortRecordId];
+         } else {
+             short.ercDebt -= ercFilled;
+         }
+     }
+
++    function _cancelLinkedRestingOrder(uint256 shortRecordId) private {
++        uint256 n = nextOrderId;
++        for (uint256 id = 1; id < n; id++) {
++            Order storage o = shorts[id];
++            if (o.active && o.shortRecordId == shortRecordId) {
++                ethEscrowed[o.addr] += o.ercAmount * o.price * COLLATERAL_MULTIPLIER;
++                o.ercAmount = 0;
++                o.active = false;
++            }
++        }
++    }
+```
+
+**Why it stops the exploit.** Sender deposits 300 and opens a 100-unit short, 50 of which fills (record debt 50, collateral 150) and 50 of which rests, linked to that record. `exitShort` to buy back the 50 hints that resting order. The patch deactivates it first, so `_matchBid` reverts with `order not active`. The fill never runs, the record is not deleted, and the call rolls back. Replaying the same calls and keeping the revert's state, the manager still holds 300, the record still has collateral 150, and the resting order is still 50. An exit against someone else's order instead cancels the linked order, returns its 150, disburses the record's 150, and sender withdraws 300.
+
+**Provenance.** The CodeHawks recommendation was `if (e.ercDebt == e.ercFilled && short.ercDebt == e.ercDebt)` before deleting the record, still disbursing the pre-match collateral. The 2024 DittoETH code does not add that comparison. It cancels the partial short's own order before the forced bid, which is what stops the self-match, and the docs limit a primary exit to a fully filled record for that reason. This reduction has no separate `shortOrderId` argument, so the patch selects the order by `shortRecordId` rather than by an id the caller passes. The margin credited is `ercAmount * price * COLLATERAL_MULTIPLIER`, the same amount `createLimitShort` reserved. It is not a denylist of the caller.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/27476-users-can-loose-collateral-when-exiting-a-short-codehawks-di.sol](patch/src/test/27476-users-can-loose-collateral-when-exiting-a-short-codehawks-di.sol); [test/27476-users-can-loose-collateral-when-exiting-a-short-codehawks-di_patch.sol](test/27476-users-can-loose-collateral-when-exiting-a-short-codehawks-di_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_UserLoosesCollateralOnMatchingWithOwnShort` (control, original code) | PASS: escrow after exit 150, withdrawn 150, against 300 of collateral |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `order not active` and leaves the manager at 0; the same exit on an open position also reverts, with record collateral 150, resting order 50, and the 300 deposit still in the manager |
+| `test_patched_partialShortExitReturnsFullMargin` (honest exit of a partial short) | PASS: sender withdraws 300; only the counterparty's 300 remains in the manager |
+| `test_patched_fullShortExitDisbursesCollateral` (fully filled short, no linked order) | PASS: escrow increases by 150 and the record is deleted |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed manager. "Go to the fix" stops where the linked resting order is deactivated; the match then reverts with `order not active`.
+
 ## How to reproduce
 
 ```bash

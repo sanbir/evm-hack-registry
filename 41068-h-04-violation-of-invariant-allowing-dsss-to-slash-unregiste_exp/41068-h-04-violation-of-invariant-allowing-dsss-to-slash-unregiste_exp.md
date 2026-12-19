@@ -192,6 +192,45 @@ pending (un-finalized, non-vetoed) slash request exists for that
 `(operator, dss)` pair — ensuring all slashing actions are resolved before an
 operator can fully unregister.
 
+## Fix
+
+**Re-check operator registration when finalizing a slash.** `finalizeSlashing()` requires `isOperatorRegisteredToDSS` for the queued operator and DSS before it marks the request finalized or increments `slashedCount`. The storage layout and the external interface stay the same. This is the check Karak shipped for H-04 ([mitigation scope](https://github.com/code-423n4/2024-09-karak-mitigation/blob/main/README.md), commit `69644a7`).
+
+```diff
+-    /// @dev Verbatim reduction of Core.sol's `finalizeSlashing()` — note it
+-    ///      does NOT re-check `isOperatorRegisteredToDSS` at finalize time.
++    /// @dev Re-check registration at finalize time, as Karak's mitigation does.
+     function finalizeSlashing(uint256 slashId) external {
+         SlashRequest storage req = slashRequests[slashId];
++        require(isOperatorRegisteredToDSS[req.operator][req.dss], "not registered");
+         require(!req.finalized, "already finalized");
+         require(block.timestamp >= req.requestTime + SLASHING_VETO_WINDOW, "veto window active");
+         req.finalized = true;
+         slashedCount[req.operator] += 1;
+     }
+```
+
+**Why it stops the exploit.** `run()` still registers the operator, requests the unstake, and lets the DSS queue a slash while the operator is registered. The unstake finalizes and `unregisterOperatorFromDSS` still succeeds. `finalizeSlashing` then fails the new require with `not registered`, and that revert unwinds `run()`, so `slashedCount` stays 0. The same calls made separately leave the operator unregistered, the slash request unfinalized, and `slashedCount` at 0.
+
+**Provenance.** Karak's mitigation calls `checkIfOperatorIsRegInRegDSS` at the start of `finalizeSlashing` (custom error `OperatorNotValidatingForDSS`) and skips vaults that are no longer staked. The Code4rena recommendation was to reject `unregisterOperatorFromDSS` while a slash is still pending; that is not what shipped. The Remediation section above describes that recommendation. This reduction has no custom errors and no per-vault balances, so the patch uses the file's existing `"not registered"` string. The vault-skip from the same commit is not in this model: the attack unregisters, and the registration check is what reverts. The mitigation review confirmed the registration check ([#14](https://github.com/code-423n4/2024-09-karak-mitigation-findings/issues/14)); the quoted function is in [#6](https://github.com/code-423n4/2024-09-karak-mitigation-findings/issues/6).
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41068-h-04-violation-of-invariant-allowing-dsss-to-slash-unregiste.sol](patch/src/test/41068-h-04-violation-of-invariant-allowing-dsss-to-slash-unregiste.sol). [test/41068-h-04-violation-of-invariant-allowing-dsss-to-slash-unregiste_patch.sol](test/41068-h-04-violation-of-invariant-allowing-dsss-to-slash-unregiste_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd ~/RustroverProjects/audits/evm-hack-registry/41068-h-04-violation-of-invariant-allowing-dsss-to-slash-unregiste_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_run_unregisterBeforeSlashFinalizes_violatesInvariant` (control, original code) | PASS: operator unregistered and `slashedCount` is 1 |
+| `test_control_stillRegistered_slashFinalizesNormally` (original code) | PASS: operator stays registered and `slashedCount` is 1 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `not registered`; the replay leaves the operator unregistered, the slash unfinalized, and `slashedCount` at 0 |
+| `test_patched_registeredOperatorStillSlashable` (functionality) | PASS: a slash inside the veto window reverts with `veto window active`; a mature slash on a registered operator finalizes and `slashedCount` is 1 |
+| `test_patched_unregisterWithoutSlashStillWorks` (functionality) | PASS: unstake then unregister still clears registration, `slashedCount` stays 0, and a new slash request reverts with `not registered` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the registration `require` in `finalizeSlashing` that reverts with `not registered`.
+
 ## How to reproduce
 
 ```bash

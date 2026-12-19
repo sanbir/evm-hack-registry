@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Allow a zero-weight vote on a removed gauge",
+  "summary": "`vote_for_gauge_weights` now accepts `_user_weight == 0` when `isValidGauge[_gauge_addr]` is false. The voter can withdraw the allocation `remove_gauge` left in `vote_user_power`, so that power is no longer stuck against the 10,000 bps cap.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mkt-market/canto-verwa-protocol/pull/3",
+    "note": "Sponsor OpenCoreCH confirmed H-08 and shipped this require in canto-verwa-protocol PR 3 (commit 9ce70c7), the same line the Code4rena recommendation gives. Later master (canto-neofinance-coordinator) also rewrites removal via is_removed and _remove_gauge_weight and guards slope-change underflow; those edits depend on gauge types this reduction does not have, so the patch keeps the PR 3 line only. This reduction's remove_gauge still zeroes the gauge through _change_gauge_weight without clearing scheduled slope changes, so a later zero-weight vote subtracts the old bias from points_sum again. User power is still released."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26976-h-08-if-governance-removes-a-gauge-users-voting-power-for-th.sol",
+      "patched": "patch/src/test/26976-h-08-if-governance-removes-a-gauge-users-voting-power-for-th.sol"
+    }
+  ],
+  "test": "test/26976-h-08-if-governance-removes-a-gauge-users-voting-power-for-th_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected vote_for_gauge_weights(gauge1, 0) to revert (Invalid gauge address)",
+    "label": "Reverts with expected vote_for_gauge_weights(gauge1, 0) to revert (Invalid gauge address): the zero-weight vote now succeeds, so the run rolls back and the 10,000 bps stay on a live gauge"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 228,
+    "occurrence": 8,
+    "title": "Fix: a zero-weight vote is allowed on the removed gauge",
+    "text": "The require is now `_user_weight == 0 || isValidGauge[_gauge_addr]`. gauge1 is no longer valid, but the weight is 0, so the check passes. vote_for_gauge_weights then sets vote_user_power to 0 and the call returns success."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 319,
+      "title": "Baseline: all 10,000 bps voted on gauge1",
+      "text": "run() starts as before. vote_user_power is 10,000, all of it booked on gauge1."
+    },
+    {
+      "contract": "exploit",
+      "line": 322,
+      "title": "Governance removes gauge1",
+      "text": "Governance calls remove_gauge(gauge1), the same call as the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 170,
+      "title": "gauge1 is invalidated; the voter's allocation is still booked",
+      "text": "isValidGauge[gauge1] becomes false and the gauge weight is zeroed. vote_user_power stays 10,000. remove_gauge itself is unchanged."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 248,
+      "title": "Redirecting the full budget to gauge2 still exceeds the cap",
+      "text": "vote_for_gauge_weights(gauge2, 10000) adds 10,000 bps on top of the 10,000 still booked on gauge1. The cap check reverts \"Used too much power\", and the low-level call returns false."
+    },
+    {
+      "contract": "exploit",
+      "line": 335,
+      "title": "Attempt to vote weight 0 on the removed gauge1",
+      "text": "The voter calls vote_for_gauge_weights(gauge1, 0) to withdraw the allocation remove_gauge left behind."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 228,
+      "occurrence": 8,
+      "title": "Fix: weight 0 is accepted on the removed gauge",
+      "text": "The new require passes because the weight is 0. The function clears vote_user_power to 0 and the call returns success, where the old require reverted \"Invalid gauge address\"."
+    },
+    {
+      "contract": "exploit",
+      "line": 336,
+      "occurrence": 2,
+      "title": "The run required that withdrawal to fail",
+      "text": "require(!ok2) reverts with \"expected vote_for_gauge_weights(gauge1, 0) to revert (Invalid gauge address)\". The whole run rolls back, so gauge1 stays valid and the 10,000 bps stay on a live gauge."
+    }
+  ]
+}

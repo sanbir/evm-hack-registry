@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Skip the per-user fee when settling the global account",
+  "summary": "`settle(address(0))` still runs the global loop, which subtracts the full keeper fee, then returns before `processLocal`. The local account is stored only when it is not `address(0)`, and the global account is written last, so the 760-asset figure is the one that sticks.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/equilibria-xyz/perennial-v2/pull/86",
+    "note": "Sherlock's recommendation was only to store the local account before the global one. equilibria-xyz/perennial-v2#86 also returns from _settle before the local settlement when account is address(0), and loads the local account only for a non-zero account. The synthetic update path had inlined the old save; it now calls _saveContext, so a redeem or claim of address(0) cannot write a local copy over the global account. settle(address(0)) still completes the global loop. This is not a caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/24303-h-5-vaultsol-settleing-the-0-address-will-disrupt-accounting.sol",
+      "patched": "patch/src/test/24303-h-5-vaultsol-settleing-the-0-address-will-disrupt-accounting.sol"
+    }
+  ],
+  "test": "test/24303-h-5-vaultsol-settleing-the-0-address-will-disrupt-accounting_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "exit claims",
+    "label": "Reverts with exit claims: the remaining 600 shares each pay 600, not 590, so the short-pay check fails and the 20 USD is not locked"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 367,
+    "occurrence": 3,
+    "title": "Fix: settle(address(0)) returns before the per-user fee",
+    "text": "The global loop has already credited 760 assets, the 800-share redemption minus the full keeper fee of 40. account is address(0), so _settle returns here and processLocal never subtracts only keeper/count from that same redemption."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 425,
+      "title": "Bob redeems 400 into the same checkpoint",
+      "text": "Alice already queued 400. Two redemptions make Checkpoint.count 2. The settlement keeper fee on this checkpoint is 40."
+    },
+    {
+      "contract": "exploit",
+      "line": 426,
+      "title": "The keeper fee is charged and the checkpoint is ready",
+      "text": "markSettled pays 40 USD to the keeper and marks the checkpoint ready. The vault balance is 1960. Honest global assets for the 800-share redemption are 760."
+    },
+    {
+      "contract": "exploit",
+      "line": 427,
+      "title": "Anyone settles the zero address",
+      "text": "settle is still permissionless. address(0) is the global account, so the call settles that account and does not open a second, local copy of it."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 357,
+      "title": "processGlobal subtracts the full keeper fee",
+      "text": "The while-loop settles the global pending redemption of 800 shares. toAssetsGlobal converts them at par and then subtracts the whole keeper fee of 40, which is 760 assets."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 367,
+      "occurrence": 3,
+      "title": "Fix: the local settlement is skipped",
+      "text": "account is address(0), so _settle returns. toAssetsLocal does not run on the 800-share redemption, and the 20-asset under-deduction is never computed."
+    },
+    {
+      "contract": "exploit",
+      "line": 434,
+      "title": "Alice and Bob still receive 380 each",
+      "text": "Settled as themselves, each local account is credited 380, which is 400 minus keeper/count. That check passes. The global account keeps 760, not 780."
+    },
+    {
+      "contract": "exploit",
+      "line": 447,
+      "title": "The short-pay check reverts",
+      "text": "The next checkpoint prices 1200 shares against the full 1200 assets left in the vault. Each 600-share redemption pays 600. The run requires 590, so it reverts with exit claims and the 20 USD is never locked."
+    }
+  ]
+}

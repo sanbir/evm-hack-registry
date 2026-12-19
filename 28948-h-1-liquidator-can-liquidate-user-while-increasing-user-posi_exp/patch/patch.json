@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a protected order that does not decrease the position",
+  "summary": "A protected update now reverts with MarketInvalidProtectionError unless the new position is strictly smaller than the settled position. run() still requests 1,000,000 against a settled size of 1, so that order is rejected and the position is not increased.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/equilibria-xyz/perennial-v2/pull/149",
+    "note": "Sherlock 2023-10 Perennial issue 5 (https://github.com/sherlock-audit/2023-10-perennial-judging/issues/5) was resolved by equilibria-xyz/perennial-v2 PR 149, commit 49f128b. Market._invariant adds newOrder.maker.add(newOrder.long).add(newOrder.short).gte(Fixed6Lib.ZERO) to the protected checks and reverts with MarketInvalidProtectionError. The audit recommendation on that issue is the same predicate. This reduction has one absolute position instead of maker/long/short deltas, so the predicate is newPosition >= position. The same commit also made beneficiary and coordinator private; that is unrelated and is not in this patch. run() keeps its signature and still requests 1_000_000. liquidate(uint256) is this reduction's stand-in for Market.update's order argument, so a decreasing protected order can still settle. No storage was added."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/28948-h-1-liquidator-can-liquidate-user-while-increasing-user-posi.sol",
+      "patched": "patch/src/test/28948-h-1-liquidator-can-liquidate-user-while-increasing-user-posi.sol"
+    }
+  ],
+  "test": "test/28948-h-1-liquidator-can-liquidate-user-while-increasing-user-posi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "MarketInvalidProtectionError",
+    "label": "Reverts with MarketInvalidProtectionError: the 1,000,000 order does not decrease the settled position of 1, so the position stays 0"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 11,
+    "title": "Fix: a non-decreasing protected order reverts",
+    "text": "The settled position is 1 and run() asks for 1,000,000. That order does not decrease the position, so the update reverts with MarketInvalidProtectionError before the new size is stored. closable being 0 is no longer enough."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 6,
+      "title": "Same attack: run() asks for 1,000,000",
+      "text": "run() starts as before and calls the protected update with a new position of 1,000,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 8,
+      "title": "Settled position is 1 and closable is 0",
+      "text": "The update sets closable to 0 and the settled position to 1, the same starting point as the vulnerable run. closable == 0 used to let any new size through."
+    },
+    {
+      "contract": "exploit",
+      "line": 11,
+      "title": "Fix: 1,000,000 does not decrease the position",
+      "text": "1,000,000 is not strictly smaller than 1, so the protected update reverts with MarketInvalidProtectionError. The position stays 0 and nothing is marked liquidated."
+    }
+  ]
+}

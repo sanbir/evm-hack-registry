@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price the repurchase before the initial collateral check",
+  "summary": "`_isInInitialCollateralShortFall` now calls `usdValueOfTokens` with `bidAmount * bidPrice / 1e18`. A 1000-token bid at price 2 is a 2000 repurchase, so 1000 of collateral is a shortfall, the bid is refunded, and `run()` reverts on `accepted`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sigp/public-audits/blob/master/term-finance/term1/review.pdf",
+    "note": "Sigma Prime TRM-13: the initial shortfall check valued usdValueOfTokens(purchaseToken, bidAmount) and ignored the submitted bid price. The retest of commit e883f0e (e883f0e3673355fcfa365d8c3802e8977813b22e, linked from the Sigma Prime report index) says _isInInitialCollateralShortFall now takes the repurchase price into account. That commit is not in the public term-finance-contracts history. From tag 0.5.25 onward the initial check still values only bidAmount, because the bid price is a hash until reveal; the rate is applied later in _isInMaintenanceCollateralShortFall as bidAmount * (1 + dayCountFraction * bidPrice). This model has no reveal step and no day-count fraction, and its price is the repurchase multiple the PoC already uses (price 2 makes a 2000 repurchase). The patch applies that multiple before the oracle call, which is the same math as TermAuctionBidLockerFixed in this file. That fixed contract is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26301-bid-price-not-accounted-for-in-isininitialcollateralshortfa.sol",
+      "patched": "patch/src/test/26301-bid-price-not-accounted-for-in-isininitialcollateralshortfa.sol"
+    }
+  ],
+  "test": "test/26301-bid-price-not-accounted-for-in-isininitialcollateralshortfa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "accepted",
+    "label": "Reverts with accepted: the bid is refunded and the locker keeps its 1000 purchase tokens"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 93,
+    "occurrence": 3,
+    "title": "Fix: the oracle prices the repurchase",
+    "text": "Inside the shortfall check, usdValueOfTokens is called with bidAmount * bidPrice / 1e18. For this bid that is 2000. Collateral of 1000 is below it, so the locker refunds and returns false, and run() reverts on require(accepted) before any purchase tokens are released."
+  },
+  "story": [
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 144,
+      "title": "Same attack: 1000 collateral is approved",
+      "text": "run() starts as before. The bidder approves 1000 collateral for a 1000-token bid priced at 2."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 73,
+      "title": "1000 collateral is locked",
+      "text": "lockBid pulls the 1000 collateral into the locker, the same first step as the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 74,
+      "title": "The shortfall check is invoked",
+      "text": "lockBid asks _isInInitialCollateralShortFall for this bid amount, price, and collateral."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 93,
+      "occurrence": 3,
+      "title": "Fix: the oracle prices the repurchase",
+      "text": "usdValueOfTokens now receives bidAmount * bidPrice / 1e18, which is 2000, instead of the raw 1000 bid amount."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 75,
+      "title": "1000 collateral is below 2000",
+      "text": "The shortfall branch is taken. Collateral of 1000 does not cover the 2000 repurchase."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 76,
+      "title": "The collateral is refunded",
+      "text": "The locker sends the 1000 collateral back and returns false. The 1000 purchase tokens stay in the locker."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 145,
+      "occurrence": 6,
+      "title": "The exploit's own check reverts",
+      "text": "lockBid returns false. require(accepted) reverts with accepted, so the attacker receives 0 purchase tokens. The revert rolls the refund back too, and the attacker still holds the 1000 collateral."
+    }
+  ]
+}

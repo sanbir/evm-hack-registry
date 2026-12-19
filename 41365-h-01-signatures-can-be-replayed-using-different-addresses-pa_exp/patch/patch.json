@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bind commitToMint's signer digest to msg.sender",
+  "summary": "commitToMint now hashes msg.sender into the signer digest. A signature approved for one caller no longer recovers to the signer from a different address, so the replay reverts with NotApproved and no extra ticket is minted.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Sofamon-security-review-August.md",
+    "note": "H-01's recommendation is to append msg.sender to the commitToMint digest. The report names fixes-review commit 355d37a537290225d81f6c11ff28a77e685f19a5 on Sofamon/sofamon-v2-contracts; that repository is not public (404), and the published finding body still shows only this recommendation, not a later diff. The patch is that one-field change. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41365-h-01-signatures-can-be-replayed-using-different-addresses-pa.sol",
+      "patched": "patch/src/test/41365-h-01-signatures-can-be-replayed-using-different-addresses-pa.sol"
+    }
+  ],
+  "test": "test/41365-h-01-signatures-can-be-replayed-using-different-addresses-pa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NotApproved()",
+    "label": "Reverts with NotApproved: the replayed signature is not bound to this caller, so no ticket is minted and the sink stays at 0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 140,
+    "title": "Fix: the sender-less signature is rejected",
+    "text": "The digest now includes msg.sender. This caller's address was not in the signed payload, so ECDSA.recover does not return the signer and commitToMint reverts with NotApproved. No ticket is stored and the harm marker is never minted."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 223,
+      "title": "Same signature bytes as before",
+      "text": "run() packs the precomputed signature for collection 1, 5 spins, nonce 0, value 0, and minter the attacker. Those bytes do not cover a caller."
+    },
+    {
+      "contract": "exploit",
+      "line": 226,
+      "title": "A fresh nonce-0 account relays it",
+      "text": "The first throwaway Relayer is a distinct msg.sender whose userNonce is still 0, the same setup the replay used."
+    },
+    {
+      "contract": "exploit",
+      "line": 231,
+      "title": "The first commit submits the signature",
+      "text": "That relayer calls commitToMint with the identical arguments and signature the signer approved for one commit."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 135,
+      "title": "The digest now includes this caller",
+      "text": "keccak256 packs _collectionId, spins, nonce, msg.value, minter, and msg.sender. The precomputed signature was produced without the last field."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 137,
+      "title": "Recovery uses the bound digest",
+      "text": "ECDSA.recover runs on the Ethereum-signed hash of that digest. The signature cannot recover to the signer for this msg.sender."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 140,
+      "title": "Fix: NotApproved stops the commit",
+      "text": "approved != signer, so commitToMint reverts with NotApproved before any ticket or nonce update. The two further replays never run, and the sink's marker balance stays 0."
+    }
+  ]
+}

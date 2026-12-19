@@ -1,0 +1,12 @@
+--- a/test/41747-h-9-listing-mapping-not-deleted-when-calling-listingsreserv.sol
++++ b/test/41747-h-9-listing-mapping-not-deleted-when-calling-listingsreserv.sol
+@@ -128,8 +128,8 @@
+         collection.transferFrom(msg.sender, address(this), FLOOR);
+         protected[address(nft)][tokenId] = true;
+         reserver[address(nft)][tokenId] = msg.sender;
++        _listings[address(nft)][tokenId] = Listing(address(0), 0, 0, 0);
+         unchecked {
+-            // @> VULN: _listings[tokenId] is not deleted, so the listing is still fillable after the protected one is lifted
+             listingCount[address(nft)] -= 1;
+         }
+     }

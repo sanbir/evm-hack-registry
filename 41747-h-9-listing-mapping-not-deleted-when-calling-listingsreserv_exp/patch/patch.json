@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear the listing inside reserve",
+  "summary": "`reserve` now writes a zero `Listing` over `_listings[tokenId]` after paying the seller and before decrementing `listingCount`. The later `fillListings` finds no owner and reverts, so the NFT is not sold again and `listingCount` is not decremented twice.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-08-flayer-judging/issues/252",
+    "note": "Sherlock H-9 (issue 252) is labeled Sponsor Confirmed and Will Fix. The recommendation is delete _listings[_collection][_tokenId] inside reserve, where _fillListing and cancelListings already delete it. No published later Listings.sol containing that delete was found: the contest snapshot still omits it, and the issue has no fix commit. The sample is missing a semicolon. Under this PoC's solc 0.8.27 via-IR, a delete of the storage struct emits the clearing SSTOREs with no source location (they are not attributed to the delete line), so the Playground cannot land on it. The patch writes Listing(address(0), 0, 0, 0) over the same slot, which zeroes owner, created, duration and floorMultiple, the same clear. require(oldListing.owner != address(0)) already limits it to a real listing. ListingsFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41747-h-9-listing-mapping-not-deleted-when-calling-listingsreserv.sol",
+      "patched": "patch/src/test/41747-h-9-listing-mapping-not-deleted-when-calling-listingsreserv.sol"
+    }
+  ],
+  "test": "test/41747-h-9-listing-mapping-not-deleted-when-calling-listingsreserv_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "list",
+    "label": "Reverts with list: fillListings finds no listing, the filler does not receive the NFT, and listingCount does not wrap"
+  },
+  "fix": {
+    "contract": "0xe94e816527008ef02669c2357a9e811ea593b825",
+    "line": 131,
+    "title": "Fix: reserve clears the listing",
+    "text": "After the 0.2 premium is paid and the protected flag is set, reserve writes a zero Listing over _listings[tokenId]. owner, created, duration and floorMultiple are cleared, then listingCount drops from 1 to 0. The listing the filler later tries to buy is already gone."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 235,
+      "title": "The seller lists token 1199 at 1.2x floor",
+      "text": "run() starts as before. Floor is 1 collection token and floorMultiple 120 makes the price 1.2. The NFT moves into the locker and listingCount becomes 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 240,
+      "title": "The reserver calls reserve and pays 1.2",
+      "text": "The same reserve call pays the seller the 0.2 premium and pulls the 1.0 floor into Listings. The reserver's balance moves from 10 to 8.8 inside this call."
+    },
+    {
+      "contract": "0xe94e816527008ef02669c2357a9e811ea593b825",
+      "line": 131,
+      "title": "Fix: reserve clears the listing",
+      "text": "reserve writes Listing(address(0), 0, 0, 0) over _listings[tokenId]. The seller's listing is gone. listingCount is then decremented from 1 to 0, once."
+    },
+    {
+      "contract": "exploit",
+      "line": 241,
+      "occurrence": 2,
+      "title": "Unlock with withdraw = false clears only the protected flag",
+      "text": "The reserver unlocks without taking the NFT. The protected flag is cleared and the NFT stays in the locker. The listing was already cleared, so there is nothing left to sell."
+    },
+    {
+      "contract": "exploit",
+      "line": 242,
+      "title": "The filler calls fillListings for token 1199",
+      "text": "The same fill as the vulnerable run. The filler is approved for 10 collection tokens and calls fillListings."
+    },
+    {
+      "contract": "0xe94e816527008ef02669c2357a9e811ea593b825",
+      "line": 149,
+      "title": "fillListings reverts because the listing is gone",
+      "text": "owner is address(0), so require(listing.owner != address(0), \"list\") reverts. The NFT is not transferred and listingCount is not decremented again. The revert rolls run() back: the seller holds 0, the reserver holds 0, and the filler does not own token 1199."
+    }
+  ]
+}

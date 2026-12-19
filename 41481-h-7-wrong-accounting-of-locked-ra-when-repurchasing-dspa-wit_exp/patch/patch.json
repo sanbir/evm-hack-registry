@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Do not add the CT mint to locked RA a second time",
+  "summary": "`unsafeIssueToLv` no longer adds the 3 RA CT-mint slice to `locked` or to the buyer's credit. That slice is already inside the 100 RA `lockUnchecked` counted, so a 100 RA repurchase leaves `locked` at 1100, credits the buyer 100, and the victim's 1000 RA claim stays fully backed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Cork-Technology/Depeg-swap/pull/77",
+    "note": "Cork PR 77 (commit 96ca9e7) changes PsmLib.repurchase to decLocked(fee) after lockFrom(amount). The fee is spent providing AMM liquidity, so it must not stay in the CT redemption inventory; provideLiquidity later incLocked's only the CT slice. This reduction has no AMM transfer: the 3 RA passed to unsafeIssueToLv is a slice of the 100 already added to both locked and the buyer's credit, and that RA stays in the PSM. decLocked(5) plus the existing +3 would credit the buyer 98 and leave 2 RA that this model never sends out. The patch drops the second increment instead, which is also the audit recommendation's first option and the result PsmFixed already checks (buyer 100, victim 1000, locked 1100). The require replaces the two writes and checks that cash still covers locked. Storage layout and the external interface are unchanged. PsmFixed is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41481-h-7-wrong-accounting-of-locked-ra-when-repurchasing-dspa-wit.sol",
+      "patched": "patch/src/test/41481-h-7-wrong-accounting-of-locked-ra-when-repurchasing-dspa-wit.sol"
+    }
+  ],
+  "test": "test/41481-h-7-wrong-accounting-of-locked-ra-when-repurchasing-dspa-wit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "locked",
+    "label": "Reverts with locked: the CT mint is not added, so locked stays 1100 and the run's check for 1103 rolls the repurchase back. The PSM keeps the victim's 1000 RA"
+  },
+  "fix": {
+    "contract": "0x3d1ed147ef5d2b84c8799d76efedcaf5e25b9dd8",
+    "file": "test/41481-h-7-wrong-accounting-of-locked-ra-when-repurchasing-dspa-wit.sol",
+    "line": 74,
+    "title": "Fix: the CT mint does not increase locked RA",
+    "text": "unsafeIssueToLv reads the PSM's RA balance and requires it to cover locked and the 3 RA mint slice. It does not add that 3 to locked or to the buyer's credit. locked stays 1100, matching the 1100 RA the contract holds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41481-h-7-wrong-accounting-of-locked-ra-when-repurchasing-dspa-wit.sol",
+      "line": 130,
+      "title": "The buyer repurchases with 100 RA",
+      "text": "run() starts as before. The fee is 5 percent, 5 RA, and the scenario still passes 3 RA of that fee into the CT mint."
+    },
+    {
+      "contract": "0x3d1ed147ef5d2b84c8799d76efedcaf5e25b9dd8",
+      "file": "test/41481-h-7-wrong-accounting-of-locked-ra-when-repurchasing-dspa-wit.sol",
+      "line": 59,
+      "title": "100 RA is pulled into the PSM",
+      "text": "Cash goes from 1000 to 1100. The victim's credit is still 1000."
+    },
+    {
+      "contract": "0x3d1ed147ef5d2b84c8799d76efedcaf5e25b9dd8",
+      "file": "test/41481-h-7-wrong-accounting-of-locked-ra-when-repurchasing-dspa-wit.sol",
+      "line": 67,
+      "title": "lockUnchecked credits the buyer 100 and raises locked to 1100",
+      "text": "This matches the RA that just arrived. The 3 RA mint slice is already inside this 100."
+    },
+    {
+      "contract": "0x3d1ed147ef5d2b84c8799d76efedcaf5e25b9dd8",
+      "file": "test/41481-h-7-wrong-accounting-of-locked-ra-when-repurchasing-dspa-wit.sol",
+      "line": 74,
+      "title": "Fix: the CT mint does not increase locked RA",
+      "text": "The mint checks that the 1100 RA on hand covers locked and the 3 RA slice, then returns. locked stays 1100 and the buyer's credit stays 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41481-h-7-wrong-accounting-of-locked-ra-when-repurchasing-dspa-wit.sol",
+      "line": 131,
+      "title": "The run's check for locked 1103 reverts",
+      "text": "require(psm.locked() == 1103 ether) fails with locked. The repurchase rolls back: the PSM keeps 1000 RA, the victim's credit stays 1000, and the buyer still holds the 100 RA they started run() with."
+    }
+  ]
+}

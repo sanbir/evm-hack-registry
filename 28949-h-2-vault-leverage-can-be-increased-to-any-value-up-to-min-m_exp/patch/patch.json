@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap the redeem by closable, not closable times the buffer",
+  "summary": "`quote` limits the collateral delta by `closable`, not `closable * LEVERAGE_BUFFER`, and skips that cap when the whole position can be closed. On the report's numbers the remaining leverage is 2, not 51, so `run` no longer records a leverage above `leverage * buffer`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/equilibria-xyz/perennial-v2/pull/170",
+    "note": "Sherlock issue 7 (panprog) recommends applying LEVERAGE_BUFFER to the remaining position's target collateral. Equilibria instead shipped a hotfix that drops the buffer multiply and does not limit a redeem when the whole position can be closed: v2.0 PR 156 (Vault.sol) and the v2.1 port PR 170 (StrategyLib.sol, the file the finding cites). This model stores collateral in the same units as position (both start at 100; leverage is applied only in the readout), so the position-to-collateral `* price / leverage` conversion is not applied. The patch keeps that unit system and the two decisions that shipped: cap by closable, and return all collateral with leverage 0 on a full close."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/28949-h-2-vault-leverage-can-be-increased-to-any-value-up-to-min-m.sol",
+      "patched": "patch/src/test/28949-h-2-vault-leverage-can-be-increased-to-any-value-up-to-min-m.sol"
+    }
+  ],
+  "test": "test/28949-h-2-vault-leverage-can-be-increased-to-any-value-up-to-min-m_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "leverage bounded",
+    "label": "Reverts with leverage bounded: the redeem leaves leverage at 2, which is not above the buffer of 4"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/28949-h-2-vault-leverage-can-be-increased-to-any-value-up-to-min-m.sol",
+    "line": 9,
+    "title": "Fix: the redeem cap is closable, not closable times the buffer",
+    "text": "maxRedeem is set to closable (49). The old formula used closable * LEVERAGE_BUFFER = 98, which left only 2 of collateral against a remaining position of 51 and a readout leverage of 51."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/28949-h-2-vault-leverage-can-be-increased-to-any-value-up-to-min-m.sol",
+      "line": 14,
+      "title": "Same inputs: position 100, closable 49",
+      "text": "run() starts as before. Position and collateral are 100, closable is 49, configured leverage is 2 and the buffer is 2."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/28949-h-2-vault-leverage-can-be-increased-to-any-value-up-to-min-m.sol",
+      "line": 8,
+      "title": "The position cannot be fully closed",
+      "text": "closable 49 is below the position of 100, so the full-close path does not apply and the closable cap is used."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/28949-h-2-vault-leverage-can-be-increased-to-any-value-up-to-min-m.sol",
+      "line": 9,
+      "title": "Fix: redeem cap is the closable position",
+      "text": "maxRedeem is 49. It is no longer closable * LEVERAGE_BUFFER (98)."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/28949-h-2-vault-leverage-can-be-increased-to-any-value-up-to-min-m.sol",
+      "line": 12,
+      "title": "Remaining leverage is the configured 2",
+      "text": "The position falls by 49 to 51 and collateral falls by the same 49 to 51. The readout is 51 * 2 / 51 = 2."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/28949-h-2-vault-leverage-can-be-increased-to-any-value-up-to-min-m.sol",
+      "line": 15,
+      "occurrence": 5,
+      "title": "The run requires leverage above the buffer",
+      "text": "Back in run(), 2 is not above leverage * buffer (4), so require(harmed, \"leverage bounded\") reverts. newLeverage stays 0 and harmed stays false."
+    }
+  ]
+}

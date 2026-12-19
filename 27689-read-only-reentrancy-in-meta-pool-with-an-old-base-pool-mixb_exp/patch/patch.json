@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert get_virtual_price while remove_liquidity holds the lock",
+  "summary": "get_virtual_price now reverts while remove_liquidity holds the lock, the check new Curve base pools already make. The callback cannot read D/supply after supply has dropped, so the metapool pays nothing and the exploit's check that the price was 10 reverts.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/Curve%20Finance/StableSwapNG/README.md#3-read-only-reentrancy-in-meta_pool-with-an-old-base_pool",
+    "note": "MixBytes recommended rejecting ETH-paired base pools in CurveStableSwapFactoryNG.add_base_pool. The factory on main asserts coin != 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE (native token is not supported). The status line cites commit bff1522, which only bumps LiquidityGauge's version string. This reduction has no factory and no native-ETH coin: the metapool is constructed with the old pool directly. A caller denylist is not that check. New base pools already revert get_virtual_price under @nonreentrant('lock'); the control pool here does the same when guardView is true. The patch makes that require unconditional. Storage layout is unchanged (guardView stays). The reduction never updates D, so a read after remove_liquidity returns is still D/supply; the finding's window, and the one this PoC uses, is the callback while the lock is held."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27689-read-only-reentrancy-in-meta-pool-with-an-old-base-pool-mixb.sol",
+      "patched": "patch/src/test/27689-read-only-reentrancy-in-meta-pool-with-an-old-base-pool-mixb.sol"
+    }
+  ],
+  "test": "test/27689-read-only-reentrancy-in-meta-pool-with-an-old-base-pool-mixb_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "price",
+    "label": "Reverts with price: the locked view pays nothing, so the metapool's 1000 coin is not transferred"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 59,
+    "title": "Fix: get_virtual_price reverts while the removal lock is held",
+    "text": "require(!locked) fails. remove_liquidity has already cut supply from 1000 to 100 and D is still 1000, but the view no longer returns 10. exchange reverts, the raw call records that failure without bubbling it, and no coin moves. run() then reverts with price because lastPrice was never set to 10."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Same attack: seed the base pool",
+      "text": "run() starts as before. D is 1000 and supply is 1000, so a fair virtual price is 1. The new lock check is not involved yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "The metapool holds 1000 coin",
+      "text": "That reserve is what an inflated rate would buy. Nothing has been transferred."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "Reserve reads 1000",
+      "text": "balanceOf(meta) is 1000 before the removal."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "Remove 900 LP, which callbacks",
+      "text": "supply drops to 100 and locked is set before the raw call. D is still 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "The callback sells 100 LP into the metapool",
+      "text": "exchange asks the base pool for its virtual price while the removal is still on the stack."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 59,
+      "title": "Fix: the view reverts while locked",
+      "text": "require(!locked) fails, so the price is not returned as 10. exchange reverts and the metapool transfers nothing. The raw call does not bubble that revert; run() later reverts with price because the rate 10 was never stored."
+    }
+  ]
+}

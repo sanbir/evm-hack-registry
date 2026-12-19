@@ -80,6 +80,67 @@ The initializer loses the entire deposit: 10 WETH plus the collection side. Ther
 
 Remember the initializer, allow a negative `liquidityDelta`, and add a remove function that `unlock`s and forwards the tokens to that user. That is the mitigation in issue 248.
 
+## Fix
+
+**Let the initializer remove the opening position.** `initializeCollection` stores the user who called the locker and the WETH amount. `unlockCallback` applies the signed delta it is given, instead of casting that amount to `uint`. `removeLiquidity` lets that user unlock a negative delta and forwards both token balances. The storage added is two variables at the end of `UniswapImplementation`. `Locker.initializeCollection` keeps the same signature and passes `msg.sender`. `ImplementationFixed` is unchanged.
+
+```diff
+     Erc20 public col;
++    address public initializer;
++    uint256 public deposited0;
+     error CallerIsNotLocker();
+
+-    function initializeCollection(uint256 _amount0, uint256 _amount1) external {
++    function initializeCollection(address user, uint256 _amount0, uint256 _amount1) external {
+         if (msg.sender != locker) revert CallerIsNotLocker();
++        initializer = user;
++        deposited0 = _amount0;
+         weth.approve(address(pool), _amount0);
+         col.approve(address(pool), _amount1);
+-        pool.unlock(abi.encode(_amount0, _amount1));
++        pool.unlock(abi.encode(int256(_amount0), _amount0, _amount1));
+     }
+
++    function removeLiquidity() external {
++        require(msg.sender == initializer, "initializer");
++        pool.unlock(abi.encode(-int256(deposited0), uint256(0), uint256(0)));
++        weth.transfer(initializer, weth.balanceOf(address(this)));
++        col.transfer(initializer, col.balanceOf(address(this)));
++    }
+
+     function unlockCallback(bytes calldata data) external returns (bytes memory) {
+         require(msg.sender == address(pool), "lock");
+-        (uint256 amount0, uint256 amount1) = abi.decode(data, (uint256, uint256));
+-        int256 liquidityDelta = int256(uint256(amount0));
++        (int256 liquidityDelta, uint256 amount0, uint256 amount1) = abi.decode(data, (int256, uint256, uint256));
+         pool.modifyLiquidity(liquidityDelta, amount0, amount1);
+         return "";
+     }
+
+-        impl.initializeCollection(amount0, amount1);
++        impl.initializeCollection(msg.sender, amount0, amount1);
+```
+
+**Why it stops the exploit.** `Exploit.run()` still deposits 10 WETH and 10 collection tokens, the implementation still owns that position, and the other peripheral still reverts `not owner`. The deposit is no longer stuck: `removeLiquidity` from that user unlocks with `-10 ether`, the pool pays both balances back, and the user holds 10 WETH and 10 collection tokens again. The pool holds 0 of each. A call from `0xBEEF` reverts `initializer` and leaves the 10 WETH in the pool.
+
+**Provenance.** This is the mitigation in [Sherlock issue 248](https://github.com/sherlock-audit/2024-08-flayer-judging/issues/248): store the initializer, allow a negative delta, and add a remove function that only that user can call. The issue is labeled Sponsor Confirmed and Will Fix. The contest `UniswapImplementation` still has one positive `unlock`, and no later fix commit for that function was found. This model has one collection, so the recommended mapping is a single address. The locker is the only caller the implementation accepts, so the locker passes `msg.sender`. Recording `msg.sender` inside the implementation would store the locker, and the user could not remove. `Exploit.run()` never calls a withdraw, so the patched Playground runs that same `run()` and then `removeLiquidity` from the exploit. The pool's WETH balance is the page's profit measure, and without the second call it would still show the 10 WETH deposit.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41746-h-8-liquidity-provided-when-initializing-a-collection-in-loc.sol](patch/src/test/41746-h-8-liquidity-provided-when-initializing-a-collection-in-loc.sol). [test/41746-h-8-liquidity-provided-when-initializing-a-collection-in-loc_patch.sol](test/41746-h-8-liquidity-provided-when-initializing-a-collection-in-loc_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 41746-h-8-liquidity-provided-when-initializing-a-collection-in-loc_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_initializer_liquidity_stays_in_the_pool` (control, original code) | PASS: pool holds 10 WETH and 10 collection tokens, `liquidityOf(impl)` is 10 ether, user balances are 0 |
+| `test_control_same_caller_can_remove_the_liquidity` (control, `ImplementationFixed`) | PASS: `removeLiquidity` returns 10 WETH and 10 collection tokens, pool ends at 0 |
+| `test_patched_exploitBlocked` (same `run()`, patched code) | PASS: after `run()` the pool holds 10 and 10 and `0xBEEF` reverts `initializer`; after the user's `removeLiquidity` the pool holds 0, liquidity is 0, and the user holds 10 WETH and 10 collection tokens |
+| `test_patched_initializerCanWithdraw` (functionality) | PASS: initialize still fills the pool with 10 and 10, `peripheral.pull` reverts `not owner`, a stranger reverts `initializer`, and the initializer receives 10 WETH and 10 collection tokens |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched**. The patched run is the same `run()`, then `removeLiquidity` from the initializer. "Go to the fix" stops on the negative `unlock` inside `removeLiquidity`. The pool ends with 0 WETH.
+
 ## How to reproduce
 
 ```bash

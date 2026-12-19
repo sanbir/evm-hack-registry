@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return the credited TOFT instead of approving the native underlying",
+  "summary": "sendForLeverage reverts when erc20 is address(0), and leverageDownInternal transfers the credited TOFT to the user instead of calling IERC20(address(0)).approve. The inbound packet completes, so LayerZero does not park it in failedMessages.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2023-07-tapioca-findings/issues/904",
+    "note": "0xRektora confirmed disabling sendForLeverage when the underlying is native. That revert is included (TOFT_native, before _debitFrom). The issue thread has no later code change. This PoC never calls sendForLeverage: it delivers PT_LEVERAGE_MARKET_DOWN, which still reverts on IERC20(address(0)).approve and is stored in failedMessages. leverageDownInternal therefore returns the credited TOFT and skips the approve, so an already-sent packet completes instead of sticking. Wrapping to WETH was not used: the module has no WETH address, and the sponsor disabled the feature rather than teaching the ERC20 swapper about native gas."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27536-h-46-toft-leveragedown-always-fails-if-toft-is-a-wrapper-for.sol",
+      "patched": "patch/src/test/27536-h-46-toft-leveragedown-always-fails-if-toft-is-a-wrapper-for.sol"
+    }
+  ],
+  "test": "test/27536-h-46-toft-leveragedown-always-fails-if-toft-is-a-wrapper-for_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "native leverageDown should be parked FAILED",
+    "label": "Reverts with native leverageDown should be parked FAILED: the packet is not stored, and the 1e18 credited TOFT is returned instead of being stuck"
+  },
+  "fix": {
+    "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+    "line": 5118,
+    "title": "Fix: return the credited TOFT instead of approving address(0)",
+    "text": "erc20 is address(0), so leverageDownInternal transfers the TOFT just credited to this contract back to leverageFor and returns. IERC20(address(0)).approve is not called. The delegatecall succeeds, the packet is not written to failedMessages, and the user holds the bridged TOFT."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 6325,
+      "title": "Same attack: fund the native TOFT",
+      "text": "run() still sends 1e18 native to the native-wrapping TapiocaOFT, then relays the PT_LEVERAGE_MARKET_DOWN packet."
+    },
+    {
+      "contract": "exploit",
+      "line": 6328,
+      "title": "Relay the inbound leverage-down message",
+      "text": "The mock endpoint delivers the same packet to the native TapiocaOFT. lzReceive routes it to leverageDown."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 5080,
+      "title": "Credit the bridged TOFT to the contract",
+      "text": "The packet has not been credited yet, so leverageDown mints 1e18 TOFT to itself and then delegatecalls leverageDownInternal."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 5118,
+      "title": "Fix: hand that TOFT back instead of approving address(0)",
+      "text": "The native branch transfers the 1e18 TOFT to the user and returns. The approve on address(0) does not run, so the call does not revert and the packet is not parked."
+    },
+    {
+      "contract": "exploit",
+      "line": 6330,
+      "title": "The PoC's failed-message check reverts",
+      "text": "failedMessages is still zero, so the comparison against keccak256(payload) fails and run() reverts with native leverageDown should be parked FAILED. The whole call unwinds; no message stays stored."
+    }
+  ]
+}

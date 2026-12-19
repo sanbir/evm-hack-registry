@@ -73,6 +73,44 @@ The winner cannot take the grand prize. 1,000 stays in the contract. The control
 
 If `agents[1].agentId` is 0, use 1. That is the default the LooksRare fix applies inside `claimGrandPrize` before the ownership check.
 
+## Fix
+
+**Treat an unswapped rank-1 id of 0 as agent 1.** `claimGrandPrize` keeps a local id and, when `agents[1].agentId` is 0, sets that local id to 1 before the ownership check. It then reads `ownerOf` for the resolved id. When that entry is `address(0)`, the claim uses `agents[1].owner`, the address `seatWinner` stored for the unswapped winner. An owner of `address(0)` is rejected. The storage layout and the function arguments are unchanged. This is the default LooksRare accepted for this claim ([pull request 178](https://github.com/LooksRare/contracts-infiltration/pull/178)).
+
+```diff
+    function claimGrandPrize(address caller) external returns (uint256 paid) {
+        uint256 agentId = agents[1].agentId;
+-        // @> VULN: rank 1 was never swapped, so agentId is still 0. There is no owner for id 0 and the prize claim reverts.
+-        require(agentId != 0 && ownerOf[agentId] == caller, "not winner");
++        // FIX: an unswapped rank 1 keeps id 0. That slot is agent 1.
++        if (agentId == 0) agentId = 1;
++        address owner = ownerOf[agentId];
++        // No agent NFT here: the unswapped winner is stored on the rank.
++        if (owner == address(0)) owner = agents[1].owner;
++        require(owner != address(0) && owner == caller, "not winner");
+        paid = prize.balanceOf(address(this));
+        prize.transfer(caller, paid);
+```
+
+**Why it stops the exploit.** `run()` calls `seatWinner(address(this), false)`. The stored id stays 0 and `ownerOf[1]` stays empty, with the winner on `agents[1].owner`. The patched claim resolves the id to 1, reads that owner, and `prize.transfer` sends 1000e18. The game's balance is 0 and the caller holds 1000e18. `run()` requires `claimReverted`, which is false after that payment, so the call reverts with `claim` and the whole run rolls back.
+
+**Provenance.** The accepted mitigation on [Sherlock issue 31](https://github.com/sherlock-audit/2023-10-looksrare-judging/issues/31) is `if (agentId == 0) agentId = 1` before `_assertAgentOwnership`. LooksRare linked that change from [pull request 153](https://github.com/LooksRare/contracts-infiltration/pull/153) and [pull request 178](https://github.com/LooksRare/contracts-infiltration/pull/178); the judging thread records SergeKireev's LGTM. Both pull request pages return 404, so this patch follows the diff published on the issue. Production code then calls ERC-721 `ownerOf(1)`, which is set at mint. This reduction's `seatWinner(owner, false)` stores the winner on the rank and leaves `ownerOf[1]` unset, so the claim reads `agents[1].owner` in that case. Rejecting `address(0)` keeps an empty seat from transferring the prize to the zero address. A seat made with `seatWinner(owner, true)` still pays `ownerOf[1]`.
+
+**Verified with Foundry.** The patched contracts are [patch/src/test/27587-h-2-winning-agent-id-may-be-uninitialized-when-game-is-over.sol](patch/src/test/27587-h-2-winning-agent-id-may-be-uninitialized-when-game-is-over.sol). [test/27587-h-2-winning-agent-id-may-be-uninitialized-when-game-is-over_patch.sol](test/27587-h-2-winning-agent-id-may-be-uninitialized-when-game-is-over_patch.sol) runs the same `Exploit` against them.
+
+```bash
+cd 27587-h-2-winning-agent-id-may-be-uninitialized-when-game-is-over_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_prize_locked` (control, original code) | PASS: parked 1000e18, winner id 0, stuck 1000e18, control id 1, control paid 1000e18 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `claim`; the same unswapped seat pays 1000e18 and leaves 0; the stored id stays 0 |
+| `test_patched_claimPaysSeatedWinner` (functionality) | PASS: initialized winner paid 1000e18; unswapped winner paid 1000e18; a stranger and an empty seat leave 1000e18; a second claim pays 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed claim. "Go to the fix" stops on the line that reads a zero rank-1 id as agent 1.
+
 ## How to reproduce
 
 ```bash

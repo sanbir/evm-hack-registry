@@ -1,0 +1,64 @@
+--- a/test/28208-using-tokens-with-whitelist-function-mixbytes-none-gearbox-p.sol
++++ b/test/28208-using-tokens-with-whitelist-function-mixbytes-none-gearbox-p.sol
+@@ -4,11 +4,10 @@
+ /*  Gearbox V1 — whitelist token liquidation credits value that never moves
+     (MixBytes, finding #28208).
+     SYNTHETIC, cheatcode-free reduction.
+-    _transferAssetsTo always does totalValue += tv after _safeTokenTransfer.
+-    _safeTokenTransfer swallows a revert when force is true (the blocked-token
+-    path). A whitelist token reverts for a non-whitelisted recipient, so the
+-    tokens stay in the credit account while the liquidator is still charged tv.
+-    The blamed add is preserved verbatim (@> VULN). */
++    totalValue += tv runs only when _safeTokenTransfer returns true.
++    A caught revert with force set returns false and the quote stays 0,
++    so the liquidator is not charged for tokens that did not move.
++    The WETH unwrap branch is not part of this finding. */
+ 
+ contract Underlying {
+     string public name = "DAI";
+@@ -139,11 +138,12 @@
+         bool force
+     ) external returns (uint256 quoted) {
+         if (amount > 1) {
+-            _safeTokenTransfer(creditAccount, token, to, amount - 1, force);
++            // Gearbox commit 0870705: add tv only when the transfer returns true.
++            bool moved = _safeTokenTransfer(creditAccount, token, to, amount - 1, force);
+             totalValue = 0;
+             // External self-call so the add is its own frame. viaIR was folding
+             // `totalValue += tv` into a neighboring statement.
+-            quoted = this.note(tv);
++            if (moved) quoted = this.note(tv);
+             underlying.transferFrom(msg.sender, address(this), quoted);
+         }
+     }
+@@ -151,24 +151,25 @@
+     /// @notice The audited add. Called externally so the write cannot be inlined away.
+     function note(uint256 tv) external returns (uint256) {
+         require(msg.sender == address(this), "self");
+-        // @> VULN: totalValue grows even when the whitelist transfer reverted and the tokens did not move
+-        // FIX: add tv only after a successful transfer; on a caught failure leave totalValue unchanged
++        // Reached only after _safeTokenTransfer returns true.
+         totalValue += tv;
+         return totalValue;
+     }
+ 
+-    /// Gearbox skips the revert only when force is true, then the caller still
+-    /// counts the token. The WETH unwrap branch is not part of this finding.
++    /// Returns false when force swallows a revert, so the caller does not add tv.
++    /// The WETH unwrap branch is not part of this finding.
+     function _safeTokenTransfer(
+         address creditAccount,
+         address token,
+         address to,
+         uint256 amount,
+         bool force
+-    ) internal {
++    ) internal returns (bool) {
+         try CreditAccount(creditAccount).safeTransfer(token, to, amount) {} catch {
+             require(force && forceOn, "CM_TRANSFER_FAILED");
++            return false;
+         }
++        return true;
+     }
+ }
+ 

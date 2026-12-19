@@ -183,6 +183,59 @@ them to zero:
     }
 ```
 
+## Fix
+
+**Remove a curator's share-balance entry when they sell out.** A full sell now calls `shareBalance[credId_].remove(sender_)` instead of `set(sender_, 0)`. A partial sell still writes the remaining balance. `buyShareCred` and `sellShareCred` keep the same signatures, and no storage variable is added or reordered. This reduction's `EnumerableMapMini` named `remove` but did not implement it, so the patch adds OpenZeppelin's swap-and-pop.
+
+```diff
++    /// @dev OpenZeppelin EnumerableSet swap-and-pop. indexOf is 1-based; 0 means absent.
++    function remove(AddressToUintMap storage map, address key) internal returns (bool) {
++        uint256 index = map.indexOf[key];
++        if (index == 0) return false;
++        uint256 toDeleteIndex = index - 1;
++        uint256 lastIndex = map.keys.length - 1;
++        if (toDeleteIndex != lastIndex) {
++            address lastKey = map.keys[lastIndex];
++            map.keys[toDeleteIndex] = lastKey;
++            map.indexOf[lastKey] = index;
++        }
++        map.keys.pop();
++        delete map.indexOf[key];
++        delete map.values[key];
++        return true;
++    }
+
+             if ((currentNum - amount_) == 0) {
+                 _credIdExistsPerAddress[sender_][credId_] = false;
++                shareBalance[credId_].remove(sender_);
++            } else {
++                shareBalance[credId_].set(sender_, currentNum - amount_);
+             }
+-            // @> VULN: on a full sell the balance is SET to 0 instead of REMOVED from the
+-            // EnumerableMap -- the entry (and the storage slots behind it) stays forever.
+-            // FIX: shareBalance[credId_].remove(sender_); (only) when currentNum - amount_ == 0.
+-            shareBalance[credId_].set(sender_, currentNum - amount_);
+```
+
+**Why it stops the exploit.** Each of the 60 `seedTrader()` calls buys one share and sells it. On the original code that leaves a zero-balance entry, and `run()` requires `shareBalanceLength(1) == 60` before it measures `distribute()`. After the fix those sales delete the entries, so the length stays 0. `run()` reverts with `orphaned entries missing (call seedTrader first)` and never starts the extrapolation to 4000 traders. A holder who still has 4 shares is the only entry `distribute()` walks: that call touches 1 curator, uses 59,644 gas, and accrues a pending reward of 4.
+
+**Provenance.** This is the mitigation in Code4rena 2024-08 Phi H-03 ([issue 65](https://github.com/code-423n4/2024-08-phi-findings/issues/65)). Phi's ZaK3939 confirmed the finding and said they would remove zero entries. The published report and the contest repository do not contain a fix commit or a patched deployment, so the patch follows the recommendation. The report's `else` is unbraced; this patch braces it. The same control flow is in duplicate issue 282.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41089-h-03-sharebalance-bloating-eventually-blocks-curator-rewards.sol](patch/src/test/41089-h-03-sharebalance-bloating-eventually-blocks-curator-rewards.sol). [test/41089-h-03-sharebalance-bloating-eventually-blocks-curator-rewards_patch.sol](test/41089-h-03-sharebalance-bloating-eventually-blocks-curator-rewards_patch.sol) runs the same `Exploit` against it. The control is the original test file.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `extrapolatedGas()` is greater than the 30,000,000 block gas limit |
+| `test_gasGrowsWithOrphanCount` (control, original code) | PASS: an empty map enumerates 0 entries and stays under 50,000 gas; 10 orphan entries are all enumerated and cost more |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: length 0 after 60 full sells; `run()` reverts with `orphaned entries missing (call seedTrader first)`; one live holder, `distribute()` touches 1 and uses 59,644 gas, pending reward 4 |
+| `test_patched_partialSellKeepsTheEntryAndFullSellRemovesIt` (functionality) | PASS: a top-up stays one entry at balance 5; a partial sell leaves 4; a full sell of the non-tail entry leaves the other holder at 7; a re-buy inserts a new entry; the second `distribute()` touches 2, with pending rewards 3 and 14 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on `shareBalance[credId_].remove(sender_)`, the full-sell branch that deletes the entry.
+
 ## How to reproduce
 
 ```bash

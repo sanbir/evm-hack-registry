@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Release the full balance on a linear schedule",
+  "summary": "`unlock` subtracts `locked / 1` and no longer divides by `unlockExponent`. One call takes `locked` from 100 to 0 while the stored exponent stays 2, so the remainder of 50 the exponent used to leave behind is released and `success` stays false.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Pashov%20Audit%20Group/2022-11-01-Zerem.md",
+    "note": "Pashov H-01 recommends redesigning unlockExponent or hardcoding a linear schedule (exponent 1). The client response says the logic was removed. The public repo hananbeer/zerem still computes deltaTimeNormalized ** unlockExponent as of fc2a184 (2023-04-11); commit 5fbd3ee (2022-11-22) only deletes the unused _getWithdrawableAmount_old. No removal commit was found, so this patch follows the recommendation inside the reduced model: the one-step unlock divides by the constant 1, which is what exponent 1 already did (100 - 100/1 = 0). unlockExponent stays in storage and the getter still returns 2. The model has no time curve, so the exponent>1 early-unlock case from the report is not reproduced here."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20308-zerem-unlock-exponent.sol",
+      "patched": "patch/src/test/20308-zerem-unlock-exponent.sol"
+    }
+  ],
+  "test": "test/20308-zerem-unlock-exponent_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Completes with no profit: unlock releases all 100, so locked() == 50 is false, success stays false, and the exploit gains 0"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "occurrence": 2,
+    "title": "Fix: unlock releases the full 100",
+    "text": "`bug.unlock()` has returned. The patched body subtracts `locked / 1`, so `locked` goes from 100 to 0. The stored `unlockExponent` is still 2 and is not read. On the original code the same call subtracted `locked / 2` and left 50."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 18,
+      "title": "Same attack starts",
+      "text": "`attack()` runs the same calls as in the vulnerable run: `unlock()`, then a check that `locked()` is 50. The contract starts with `locked` at 100 and `unlockExponent` at 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 1,
+      "title": "The attack calls unlock",
+      "text": "`bug.unlock()` is called with the balance still at 100. The stored exponent is still 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 2,
+      "title": "Fix: unlock releases the full 100",
+      "text": "`bug.unlock()` has returned. The patched schedule subtracts `locked / 1`, so `locked` is 0. The original code subtracted `locked / unlockExponent` and left 50."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 4,
+      "title": "The half-locked check fails",
+      "text": "`locked()` is 0, so `locked() == 50` is false and `success` stays false. The exploit's ETH balance is unchanged."
+    }
+  ]
+}

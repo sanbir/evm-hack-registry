@@ -1,0 +1,13 @@
+--- a/test/41352-h-02-eth-gets-locked-in-the-groupcoinfactory-contract-pashov.sol
++++ b/test/41352-h-02-eth-gets-locked-in-the-groupcoinfactory-contract-pashov.sol
+@@ -44,8 +44,8 @@
+     function launchGroupCoinToUniswapV3(uint256 tokenId) external {
+         require(tokenId == tokenId, "id");
+         require(address(this).balance >= config.token1Amount, "short");
+-        // @> VULN: only config.token1Amount is wrapped, so every wei above that stays in the factory with no withdraw
+-        IWETH9(WETH).deposit{ value: config.token1Amount }();
++        // FIX: wrap the whole balance so ETH above config.token1Amount is not left behind
++        IWETH9(WETH).deposit{ value: address(this).balance }();
+     }
+ }
+ 

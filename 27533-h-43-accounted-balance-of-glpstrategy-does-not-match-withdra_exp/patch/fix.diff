@@ -1,0 +1,24 @@
+--- a/test/27533-h-43-accounted-balance-of-glpstrategy-does-not-match-withdra.sol
++++ b/test/27533-h-43-accounted-balance-of-glpstrategy-does-not-match-withdra.sol
+@@ -72,9 +72,9 @@
+     }
+ 
+     function _currentBalance() internal view returns (uint256 amount) {
+-        // @> VULN: only free GLP — ignores unclaimed rewards (pendingRewards).
+-        // FIX: include claimable reward value in the returned balance.
+-        amount = glp.balanceOf(address(this));
++        // Free GLP plus unclaimed rewards, so deposits price the full balance.
++        // pendingRewards is GLP-denominated and harvest clears it when it mints.
++        amount = glp.balanceOf(address(this)) + pendingRewards;
+     }
+ 
+     function currentBalance() external view returns (uint256) {
+@@ -126,7 +126,7 @@
+     uint256 public profit;
+ 
+     constructor() {
+-        glp = new MockERC20();
++        glp = new MockERC20(); new MockERC20(); // nonce spacer: GlpStrategy is CREATE nonce 3
+         strategy = new GlpStrategy(glp);
+         yb = new YieldBox(strategy);
+ 

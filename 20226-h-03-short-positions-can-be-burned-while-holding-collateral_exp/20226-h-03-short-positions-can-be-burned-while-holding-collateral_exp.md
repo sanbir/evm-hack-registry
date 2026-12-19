@@ -163,6 +163,40 @@ Guard the burn on collateral too:
              }
 ```
 
+## Fix
+
+**Burn a short position only when its collateral is also zero.** `adjustPosition` burns the position NFT only when `shortAmount` and `collateralAmount` are both 0. Storage layout and the external interface are unchanged. This is the mitigation Code4rena H-03 recommends ([report](https://code4rena.com/reports/2023-03-polynomial)). Polynomial confirmed the finding; the report does not link a fix commit.
+
+```diff
+             position.collateralAmount = collateralAmount;
+             position.shortAmount = shortAmount;
+
+-            if (position.shortAmount == 0) {
+-                _burn(positionId); // @> VULN: burns the position even when collateralAmount != 0 -> collateral locked
++            if (position.shortAmount == 0 && position.collateralAmount == 0) {
++                _burn(positionId); // only reached when collateralAmount is also 0
+             }
+```
+
+**Why it stops the exploit.** The victim still closes the `1e18` short while withdrawing no collateral, so the position is left with `shortAmount == 0` and `collateralAmount == 1e15`. The new condition skips `_burn`. `ownerOf` still returns the victim, so the exploit's `require` that the position was burned fails with `position was not burned`. That revert rolls the open and the close back: the victim still holds the `1e15` sUSD and `ShortCollateral` holds none.
+
+**Provenance.** The condition is the selected report's recommendation (also the sponsor-confirmed duplicate [#65](https://github.com/code-423n4/2023-03-polynomial-findings/issues/65)). Duplicate [#6](https://github.com/code-423n4/2023-03-polynomial-findings/issues/6) instead `require`s `collateralAmount == 0` before burning, which would revert the close; the selected fix keeps the position so the residual can be withdrawn. The contest source repo has been taken down and the report records confirmation, not a shipped commit. The comment on `_burn` is the PoC's own annotation, updated so the patched source no longer describes the old bug.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/20226-h-03-short-positions-can-be-burned-while-holding-collateral.sol](patch/src/test/20226-h-03-short-positions-can-be-burned-while-holding-collateral.sol). [test/20226-h-03-short-positions-can-be-burned-while-holding-collateral_patch.sol](test/20226-h-03-short-positions-can-be-burned-while-holding-collateral_patch.sol) runs the same `Exploit` against it. The original test is the control.
+
+```bash
+cd ~/RustroverProjects/audits/evm-hack-registry/20226-h-03-short-positions-can-be-burned-while-holding-collateral_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_burnLocksCollateral` (control, original code) | PASS: position burned, `1e15` sUSD still in `ShortCollateral`, victim balance 0, `ownerOf` and `recoverCollateral` revert `NOT_MINTED` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `position was not burned`; victim still holds `1e15` sUSD, custody holds 0 |
+| `test_patched_residualCollateralStaysWithdrawable` (honest closes) | PASS: a full withdrawal burns the NFT and returns `1e15`; zeroing the short while keeping `5e14` leaves the NFT, and that residual then withdraws. Victim ends with `2e15`, custody with 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `ShortToken`. "Go to the fix" stops on the collateral check that skips the burn.
+
 ## How to reproduce
 
 ```bash

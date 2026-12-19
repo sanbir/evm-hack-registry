@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the recorded Pyth price by 10^(6+expo)",
+  "summary": "`_recordPrice` stores `price * 10^(expo+6)` as the Fixed6 raw value, dividing when `6+expo` is negative. A feed of 5 with exponent -5 is stored as raw 50 (5e-5) instead of 500,000e6, so one collateral token can no longer borrow 400,000 USDC.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/equilibria-xyz/perennial-v2/pull/53",
+    "note": "Equilibria shipped this conversion in perennial-v2 PR 53 (arjun-io), which the Sherlock sponsor cited as the fix for issue 56. The audit recommendation was to store price and expo in a struct and scale at the use site; the shipped fix keeps `_prices` as mapping(uint256 => Fixed6) and converts at record time. This file has no UFixed6, so UFixed6Lib.from(10**n) is written as Fixed6Lib.from(int256(10**n)), the same raw scale (n * 1e6). The addition 6+expo is done in int256. PythOracleFixed, the control that divides when expo itself is negative, is left unchanged; it matches this formula on the feeds the tests commit."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/24302-h-4-pythoracleif-priceexpo-is-less-than-0-wrong-prices-will.sol",
+      "patched": "patch/src/test/24302-h-4-pythoracleif-priceexpo-is-less-than-0-wrong-prices-will.sol"
+    }
+  ],
+  "test": "test/24302-h-4-pythoracleif-priceexpo-is-less-than-0-wrong-prices-will_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy price",
+    "label": "Reverts with buggy price: the feed is stored as Fixed6 raw 50, not 500,000e6, so the 400,000 USDC borrow never runs"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 141,
+    "title": "Fix: 5 with exponent -5 is stored as Fixed6 raw 50",
+    "text": "6+expo is 1, so this branch multiplies the raw mantissa 5 by 10^1. The stored Fixed6 is 50, which is 5e-5, not the 500,000e6 the absolute-exponent multiply recorded."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 222,
+      "title": "The pool is funded with 400,000 USDC",
+      "text": "run() starts as before. That balance is what the inflated price would let one collateral token borrow."
+    },
+    {
+      "contract": "exploit",
+      "line": 226,
+      "title": "A Pyth price of 5 with exponent -5 is committed",
+      "text": "The true value is 5e-5. commit() calls _recordPrice with that feed."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 137,
+      "title": "The exponent is shifted by Fixed6's 6 decimals",
+      "text": "expo6Decimal is 6 + (-5) = 1. The scale is 10^1, not 10^5."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 141,
+      "title": "Fix: the mantissa is multiplied by 10^1",
+      "text": "5 * 10^1 is stored as Fixed6 raw 50. That is the human price 0.00005, ten billion times smaller than the old 5e5."
+    },
+    {
+      "contract": "exploit",
+      "line": 228,
+      "title": "The recorded price reads 50",
+      "text": "buggyPrice is oracle.recorded(1), now 50. The fair raw price of the same feed is also 50."
+    },
+    {
+      "contract": "exploit",
+      "line": 230,
+      "title": "The run required the inflated 500,000e6",
+      "text": "require(buggyPrice == 500_000e6) fails with buggy price. The 400,000 USDC borrow never runs, and the revert rolls the funding back."
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+--- a/test/21014-contract-funds-can-be-drained-out-auditone-none-lotaheros-ma.sol
++++ b/test/21014-contract-funds-can-be-drained-out-auditone-none-lotaheros-ma.sol
+@@ -17,20 +17,27 @@
+     }
+ 
+     mapping(uint256 => Order) public orders;
++    uint256 private locked;
+ 
++    modifier nonReentrant() {
++        require(locked == 0, "reentrant");
++        locked = 1;
++        _;
++        locked = 0;
++    }
++
+     function seed(uint256 id, address seller, uint256 price) external {
+         orders[id] = Order(seller, price, true);
+     }
+ 
+     function fund() external payable {}
+ 
+-    function cancelTradeOer(uint256 id) external virtual {
++    function cancelTradeOer(uint256 id) external virtual nonReentrant {
+         Order memory o = orders[id];
+         require(o.open && o.seller == msg.sender, "order");
+-        // @> VULN: refund call happens before orders[id] is closed
++        orders[id].open = false;
+         (bool ok,) = msg.sender.call{value: o.price}("");
+         require(ok, "refund");
+-        orders[id].open = false;
+     }
+ }
+ 

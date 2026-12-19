@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Decrement the borrower's depositAmount on Seize",
+  "summary": "The Seize branch now subtracts `amount` from the borrower's `depositAmount` as well as `lockedAmount`. Collateral credited to the lender is no longer free on the borrower's ledger, so the second withdrawal of the seized 500 cannot start.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://medium.com/@lumin.finance/lumin-finance-smart-contract-audit-commented-results-e17c9b0fa1ea",
+    "note": "Pashov C-01 is marked Resolved and recommends `userDepositFrom.depositAmount -= amount` in the Seize branch (https://github.com/pashov/audits/blob/master/solo/pdf/Lumin-security-review.pdf). Lumin's 2023-11-01 comment says the shipped fix is that one-liner: the borrower's deposits are deducted when the loan is liquidated. No public contract repo or fix commit was found, so the patch is that line and nothing else. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27233-c-01-collateral-double-spend-post-liquidation-is-possible-pa.sol",
+      "patched": "patch/src/test/27233-c-01-collateral-double-spend-post-liquidation-is-possible-pa.sol"
+    }
+  ],
+  "test": "test/27233-c-01-collateral-double-spend-post-liquidation-is-possible-pa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bob deposit wrongly decremented - bug not present",
+    "label": "Reverts with bob deposit wrongly decremented - bug not present: after Seize, Bob's depositAmount is 0, not 500, so the second withdrawal never runs and the pool is unchanged"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/27233-c-01-collateral-double-spend-post-liquidation-is-possible-pa.sol",
+    "line": 129,
+    "title": "Fix: Seize also subtracts the borrower's depositAmount",
+    "text": "userDepositFrom.depositAmount -= amount runs in the same branch as the lockedAmount decrement. Bob's 500 collateral leaves his deposit ledger when it is credited to Alice, so depositAmount - lockedAmount is 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 197,
+      "title": "Carol deposits 1000 as an honest liquidity provider",
+      "text": "carol.deposit(1000) runs as before. The pool's token balance is 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 200,
+      "title": "Bob deposits 500 and locks it as loan collateral",
+      "text": "Bob deposits 500 and locks all of it. Pool token balance: 1500. His depositAmount is 500 and lockedAmount is 500."
+    },
+    {
+      "contract": "exploit",
+      "line": 205,
+      "title": "The loan is liquidated and Seize runs",
+      "text": "am.liquidate(bob, alice, 500) seizes Bob's locked collateral for Alice, the same call as the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 128,
+      "title": "lockedAmount is still decremented",
+      "text": "The Seize branch subtracts 500 from Bob's lockedAmount, which goes from 500 to 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 129,
+      "title": "Fix: depositAmount is decremented too",
+      "text": "The new line subtracts the same 500 from Bob's depositAmount. It goes from 500 to 0, and Alice's depositAmount is credited 500."
+    },
+    {
+      "contract": "exploit",
+      "line": 210,
+      "title": "The run stops because the deposit is no longer 500",
+      "text": "run() requires Bob's depositAmount to still be 500. It is 0, so the call reverts with bob deposit wrongly decremented - bug not present. Alice's withdraw and Bob's second withdraw never run, and the pool is unchanged."
+    }
+  ]
+}

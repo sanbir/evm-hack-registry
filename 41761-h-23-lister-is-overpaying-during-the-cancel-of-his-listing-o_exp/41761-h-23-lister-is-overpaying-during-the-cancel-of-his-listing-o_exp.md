@@ -72,6 +72,39 @@ flowchart TD
 
 The lister loses 0.1 COL, the tax they already paid by never receiving it, every time they cancel a listing that has consumed some of its prepaid tax. The burned amount is the whole 1 COL, including that used slice. In this run the burn address holds 1 COL and the lister's balance is 0.
 
+## Fix
+
+**Subtract the used listing tax from the cancel charge.** `cancelListings` subtracts `fees` as well as `refund` from the 1 COL the lister must return. Storage layout and the external interface stay the same. `burn(requiredAmount + refund)` is unchanged, so the burn is 1 COL minus the used fee, and that fee is still deposited to the sink.
+
+```diff
+         // Burn the ERC20 token that would have been given to the user when it was initially created
+-        uint256 requiredAmount = ((1 ether * _tokenIds.length) * 10 ** collectionToken.denomination()) - refund; // @> VULN: 1 COL minus unused tax. The lister was only paid 1 COL minus unused minus used, so the used tax is paid twice. FIX: subtract fees too.
++        uint256 requiredAmount = ((1 ether * _tokenIds.length) * 10 ** collectionToken.denomination()) - refund - fees; // FIX: also subtract the used tax. Create paid the lister 1 COL minus unused minus used, so that slice is not owed again.
+         payTaxWithEscrow(address(collectionToken), requiredAmount, _payTaxWithEscrow);
+         collectionToken.burn(requiredAmount + refund);
+```
+
+**Why it stops the exploit.** Halfway through the 14-day term, prepaid tax is 0.2 COL, split into a 0.1 COL refund and a 0.1 COL used fee. The lister was paid 0.8 COL. The patched charge is `1 - 0.1 - 0.1 = 0.8` COL, so the 0.1 COL pocket is not taken and the burn is 0.9 COL. `run()` still requires `lastRequired == 0.9` COL, so it reverts with `required`. The pull, the burn and the fee deposit roll back: the burn address holds 0 and `lastRequired` stays 0.
+
+**Provenance.** This is the mitigation in Sherlock issue 705 (H-23, Sponsor Confirmed, Will Fix): subtract `fees` as well as `refund`. The contest snapshot and the public copies of `Listings.cancelListings` still compute 1 COL minus `refund` only, and the issue links no fix commit. The patch is that one subtraction.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/41761-h-23-lister-is-overpaying-during-the-cancel-of-his-listing-o.sol](patch/src/test/41761-h-23-lister-is-overpaying-during-the-cancel-of-his-listing-o.sol);
+[test/41761-h-23-lister-is-overpaying-during-the-cancel-of-his-listing-o_patch.sol](test/41761-h-23-lister-is-overpaying-during-the-cancel-of-his-listing-o_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_cancel_charges_used_tax_twice` (control, original code) | PASS: pulled 0.9 COL, used tax 0.1 COL, lister balance 0, burn 1 COL, fee sink 0.1 COL |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `required`; burn stays 0 and `lastRequired` stays 0 |
+| `test_patched_cancelReturnsOnlyProceeds` (functionality) | PASS: halfway pull is 0.8 COL, the 0.1 COL pocket remains, burn is 0.9 COL and the sink receives 0.1 COL; a fresh listing still charges 0.8 COL and burns 1 COL; a stranger and a dutch listing are still rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same cancel against the fixed listings. "Go to the fix" stops on the `requiredAmount` line that now subtracts `fees`, where 0.9 COL becomes 0.8 COL.
+
 ## How to reproduce
 
 ```bash

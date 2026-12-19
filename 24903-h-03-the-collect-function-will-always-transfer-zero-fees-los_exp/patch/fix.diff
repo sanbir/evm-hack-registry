@@ -1,0 +1,33 @@
+--- a/test/24903-h-03-the-collect-function-will-always-transfer-zero-fees-los.sol
++++ b/test/24903-h-03-the-collect-function-will-always-transfer-zero-fees-los.sol
+@@ -101,23 +101,23 @@
+         return (f.long0Fees, f.long1Fees, f.shortFees);
+     }
+ 
+-    /// @notice Verbatim order from TimeswapV2LiquidityToken.collect (audited):
+-    ///         transferFees is called with the still-zero locals, then getFees
+-    ///         computes the real amounts, then burn destroys them.
++    /// @notice Fees are read first, then transferFees sends those amounts,
++    ///         then burn destroys them. The audited collect() called
++    ///         transferFees while long0Fees/long1Fees/shortFees were still 0.
+     function collect(CollectParam calldata param)
+         external
+         returns (uint256 long0Fees, uint256 long1Fees, uint256 shortFees)
+     {
+-        // transfer the fees amount to the recipient
+-        // FIX: move this call AFTER getFees() so the computed amounts are transferred
+-        pool.transferFees(param.strike, param.maturity, param.to, long0Fees, long1Fees, shortFees); // @> VULN: long0Fees/long1Fees/shortFees still 0
+-
+         // (long0Fees, long1Fees, shortFees) = _feesPositions[id][msg.sender].getFees(...)
+         FeesPosition storage fp = feesOf[msg.sender];
+         long0Fees = fp.long0Fees < param.long0FeesDesired ? fp.long0Fees : param.long0FeesDesired;
+         long1Fees = fp.long1Fees < param.long1FeesDesired ? fp.long1Fees : param.long1FeesDesired;
+         shortFees = fp.shortFees < param.shortFeesDesired ? fp.shortFees : param.shortFeesDesired;
+ 
++        // transfer the fees amount to the recipient
++        // after getFees, so the pool sends the computed amounts
++        pool.transferFees(param.strike, param.maturity, param.to, long0Fees, long1Fees, shortFees);
++
+         // burn the desired fees from the fees position
+         fp.long0Fees -= long0Fees;
+         fp.long1Fees -= long1Fees;

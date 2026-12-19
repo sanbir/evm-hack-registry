@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject retrieveDeposit unless the caller owns that deposit",
+  "summary": "retrieveDeposit reverts with NotDepositOwner unless msg.sender is getDeposit[_depositNonce].owner, the check Maia added. A call for a nonce that has no deposit never reaches RootBridgeAgent, so executionHistory stays unset.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Maia-DAO/eco-c4-contest/blob/183-492-688-869/src/ulysses-omnichain/BranchBridgeAgent.sol",
+    "note": "Code4rena H-08 (issue 688) recommended the owner comparison already used by retryDeposit. Maia shipped `if (getDeposit[_depositNonce].owner != msg.sender) revert NotDepositOwner();` before the cross-chain send, on branch 183-492-688-869. This reduction declares NotDepositOwner on BranchBridgeAgent; the contest contract uses that error from its imports. The comparison and its place in the function are the shipped fix."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26042-h-08-due-to-inadequate-checks-an-adversary-can-call-branchbr.sol",
+      "patched": "patch/src/test/26042-h-08-due-to-inadequate-checks-an-adversary-can-call-branchbr.sol"
+    }
+  ],
+  "test": "test/26042-h-08-due-to-inadequate-checks-an-adversary-can-call-branchbr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NotDepositOwner",
+    "label": "Reverts with NotDepositOwner: nonce 60 stays unexecuted and the branch holds 0 DEP"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "file": "test/26042-h-08-due-to-inadequate-checks-an-adversary-can-call-branchbr.sol",
+    "line": 125,
+    "title": "Fix: retrieveDeposit reverts unless the caller owns the deposit",
+    "text": "Nonce 60 has no deposit, so owner is the zero address. The caller is the exploit, and NotDepositOwner reverts before flag 0x08 is sent. RootBridgeAgent never sets executionHistory[60]."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/26042-h-08-due-to-inadequate-checks-an-adversary-can-call-branchbr.sol",
+      "line": 194,
+      "title": "Same attack: retrieveDeposit(60)",
+      "text": "run() calls retrieveDeposit(60) while the branch deposit nonce is still 50. No deposit is recorded for nonce 60."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/26042-h-08-due-to-inadequate-checks-an-adversary-can-call-branchbr.sol",
+      "line": 125,
+      "title": "Fix: the caller is not the deposit owner",
+      "text": "getDeposit[60].owner is the zero address. The check reverts with NotDepositOwner, so RootBridgeAgent.anyExecute is never called and executionHistory[60] stays false. The later 1000 DEP deposit never runs."
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+--- a/test/24991-h-01-a-malicious-early-userattacker-can-manipulate-the-vault.sol
++++ b/test/24991-h-01-a-malicious-early-userattacker-can-manipulate-the-vault.sol
+@@ -97,6 +97,8 @@
+ 
+ contract AaveV3YieldSource {
+     uint256 internal constant OFFSET = 1_000_000;
++    // 10**decimals of this synthetic underlying (always 18).
++    uint256 internal constant TOKEN_UNIT = 1e18;
+ 
+     Underlying public underlying;
+     AToken public aToken;
+@@ -136,18 +138,30 @@
+         if (useOffset) {
+             return _tokens.mul(_supply + OFFSET).div(aToken.balanceOf(address(this)) + OFFSET);
+         }
+-        // @> VULN: donated aTokens inflate the denominator, so the next deposit rounds to 0 shares
+-        return _tokens.mul(_supply).div(aToken.balanceOf(address(this)));
++        // PoolTogether PR 15: truncate pricePerShare in token units, then convert.
++        if (_tokens == 0) return 0;
++        return _tokens.mul(TOKEN_UNIT).div(_pricePerShare());
+     }
+ 
+     function _sharesToToken(uint256 _shares) public view returns (uint256) {
+         uint256 _supply = totalSupply();
+         // tokens = (shares * yieldSourceATokenTotalSupply) / totalShares
+-        return _supply == 0 ? _shares : _shares.mul(aToken.balanceOf(address(this))).div(_supply);
++        if (_supply == 0 || useOffset) {
++            return _supply == 0 ? _shares : _shares.mul(aToken.balanceOf(address(this))).div(_supply);
++        }
++        if (_shares == 0) return 0;
++        return _shares.mul(_pricePerShare()).div(TOKEN_UNIT);
+     }
+ 
++    /// @notice pricePerShare = tokenUnit * aToken balance / totalSupply (PR 15).
++    function _pricePerShare() internal view returns (uint256) {
++        uint256 _supply = totalSupply();
++        return _supply == 0 ? TOKEN_UNIT : TOKEN_UNIT.mul(aToken.balanceOf(address(this))).div(_supply);
++    }
++
+     function supplyTokenTo(uint256 _depositAmount, address _to) external {
+         uint256 _shares = _tokenToShares(_depositAmount);
++        require(_shares > 0, "AaveV3YS/shares-gt-zero");
+         underlying.transferFrom(msg.sender, address(this), _depositAmount);
+         underlying.approve(address(pool), _depositAmount);
+         pool.supply(address(underlying), _depositAmount, address(this));
+@@ -157,6 +171,7 @@
+ 
+     function redeemToken(uint256 _redeemAmount) external returns (uint256) {
+         uint256 _shares = _tokenToShares(_redeemAmount);
++        require(_shares > 0, "AaveV3YS/shares-gt-zero");
+         _burn(msg.sender, _shares);
+         pool.withdraw(address(underlying), _redeemAmount, address(this));
+         underlying.transfer(msg.sender, _redeemAmount);

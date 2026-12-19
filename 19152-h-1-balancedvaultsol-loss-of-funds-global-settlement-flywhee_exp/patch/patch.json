@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep an existing pending epoch instead of pushing it later",
+  "summary": "`pushPendingEpoch` returns without writing when the account already has a pending epoch and the new epoch is not earlier. A second stale deposit still adds its assets, but `_pendingEpochs` stays at 2, so the user is minted at the epoch-3 price. The run then subtracts 101e18 shares from a 100.5e18 supply and underflows.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2023-05-perennial-judging/issues/45",
+    "note": "Sherlock 2023-05 H-1 (issue 45, sponsor confirmed, Will Fix) recommends a per-user queue so a new pending deposit cannot change when an existing one settles, or allowing only one pending deposit at a time. The judging thread has no fix commit. The contest snapshot of BalancedVault.sol still assigns _pendingEpochs[account] = context.epoch + 1 on every stale deposit, and no later Perennial vault patch for this write was found. This PoC's BalancedVaultFixed and its control test already keep the earlier epoch (the user is minted 101e18 at price 1). The patch applies that rule inside pushPendingEpoch, which is the path new BalancedVault() actually takes. BalancedVaultFixed is left unchanged. A full queue would price the 1e18 dust at epoch 4 (100.5e18 shares) and would diverge from that control. The dust is still settled with the original deposit, so the user ends with 101e18 against a 100.5e18 supply; the 50e18 shortfall from repricing the original 100e18 at price 2 does not occur."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19152-h-1-balancedvaultsol-loss-of-funds-global-settlement-flywhee.sol",
+      "patched": "patch/src/test/19152-h-1-balancedvaultsol-loss-of-funds-global-settlement-flywhee.sol"
+    }
+  ],
+  "test": "test/19152-h-1-balancedvaultsol-loss-of-funds-global-settlement-flywhee_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with Panic(0x11): the user is minted 101e18 at price 1 against a 100.5e18 supply, so run()'s supply-minus-shares subtraction underflows and the 50e18 shortfall is never committed"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 57,
+    "title": "Fix: epoch 3 does not replace the pending epoch 2",
+    "text": "The account already has _pendingEpochs 2, and this deposit schedules epoch 3. The guard returns, so lastPushed and _pendingEpochs stay at 2. The 1e18 was already added to the pending assets, which are now 101e18, but user settlement is not pushed to epoch 4."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Epoch 1 is stale and the user deposits 100e18",
+      "text": "run() starts as before. The first stale deposit queues 100e18 and sets _pendingEpochs to 2, because the account had none."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Global settlement stages the 100e18",
+      "text": "settleGlobal enters epoch 2, promotes the pending 100e18 into the deposit bucket, and clears the pending total."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "A 1e18 deposit is made for the same account",
+      "text": "Epoch 2 is stale. The extra 1e18 is added to the user's pending assets, which are now 101e18, and pushPendingEpoch is called with 3."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 57,
+      "title": "Fix: the later epoch is not stored",
+      "text": "scheduled is 3 and _pendingEpochs is already 2. The function returns without writing. The pending epoch stays 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Epoch 3 mints the 100e18 at price 1",
+      "text": "settleGlobal enters epoch 3. Global supply increases by 100e18 shares. The 1e18 dust is staged for the next global mint."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 77,
+      "title": "The user is minted 101e18 at price 1",
+      "text": "settleAccount runs in epoch 3. Epoch 3 is greater than pending epoch 2, so 101e18 assets convert at price 1 into 101e18 shares and the pending deposit is cleared."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "The shortfall subtraction underflows",
+      "text": "sharesAfter is loaded as 101e18. supplyAfter, read just before, is 100.5e18. Subtracting the shares from the supply underflows, so run() reverts with Panic(0x11) and the whole run is rolled back. The user is not left short 50e18 shares."
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+--- a/test/26045-h-11-an-attacker-can-steal-accumulated-awards-from-rootbridg.sol
++++ b/test/26045-h-11-an-attacker-can-steal-accumulated-awards-from-rootbridg.sol
+@@ -157,7 +157,8 @@
+         Settlement storage settlementReference = getSettlement[_settlementNonce];
+ 
+         //Update Gas To Bridge Out
+-        settlementReference.gasToBridgeOut = userFeeInfo.gasToBridgeOut; // @> VULN: userFeeInfo.gasToBridgeOut is NEVER reset -> the next retry's _manageGasOut re-spends it from the reserve
++        settlementReference.gasToBridgeOut = userFeeInfo.gasToBridgeOut;
++        userFeeInfo.gasToBridgeOut = 0; // FIX: consumed; a later retry in this anyExecute cannot re-spend it
+ 
+         //Set Settlement Calldata to send to Branch Chain
+         settlementReference.callData = settlement.callData;

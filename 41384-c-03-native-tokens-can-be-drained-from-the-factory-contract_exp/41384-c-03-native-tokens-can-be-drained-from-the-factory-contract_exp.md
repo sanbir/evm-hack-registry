@@ -68,6 +68,39 @@ flowchart TD
 
 The factory's accumulated native fees pay for a cross-chain buy the caller did not fully fund. In this run 0.7 ETH leaves the 5 ETH fee balance, 0.05 ETH is the real message cost, and 0.65 ETH is profit to the caller. Repeating the call drains the rest.
 
+## Fix
+
+**Subtract the deposit already paid before funding the cross-chain message.** `crossChainBuy` passes `msg.value - fees - DEPOSIT` to `sendMsg`. That is the only change: the storage layout and the external interface stay as they are. This model has no separate owner-share or KYC term, so those are not subtracted.
+
+```diff
+     function crossChainBuy(address dao, address refundTo) external payable {
+         require(msg.value >= DEPOSIT, "fees sent");
+         (bool ok,) = dao.call{value: DEPOSIT}(""); // S2
+         require(ok, "dao");
+         uint256 fees = FEES;
+-        comm.sendMsg{value: msg.value - fees}(refundTo); // @> VULN: S3 value ignores the deposit already paid
++        comm.sendMsg{value: msg.value - fees - DEPOSIT}(refundTo); // FIX: subtract the deposit already paid
+     }
+```
+
+**Why it stops the exploit.** The same `run()` sends 1 ETH and sets the caller as both the DAO and the refund address. The deposit transfer is still 0.8 ETH. The message is now funded with `1 - 0.1 - 0.8 = 0.1` ETH, of which the comm layer keeps 0.05 ETH and refunds 0.05 ETH. The caller holds 0.85 ETH against 1 ETH of capital, so `profit = balance - msg.value` reverts with an arithmetic panic and the run rolls back: loot stays at 0 and the factory still holds its 5 ETH. The same buy without that profit check completes and leaves the factory at 5.1 ETH (the old 5 ETH plus the 0.1 ETH fee) and the caller at 0.85 ETH.
+
+**Provenance.** Pashov C-03 recommends that the value sent to LayerZero account for a native deposit, the owner share, deposit fees, and KYC fees ([StationX security review](https://github.com/pashov/audits/blob/master/team/md/StationX-security-review.md)). The report records no fix commit, and the StationX contract repository is not public, so this is that recommendation applied to this model: `DEPOSIT` is the native amount already sent, and `FEES` is the retained fee. The How to reproduce note says the control test checks the recommended fix; that test only runs the vulnerable path.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41384-c-03-native-tokens-can-be-drained-from-the-factory-contract.sol](patch/src/test/41384-c-03-native-tokens-can-be-drained-from-the-factory-contract.sol); [test/41384-c-03-native-tokens-can-be-drained-from-the-factory-contract_patch.sol](test/41384-c-03-native-tokens-can-be-drained-from-the-factory-contract_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_factory_fees_are_drained` (control, original code) | PASS: profit 0.65 ETH, loot 0.65 ETH, factory 4.3 ETH, comm layer 0.05 ETH |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with an arithmetic panic; factory still 5 ETH, loot 0; the same buy without the profit check leaves the factory at 5.1 ETH and the caller with 0.85 ETH |
+| `test_patched_honestBuyRetainsFees` (functionality) | PASS: a 1 ETH buy pays 0.8 ETH to the DAO, refunds 0.05 ETH, and leaves the factory at 5.1 ETH; a second buy of exactly 0.95 ETH leaves it at 5.2 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same `run()` against the fixed factory. "Go to the fix" stops on the `sendMsg` value that now subtracts `DEPOSIT`.
+
 ## How to reproduce
 
 ```bash

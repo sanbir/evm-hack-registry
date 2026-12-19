@@ -73,6 +73,70 @@ The seller loses 950e18 of proceeds on this 1000e18 sale, and the artist extract
 
 Freeze royalty, soulbound, and URI once `numberMinted > 0`, or cap `royaltyBPS` and apply the cap to royalties that already exist. The control uses the freeze.
 
+## Fix
+
+**Cap royalty at 20% and stop soulbound and URI updates.** `updateArtSettings` reverts when `royaltyBPS` is above 2000 and no longer stores `soulBounded` or `uri`. `url_` and `soulBounded_` stay in the ABI and are ignored. Storage layout is unchanged. The `corrected` freeze is still there for that control path.
+
+```diff
+     function updateArtSettings(
+         uint256,
+-        string memory url_,
++        string memory, /* url_ */
+         address receiver_,
+         uint256 maxSupply_,
+         uint256 mintFee_,
+         uint256 startTime_,
+         uint256 endTime_,
+-        bool soulBounded_,
++        bool, /* soulBounded_ */
+         RoyaltyConfiguration memory configuration
+     ) external {
+         require(art.artist == msg.sender, "creator");
+         if (corrected && art.numberMinted > 0) {
+             revert("frozen");
+         }
++        // FIX: royalty cannot exceed 20% (2000 bps). Above that the update reverts.
++        if (configuration.royaltyBPS > 2_000) revert("cap");
+         if (receiver_ == address(0)) revert("zero");
+         if (endTime_ < startTime_) revert("range");
+         if (endTime_ < block.timestamp) revert("past");
+         if (art.numberMinted > maxSupply_) revert("supply");
+
+         art.receiver = receiver_;
+         art.maxSupply = maxSupply_;
+         art.mintFee = mintFee_;
+         art.startTime = startTime_;
+         art.endTime = endTime_;
+-        art.soulBounded = soulBounded_;
+-        art.uri = url_;
++        // FIX: soulbound and the URI are not updated. They stay as set at creation.
+
+         uint256 tokenId = 1;
+-        // @> VULN: royalty is rewritten after mint, so the next sale pays the new rate.
+         artNft.updateRoyalties(tokenId, configuration);
+     }
+```
+
+**Why it stops the exploit.** The artist calls `updateArtSettings` with `royaltyBPS` 10000 after one mint. `configuration.royaltyBPS > 2_000` reverts with `cap`. `go()` catches that and leaves `updated` false. The sale quotes the original 500 bps, which pays the artist 50e18 and the seller 950e18. `run()` requires `updated` and reverts with `updated`, so that sale is rolled back: the artist holds 0, the seller holds 0, the buyer still has 1000e18, and the royalty stays 500 bps. A direct `go()` without that require commits the 50e18 / 950e18 split.
+
+**Provenance.** This is the plan Phi's sponsor stated on [H-07](https://github.com/code-423n4/2024-08-phi-findings/issues/14#issuecomment-2334534792): remove soulbound and URI updates, and cap royalty at about 20%. No fix commit is in `code-423n4/2024-08-phi`; the contest `main` still writes `soulBounded`, `uri`, and an uncapped configuration. 2000 bps is 20%; the comment did not give an exact constant. The reproduction's control freezes every field once `numberMinted > 0`, and that path stays. On the vulnerable deployment a post-mint change from 500 bps to 2000 bps still succeeds, which is the bound the sponsor accepted. The warden's recommendation was to limit when these settings can change, with a royalty cap as the example.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41093-h-07-unrestricted-changes-to-token-settings-allow-artists-to.sol](patch/src/test/41093-h-07-unrestricted-changes-to-token-settings-allow-artists-to.sol). [test/41093-h-07-unrestricted-changes-to-token-settings-allow-artists-to_patch.sol](test/41093-h-07-unrestricted-changes-to-token-settings-allow-artists-to_patch.sol) runs the same `Exploit` against it. The original [test/41093-h-07-unrestricted-changes-to-token-settings-allow-artists-to_exp.sol](test/41093-h-07-unrestricted-changes-to-token-settings-allow-artists-to_exp.sol) is the control.
+
+```bash
+cd 41093-h-07-unrestricted-changes-to-token-settings-allow-artists-to_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_artist_takes_the_whole_sale` (control, original code) | PASS: royalty 10000 bps, artist 1000e18, seller 0 |
+| `test_control_frozen_royalty_pays_50e18` (control, original code) | PASS: post-mint edit reverts, royalty stays 500 bps, artist 50e18, seller 950e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `updated`; artist 0, seller 0, buyer keeps 1000e18, royalty stays 500 bps; direct `go()` pays artist 50e18 and seller 950e18 |
+| `test_patched_cappedRoyaltyUpdateLeavesSoulboundAndUri` (functionality) | PASS: 2000 bps is stored and soulbound and the URI stay at creation; 2001 bps and 10000 bps revert `cap`; a 1000e18 sale pays the artist 200e18 and the seller 800e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed factory. "Go to the fix" stops on the `royaltyBPS > 2000` check that reverts the 10000 bps edit.
+
 ## How to reproduce
 
 ```bash

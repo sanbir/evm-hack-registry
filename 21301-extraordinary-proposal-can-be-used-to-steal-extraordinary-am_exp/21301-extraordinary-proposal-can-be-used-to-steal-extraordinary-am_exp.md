@@ -82,6 +82,51 @@ The attacker, who has no voting power, receives the entire 250000000 AJNA treasu
 
 Replace the `account_` argument with `msg.sender`, so a caller can cast only their own delegated balance.
 
+## Fix
+
+**Count only the caller's own delegated votes.** `voteExtraordinary` no longer takes an `account_` argument. It passes `msg.sender` into `_extraordinaryFundingVote`, so a caller casts only their own delegated balance. The storage layout is unchanged, and `proposeExtraordinary` and `executeExtraordinary` are unchanged. This is the fix Ajna shipped for TOB-AJNA-6 ([ajna-grants commit d4749c5](https://github.com/ajna-finance/ajna-grants/commit/d4749c548c3f2fc64a3a3613fcc8db33a36cbb02)). That commit also inlines the helper; this patch keeps `_extraordinaryFundingVote` and removes the account argument.
+
+```diff
+-    function voteExtraordinary(address account_, uint256 proposalId_) external returns (uint256 votesCast_) {
+-        votesCast_ = _extraordinaryFundingVote(account_, proposalId_); // @> VULN: account_ is not msg.sender, so any caller votes for every delegate
+-        // FIX: replace account_ with msg.sender
++    function voteExtraordinary(uint256 proposalId_) external returns (uint256 votesCast_) {
++        votesCast_ = _extraordinaryFundingVote(msg.sender, proposalId_); // FIX: only msg.sender's delegated balance is counted
++        // account_ is removed: a caller cannot name another holder.
+     }
+```
+
+The patched `Exploit` still sends `voteExtraordinary(address,uint256)`. The call goes through a one-function interface, because the patched `GrantFund` no longer declares that function:
+
+```diff
+-        fund.voteExtraordinary(address(alice), proposalId); // S2
+-        fund.voteExtraordinary(address(bob), proposalId);
++        IVoteExtraordinary(address(fund)).voteExtraordinary(address(alice), proposalId); // S2
++        IVoteExtraordinary(address(fund)).voteExtraordinary(address(bob), proposalId);
+```
+
+**Why it stops the exploit.** The attack calls `voteExtraordinary` with Alice and then Bob, so their 60 and 40 delegated votes are counted and `executeExtraordinary` transfers 250000000 AJNA. After the fix the fund has no function for `voteExtraordinary(address,uint256)` and no fallback. The call for Alice reverts with empty data, and `run()` reverts with it. The proposal rolls back. The attacker balance stays 0 and the fund keeps 250000000 AJNA. Neither holder is marked as having voted.
+
+**Provenance.** Trail of Bits recommended replacing the account argument with `msg.sender` (TOB-AJNA-6). Ajna shipped that in PR [#57](https://github.com/ajna-finance/ajna-grants/pull/57) ([commit d4749c548c3f2fc64a3a3613fcc8db33a36cbb02](https://github.com/ajna-finance/ajna-grants/commit/d4749c548c3f2fc64a3a3613fcc8db33a36cbb02)): `voteExtraordinary(uint256)` votes `msg.sender`. The commit inlines `_extraordinaryFundingVote`; this synthetic keeps the helper, because passing `msg.sender` is the change that stops one caller from voting as every holder. Ajna later removed extraordinary funding in PR [#91](https://github.com/ajna-finance/ajna-grants/pull/91). This patch is the argument change from commit d4749c5. The interface is only on the patched `Exploit`, so the same selector is still sent.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/21301-extraordinary-proposal-can-be-used-to-steal-extraordinary-am.sol](patch/src/test/21301-extraordinary-proposal-can-be-used-to-steal-extraordinary-am.sol).
+[test/21301-extraordinary-proposal-can-be-used-to-steal-extraordinary-am_patch.sol](test/21301-extraordinary-proposal-can-be-used-to-steal-extraordinary-am_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 21301-extraordinary-proposal-can-be-used-to-steal-extraordinary-am_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_votes_every_holder_and_drains_treasury` (control, original code) | PASS: attacker holds 250000000 AJNA, fund balance is 0, proposal votes are 100 AJNA and the proposal is executed |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; attacker 0; treasury 250000000 AJNA; no vote recorded |
+| `test_patched_holderVotesOwnBalanceAndProposalExecutes` (functionality) | PASS: Bob's 40 votes stay under the threshold; Alice's 60 plus Bob's 40 reach 100 and pay 25 AJNA; a second vote reverts `voted`; a caller with no delegated balance reverts `no votes`; the old selector fails |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed fund. "Go to the fix" stops on the vote for Alice, which reverts because `voteExtraordinary(address,uint256)` is gone.
+
 ## How to reproduce
 
 ```bash

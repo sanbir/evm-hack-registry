@@ -1,0 +1,11 @@
+--- a/test/20422-h-01-anyone-can-use-or-steal-arbitrumswaps-native-asset-bala.sol
++++ b/test/20422-h-01-anyone-can-use-or-steal-arbitrumswaps-native-asset-bala.sol
+@@ -46,7 +46,7 @@
+     }
+ 
+     function stargateSwap() external payable virtual {
+-        router.swap{value: msg.value}(payable(address(this)));
++        router.swap{value: msg.value}(payable(msg.sender)); // FIX: refund address is msg.sender
+     }
+ 
+     function arbitrumSwaps(uint8[] calldata steps, bytes[] calldata data) external payable {

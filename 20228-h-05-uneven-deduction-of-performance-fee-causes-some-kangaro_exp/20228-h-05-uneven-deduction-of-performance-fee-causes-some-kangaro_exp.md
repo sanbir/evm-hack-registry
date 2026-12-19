@@ -134,6 +134,39 @@ Make `getTokenPrice` subtract the same fee `_resetTrade` will charge:
 + totalValue -= (usedFunds + markPrice.mulWadDown(positionData.shortAmount) + positionData.premiumCollected.mulWadDown(performanceFee));
 ```
 
+## Fix
+
+**Subtract the pending performance fee from the open share price.** While a position is open, `getTokenPrice` subtracts `premiumCollected.mulWadDown(performanceFee)`, the same fee `_resetTrade` charges on close. Nothing else changes: the storage layout and the external interface stay as they are.
+
+```diff
+         uint256 totalValue = totalFunds + positionData.premiumCollected + totalMargin + positionData.totalCollateral;
+-        totalValue -= (usedFunds + markPrice.mulWadDown(positionData.shortAmount)); // @> VULN: never subtracts premiumCollected.mulWadDown(performanceFee)
++        totalValue -= (usedFunds + markPrice.mulWadDown(positionData.shortAmount) + positionData.premiumCollected.mulWadDown(performanceFee)); // FIX: same fee _resetTrade charges
+         return totalValue.divWadDown(totalSupply_);
+```
+
+**Why it stops the exploit.** `Exploit.run` requires the open price to be `1.5e18`. With the `2e18` fee reserved, `getTokenPrice` returns `1.4e18` (`28e18 / 20e18`), so that check reverts with `open price wrong` before either withdrawal. Both holders keep `10e18` shares, the fee recipient holds `0`, and the vault keeps its `30e18` sUSD. Called directly, a holder who exits before `_resetTrade` and one who exits after each receive `14e18`, and the fee recipient still receives `2e18`.
+
+**Provenance.** This is the mitigation Code4rena H-05 recommends and Polynomial (mubaris) confirmed ([issue 161](https://github.com/code-423n4/2023-03-polynomial-findings/issues/161)): add `positionData.premiumCollected.mulWadDown(performanceFee)` to the subtraction in `getTokenPrice`. Commit `591b33a` on the findings repo only files the issue. The contest source repo has been taken down, and no later fix commit turned up, so the patch is that one line.
+
+**Verified with Foundry.** The patched copy is
+[patch/src/test/20228-h-05-uneven-deduction-of-performance-fee-causes-some-kangaro.sol](patch/src/test/20228-h-05-uneven-deduction-of-performance-fee-causes-some-kangaro.sol);
+[test/20228-h-05-uneven-deduction-of-performance-fee-causes-some-kangaro_patch.sol](test/20228-h-05-uneven-deduction-of-performance-fee-causes-some-kangaro_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd ~/RustroverProjects/audits/evm-hack-registry/20228-h-05-uneven-deduction-of-performance-fee-causes-some-kangaro_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_unevenPerformanceFee` (control, original code) | PASS: frontrunner `15e18`, victim `13e18`, gap `2e18`, fee sink `2e18` |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `open price wrong`; open price `1.4e18`; vault keeps `30e18` sUSD, fee sink `0` |
+| `test_patched_equalHoldersShareTheFee` (functionality) | PASS: `14e18` each whether one exits before reset or both exit after; fee sink `2e18`; a zero fee keeps the `1.5e18` price and pays `15e18` each |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed vault. "Go to the fix" stops on the subtraction that now includes the performance fee.
+
 ## How to reproduce
 
 ```bash

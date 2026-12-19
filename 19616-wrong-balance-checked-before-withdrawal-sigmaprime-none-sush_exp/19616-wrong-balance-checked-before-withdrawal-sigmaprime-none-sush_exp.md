@@ -71,6 +71,46 @@ Tokens left in BentoBox under SushiXSwap are not delivered to the bridge recipie
 
 When both `amount` and `shares` are 0, set `shares` from `bentoBox.balanceOf(token, address(this))` before withdrawing.
 
+## Fix
+
+**Set shares from the BentoBox balance when amount and shares are both zero.** `cook` enters the zero shortcut only when `amount` and `shares` are both 0, and then sets `shares` from `bento.balanceOf(token, address(this))`. The wallet balance is not read. Storage layout and the `cook` arguments are unchanged, and `cook` stays callable by anyone.
+
+```diff
+             (address token, address to, uint256 amount, uint256 shares) =
+                 abi.decode(data, (address, address, uint256, uint256));
+-            if (amount == 0) {
+-                // @> VULN: wallet balance, not bento.balanceOf(token, address(this))
+-                amount = Asset(token).balanceOf(address(this));
++            if (amount == 0 && shares == 0) {
++                // FIX: BentoBox shares, not the wallet balance
++                shares = bento.balanceOf(token, address(this));
+             }
+             lastAmount = amount;
+             lastShares = shares;
+```
+
+**Why it stops the exploit.** The run credits 1000 shares to SushiXSwap, then cooks `amount = 0` and `shares = 0`. The patched cook sets `shares` to 1000 and `bento.withdraw` pays the recipient. `require(token.balanceOf(victim) == 0, "user got nothing")` then reverts, so the steal cook never runs. The revert rolls the call back and the attacker holds 0. Running those two cooks without that check pays the recipient 1000, and a later withdraw of 1000 reverts with `box`.
+
+**Provenance.** This is the assignment Sushi ships in `ACTION_DST_WITHDRAW_OR_TRANSFER_FROM_BENTOBOX` ([SushiXSwap.sol at b759f9b](https://github.com/sushiswap/sushixswap/blob/b759f9b5936b835e9a47bd834dfc5850e9482140/contracts/SushiXSwap.sol)): if both values are 0, `share = bentoBox.balanceOf(token, address(this))`, then `_transferFromBentoBox`. Sigma Prime recommended that same assignment ([review](https://github.com/sigp/public-audits/blob/master/reports/sushi/sushi-swap-stable-pool/review.pdf)). This model has no `unwrapBento` flag and withdraws in one call, so the patch is only that assignment. It does not restrict callers.
+
+**Verified with Foundry.** The patched copy is
+[patch/src/test/19616-wrong-balance-checked-before-withdrawal-sigmaprime-none-sush.sol](patch/src/test/19616-wrong-balance-checked-before-withdrawal-sigmaprime-none-sush.sol);
+[test/19616-wrong-balance-checked-before-withdrawal-sigmaprime-none-sush_patch.sol](test/19616-wrong-balance-checked-before-withdrawal-sigmaprime-none-sush_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 19616-wrong-balance-checked-before-withdrawal-sigmaprime-none-sush_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_zero_shortcut_leaves_shares_for_anyone` (control, original code) | PASS: attacker receives 1000, recipient stays at 0, box ends at 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `user got nothing`; replaying the cooks pays the recipient 1000 and the attacker's withdraw of 1000 reverts with `box` |
+| `test_patched_zeroShortcutPaysBentoBalance` (functionality) | PASS: zero cook pays the 1000 box shares while 7 wallet tokens stay put; 400 by amount and 250 by shares pay exactly that, and a final zero cook pays the remaining 350 (user 2000, wallet still 7) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed cook. "Go to the fix" stops on the line that sets `shares` from `bento.balanceOf`.
+
 ## How to reproduce
 
 ```bash

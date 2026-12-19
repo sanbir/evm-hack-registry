@@ -71,6 +71,42 @@ One live gauge's LPs receive nothing of an emission they were entitled to share.
 
 Delete `weightsPerEpoch[epoch][pool]` in `killGauge` when the weight is subtracted from the epoch total, so the killed pool is not priced into the next distribution.
 
+## Fix
+
+**Clear the killed pool's weight in killGauge.** `killGauge` saves the pool's epoch weight, subtracts that saved value from `totalWeightsPerEpoch`, and stores 0 back into `weightsPerEpoch` when the saved weight was non-zero. That is the only change: the storage layout and the external interface stay as they are.
+
+```diff
+         uint256 epochTimestamp = epoch;
+-        // @> VULN: epoch total loses the weight, weightsPerEpoch[pool] is left in place
+-        totalWeightsPerEpoch[epochTimestamp] -= weightsPerEpoch[epochTimestamp][state.pool];
++        uint256 killedWeight = weightsPerEpoch[epochTimestamp][state.pool];
++        totalWeightsPerEpoch[epochTimestamp] -= killedWeight;
++        if (killedWeight != 0) weightsPerEpoch[epochTimestamp][state.pool] = 0;
+```
+
+**Why it stops the exploit.** The run kills the middle gauge, rolls the epoch, notifies 80 FNX, and distributes live, killed, live. The killed pool's weight is now 0, so `_distribute` does not price it and does not send 40 FNX back to the minter. Each live gauge is owed 40 FNX, and 40 + 40 is the whole 80. The exploit then requires the killed weight to still be 500 and reverts with `killed pool weight remains`. The run rolls back: the minter still holds 80 FNX and every gauge's `paid` is 0. Calling `killGauge` and then the same notify and distribute, without that require, pays 40 FNX to each live gauge and 0 to the killed gauge. With no kill, each of the three gauges is still paid `26666666666666666500` wei.
+
+**Provenance.** This is the Code4rena H-01 recommendation ([2024-09 Fenix Finance](https://code4rena.com/reports/2024-09-fenix-finance)): clear `weightsPerEpoch` for the killed pool after the epoch total is reduced. Fenix confirmed the finding. The contest snapshot of `VoterUpgradeableV2.killGauge` still leaves the weight in place, and no later fix commit was found. The report's diff uses `delete`; the duplicate finding writes the same slot as `= 0`. Both leave a zero uint. The patch saves the weight and stores 0 only when it was non-zero, which is the same state as `delete` (a slot that is already 0 stays 0). The report also says to consider how the minter sizes emissions. This model notifies a fixed 80 FNX, so clearing the weight is what lets the two live gauges share that 80.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/41460-h-01-killgauge-will-lead-to-wrong-calculation-of-emission-co.sol](patch/src/test/41460-h-01-killgauge-will-lead-to-wrong-calculation-of-emission-co.sol);
+[test/41460-h-01-killgauge-will-lead-to-wrong-calculation-of-emission-co_patch.sol](test/41460-h-01-killgauge-will-lead-to-wrong-calculation-of-emission-co_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 41460-h-01-killgauge-will-lead-to-wrong-calculation-of-emission-co_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_last_gauge_paid_zero` (control, original code) | PASS: first gauge paid 40 FNX, last gauge paid 0, 40 FNX returned to the minter |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `killed pool weight remains`; minter still holds 80 FNX; every gauge's `paid` is 0 |
+| `test_patched_killedGaugeIsNotPriced` (functionality) | PASS: the two live gauges are paid 40 FNX each, the killed gauge is paid 0, and the minter is paid nothing back |
+| `test_patched_liveGaugesStillShareFairly` (functionality) | PASS: with no kill, each gauge is paid 26666666666666666500 wei |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed voter. "Go to the fix" stops on the store that writes the killed pool's weight to 0.
+
 ## How to reproduce
 
 ```bash

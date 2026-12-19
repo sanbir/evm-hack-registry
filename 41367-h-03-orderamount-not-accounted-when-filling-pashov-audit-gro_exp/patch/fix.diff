@@ -1,0 +1,35 @@
+--- a/test/41367-h-03-orderamount-not-accounted-when-filling-pashov-audit-gro.sol
++++ b/test/41367-h-03-orderamount-not-accounted-when-filling-pashov-audit-gro.sol
+@@ -7,7 +7,7 @@
+     Root cause: fillAskOrder forwards order.price, not order.price * order.amount,
+     and it never caps the swap at the maker's listed amount. A filler who puts
+     5 in the calldata and pays one unit price receives 5 NFTs from an order of 2.
+-    Vulnerable call preserved verbatim below (@> VULN). */
++    fillAskOrder caps the fill at orderAmount and charges price times that fill. */
+ 
+ contract Nft {
+     string public constant symbol = "NFT";
+@@ -62,15 +62,18 @@
+     event AskFilled(address indexed orderPool, address indexed filler, uint256 nftId, uint256 amount, uint256 price);
+ 
+     function fillAskOrder(FulfillOrder calldata order) public payable {
++        uint256 cap = order.orderPool.orderAmount();
++        uint256 fill = order.amount > cap ? cap : order.amount;
++        require(msg.value == order.price * fill, "payment");
++
+         uint256[] memory amounts = new uint256[](1);
+-        amounts[0] = order.amount;
++        amounts[0] = fill;
+ 
+-        // @> VULN: pays order.price once and forwards order.amount with no cap at the listed size
+-        order.orderPool.swapTokenForSpecificNFTs{ value: order.price }(
+-            amounts, order.price, payable(msg.sender), false, address(0)
++        order.orderPool.swapTokenForSpecificNFTs{ value: msg.value }(
++            amounts, msg.value, payable(msg.sender), false, address(0)
+         );
+ 
+-        emit AskFilled(address(order.orderPool), msg.sender, order.nftId, order.amount, order.price);
++        emit AskFilled(address(order.orderPool), msg.sender, order.nftId, fill, order.price);
+     }
+ }
+ 

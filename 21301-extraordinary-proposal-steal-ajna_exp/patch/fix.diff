@@ -1,0 +1,11 @@
+--- a/test/21301-extraordinary-proposal-steal-ajna.sol
++++ b/test/21301-extraordinary-proposal-steal-ajna.sol
+@@ -44,7 +44,7 @@
+ 
+     function voteExtraordinary(address account, uint256 proposalId) external returns (uint256 votesCast) {
+         require(!voted[proposalId][account], "already voted");
+-        // @> VULN: caller can nominate any account instead of msg.sender.
++        require(account == msg.sender, "voter must be caller");
+         voted[proposalId][account] = true;
+         votesCast = votingPower[account];
+         proposals[proposalId].votes += votesCast;

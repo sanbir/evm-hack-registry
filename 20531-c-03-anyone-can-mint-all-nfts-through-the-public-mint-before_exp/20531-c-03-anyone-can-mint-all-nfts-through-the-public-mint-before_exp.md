@@ -77,6 +77,39 @@ The caller holds all 100 HoneyJars configured for the game, and paid 9.9 for the
 
 Revert in `_canMintHoneyJar` when `slumberParties[bundleId_].publicMintTime == 0`, which is the recommendation in C-03.
 
+## Fix
+
+**Reject a bundle whose public mint time was never set.** `_canMintHoneyJar` reverts when `publicMintTime` is 0. The future-time check, the storage layout, and `mekHoneyJarWithERC20`'s interface stay as they are. `HoneyBoxFixed` is unchanged.
+
+```diff
+     function _canMintHoneyJar(uint8 bundleId_, uint256 amount_) internal view {
+         SlumberParty storage party = slumberParties[bundleId_];
+         require(party.bundleId == bundleId_, "InvalidBundle");
++        if (party.publicMintTime == 0) revert("NotSleeping");
+         require(minted[bundleId_] + amount_ <= mintConfig.maxHoneyJar, "MekingTooManyHoneyJars");
+         require(amount_ > 0, "ZeroMint");
+     }
+```
+
+**Why it stops the exploit.** `mekHoneyJarWithERC20(0, 100)` still passes `InvalidBundle`, because bundle id 0 matches the empty party. `publicMintTime` is 0, so the new check reverts with `NotSleeping` before payment. The caller keeps 9.9, `minted[0]` stays 0, and no HoneyJars are minted. A party stored with id 1 and `publicMintTime` 2 still reverts with `GeneralMintNotOpen` at timestamp 1, then at timestamp 2 mints 100 jars for 9.9. One more jar reverts with `MekingTooManyHoneyJars`. Bundle 0 still reverts with `NotSleeping`.
+
+**Provenance.** This is the recommendation in Pashov C-03 ([Bearcave, 1 March 2023](https://github.com/solodit/solodit_content/blob/main/reports/Pashov%20Audit%20Group/2023-03-01-BearCave.md)): revert in `_canMintHoneyJar` when `slumberParties[bundleId_].publicMintTime == 0`. That report has no fix log. The June 2023 review and the later Beekeeper use `NotInitialized` and `NoParty` on a different contract, so this patch does not import that storage layout. The revert string `NotSleeping` is the one `HoneyBoxFixed` already uses; the report does not name an error.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/20531-c-03-anyone-can-mint-all-nfts-through-the-public-mint-before.sol](patch/src/test/20531-c-03-anyone-can-mint-all-nfts-through-the-public-mint-before.sol). [test/20531-c-03-anyone-can-mint-all-nfts-through-the-public-mint-before_patch.sol](test/20531-c-03-anyone-can-mint-all-nfts-through-the-public-mint-before_patch.sol) runs the same `Exploit` against it. The original test is the control.
+
+```bash
+cd 20531-c-03-anyone-can-mint-all-nfts-through-the-public-mint-before_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_mints_all_100_before_any_bundle` (control, original code) | PASS: 100 jars, `minted[0]` 100, `bundlesAdded` 0, HoneyBox paid 9.9 (gas 1644608) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `NotSleeping`; 0 jars, `minted[0]` 0, caller keeps 9.9 (gas 1633860) |
+| `test_patched_scheduledPartyMintsAtPrice` (a scheduled party still mints) | PASS: closed at timestamp 1; at timestamp 2, 100 jars for 9.9 on party 1; the 101st jar reverts; bundle 0 still reverts (gas 1486343) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the `publicMintTime == 0` revert.
+
 ## How to reproduce
 
 ```bash

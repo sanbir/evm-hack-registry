@@ -1,0 +1,10 @@
+--- a/test/27532-h-42-attacker-can-steal-victims-otap-position-contents-via-m.sol
++++ b/test/27532-h-42-attacker-can-steal-victims-otap-position-contents-via-m.sol
+@@ -149,6 +149,7 @@
+         RemoveAndRepay calldata data,
+         OTAP oTapAddr
+     ) external {
++        require(user == msg.sender, "Magnetar: not authorized");
+         uint256 tOLPId = 0;
+         if (data.exitData.exit) {
+             require(data.exitData.oTAPTokenID > 0, "Magnetar: oTAPTokenID 0");

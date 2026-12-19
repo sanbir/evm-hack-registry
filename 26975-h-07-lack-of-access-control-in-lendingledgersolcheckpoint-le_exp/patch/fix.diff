@@ -1,0 +1,62 @@
+--- a/test/26975-h-07-lack-of-access-control-in-lendingledgersolcheckpoint-le.sol
++++ b/test/26975-h-07-lack-of-access-control-in-lendingledgersolcheckpoint-le.sol
+@@ -88,16 +88,9 @@
+         governance = _governance;
+     }
+ 
+-    /// @dev @> VULN: the vulnerable (pre-fix) body. `lendingMarketBalancesEpoch`
+-    ///      is written UNCONDITIONALLY at the end, even when the gap-fill
+-    ///      branch above it never ran (or only initialized bookkeeping on a
+-    ///      first deposit) — silently skipping the historical propagation
+-    ///      instead of just declining to advance the epoch. Mirrors the same
+-    ///      defect quoted in the finding for `_checkpoint_market` below,
+-    ///      applied to the finding's stated "same issue applies to
+-    ///      _checkpoint_lender as well".
+-    ///      FIX: only write the epoch when the gap-fill actually ran
+-    ///      (`if (updateUntilEpoch > lastUserUpdateEpoch) { ... }`).
++    /// @dev Epoch tracker moves only forward (OpenCoreCH's shipped body).
++    ///      A limit behind the last checkpoint does not write it. First
++    ///      deposit still records `currEpoch`.
+     function _checkpoint_lender(address _market, address _lender, uint256 _forwardTimestampLimit) private {
+         uint256 currEpoch = (block.timestamp / WEEK) * WEEK;
+         uint256 lastUserUpdateEpoch = lendingMarketBalancesEpoch[_market][_lender];
+@@ -105,28 +98,35 @@
+         if (lastUserUpdateEpoch == 0) {
+             // Store epoch of first deposit.
+             userClaimedEpoch[_market][_lender] = currEpoch;
++            lendingMarketBalancesEpoch[_market][_lender] = currEpoch;
+         } else if (lastUserUpdateEpoch < currEpoch) {
+             // Fill in potential gaps in the user balances history.
+             uint256 lastUserBalance = lendingMarketBalances[_market][_lender][lastUserUpdateEpoch];
+             for (uint256 i = lastUserUpdateEpoch; i <= updateUntilEpoch; i += WEEK) {
+                 lendingMarketBalances[_market][_lender][i] = lastUserBalance;
+             }
++            if (updateUntilEpoch > lastUserUpdateEpoch) { // FIX: never move the lender epoch backward
++                lendingMarketBalancesEpoch[_market][_lender] = updateUntilEpoch;
++            }
+         }
+-        lendingMarketBalancesEpoch[_market][_lender] = updateUntilEpoch; // @> VULN: unconditional
+     }
+ 
+-    /// @dev @> Same defect as `_checkpoint_lender`, for the market-wide total.
++    /// @dev Same forward-only rule for the market-wide total.
+     function _checkpoint_market(address _market, uint256 _forwardTimestampLimit) private {
+         uint256 currEpoch = (block.timestamp / WEEK) * WEEK;
+         uint256 lastMarketUpdateEpoch = lendingMarketTotalBalanceEpoch[_market];
+         uint256 updateUntilEpoch = Math.min(currEpoch, _forwardTimestampLimit);
+-        if (lastMarketUpdateEpoch > 0 && lastMarketUpdateEpoch < currEpoch) {
++        if (lastMarketUpdateEpoch == 0) {
++            lendingMarketTotalBalanceEpoch[_market] = currEpoch;
++        } else if (lastMarketUpdateEpoch < currEpoch) {
+             uint256 lastMarketBalance = lendingMarketTotalBalance[_market][lastMarketUpdateEpoch];
+             for (uint256 i = lastMarketUpdateEpoch; i <= updateUntilEpoch; i += WEEK) {
+                 lendingMarketTotalBalance[_market][i] = lastMarketBalance;
+             }
++            if (updateUntilEpoch > lastMarketUpdateEpoch) { // FIX: never move the market epoch backward
++                lendingMarketTotalBalanceEpoch[_market] = updateUntilEpoch;
++            }
+         }
+-        lendingMarketTotalBalanceEpoch[_market] = updateUntilEpoch; // @> unconditional too
+     }
+ 
+     /// @notice Trigger a checkpoint explicitly. NO ACCESS CONTROL. // @> VULN

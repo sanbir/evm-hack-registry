@@ -167,6 +167,84 @@ Per the report, compare against the caller's own current lock instead:
 require(toLocked.end >= locked_.end, "Only delegate to self or longer lock");
 ```
 
+## Fix
+
+**Remove external delegation of lock and voting power.** `delegate()` and `_delegate()` are deleted. Storage, `createLock`, and `withdraw` stay as they are: a new lock still self-delegates, and the holder still withdraws it when it expires. This is the fix veRWA shipped ([PR #5](https://github.com/mkt-market/canto-neofinance-coordinator/pull/5), commit `9cfa63f`).
+
+```diff
+-    function delegate(address _addr) external nonReentrant {
+-        LockedBalance memory locked_ = locked[msg.sender];
+-        require(locked_.amount > 0, "No lock");
+-        require(locked_.delegatee != _addr, "Already delegated");
+-        int128 value = locked_.amount;
+-        address delegatee = locked_.delegatee;
+-        LockedBalance memory fromLocked;
+-        LockedBalance memory toLocked;
+-        locked_.delegatee = _addr;
+-        if (delegatee == msg.sender) {
+-            fromLocked = locked_;
+-            toLocked = locked[_addr];
+-        } else if (_addr == msg.sender) {
+-            fromLocked = locked[delegatee];
+-            toLocked = locked_;
+-        } else {
+-            fromLocked = locked[delegatee];
+-            toLocked = locked[_addr];
+-            locked[msg.sender] = locked_;
+-        }
+-        require(toLocked.amount > 0, "Delegatee has no lock");
+-        require(toLocked.end > block.timestamp, "Delegatee lock expired");
+-        require(toLocked.end >= fromLocked.end, "Only delegate to longer lock"); // @> VULN
+-        _delegate(delegatee, fromLocked, value, LockAction.UNDELEGATE);
+-        _delegate(_addr, toLocked, value, LockAction.DELEGATE);
+-    }
+-
+-    function _delegate(address addr, LockedBalance memory _locked, int128 value, LockAction action) internal {
+-        LockedBalance memory newLocked = _copyLock(_locked);
+-        if (action == LockAction.DELEGATE) {
+-            newLocked.delegated += value;
+-            emit Deposit(addr, uint256(int256(value)), newLocked.end, action, block.timestamp);
+-        } else {
+-            newLocked.delegated -= value;
+-            emit Withdraw(addr, uint256(int256(value)), action, block.timestamp);
+-        }
+-        locked[addr] = newLocked;
+-        if (newLocked.amount > 0) {
+-            _checkpoint(addr, _locked, newLocked);
+-        }
+-    }
++    // FIX: `delegate` and `_delegate` are removed (veRWA PR #5). Locks stay
++    // self-delegated from createLock; voting power cannot be moved.
+```
+
+The patched `Bob` still sends the same `delegate(address)` calldata, through a one-function interface, because the patched contract no longer declares that function:
+
+```diff
+-        ve.delegate(to);
++        IVotingEscrowV1(address(ve)).delegate(to);
+```
+
+**Why it stops the exploit.** The attack first calls `delegate(dave)` while Dave's lock unlocks one week later than Bob's, then calls `delegate(bob)` and gets stuck. With both functions gone, `delegate(dave)` itself reverts with empty data and `run()` reverts with it. In the Foundry run Bob's unlock stays `157248000`, Dave's stays `157852800` (seven days later), and Dave's `delegated` balance stays `1 ether`. Bob is not forced onto a new 5-year `LOCKTIME`.
+
+**Provenance.** The report's mitigation, quoted above, changes the comparison to `locked_.end` so a user can undelegate to themselves. OpenCoreCH did not ship that line. They deleted `delegate()` and `_delegate()` and marked H-06 fixed in [canto-verwa-protocol PR #5](https://github.com/mkt-market/canto-verwa-protocol/pull/5) (the repository is now `canto-neofinance-coordinator`). The patch follows that deletion and leaves the rest of the reduction, including storage layout, unchanged. The PR also removed the project's delegation tests; those are not part of this patch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/26974-h-06-users-may-be-forced-into-long-lock-times-to-be-able-to.sol](patch/src/test/26974-h-06-users-may-be-forced-into-long-lock-times-to-be-able-to.sol);
+[test/26974-h-06-users-may-be-forced-into-long-lock-times-to-be-able-to_patch.sol](test/26974-h-06-users-may-be-forced-into-long-lock-times-to-be-able-to_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit`, `test_realTimeGapReproduction`, `test_control_sameEpoch_canUndelegate` (control, original code) | PASS: an 8-day gap makes `delegate(bob)` revert `Only delegate to longer lock`; equal unlock times can undelegate |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; Bob's end stays `157248000`; Dave's `delegated` stays `1 ether` |
+| `test_patched_lockAndWithdrawStillWork` (lock and withdraw) | PASS: `createLock` self-delegates; the old selector does not extend the lock; Alice and Bob each withdraw `1 ether` at their own unlock |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed escrow. "Go to the fix" stops on `delegate(dave)`, which now reverts.
+
 ## How to reproduce
 
 ```bash

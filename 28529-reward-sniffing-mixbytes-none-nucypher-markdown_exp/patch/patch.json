@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse withdrawAll while the escrow still holds this pool's stake",
+  "summary": "withdrawAll now reverts unless escrow.getAllTokens(pool) is 0, the isWithdrawAllAllowed check NuCypher added in 7dfe82fb. The 9000 staked tokens can no longer be paid out of other deposits, so the sniff loop reverts on the first withdrawAll and user1's 100000 stays in place.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/nucypher/nucypher/commit/7dfe82fb6efbead00854198206f05545193d4009",
+    "note": "MixBytes suggested requiring deposits to be disabled inside withdrawAll. NuCypher commit 7dfe82fb (Change lifecycle for pool) removed the owner deposit flag and requires isWithdrawAllAllowed(), i.e. escrow.getAllTokens(pool) == 0, with revert string \"Withdraw deposit and reward must be enabled\". The same commit also gates depositTokens via isDepositAllowed(). This patch inlines that withdrawAll predicate and keeps the revert string; it does not add the public helper, so the external interface and storage layout stay as they are, and it does not gate depositTokens, so the audited loop still reaches withdrawAll. The reward formula and the totalWithdrawnReward update are unchanged, matching the shipped withdrawAll. Requiring !depositIsEnabled would reject every withdrawal, because this reduction never toggles that flag."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/28529-reward-sniffing-mixbytes-none-nucypher-markdown.sol",
+      "patched": "patch/src/test/28529-reward-sniffing-mixbytes-none-nucypher-markdown.sol"
+    }
+  ],
+  "test": "test/28529-reward-sniffing-mixbytes-none-nucypher-markdown_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Withdraw deposit and reward must be enabled",
+    "label": "Reverts with Withdraw deposit and reward must be enabled: the 100 deposit rolls back, the sniffer keeps 10000, and user1 keeps 100000"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 174,
+    "title": "Fix: withdrawAll reverts while 9000 is still staked",
+    "text": "escrow.getAllTokens(pool) is 9000, so the new require fails with Withdraw deposit and reward must be enabled before any of the 100 deposit or the 8 of reward is transferred. The revert rolls the whole run() back, so user1 still holds 100000 and the sniffer still holds 10000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 240,
+      "title": "User1 deposits 100000",
+      "text": "The escrow still reports 9000 staked tokens for the pool. Deposits are still enabled, so this deposit succeeds, as in the audited loop."
+    },
+    {
+      "contract": "exploit",
+      "line": 243,
+      "title": "The sniffer deposits 100",
+      "text": "This is the first pass of the 100-iteration loop. The 100 is pulled into the pool. Total deposited is 100100."
+    },
+    {
+      "contract": "exploit",
+      "line": 244,
+      "title": "withdrawAll runs while the 9000 is still staked",
+      "text": "The sniffer calls withdrawAll in the same transaction, the step that used to pay the 100 back plus 8 of user1's tokens."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 174,
+      "title": "Fix: withdrawAll reverts",
+      "text": "The new require reads escrow.getAllTokens(pool), which is still 9000, and reverts with Withdraw deposit and reward must be enabled. Nothing is transferred. User1 keeps 100000 and the sniffer keeps 10000."
+    }
+  ]
+}

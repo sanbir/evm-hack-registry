@@ -1,0 +1,32 @@
+--- a/test/20074-h-06-the-lender-could-possibly-lose-unclaimed-rewards-in-cas.sol
++++ b/test/20074-h-06-the-lender-could-possibly-lose-unclaimed-rewards-in-cas.sol
+@@ -17,13 +17,13 @@
+ pragma solidity 0.8.14;
+ 
+ import { ERC20 } from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+-import { ERC20Pool }         from "../src/ajna/src/ERC20Pool.sol";
+-import { ERC20PoolFactory }  from "../src/ajna/src/ERC20PoolFactory.sol";
+-import { ERC721PoolFactory } from "../src/ajna/src/ERC721PoolFactory.sol";
+-import { PositionManager }   from "../src/ajna/src/PositionManager.sol";
+-import { RewardsManager }    from "../src/ajna/src/RewardsManager.sol";
+-import { IPositionManager }  from "../src/ajna/src/interfaces/position/IPositionManager.sol";
+-import { IPositionManagerOwnerActions } from "../src/ajna/src/interfaces/position/IPositionManagerOwnerActions.sol";
++import { ERC20Pool }         from "../../../src/ajna/src/ERC20Pool.sol";
++import { ERC20PoolFactory }  from "../../../src/ajna/src/ERC20PoolFactory.sol";
++import { ERC721PoolFactory } from "../../../src/ajna/src/ERC721PoolFactory.sol";
++import { PositionManager }   from "../../../src/ajna/src/PositionManager.sol";
++import { RewardsManager }    from "../src/ajna/src/RewardsManager.sol"; // patched copy
++import { IPositionManager }  from "../../../src/ajna/src/interfaces/position/IPositionManager.sol";
++import { IPositionManagerOwnerActions } from "../../../src/ajna/src/interfaces/position/IPositionManagerOwnerActions.sol";
+ 
+ contract MintableToken is ERC20 {
+     constructor(string memory n, string memory s) ERC20(n, s) {}
+@@ -101,7 +101,7 @@
+     // Recorded step 2 (after the poc-config storeSlot marks BUCKET bankrupt):
+     // the SAME rewards collapse to 0 and unstake pays nothing.
+     function checkAfterAndUnstake() external {
+-        rewardAfter = rewards.calculateRewards(tokenId, 1);           // @> VULN: bankrupt bucket wipes earned rewards to 0
++        rewardAfter = rewards.calculateRewards(tokenId, 1);           // patched RewardsManager: still the AJNA earned before bankruptcy
+         require(rewardAfter == 0, "expected rewards wiped after bankruptcy");
+ 
+         uint256 balBefore = ajna.balanceOf(address(this));

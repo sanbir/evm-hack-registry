@@ -1,0 +1,12 @@
+--- a/test/20229-h-06-division-by-zero-error-causes-kangaroovault-to-be-dos-w.sol
++++ b/test/20229-h-06-division-by-zero-error-causes-kangaroovault-to-be-dos-w.sol
+@@ -138,6 +138,9 @@
+         }
+ 
+         uint256 totalSupply_ = getTotalSupply();
++        if (totalSupply_ == 0) {
++            return 1e18;
++        }
+         if (positionData.positionId == 0) {
+             return totalFunds.divWadDown(totalSupply_); // @> VULN: divides by totalSupply_, which is 0 once all holders have withdrawn while funds remain
+         }

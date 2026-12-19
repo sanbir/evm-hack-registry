@@ -160,6 +160,46 @@ require(slashStore == core.assetSlashingHandlers(asset), "invalid slashStore");
 The Karak team's noted mitigation is to register a verified `slashingHandler` for
 ETH on `Core` and verify the operator uses the correct `slashStore`.
 
+## Fix
+
+**Burn the slash in the vault instead of reverting on slashStore.** `slashAssets` no longer reverts when the handler `Core` passes differs from the operator-chosen `slashStore`. The vault subtracts `totalAssetsToSlash` from `totalAssets` itself. The `slashStore` variable stays where it is, and `slashAssets(uint256,address)` keeps the same signature; the handler argument is unused.
+
+```diff
+-    function slashAssets(uint256 totalAssetsToSlash, address slashingHandler)
++    function slashAssets(uint256 totalAssetsToSlash, address /*slashingHandler*/)
+         external
+         onlyOwner
+         returns (uint256 transferAmount)
+     {
+         State storage self = _state();
+-        if (slashingHandler != self.slashStore) revert NotSlashStore(); // @> NativeVault.sol:L308
+-        transferAmount = totalAssetsToSlash;
+-        self.totalAssets -= transferAmount;
++        // FIX: burn in the vault; operator-chosen slashStore is not a gate
++        self.totalAssets -= (transferAmount = totalAssetsToSlash);
++        // slashStore stays in storage and is no longer compared to the handler
+     }
+```
+
+**Why it stops the exploit.** The run sets `slashStore` to `address(666)` and expects `slashAssets` to revert with `NotSlashStore` when `Core` passes `address(0x1111)`. That comparison is gone, so the second slash burns 10 ETH and `totalAssets` goes from 100 ETH to 90 ETH. `run()` then requires the slash to have reverted. It did not, so the call reverts with `slash unexpectedly succeeded` and mints 0 SHIELD.
+
+**Provenance.** This is the change Karak submitted for H-02 in the September 2024 mitigation review ([README](https://github.com/code-423n4/2024-09-karak-mitigation/blob/main/README.md), commit `fdef9d25e2b7c0a528d5a6dfcce64a3a518165af`): remove SlashStore and burn the slashed ETH in `NativeVault`. The review still marked H-02 unmitigated because an operator can set `manager` and `nodeImplementation`; this reduction stores `manager` and never uses it. The patch keeps the `slashStore` slot so the layout does not change, and drops only the comparison. The Remediation section quotes the warden's `require(slashStore == core.assetSlashingHandlers(asset))`. That check is not the mitigation Karak submitted.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41066-h-02-the-operator-can-create-a-nativevault-that-can-be-silen.sol](patch/src/test/41066-h-02-the-operator-can-create-a-nativevault-that-can-be-silen.sol). [test/41066-h-02-the-operator-can-create-a-nativevault-that-can-be-silen_patch.sol](test/41066-h-02-the-operator-can-create-a-nativevault-that-can-be-silen_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_honestVault_isSlashable` (control, original code) | PASS: honest vault slashed 100 ETH to 90 ETH |
+| `test_createUnslashableVault` (control, original code) | PASS: slash reverts `NotSlashStore`; stake stays 100 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `slash unexpectedly succeeded`; SHIELD supply 0 |
+| `test_patched_slashingStillWorks` (functionality) | PASS: honest and mismatched `slashStore` both end at 90 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed vault. "Go to the fix" stops on the line that burns the 10 ETH.
+
 ## How to reproduce
 
 ```bash

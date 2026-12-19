@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Unlock leftover collateral when the repurchase obligation is zero",
+  "summary": "`externalUnlockCollateral` no longer reverts `ZeroBorrowerRepurchaseObligation` when the repurchase obligation is 0. The 500 COLL transfers to the borrower, so the run's check that the unlock failed reverts and the 500 is not left in the locker.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/term-finance/term-finance-contracts/blob/f766367dfc33ba7b93f6e29f27f12e65c132d242/contracts/TermRepoCollateralManager.sol#L286-L321",
+    "note": "Sigma Prime TRM-06 says externalUnlockCollateral must allow a withdrawal after liquidation or default has repaid the repurchase obligation. The term1 report records that as PR 757. That PR is not in the public term-finance-contracts history, which starts at the 2023-10-17 import. Tag 0.5.32 (commit f766367) already has the shipped shape: externalUnlockCollateral does not revert when getBorrowerRepurchaseObligation is 0; it unlocks, skips the encumbrance decrement because liquidation already unencumbered the collateral, and still checks the maintenance ratio. This reduction has no encumbrance ledger and no shortfall check, so the patch removes only the incorrect revert. TermRepoLockerFixed, the existing control, is left unchanged. Storage layout and the function signature are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26296-borrowers-cannot-withdraw-excess-collateral-after-liquidatio.sol",
+      "patched": "patch/src/test/26296-borrowers-cannot-withdraw-excess-collateral-after-liquidatio.sol"
+    }
+  ],
+  "test": "test/26296-borrowers-cannot-withdraw-excess-collateral-after-liquidatio_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "unlock reverts",
+    "label": "Reverts with unlock reverts: the 500 COLL is transferred, so the run's check that the unlock failed does not hold and the 500 does not stay in the locker"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 55,
+    "title": "Fix: the 500 transfers even though the obligation is 0",
+    "text": "externalUnlockCollateral no longer reverts ZeroBorrowerRepurchaseObligation. coll.transfer sends the 500 COLL to the borrower."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Same run: 500 excess collateral is minted into the locker",
+      "text": "run() starts as before. The repurchase obligation is already 0, and this mints the leftover 500 COLL into the locker."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "The borrower asks to unlock 500",
+      "text": "The same externalUnlockCollateral call, for the borrower and 500 COLL."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 55,
+      "title": "Fix: the 500 transfers",
+      "text": "The zero-obligation revert is gone. coll.transfer sends the 500 COLL to the borrower. The call returns success, so require(!ok, \"unlock reverts\") fails and the run rolls back. The locker does not keep the 500."
+    }
+  ]
+}

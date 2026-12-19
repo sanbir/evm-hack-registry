@@ -1,0 +1,13 @@
+--- a/test/41688-h-01-users-will-get-1100-of-the-intended-accrual-rate-pashov.sol
++++ b/test/41688-h-01-users-will-get-1100-of-the-intended-accrual-rate-pashov.sol
+@@ -69,8 +69,8 @@
+             revert("base-rate note");
+         }
+ 
+-        // @> VULN: documented base accrual scale is 1e9; 1e7 pays 1/100 of that XP
+-        uint256 adjustedAccrualRate = accrualRateModifier * 1e7; // @> VULN: base scale is 1e7, not 1e9
++        // FIX: documented base accrual scale is 1e9
++        uint256 adjustedAccrualRate = accrualRateModifier * 1e9;
+ 
+         uint256 bonus = deposited;
+         if (dyadMinted + deposited != 0) {

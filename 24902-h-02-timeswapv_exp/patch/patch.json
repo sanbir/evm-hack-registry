@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Assign each new liquidity position the next monotonic id",
+  "summary": "A new position takes `id = (++counter)` instead of `totalSupply() + 1`. A full burn can still shrink `totalSupply()`, but the counter never decreases, so the next position cannot reuse a live tokenId.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Moment-Labs-Eth/Timeswap-V2-Contracts/blob/main/v2-token/contracts/TimeswapV2LiquidityToken.sol#L307-L308",
+    "note": "vhawk19 confirmed the fix on Code4rena issue 219 (https://github.com/code-423n4/2023-01-timeswap-findings/issues/219#issuecomment-1429307516) as Timeswap-V2-Monorepo PR 293, which now 404s. The contracts live in Moment-Labs-Eth/Timeswap-V2-Contracts. Published mint uses `uint256 private counter` and `id = (++counter)` (TimeswapV2Token does the same). The warden's sample named it public tokenIdCounter; the shipped name and visibility differ, the assignment does not. This reduction has no immutables, so counter is appended after the two existing mappings, which is also where the published contract places it (last state variable). Only TimeswapV2LiquidityToken is in this PoC."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/24902-h-02-timeswapv.sol",
+      "patched": "patch/src/test/24902-h-02-timeswapv.sol"
+    }
+  ],
+  "test": "test/24902-h-02-timeswapv_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected collision on tokenId 2",
+    "label": "Reverts with expected collision on tokenId 2: C would be id 3, and the revert rolls the run back so the victim holds nothing"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/24902-h-02-timeswapv.sol",
+    "line": 153,
+    "occurrence": 5,
+    "title": "Fix: position C takes id 3 from the counter",
+    "text": "On the mint of pair C this assignment sets id to ++counter, which is 3. totalSupply() is 1 after the burn of A, so the old formula would have reused id 2. C is stored at id 3 and positions[2] stays B."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/24902-h-02-timeswapv.sol",
+      "line": 222,
+      "title": "Mint position A (token0/1) -> tokenId 1",
+      "text": "run() starts as before. Pair A is new, so the counter assigns id 1. totalSupply becomes 1."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/24902-h-02-timeswapv.sol",
+      "line": 226,
+      "title": "Mint position B (token2/3) to the victim -> tokenId 2",
+      "text": "Pair B is new, so it gets id 2. totalSupply is 2. A and B still have distinct ids, and the victim holds 100 of id 2."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/24902-h-02-timeswapv.sol",
+      "line": 230,
+      "title": "Burn all of position A; totalSupply drops to 1",
+      "text": "The attacker burns all 100 of A. Id 1 leaves the enumeration, so totalSupply() falls from 2 to 1. The counter stays at 2, and B's id and balance are unchanged."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/24902-h-02-timeswapv.sol",
+      "line": 233,
+      "title": "Mint position C (token4/5), the call that used to collide",
+      "text": "The attacker mints 100 of pair C to itself. On the vulnerable token this call received id 2, the same id as the live position B."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/24902-h-02-timeswapv.sol",
+      "line": 153,
+      "occurrence": 5,
+      "title": "Fix: C is assigned id 3",
+      "text": "The counter increments from 2 to 3. C is recorded at id 3. positions[2] is still B's pair, and id 2's supply stays the victim's 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/24902-h-02-timeswapv.sol",
+      "line": 238,
+      "title": "The collision check reverts",
+      "text": "idB is 2 and idC is 3, so require(idB == 2 && idC == 2) reverts with expected collision on tokenId 2. The whole run rolls back: totalSupply is 0, the victim's balance of id 2 is 0, and positions[2] is empty."
+    }
+  ]
+}

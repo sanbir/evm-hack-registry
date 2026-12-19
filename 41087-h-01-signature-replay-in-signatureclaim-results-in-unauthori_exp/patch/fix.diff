@@ -1,0 +1,16 @@
+--- a/test/41087-h-01-signature-replay-in-signatureclaim-results-in-unauthori.sol
++++ b/test/41087-h-01-signature-replay-in-signatureclaim-results-in-unauthori.sol
+@@ -76,11 +76,9 @@
+     )
+         external
+     {
+-        (uint256 expiresIn_, address minter_, address ref_, address verifier_, uint256 artId_,, bytes32 data_) =
++        (uint256 expiresIn_, address minter_, address ref_, address verifier_, uint256 artId_, uint256 chainId_, bytes32 data_) =
+             abi.decode(encodeData_, (uint256, address, address, address, uint256, uint256, bytes32));
+-        // @> VULN: the decoded chainId (6th tuple slot, between artId_ and data_) is thrown
+-        // away -- never checked against block.chainid.
+-        // FIX: require(chainId_ == block.chainid, "wrong chain");
++        require(chainId_ == block.chainid, "wrong chain");
+ 
+         if (expiresIn_ <= block.timestamp) revert("SignatureExpired");
+         if (_recoverSigner(keccak256(encodeData_), signature_) != phiSignerAddress) revert("AddressNotSigned");

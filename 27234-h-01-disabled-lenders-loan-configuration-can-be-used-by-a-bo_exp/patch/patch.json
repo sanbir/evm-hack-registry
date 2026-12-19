@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject createLoan on a disabled loan config",
+  "summary": "`createLoan` now requires `config.enabled` before it draws down `availablePrincipal`. A borrower who calls it on a config the lender has disabled reverts with `config disabled`, so no principal moves and no loan is booked.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://medium.com/@lumin.finance/lumin-finance-smart-contract-audit-commented-results-e17c9b0fa1ea",
+    "note": "Lumin's post-audit note marks H-01 fixed: \"Adding the enabled validation when creating new loans fixed this bug.\" No patched source or commit is published (the Pashov report does not link the client repo). The patch is that check, placed where the report's recommendation puts it: require the config to be enabled in createLoan and revert if it is not, before availablePrincipal is reduced. The revert string \"config disabled\" is ours."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27234-h-01-disabled-lenders-loan-configuration-can-be-used-by-a-bo.sol",
+      "patched": "patch/src/test/27234-h-01-disabled-lenders-loan-configuration-can-be-used-by-a-bo.sol"
+    }
+  ],
+  "test": "test/27234-h-01-disabled-lenders-loan-configuration-can-be-used-by-a-bo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "config disabled",
+    "label": "Reverts with config disabled: Bob receives 0, no loan is booked, and Alice's 1000 is not committed"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 111,
+    "title": "Fix: a disabled config cannot fund a loan",
+    "text": "createLoan requires config.enabled. Alice set it to false, so Bob's createLoan(configId, 500) reverts with config disabled before availablePrincipal is drawn down. No loan is booked and no tokens move."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "Alice allocates 1000 to a new loan config",
+      "text": "run() starts as before. Alice deposits 1000 units into a new loan config. The config is created enabled, with availablePrincipal 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "Alice disables the config",
+      "text": "Alice calls updateLoanConfigEnabledStatus(configId, false), the same call as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "The config is disabled",
+      "text": "loanConfigs shows enabled == false. The run continues to the borrow with that flag set."
+    },
+    {
+      "contract": "exploit",
+      "line": 193,
+      "title": "Bob borrows against the disabled config",
+      "text": "Bob calls createLoan(configId, 500), the same call that succeeded on the vulnerable code and paid him 500."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 111,
+      "title": "Fix: the borrow reverts",
+      "text": "require(config.enabled) fails. createLoan reverts with config disabled, so availablePrincipal is not reduced, loanCounter stays 0, and Bob receives nothing. The revert unwinds the whole run, including Alice's deposit."
+    }
+  ]
+}

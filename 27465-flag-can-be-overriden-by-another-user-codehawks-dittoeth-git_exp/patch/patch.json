@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reuse a flaggerId only after the second liquidation time",
+  "summary": "`setFlagger` reuses an existing `flaggerId` only when elapsed time is greater than `SECOND_LIQUIDATION_TIME` (20). At 15 hours Flagger1 still holds Short1's slot, so Flagger2's flag on an unrelated short mints a new id and cannot take the 100-unit reward.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/27465-flag-can-be-overriden-by-another-user-codehawks-dittoeth-git.md",
+    "note": "serialcoder's CodeHawks finding (contest https://www.codehawks.com/contests/clm871gl00001mp081mzjdlwc) recommends comparing timeDiff to LibAsset.secondLiquidationTime. Cyfrin/2023-09-ditto at 598e4b1 still uses firstLiquidationTime (LibShortRecord.sol line 394). The July 2024 contracts (ca3c5bf8, AppStorage.sol) mark flaggerIdCounter and flagMapping unused, retiring the slot. This patch keeps the slot and applies the recommended threshold."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27465-flag-can-be-overriden-by-another-user-codehawks-dittoeth-git.sol",
+      "patched": "patch/src/test/27465-flag-can-be-overriden-by-another-user-codehawks-dittoeth-git.sol"
+    }
+  ],
+  "test": "test/27465-flag-can-be-overriden-by-another-user-codehawks-dittoeth-git_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "flaggerId slot was not hijacked",
+    "label": "Reverts with flaggerId slot was not hijacked: Flagger1 still holds Short1's slot, so Flagger2 takes no 100-unit reward"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 98,
+    "occurrence": 3,
+    "title": "Fix: the reuse check uses the second liquidation time",
+    "text": "timeDiff is 15 and SECOND_LIQUIDATION_TIME is 20, so the comparison fails and Flagger1's flaggerId is not deleted. flagShort mints flaggerId 2 for Short2 instead of taking id 1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "Flagger1 flags Short1 first",
+      "text": "run() starts as before. Flagger1 flags Short1 and is granted a freshly minted flaggerId."
+    },
+    {
+      "contract": "exploit",
+      "line": 187,
+      "title": "15 hours pass",
+      "text": "Time advances past FIRST_LIQUIDATION_TIME (10) and stays before SECOND_LIQUIDATION_TIME (20). Flagger1's exclusive window on Short1 is still open."
+    },
+    {
+      "contract": "exploit",
+      "line": 191,
+      "title": "Flagger2 flags an unrelated Short2 with Flagger1's id as the hint",
+      "text": "Flagger2 has never flagged anything. He flags Short2 and passes Flagger1's flaggerId as the reuse hint, the same call as the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 98,
+      "occurrence": 3,
+      "title": "Fix: 15 hours is not past the second liquidation time",
+      "text": "timeDiff is 15. The check now requires it to exceed SECOND_LIQUIDATION_TIME (20), so the slot is not reused. Short2 receives a new flaggerId and flagMapping for Short1 still returns Flagger1."
+    },
+    {
+      "contract": "exploit",
+      "line": 195,
+      "title": "The hijack check reverts",
+      "text": "getFlagger(short1FlaggerId) is still Flagger1, so require that it equal Flagger2 reverts with flaggerId slot was not hijacked. The reward pool keeps its 1000 units and Flagger2's balance stays 0."
+    }
+  ]
+}

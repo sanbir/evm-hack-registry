@@ -1,0 +1,22 @@
+--- a/test/41066-h-02-the-operator-can-create-a-nativevault-that-can-be-silen.sol
++++ b/test/41066-h-02-the-operator-can-create-a-nativevault-that-can-be-silen.sol
+@@ -70,15 +70,15 @@
+ 
+     /// @notice Called by Core during slashing with the protocol's whitelisted
+     ///         `slashingHandler` for the vault's asset (see SlasherLib loop below).
+-    function slashAssets(uint256 totalAssetsToSlash, address slashingHandler)
++    function slashAssets(uint256 totalAssetsToSlash, address /*slashingHandler*/)
+         external
+         onlyOwner
+         returns (uint256 transferAmount)
+     {
+         State storage self = _state();
+-        if (slashingHandler != self.slashStore) revert NotSlashStore(); // @> NativeVault.sol:L308
+-        transferAmount = totalAssetsToSlash;
+-        self.totalAssets -= transferAmount;
++        // FIX: burn in the vault; operator-chosen slashStore is not a gate
++        self.totalAssets -= (transferAmount = totalAssetsToSlash);
++        // slashStore stays in storage and is no longer compared to the handler
+     }
+ }
+ 

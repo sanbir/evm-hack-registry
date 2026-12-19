@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Skip the BGT forward when the vault is not an approved sender",
+  "summary": "`_transferRewardsToFarmingContract` calls `bgt.transfer` only when `bgt.isWhitelistedSender(address(this))` is true. An unlisted vault still claims the 50 BGT and `withdraw` pays the depositor, so the \"Not approved sender\" revert no longer freezes the 1,000 assets.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Aegis-security-review-September.md",
+    "note": "Pashov H-01 (September 2024, review commit b88e991, fixes-review commit 05830527) recommends skipping the reward transfer when the vault is not a whitelisted BGT sender. The sample condition is missing a closing parenthesis; the patch uses that check with valid syntax. The report also suggests require(isWhitelistedSender) in setFarmingContract. This model has no setFarmingContract, and that check is about which address may be stored as the farming contract, not the transfer that reverts withdraw. labs-solo/aegis-vault is not public (the fixes-review commit returns 404), so no shipped diff was available. AegisVaultFixed in the original file is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41320-h-01-potential-issues-that-can-arise-from-bgt-being-reward-t.sol",
+      "patched": "patch/src/test/41320-h-01-potential-issues-that-can-arise-from-bgt-being-reward-t.sol"
+    }
+  ],
+  "test": "test/41320-h-01-potential-issues-that-can-arise-from-bgt-being-reward-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdraw reverted inside preAction",
+    "label": "Reverts with withdraw reverted inside preAction: the vault skips the BGT forward, withdraw pays the 1,000 assets, and the exploit's check that the exit failed reverts"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 97,
+    "title": "Fix: skip the BGT forward when the vault is not approved",
+    "text": "The vault holds 50 BGT just claimed from the rewards vault, and isWhitelistedSender(vault) is false. The transfer to the farming contract is not called, so withdraw continues instead of reverting with Not approved sender."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "The vault is not a BGT-approved sender",
+      "text": "The rewards vault is whitelisted and can pay BGT in. The Aegis vault cannot send it on."
+    },
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "The depositor calls withdraw for 1,000 shares",
+      "text": "Staking is enabled, so withdraw enters _preAction before it burns shares or pays assets."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 108,
+      "title": "The share check passes",
+      "text": "The caller has 1,000 shares. The exit is no longer stopped by an insufficient-share check."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 103,
+      "title": "The 50 BGT reward is claimed into the vault",
+      "text": "unstakeAndClaim still pays the rewards vault's 50 BGT to the Aegis vault. The rewards vault is an approved sender, so that transfer succeeds."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 97,
+      "title": "Fix: the forward is skipped",
+      "text": "rewardBalance is 50 BGT, but isWhitelistedSender(vault) is false, so bgt.transfer to the farming contract is not called."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 112,
+      "title": "The 1,000 assets are paid",
+      "text": "asset.transfer sends the 1,000 assets to the depositor. The 50 BGT stays in the vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 173,
+      "occurrence": 10,
+      "title": "The freeze assertion reverts",
+      "text": "withdraw returned, so the exploit's require that the exit failed reverts with withdraw reverted inside preAction. The run rolls back."
+    }
+  ]
+}

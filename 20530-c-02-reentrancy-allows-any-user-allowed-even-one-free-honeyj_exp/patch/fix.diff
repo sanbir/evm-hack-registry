@@ -1,0 +1,29 @@
+--- a/test/20530-c-02-reentrancy-allows-any-user-allowed-even-one-free-honeyj.sol
++++ b/test/20530-c-02-reentrancy-allows-any-user-allowed-even-one-free-honeyj.sol
+@@ -182,7 +182,7 @@
+     }
+ 
+     /// @notice Allows a player to claim free HoneyJar based on eligibility.
+-    ///         The body below is VERBATIM from the audited HoneyBox `claim`.
++    ///         Accounting is committed before the mint, as in HibernationDen.claim.
+     function claim(uint256 bundleId_, uint32 gateId, uint32 amount, bytes32[] calldata proof)
+         external
+         returns (uint256)
+@@ -194,14 +194,14 @@
+         }
+ 
+         _canMintHoneyJar(bundleId_, numClaim); // Validating here because numClaims can change
+-
+-        // If for some reason this fails, GG no honeyJar for you
+-        _mintHoneyJarForBear(msg.sender, bundleId_, numClaim); // @> VULN: unsafe safeMint external call re-enters `claim` BEFORE the `claimed` / gatekeeper accounting below
+ 
+         claimed[bundleId_] += numClaim;
+         // Can be combined with "claim" call above, but keeping separate to separate view + modification on gatekeeper
+         gatekeeper.addClaimed(bundleId_, gateId, numClaim, proof);
+ 
++        // If for some reason this fails, GG no honeyJar for you
++        _mintHoneyJarForBear(msg.sender, bundleId_, numClaim);
++
+         return numClaim;
+     }
+ }

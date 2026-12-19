@@ -1,0 +1,23 @@
+--- a/test/27047-h-01-underflow-in-updatetranscoderwithfees-can-cause-corrupt.sol
++++ b/test/27047-h-01-underflow-in-updatetranscoderwithfees-can-cause-corrupt.sol
+@@ -136,14 +136,14 @@
+         // always hits the treasury cut math.
+         uint256 rewards = _fees; // reduced: mintable rewards tied to fees for the skipped round
+         if (t.lastRewardRound < currentRound - 1) {
+-            // VERBATIM vulnerable line — MathUtils used instead of PreciseMathUtils
+-            uint256 treasuryRewards = MathUtils.percOf(rewards, treasuryRewardCutRate); // @> VULN: MathUtils (1e6) on PreciseMath cut (1e27) → treasuryRewards >> rewards
+-            // FIX: uint256 treasuryRewards = PreciseMathUtils.percOf(rewards, treasuryRewardCutRate);
+-            // rewards = rewards.sub(treasuryRewards) — underflows when treasuryRewards > rewards
+-            rewards = rewards - treasuryRewards; // underflows / reverts under 0.8 checked math
++            // livepeer/protocol#624: the cut rate is a PreciseMathUtils percentage (1e27)
++            uint256 treasuryRewards = PreciseMathUtils.percOf(rewards, treasuryRewardCutRate); // 10% of rewards (1e26 / 1e27), not rewards * 1e20
++            // MathUtils.percOf divides by 1e6 and makes treasuryRewards larger than rewards.
++            // rewards = rewards.sub(treasuryRewards) — treasuryRewards is now at most rewards
++            rewards = rewards - treasuryRewards; // 10% treasury cut; the rest stays as rewards
+         }
+ 
+-        // Accounting updates that never run when the underflow reverts:
++        // Accounting updates run once the cut uses the same 1e27 scale:
+         t.cumulativeFees = t.cumulativeFees + rewards;
+         t.lastRewardRound = currentRound;
+ 

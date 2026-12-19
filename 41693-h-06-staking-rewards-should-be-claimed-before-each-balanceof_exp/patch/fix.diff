@@ -1,0 +1,43 @@
+--- a/test/41693-h-06-staking-rewards-should-be-claimed-before-each-balanceof.sol
++++ b/test/41693-h-06-staking-rewards-should-be-claimed-before-each-balanceof.sol
+@@ -43,6 +43,7 @@
+ 
+ contract DyadXP {
+     mapping(uint256 => uint256) public noteXp;
++    UniswapV3Staking public staking;
+ 
+     function balanceOfNote(uint256 noteId) external view returns (uint256) {
+         return noteXp[noteId];
+@@ -52,8 +53,23 @@
+         noteXp[noteId] = xp;
+     }
+ 
+-    /// Balance-changing path. Does not claim staking rewards first.
++    /// Bound by UniswapV3Staking's constructor. One staking contract per XP.
++    function setStaking(UniswapV3Staking next) external {
++        require(msg.sender == address(next), "not staking");
++        require(address(staking) == address(0), "staking set");
++        staking = next;
++    }
++
++    /// Claims accrued rewards for a staked note, then changes balanceOfNote.
+     function withdrawKerosene(uint256 noteId) external {
++        UniswapV3Staking s = staking;
++        if (address(s) != address(0)) {
++            (,, bool isStaked) = s.stakes(noteId);
++            if (isStaked) {
++                uint256 paid = s.claimRewards(noteId);
++                if (paid > 0) s.rewardsToken().transfer(msg.sender, paid);
++            }
++        }
+         noteXp[noteId] = 0;
+     }
+ }
+@@ -82,6 +98,7 @@
+         rewardsToken = _rewards;
+         rewardsTokenHolder = _holder;
+         rewardsRate = _rate;
++        _xp.setStaking(this);
+     }
+ 
+     function stake(uint256 noteId, uint128 liquidity, uint256 lastRewardTime) external {

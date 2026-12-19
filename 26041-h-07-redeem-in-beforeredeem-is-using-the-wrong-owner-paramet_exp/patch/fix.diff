@@ -1,0 +1,12 @@
+--- a/test/26041-h-07-redeem-in-beforeredeem-is-using-the-wrong-owner-paramet.sol
++++ b/test/26041-h-07-redeem-in-beforeredeem-is-using-the-wrong-owner-paramet.sol
+@@ -118,8 +118,7 @@
+         if (receiver == address(0)) revert("ReceiverIsZeroAddress");
+ 
+         uint256 _tokenId = tokenId;
+-        beforeRedeem(_tokenId, receiver); // @> VULN: accrues receiver, not _owner whose shares are burned
+-        // FIX: beforeRedeem(_tokenId, _owner);
++        beforeRedeem(_tokenId, _owner); // accrue the owner whose shares are burned
+ 
+         amount0 = sharesAmt;
+         amount1 = 0;

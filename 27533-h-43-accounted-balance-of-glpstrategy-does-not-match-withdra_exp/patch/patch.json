@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count unclaimed rewards in currentBalance",
+  "summary": "`_currentBalance` now returns free GLP plus `pendingRewards`. A deposit made while rewards are unclaimed is priced on that full balance, so the attacker cannot mint 1:1 shares against free GLP alone and then withdraw half of the pending rewards after harvest.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2023-07-tapioca-findings/issues/932",
+    "note": "Code4rena H-43 (cergyk) recommends that GlpStrategy._currentBalance include the amount and value of unclaimed rewards. Tapioca confirmed the issue (cryptolyndon, 2023-08-15); the thread and duplicate #785 link no fix commit. The audit snapshot (tapioca-yieldbox-strategies-audit GlpStrategy.sol @ 05ba7108) still returns only IERC20(contractAddress).balanceOf(address(this)). This reduction already stores the GLP value of those rewards in pendingRewards and mints that amount on harvest, so the patch adds that term. Harvest zeroes pendingRewards in the same step it mints, so the sum is not double-counted. Layout and the external interface are unchanged. The Playground pins GlpStrategy's source on CREATE nonce 3, but the original constructor deploys the strategy at nonce 2 (nonce 3 is YieldBox). The patched constructor creates one unused MockERC20 so the strategy is nonce 3 and the source view matches the code that runs. glp stays immutable."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27533-h-43-accounted-balance-of-glpstrategy-does-not-match-withdra.sol",
+      "patched": "patch/src/test/27533-h-43-accounted-balance-of-glpstrategy-does-not-match-withdra.sol"
+    }
+  ],
+  "test": "test/27533-h-43-accounted-balance-of-glpstrategy-does-not-match-withdra_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "pending ignored",
+    "label": "Reverts with pending ignored: after 1000 GLP of rewards accrue, currentBalance is 2000, so the run never deposits and the victim's 1000 GLP stays in the strategy"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/27533-h-43-accounted-balance-of-glpstrategy-does-not-match-withdra.sol",
+    "line": 77,
+    "occurrence": 9,
+    "title": "Fix: pending rewards are included in the balance",
+    "text": "currentBalance returns free GLP plus pendingRewards. The strategy holds 1000 GLP and pendingRewards is 1000, so the read is 2000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/27533-h-43-accounted-balance-of-glpstrategy-does-not-match-withdra.sol",
+      "line": 149,
+      "title": "Victim still holds 1000 shares",
+      "text": "run() starts as before. The constructor deposited 1000 GLP for the victim, who holds 1000 shares."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27533-h-43-accounted-balance-of-glpstrategy-does-not-match-withdra.sol",
+      "line": 150,
+      "title": "Free GLP is the whole balance",
+      "text": "pendingRewards is still 0, so currentBalance is the 1000 GLP the strategy holds."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27533-h-43-accounted-balance-of-glpstrategy-does-not-match-withdra.sol",
+      "line": 153,
+      "title": "1000 GLP of rewards accrue",
+      "text": "accrueRewards adds 1000 GLP to pendingRewards. That value is not yet in the token balance."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/27533-h-43-accounted-balance-of-glpstrategy-does-not-match-withdra.sol",
+      "line": 77,
+      "occurrence": 9,
+      "title": "Fix: the balance includes pending rewards",
+      "text": "The return is glp.balanceOf(address(this)) + pendingRewards: 1000 + 1000 = 2000."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27533-h-43-accounted-balance-of-glpstrategy-does-not-match-withdra.sol",
+      "line": 154,
+      "occurrence": 4,
+      "title": "The short-balance check reverts",
+      "text": "The run requires currentBalance == 1000. It is 2000, so the call reverts with pending ignored. The attacker never deposits, profit stays 0, and the strategy still holds the victim's 1000 GLP."
+    }
+  ]
+}

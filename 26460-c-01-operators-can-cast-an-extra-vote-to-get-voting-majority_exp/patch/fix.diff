@@ -1,0 +1,16 @@
+--- a/test/26460-c-01-operators-can-cast-an-extra-vote-to-get-voting-majority.sol
++++ b/test/26460-c-01-operators-can-cast-an-extra-vote-to-get-voting-majority.sol
+@@ -51,11 +51,11 @@
+ 
+     function proposeEpoch(bytes32 vote) external {
+         bytes32 prevVote = votes[epochNumber][msg.sender];
+-        // @> VULN: the new vote is counted before the previous vote is removed
+-        uint256 count = ++voteCounter[epochNumber][vote];
+         uint256 operatorsLen = operators.length;
+         votes[epochNumber][msg.sender] = vote;
+         if (prevVote != bytes32(0)) --voteCounter[epochNumber][prevVote];
++        // FIX: count the vote only after the previous one has been removed
++        uint256 count = ++voteCounter[epochNumber][vote];
+         lastCount = count;
+         if (count * 100 / operatorsLen >= 66) {
+             executed = true;

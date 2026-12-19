@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the owner when setVibeFees has no master contract",
+  "summary": "onlyMasterContractOwner now requires msg.sender == owner when masterContract is zero, and that owner is a fixed protocol admin rather than the deployer. The attacker's setVibeFees reverts, so the 1 ETH buy never pays them the fee.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/vibexyz/vibe-contract/commit/985a4265c300124ada0a6ec557f64ff2c9526ac1",
+    "note": "MixBytes marks this finding Fixed in commit 985a426 and recommends require(msg.sender == owner()) in onlyMasterContractOwner when masterContract is zero (MintSaleBase.sol L69 of d08057e). The vibe-contract repository returns 404, so that commit diff could not be read; the patch implements the require the report says was shipped. The same commit is also cited for a separate medium finding that rejects a zero treasury and feeTake above BPS. Those checks do not stop this attack (feeTake 10000 equals BPS and the treasury is nonzero), so they are not part of this patch. FixedMintSaleBase is left unchanged. Deviation: the synthetic Exploit deploys MintSaleBase, and the constructor set owner = msg.sender, so the attacker would be the owner and the require would not block this model. The constructor takes no owner argument. The patched constructor assigns owner to a constant protocol admin (0x0000000000000000000000000000000000000e01) instead of msg.sender. No storage variable is added (a constant takes no slot) and the external interface is unchanged. The synthetic stores owner as a public variable, so the check is msg.sender == owner rather than owner()."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27818-unrestricted-access-to-the-setvibefees-function-in-mintsaleb.sol",
+      "patched": "patch/src/test/27818-unrestricted-access-to-the-setvibefees-function-in-mintsaleb.sol"
+    }
+  ],
+  "test": "test/27818-unrestricted-access-to-the-setvibefees-function-in-mintsaleb_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not owner",
+    "label": "Reverts with \"not owner\": feeTake stays 0, the attacker receives 0, and the 1 ETH is not taken"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/27818-unrestricted-access-to-the-setvibefees-function-in-mintsaleb.sol",
+    "line": 28,
+    "title": "Fix: only the owner may set fees when there is no master",
+    "text": "masterContract is zero, so onlyMasterContractOwner requires msg.sender == owner. The caller is the Exploit contract and owner is the protocol admin, so setVibeFees reverts with \"not owner\" before vibeTreasury or feeTake is written. The 1 ETH stays with the buyer."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/27818-unrestricted-access-to-the-setvibefees-function-in-mintsaleb.sol",
+      "line": 95,
+      "title": "The sale is the implementation",
+      "text": "masterContract is address zero. This is the contract MixBytes says anyone can configure."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27818-unrestricted-access-to-the-setvibefees-function-in-mintsaleb.sol",
+      "line": 96,
+      "title": "The buyer sends 1 ETH",
+      "text": "run() is called with 1 ETH, the same payment the vulnerable buy forwards as a fee."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27818-unrestricted-access-to-the-setvibefees-function-in-mintsaleb.sol",
+      "line": 98,
+      "title": "The attacker calls setVibeFees",
+      "text": "Treasury is the attacker. feeTake is BPS, 10000, which is 100 percent."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/27818-unrestricted-access-to-the-setvibefees-function-in-mintsaleb.sol",
+      "line": 28,
+      "title": "Fix: the owner check rejects the caller",
+      "text": "There is no master, so the modifier requires msg.sender == owner. The caller is the attacker's contract, not the protocol admin, and the call reverts with \"not owner\". feeTake stays 0 and the 1 ETH is not paid out."
+    }
+  ]
+}

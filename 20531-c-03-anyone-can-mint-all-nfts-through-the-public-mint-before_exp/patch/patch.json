@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a bundle whose public mint time was never set",
+  "summary": "`_canMintHoneyJar` reverts when `publicMintTime` is 0, so an uncreated bundle is no longer treated as open. A party whose mint time is set and has arrived can still mint at the configured price.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Pashov%20Audit%20Group/2023-03-01-BearCave.md",
+    "note": "Pashov C-03 (1 March 2023) says to revert in _canMintHoneyJar when slumberParties[bundleId_].publicMintTime == 0. The report has no fix log. The June 2023 Bearcave review and the later Beekeeper replace this mapping with an initialized flag and NoParty, which is a different storage layout than this reduced HoneyBox. The patch applies the C-03 check. The model already names that revert NotSleeping in HoneyBoxFixed; the report does not name an error. HoneyBoxFixed is left as the control."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20531-c-03-anyone-can-mint-all-nfts-through-the-public-mint-before.sol",
+      "patched": "patch/src/test/20531-c-03-anyone-can-mint-all-nfts-through-the-public-mint-before.sol"
+    }
+  ],
+  "test": "test/20531-c-03-anyone-can-mint-all-nfts-through-the-public-mint-before_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NotSleeping",
+    "label": "Reverts with NotSleeping: no HoneyJars minted, HoneyBox receives none of the 9.9"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 75,
+    "title": "Fix: an unset public mint time reverts",
+    "text": "Bundle 0 was never created, so publicMintTime is 0. _canMintHoneyJar reverts with NotSleeping before the old open check and before any payment or mint. minted[0] stays 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "Same attack: the caller approves 9.9",
+      "text": "run() starts as before. Each HoneyJar is priced at 0.099, so 100 jars cost 9.9. No slumber party has been created."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Bundle 0's public mint time is still 0",
+      "text": "slumberParties(0) is the empty mapping slot. publicMintTime is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "No bundle has been added",
+      "text": "bundlesAdded is 0. The mint config max of 100 is already set."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "The public mint is called for 100 jars",
+      "text": "mekHoneyJarWithERC20(0, 100) is the same call as the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 74,
+      "title": "Bundle id 0 still matches the empty party",
+      "text": "party.bundleId is 0 and the caller passed 0, so InvalidBundle does not fire. The mint used to continue from here."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 75,
+      "title": "Fix: an unset public mint time reverts",
+      "text": "publicMintTime is 0, so the new check reverts with NotSleeping. No tokens move and no HoneyJars are minted. The 9.9 stays with the caller."
+    }
+  ]
+}

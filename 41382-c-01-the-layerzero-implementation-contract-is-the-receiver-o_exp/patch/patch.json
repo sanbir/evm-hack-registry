@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store the DAO creator as the cross-chain fee owner",
+  "summary": "`createCrossChainERC20DAO` writes `intendedOwner` into `ccDetails.ownerAddress` instead of `msg.sender`. The 0.1 ETH owner share of a 1 ETH buy is sent to the DAO owner. `Exploit.run` still requires that owner to be the LayerZero deployer, so the run reverts and the factory is left holding 0.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://sourcify.dev/server/v2/contract/42161/0x3701b02877Ee975f534165762eC6A624cB1315b9?fields=sources",
+    "note": "Pashov C-01 (review commit de6dbb69) shows createCrossChainERC20DAO storing msg.sender after require(msg.sender == commLayer). The StationX-Network/smartcontract repository is no longer public, and the report has no fix commit. The verified Factory at 0x3701b02877Ee975f534165762eC6A624cB1315b9 on Arbitrum (Sourcify full match, solc 0.8.18) writes the function's _ownerAddress argument into CrossChainDetails for both createCrossChainERC20DAO and createCrossChainERC721DAO. This PoC already passes that argument as intendedOwner and only stored msg.sender. The caller gate is unchanged. The unchecked low-level call is a separate finding and is left as it is; with the DAO owner as the recipient the call succeeds."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41382-c-01-the-layerzero-implementation-contract-is-the-receiver-o.sol",
+      "patched": "patch/src/test/41382-c-01-the-layerzero-implementation-contract-is-the-receiver-o.sol"
+    }
+  ],
+  "test": "test/41382-c-01-the-layerzero-implementation-contract-is-the-receiver-o_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "owner is not the deployer",
+    "label": "Reverts with owner is not the deployer: the 0.1 ETH owner fee is not left in the factory, and the 0.9 ETH raise is not booked"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 53,
+    "title": "Fix: ownerAddress is the DAO creator",
+    "text": "ccDetails is written with intendedOwner in the ownerAddress field. The later buy sends the 0.1 ETH owner share to that DAO creator."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "The LayerZero deployer creates the cross-chain DAO",
+      "text": "run() starts as before. lz.create passes the DAO owner into createCrossChainERC20DAO. The factory still accepts only the deployer."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 49,
+      "title": "The caller check passes because msg.sender is the deployer",
+      "text": "require(msg.sender == commLayer) passes. The deployer remains the only allowed caller."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 53,
+      "title": "The DAO creator is written into ownerAddress",
+      "text": "CrossChainDetails stores intendedOwner. ccDetails.ownerAddress is the DAO creator the deployer passed in."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "A buyer pays 1 ETH",
+      "text": "buy is called with 1 ETH. ownerShare is msg.value / 10, so 0.1 ETH is the owner fee and 0.9 ETH is the raise."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 60,
+      "title": "The 0.1 ETH is sent to the DAO owner",
+      "text": "feeTo is the stored ownerAddress, the DAO owner. DaoOwner.receive takes the 0.1 ETH, and the treasury call books the remaining 0.9 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "The run still requires the deployer to be the fee owner",
+      "text": "require(ownerOf(dao) == lz) fails with owner is not the deployer. The revert rolls the buy back: the factory balance is 0, the treasury holds 0, and the DAO owner holds 0."
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the caller to be the account being exited or unlocked",
+  "summary": "`exitPositionAndRemoveCollateral` reverts unless `user` is `msg.sender`. The attack's first call passes the victim while the attacker is the caller, so it reverts before the oTAP transfer and before either unlock.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2023-07-tapioca-findings/issues/936",
+    "note": "Code4rena 2023-07 Tapioca H-42 (finding 27532) recommends requiring user == msg.sender and rejecting arbitrary target addresses. Tapioca confirmed the issue. The later Magnetar rewrite checks the same condition in _checkSender, plus a Cluster whitelist exception for the caller. This reduction has no Cluster. A target allowlist stored on Magnetar would be chosen by the exploit that deploys it, so the patch is only the authorization check. It is not a caller denylist. The config pins Magnetar's source on CREATE nonce 3 (the options broker). The module itself is CREATE nonce 6, 0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3, which is where the patched require runs."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27532-h-42-attacker-can-steal-victims-otap-position-contents-via-m.sol",
+      "patched": "patch/src/test/27532-h-42-attacker-can-steal-victims-otap-position-contents-via-m.sol"
+    }
+  ],
+  "test": "test/27532-h-42-attacker-can-steal-victims-otap-position-contents-via-m_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Magnetar: not authorized",
+    "label": "Reverts with Magnetar: not authorized: the victim still holds oTAP and the 1000 shares stay locked"
+  },
+  "fix": {
+    "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+    "line": 152,
+    "title": "Fix: the caller is not the user",
+    "text": "exitPositionAndRemoveCollateral requires user == msg.sender before it reads the position. Step 1 passes the victim while the exploit contract is the caller, so the require reverts with Magnetar: not authorized. The oTAP transfer and both unlock calls never run."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 242,
+      "title": "Same attack: step 1 names the victim",
+      "text": "run() builds the first call as before: exit the victim's oTAP and point unlock at the fake target."
+    },
+    {
+      "contract": "exploit",
+      "line": 254,
+      "title": "The exit call is sent for the victim",
+      "text": "The exploit calls exitPositionAndRemoveCollateral with user set to the victim, the real options broker, and the fake unlock target."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 152,
+      "title": "Fix: the call reverts",
+      "text": "user is the victim and msg.sender is the exploit, so the new check reverts with Magnetar: not authorized. Nothing is transferred: the victim still owns oTAP 1 and the 1000 shares stay locked in tOLP."
+    }
+  ]
+}

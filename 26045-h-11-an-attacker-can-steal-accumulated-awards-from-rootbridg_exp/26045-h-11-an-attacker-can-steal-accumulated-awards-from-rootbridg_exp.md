@@ -125,6 +125,39 @@ Clear the consumed gas after each retry — set `userFeeInfo.gasToBridgeOut = 0`
 subtract available gas) inside `_retrySettlement` so a second retry in the same `anyExecute`
 cannot re-spend it. Maia acknowledged the finding (migration to LayerZero planned).
 
+## Fix
+
+**Clear gasToBridgeOut after each retry spends it.** `_retrySettlement` still records `userFeeInfo.gasToBridgeOut` on the settlement, then sets that field to 0. Storage layout and the external interface are unchanged. Maia did not ship this change.
+
+```diff
+         //Update Gas To Bridge Out
+-        settlementReference.gasToBridgeOut = userFeeInfo.gasToBridgeOut; // @> VULN: userFeeInfo.gasToBridgeOut is NEVER reset -> the next retry's _manageGasOut re-spends it from the reserve
++        settlementReference.gasToBridgeOut = userFeeInfo.gasToBridgeOut;
++        userFeeInfo.gasToBridgeOut = 0; // FIX: consumed; a later retry in this anyExecute cannot re-spend it
+```
+
+**Why it stops the exploit.** The batch still pays 1 WETH once and the first retry still bridges that 1 WETH out. The field is then 0, so the second and third retries transfer 0. The attacker finishes the batch holding the same 1 WETH they started with, and `run()` reverts with `attacker must profit`. The reserve is still 100 WETH, and `sweep()` can pay the booked 100 WETH of awards.
+
+**Provenance.** This is the warden's recommendation on [code4rena finding 645](https://github.com/code-423n4/2023-05-maia-findings/issues/645): set `userFeeInfo.gasToBridgeOut = 0` after `retrySettlement`. Maia (0xBugsy) described that clear after each `_manageGasOut`, and also saving available gas for `_payExecutionGas`. 0xLightt said the Anycall gas findings would not be patched because that path was moving to LayerZero. This PoC reduces `_payExecutionGas` to `delete userFeeInfo`, so there is no available-gas fee math to snapshot; the patch is only the clear, placed after the settlement records the amount just spent.
+
+**Verified with Foundry.** The patched copy is
+[patch/src/test/26045-h-11-an-attacker-can-steal-accumulated-awards-from-rootbridg.sol](patch/src/test/26045-h-11-an-attacker-can-steal-accumulated-awards-from-rootbridg.sol);
+[test/26045-h-11-an-attacker-can-steal-accumulated-awards-from-rootbridg_patch.sol](test/26045-h-11-an-attacker-can-steal-accumulated-awards-from-rootbridg_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd ~/RustroverProjects/audits/evm-hack-registry/26045-h-11-an-attacker-can-steal-accumulated-awards-from-rootbridg_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_batchRetry_steals_accumulatedAwards` (control, original code) | PASS: attacker 1 WETH → 3 WETH, profit 2 WETH; reserve 98 WETH, `accumulatedFees` 100 WETH + 1 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `attacker must profit`; stake stays 1 WETH, reserve stays 100 WETH, `sweep()` pays 100 WETH |
+| `test_patched_onePaymentFundsOneBridgeOut` (one payment, one outflow) | PASS: a single retry and a batch of 3 both leave the payer at 1 WETH and the reserve at 100 WETH; the first settlement records 1 WETH and the other two record 0; `sweep()` pays 100 WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `RootBridgeAgent`. "Go to the fix" stops where `userFeeInfo.gasToBridgeOut` is set to 0 after the first retry.
+
 ## How to reproduce
 
 ```bash

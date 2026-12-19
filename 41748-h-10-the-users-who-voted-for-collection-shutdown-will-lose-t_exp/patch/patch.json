@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return each collection's escrowed votes before cancelling",
+  "summary": "`cancel` records each voter on the way in and transfers `shutdownVoters[collection][voter]` back before it deletes `_collectionParams`. Both voters receive their 1 token, so the run's check that they stayed at 0 reverts and the shutdown contract does not keep the 2 tokens.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-08-flayer-judging/issues/261",
+    "note": "Sherlock 2024-08-flayer issue 261 is Sponsor Confirmed and labelled Will Fix. No public fix commit turned up in sherlock-audit/2024-08-flayer or a later Flayer repository; the issue's recommendation is the source. The sample uses one global votersList and does not clear shutdownVoters, so a later vote from the same address is never pushed again. This patch keeps a list per collection (cancel takes a collection) and deletes that voter's shutdownVoters entry before the transfer. The list is internal and named votersByCollection because CollectionShutdownFixed in the same file already declares votersList; a same-named variable on the base would not compile, and that control contract is left unchanged. reclaimVote is not in this model, so the sample's reclaimVote edit is not applied. Issue 160's suggestion to restrict who may call cancel is not used."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41748-h-10-the-users-who-voted-for-collection-shutdown-will-lose-t.sol",
+      "patched": "patch/src/test/41748-h-10-the-users-who-voted-for-collection-shutdown-will-lose-t.sol"
+    }
+  ],
+  "test": "test/41748-h-10-the-users-who-voted-for-collection-shutdown-will-lose-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "voter1 refunded",
+    "label": "Reverts with voter1 refunded: both votes are returned, so the shutdown contract does not keep the 2 tokens"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 114,
+    "title": "Fix: the escrowed vote is transferred back",
+    "text": "cancel walks the voters recorded for this collection and transfers shutdownVoters[collection][voter] back. Voter 1 is first and receives 1 token. Voter 2 receives the other 1. The shutdown record is deleted only after both transfers."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "Supply is pushed above the cancel cap",
+      "text": "The run starts as before. Two voters will escrow 1 token each, and a third token is minted so total supply is 3, above MAX_SHUTDOWN_TOKENS of 2."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 87,
+      "title": "A vote still pulls the voter's whole balance",
+      "text": "_vote reads balanceOf(msg.sender) and transferFroms that amount into the shutdown contract. The voter is recorded on votersByCollection for this collection. The first voter is left at 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "The second voter reaches quorum",
+      "text": "Both voters have now escrowed 1 token. shutdownVotes is 2 and canExecute becomes true."
+    },
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "Anyone cancels the shutdown",
+      "text": "cancel() is still permissionless once quorum is set and supply has grown past the cap. The call now refunds before it deletes the record."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 114,
+      "title": "Fix: each escrowed vote is returned",
+      "text": "The loop transfers 1 token to voter 1, then 1 token to voter 2, and clears each shutdownVoters entry. The shutdown contract's balance goes from 2 back to 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "The run required the voters to stay at zero",
+      "text": "require(balanceOf(voter1) == 0) fails: voter 1 holds 1 token again. run() reverts with voter1 refunded and the whole run is rolled back, so the shutdown contract keeps nothing."
+    }
+  ]
+}

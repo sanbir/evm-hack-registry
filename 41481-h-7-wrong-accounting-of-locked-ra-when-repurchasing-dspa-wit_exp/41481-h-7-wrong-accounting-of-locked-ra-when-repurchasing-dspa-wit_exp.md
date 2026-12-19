@@ -83,6 +83,44 @@ The buyer extracts 3 RA that was never deposited on top of the 100 RA they sent.
 
 Do not call `incLocked` for the fee RA that `lockUnchecked` already counted. The team's fix, in Cork-Technology/Depeg-swap pull 77, stops accounting that fee when the user provides RA.
 
+## Fix
+
+**Do not add the CT mint to locked RA a second time.** `unsafeIssueToLv` no longer adds its `amount` to `locked` or to the buyer's `credit`. It reads the PSM's RA balance and requires that balance to cover `locked` and the mint slice. Storage layout and the external interface stay the same. `PsmFixed` is unchanged.
+
+```diff
+-    function unsafeIssueToLv(uint256 amount) internal {
+-        // @> VULN: incLocked adds the CT mint on top of RA that lockUnchecked already counted
+-        locked += amount;
+-        credit[msg.sender] += amount;
++    function unsafeIssueToLv(uint256 amount) internal view {
++        // FIX: `amount` was already counted by lockUnchecked. Do not add it again.
++        uint256 cash = ra.balanceOf(address(this));
++        require(cash >= locked && cash >= amount, "cash");
+     }
+```
+
+**Why it stops the exploit.** `run()` still calls `repurchase(100 ether)`. `lockUnchecked` credits the buyer 100 RA and sets `locked` to 1100 while the PSM holds 1100 RA. The mint checks that cash and returns without adding 3. `locked` is 1100, so `require(psm.locked() == 1103 ether, "locked")` reverts and the repurchase rolls back. The PSM keeps its 1000 RA, the victim's credit stays 1000, and the buyer still holds the 100 RA they had at the start of `run()`. An honest repurchase credits the buyer 100 once. The buyer redeems 100 and the victim redeems 1000, in either order, and the PSM ends empty.
+
+**Provenance.** Cork's repurchase fix is [PR 77](https://github.com/Cork-Technology/Depeg-swap/pull/77) (commit `96ca9e7`). `PsmLib.repurchase` calls `decLocked(fee)` after `lockFrom(amount)`, because the fee is spent as AMM liquidity and `provideLiquidity` later `incLocked`s only the CT slice. This model has no AMM transfer. The 3 RA mint slice is already inside the 100 RA stored in `locked` and in the buyer's credit, and that RA stays in the PSM. Omitting the second increment leaves the buyer credited 100 and `locked` at 1100, the outcome `PsmFixed` and the control test already check. Subtracting the 5 RA fee and then adding the 3 RA mint would credit the buyer 98 and leave 2 RA with no claim. Sherlock issue 155 also allows skipping that second account of the fee RA. The `require` is the executed check in place of the two increments.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/41481-h-7-wrong-accounting-of-locked-ra-when-repurchasing-dspa-wit.sol](patch/src/test/41481-h-7-wrong-accounting-of-locked-ra-when-repurchasing-dspa-wit.sol);
+[test/41481-h-7-wrong-accounting-of-locked-ra-when-repurchasing-dspa-wit_patch.sol](test/41481-h-7-wrong-accounting-of-locked-ra-when-repurchasing-dspa-wit_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 41481-h-7-wrong-accounting-of-locked-ra-when-repurchasing-dspa-wit_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_double_locked_fee_steals_3_ra` (control, original code) | PASS: buyer redeems 103 RA, PSM left with 997 RA against the victim's 1000 credit, locked 1103 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `locked`; PSM keeps 1000 RA, victim credit stays 1000, buyer still holds 100 RA |
+| `test_patched_repurchasePaysBuyerAndVictim` (functionality) | PASS: buyer redeems 100 RA and the victim redeems 1000 RA, in either order, and the PSM ends empty |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the check that the PSM's RA balance covers `locked`, where the 3 RA mint is no longer added.
+
 ## How to reproduce
 
 ```bash

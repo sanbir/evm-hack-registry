@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a contract target before spending the restoration fee",
+  "summary": "`fulfill` now reverts with \"restoration is disabled for contract account\" when `target.code.length` is not zero, before it subtracts `FEE` or transfers it. The run stops inside that call, the box stays at 0, and the server keeps its 100.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/overprotocol/kairos/blob/20f5871e5203db3b533ef19052e1e9a5f2f6fffa/internal/ethapi/api.go#L2287-L2290",
+    "note": "Spearbit (May 2024) asked GetRestorationProof to reject a contract address before a proof is built. The published kairos ethanos code does that: a non-empty code hash returns the error \"restoration is disabled for contract account\" before any proof work, and again for each historical state (commit 20f5871e52, Add state expiry feature). The parent of that commit has no GetRestorationProof. This synthetic has no proof builder; fulfill is where the fee moves. The patch applies that check and that error before the balance update and the transfer. A bare return, matching fulfillChecked, was compiled by via-IR into fulfillChecked's lines, so the changed lines never appeared in the recording. The revert is the protocol's error and is the line the patched run hits. No caller denylist, no storage or interface change. The audit's cited lines (api.go L800-L848) are an earlier draft; the published function is at L2282."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40985-malicious-request-could-burn-restoration-server-gas-fees-spe.sol",
+      "patched": "patch/src/test/40985-malicious-request-could-burn-restoration-server-gas-fees-spe.sol"
+    }
+  ],
+  "test": "test/40985-malicious-request-could-burn-restoration-server-gas-fees-spe_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "restoration is disabled for contract account",
+    "label": "Reverts with restoration is disabled for contract account: the fee is not subtracted and the box stays at 0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 46,
+    "title": "Fix: a contract target reverts before the fee is spent",
+    "text": "fulfill sees a contract target and reverts with restoration is disabled for contract account before balance -= FEE and before token.transfer. The server's 100 is not moved."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "The server is funded with 100",
+      "text": "run() starts as before. 100 fee tokens are minted to the server, its whole spendable balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "The balance mirror is 100",
+      "text": "fund(100) sets the balance fulfill will read. Nothing has been transferred yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "The target is a contract",
+      "text": "The dummy target has code. A restore of a contract is not applied."
+    },
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "The requester asks for that target",
+      "text": "fulfill(dummy) is the same call as before. The fee has not moved yet."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 46,
+      "title": "Fix: the contract target reverts before the fee",
+      "text": "target.code.length is not zero, so fulfill reverts with restoration is disabled for contract account. balance is still 100, the transfer does not run, and the mint and fund roll back with the revert."
+    }
+  ]
+}

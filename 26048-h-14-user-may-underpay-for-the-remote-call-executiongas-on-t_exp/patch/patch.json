@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Include Anycall's premium in the execution-gas deposit",
+  "summary": "`_payExecutionGas` now deposits `(gasPrice + premium) * gasUsedEstimate`, the unit price `chargeFeeOnDestChain` bills. The attack only funds `gasPrice * gas` (150000 gwei), so the replenish of 1650000 gwei reverts and the shared execution budget is not charged.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2023-05-maia-findings/issues/612",
+    "note": "Code4rena H-14 (issue 612, also filed as issue 297) recommends minExecCost = (tx.gasprice + premium) * gas. Maia (0xBugsy, 2023-07-31) confirmed the finding and declined to patch it because Anycall gas accounting was being replaced by LayerZero; no fix commit exists. This reduced agent has no deposited-gas balance and uses an explicit gasPrice, so the same formula is (gasPrice + anycallConfig.premium()) * gasUsedEstimate. The PoC does not deploy _payFallbackGas or BranchBridgeAgent, which the finding also names."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26048-h-14-user-may-underpay-for-the-remote-call-executiongas-on-t.sol",
+      "patched": "patch/src/test/26048-h-14-user-may-underpay-for-the-remote-call-executiongas-on-t.sol"
+    }
+  ],
+  "test": "test/26048-h-14-user-may-underpay-for-the-remote-call-executiongas-on-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts replenishing execution gas: the call supplied 150000 gwei but the patched cost is 1650000 gwei, so the shared 1 ETH budget is not charged"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/26048-h-14-user-may-underpay-for-the-remote-call-executiongas-on-t.sol",
+    "line": 62,
+    "title": "Fix: minExecCost includes the Anycall premium",
+    "text": "minExecCost is now (gasPrice + premium) * gasUsedEstimate, 1_650_000 gwei for this call. The agent was only given 150_000 gwei, so the following replenish cannot pay that amount."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/26048-h-14-user-may-underpay-for-the-remote-call-executiongas-on-t.sol",
+      "line": 106,
+      "title": "Seed 1 ETH shared execution budget",
+      "text": "run() still pre-funds the agent's Anycall budget with 1 ETH, the same first step as the vulnerable trace."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/26048-h-14-user-may-underpay-for-the-remote-call-executiongas-on-t.sol",
+      "line": 112,
+      "title": "Fund the agent with gasprice times gas only",
+      "text": "The attack sends 150_000 gwei, gasPrice * (50_000 + 100_000), and nothing for the 10 gwei premium."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/26048-h-14-user-may-underpay-for-the-remote-call-executiongas-on-t.sol",
+      "line": 116,
+      "title": "Same remoteEntry call",
+      "text": "remoteEntry(100_000) enters _payExecutionGas exactly as before."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/26048-h-14-user-may-underpay-for-the-remote-call-executiongas-on-t.sol",
+      "line": 62,
+      "title": "Fix: minExecCost adds the premium",
+      "text": "The deposit is (1 gwei + 10 gwei) * 150_000 = 1_650_000 gwei, the amount chargeFeeOnDestChain will bill."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/26048-h-14-user-may-underpay-for-the-remote-call-executiongas-on-t.sol",
+      "line": 67,
+      "title": "Replenish reverts; shared budget is not charged",
+      "text": "depositBudget tries to send 1_650_000 gwei from an agent that holds 150_000 gwei. The call reverts, the 1 ETH seed is rolled back, and Anycall never charges the shared budget."
+    }
+  ]
+}

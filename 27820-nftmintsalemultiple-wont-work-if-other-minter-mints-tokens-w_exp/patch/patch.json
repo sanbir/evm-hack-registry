@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reserve mintWithId for the sale that is offering the id",
+  "summary": "NFTMintSaleMultiple claims VibeERC721's minter slot in its constructor, and that slot can be claimed only once. An external mintWithId of id 7 then reverts with minter, so the 1 ETH sale is not bricked.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/Vibe/README.md#2-nftmintsalemultiple-wont-work-if-other-minter-mints-tokens-with-an-id-intersected-with-the-id-range-on-sale",
+    "note": "MixBytes recommended that one VibeERC721 allow only mint or only mintWithId. The client acknowledged the finding (\"Expected behavior, UI should verify\"). The re-audit commit 985a4265 did not change either mint function; the verified VibeERC721 at 0x9F53A09524bb782C23Ec352B20688820F270d28d still exposes both, gated by isMinter. This reduction has no sequential mint, and the occupying caller uses mintWithId, the same function the sale uses, so a mode flag would not stop the PoC. The control and the write-up reserve mintWithId for the sale. The patch claims the existing minter slot from the sale constructor. setMinter is permissionless here and the exploit deploys the NFT, so onlyOwner would make the attacker the owner; the claim is one-shot instead. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27820-nftmintsalemultiple-wont-work-if-other-minter-mints-tokens-w.sol",
+      "patched": "patch/src/test/27820-nftmintsalemultiple-wont-work-if-other-minter-mints-tokens-w.sol"
+    }
+  ],
+  "test": "test/27820-nftmintsalemultiple-wont-work-if-other-minter-mints-tokens-w_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "minter",
+    "label": "Reverts with minter: id 7 stays unminted and the sale can still collect its 1 ETH"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 25,
+    "title": "Fix: mintWithId reverts unless the caller is the sale",
+    "text": "The sale claimed the minter slot in its constructor, and that claim cannot be replaced. The attacker's mintWithId is not the sale, so require(msg.sender == minter) reverts with minter. Id 7 is not created, and buyNFT is never reached."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "The attacker sends 1 ETH into run",
+      "text": "Same call as the vulnerable run. The price of id 7 is 1 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "The attacker tries to mint id 7",
+      "text": "mintWithId is called for the id the sale is offering, before any buyer."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 25,
+      "title": "Fix: only the sale may mint",
+      "text": "The sale is the minter. The attacker is not, so mintWithId reverts with minter. The buy never starts, id 7 stays free, and sold and collected stay 0."
+    }
+  ]
+}

@@ -119,3 +119,44 @@ cd 41690-h-03-updatexp-can-be-omitted-during-liquidation-pashov-audit_exp && for
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: after a partial liquidation seizes wETH collateral, `dyad.mintedDyad(id)` drops to 800e18 while `DyadXPv2`'s snapshot stays at 1600e18, so the liquidated note over-accrues XP versus an identical correctly-resynced note — the excess minted to the sink as the quantified integrity loss. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Resync a note's XP as soon as liquidation burns its debt.** `liquidate` calls `dyadXP.updateXP(id)` immediately after `dyad.burn`, the same call `burnDyad` and `mintDyad` already make when debt changes. The snapshot is written before the `totalValue == 0` return and before the vault loop. The storage layout and the external interface stay as they are. The kerosene branch still refreshes both notes after a kerosene transfer.
+
+```diff
+         uint256 debt = dyad.mintedDyad(id);
+         dyad.burn(id, msg.sender, amount); // changes `debt` and `cr`
++        dyadXP.updateXP(id); // debt changed: resync this note even if no kerosene vault is seized
+
+         lastDeposit[to] = block.number; // `move` acts like a deposit
+```
+
+```diff
+                 vault.move(id, to, asset);
+-                if (address(vault) == KEROSENE_VAULT) { // @> VULN: updateXP only runs for the KEROSENE_VAULT branch; a non-kerosene seizure leaves noteData[id].dyadMinted stale after dyad.burn changed the debt
++                if (address(vault) == KEROSENE_VAULT) { // kerosene moved: refresh both notes after the transfer
+                     dyadXP.updateXP(id);
+                     dyadXP.updateXP(to);
+```
+
+**Why it stops the exploit.** The same run burns 800e18 of a 1600e18 debt and `vault.move` still transfers 0.44e18 wETH. `updateXP(id)` has already stored `dyadMinted = 800e18`. `run()` requires that snapshot to still equal 1600e18, so it reverts with `expected stale snapshot debt` and the sink's XP-LOSS balance stays 0. On the original code that run mints `147692307692307692160000000000000` XP-LOSS to the sink. An honest liquidation of the same position leaves the snapshot at 800e18, moves 0.44e18 wETH, and after one day `balanceOfNote` equals the reference note (`1247999999999999999616000000000000`). A note with no collateral, where `totalValue == 0` returns before the loop, still ends with debt 0 and a snapshot of 0.
+
+**Provenance.** Pashov H-03 recommends updating the liquidated note's XP after the debt changes ([Dyad security review](https://github.com/pashov/audits/blob/master/team/md/Dyad-security-review.md)). In the audited [`VaultManagerV5`](https://github.com/DyadStablecoin/contracts/blob/973cb961198890449e0a80b4be4065dccff0abc0/src/core/VaultManagerV5.sol) (`973cb96`), `burnDyad` and `mintDyad` already call `dyadXP.updateXP(id)` after the debt change; `liquidate` calls `dyad.burn` directly and resyncs only inside `if (address(vault) == KEROSENE_VAULT)`. The fixes-review commit [`fe10994`](https://github.com/DyadStablecoin/contracts/blob/fe10994f7ba9477ca464c5ec286f99eaea1dc18c/src/core/VaultManagerV5.sol) still has that shape. Current `main` replaces `DyadXPv2` with [`DyadXP`](https://github.com/DyadStablecoin/contracts/blob/main/src/staking/DyadXP.sol), whose `NoteXPData` drops `dyadMinted` and accrues `elapsed * keroseneDeposited`. [`liquidate` on main](https://github.com/DyadStablecoin/contracts/blob/main/src/core/VaultManagerV5.sol) calls `beforeKeroseneWithdrawn` and `afterKeroseneDeposited`. Copying that struct would change this PoC's storage layout, so the debt-bonus formula stays and the omission is closed by the `burnDyad` call. M-03's `beforeKeroseneWithdrawn` edit is a separate finding; this seizure is wETH, and the kerosene branch remains so a kerosene move still refreshes both notes after the transfer.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/41690-h-03-updatexp-can-be-omitted-during-liquidation-pashov-audit.sol](patch/src/test/41690-h-03-updatexp-can-be-omitted-during-liquidation-pashov-audit.sol);
+[test/41690-h-03-updatexp-can-be-omitted-during-liquidation-pashov-audit_patch.sol](test/41690-h-03-updatexp-can-be-omitted-during-liquidation-pashov-audit_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 41690-h-03-updatexp-can-be-omitted-during-liquidation-pashov-audit_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_updateXPOmitted_staleDebtOverAccruesXP` (control, original code) | PASS: snapshot 1600e18, debt 800e18, excess `147692307692307692160000000000000` XP-LOSS at the sink |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `expected stale snapshot debt`; sink XP-LOSS 0; debt, collateral and snapshot rolled back to 0 |
+| `test_patched_liquidationResyncsDebtAndSeizesWeth` (functionality) | PASS: snapshot 800e18, 0.44e18 wETH seized, one-day `balanceOfNote` `1247999999999999999616000000000000` equals the reference; a no-collateral liquidation ends at debt 0 and snapshot 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed manager. "Go to the fix" stops on `dyadXP.updateXP(id)` immediately after `dyad.burn`.

@@ -1,0 +1,25 @@
+--- a/test/26048-h-14-user-may-underpay-for-the-remote-call-executiongas-on-t.sol
++++ b/test/26048-h-14-user-may-underpay-for-the-remote-call-executiongas-on-t.sol
+@@ -41,7 +41,7 @@
+     }
+ }
+ 
+-/// @notice Reduced RootBridgeAgent — underpays minExecCost (missing premium).
++/// @notice Reduced RootBridgeAgent — minExecCost includes Anycall's premium.
+ ///         Uses an explicit gasprice so the PoC is deterministic offline and in-browser.
+ contract RootBridgeAgent {
+     AnycallV7Config public immutable anycallConfig;
+@@ -56,11 +56,10 @@
+         gasPrice = _gasPrice;
+     }
+ 
+-    /// @dev VERBATIM bug shape: minExecCost ignores premium.
++    /// @dev minExecCost matches Anycall chargeFeeOnDestChain: gasUsed * (gasprice + premium).
+     function _payExecutionGas(uint256 _initialGas) internal {
+         uint256 gasUsedEstimate = MIN_EXECUTION_OVERHEAD + _initialGas;
+-        uint256 minExecCost = gasPrice * gasUsedEstimate; // @> VULN: missing + premium (Anycall charges gasprice+premium)
+-        // FIX: uint256 minExecCost = (gasPrice + anycallConfig.premium()) * gasUsedEstimate;
++        uint256 minExecCost = (gasPrice + anycallConfig.premium()) * gasUsedEstimate;
+ 
+         lastMinExecCost = minExecCost;
+         lastDeposited = minExecCost;

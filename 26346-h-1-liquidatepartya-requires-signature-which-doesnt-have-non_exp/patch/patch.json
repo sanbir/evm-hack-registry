@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bind partyA's nonce into the liquidation signature",
+  "summary": "`verifyLiquidationSig` hashes `partyANonces[partyA]` and the method name `verifyLiquidationSig`, the change SYMMIO shipped in PR 34. A liquidation signature taken before partyA acts no longer verifies, so the stale upnl cannot mark a solvent party liquidated.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/SYMM-IO/symmio-core/pull/34",
+    "note": "Sherlock H-1 asked to put partyA and partyB nonces in the liquidation signature. PR 34 (commit c24e13e, +2/-1 in LibMuon.verifyLiquidationSig) adds partyANonces[partyA] and renames the signed method from verifyPrices to verifyLiquidationSig. It does not bind a partyB nonce; partyA liquidation has no single partyB in the signed payload. The PoC's restored gateway ECDSA check is unchanged. Import paths in the patched copies differ only because those files live under patch/src; the hash change is the fix."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "src/symm/contracts/libraries/LibMuon.sol",
+      "patched": "patch/src/symm/contracts/libraries/LibMuon.sol",
+      "exploitContractName": "LibMuon"
+    },
+    {
+      "kind": "synthetic",
+      "file": "test/26346-h-1-liquidatepartya-requires-signature-which-doesnt-have-non.sol",
+      "patched": "patch/src/test/26346-h-1-liquidatepartya-requires-signature-which-doesnt-have-non.sol",
+      "exploitContractName": "Exploit"
+    }
+  ],
+  "test": "test/26346-h-1-liquidatepartya-requires-signature-which-doesnt-have-non_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "LibMuon: Gateway is not valid",
+    "label": "Reverts with LibMuon: Gateway is not valid: the stale signature does not match the nonce-bound hash, and partyA's 109e18 stays allocated"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "patch/src/symm/contracts/libraries/LibMuon.sol",
+    "line": 71,
+    "title": "Fix: the liquidation hash includes partyA's nonce",
+    "text": "verifyLiquidationSig packs partyANonces[partyA] (now 1) and the method name verifyLiquidationSig into the signed hash. The gateway signature was made over the old nonce-free verifyPrices payload, so ecrecover does not return the trusted gateway and the call reverts. partyA is never marked liquidated."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/26346-h-1-liquidatepartya-requires-signature-which-doesnt-have-non.sol",
+      "line": 197,
+      "title": "PartyA has an open position",
+      "text": "PartyA has 109 allocated and one open LONG. cva + lf is 10, the same starting state as the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/26346-h-1-liquidatepartya-requires-signature-which-doesnt-have-non.sol",
+      "line": 202,
+      "title": "Gateway signs the old payload",
+      "text": "While partyA is liquidatable at upnl = -100, the exploit signs the nonce-free verifyPrices hash. That is the signature a liquidator could have obtained before the fix."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/26346-h-1-liquidatepartya-requires-signature-which-doesnt-have-non.sol",
+      "line": 207,
+      "title": "PartyA's nonce advances",
+      "text": "partyANonces[partyA] moves from 0 to 1. At the true upnl of -5, available balance is positive: partyA is solvent."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/26346-h-1-liquidatepartya-requires-signature-which-doesnt-have-non.sol",
+      "line": 219,
+      "title": "The helper hash still ignores the nonce",
+      "text": "liqSigHash is the old schema, so the hash at nonce 0 and nonce 1 still matches. The attack continues into liquidatePartyA with the stale signature."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/26346-h-1-liquidatepartya-requires-signature-which-doesnt-have-non.sol",
+      "line": 224,
+      "title": "The stale signature is submitted",
+      "text": "liquidatePartyA(partyA, staleSig) runs the real facet. Verification now rebuilds the hash with the current nonce."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "patch/src/symm/contracts/libraries/LibMuon.sol",
+      "line": 71,
+      "title": "Fix: the nonce is in the hash, so the signature fails",
+      "text": "partyANonces[partyA] is 1 and is part of the hash, along with the method name verifyLiquidationSig. The stored gateway signature does not recover the trusted gateway. The call reverts with LibMuon: Gateway is not valid, and the 109e18 allocated balance is unchanged."
+    }
+  ]
+}

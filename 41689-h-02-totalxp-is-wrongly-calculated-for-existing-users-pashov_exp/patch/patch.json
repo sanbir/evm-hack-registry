@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Checkpoint the elapsed bonus into totalXP",
+  "summary": "`initialize` now sets `totalXP` from `_computeXP(noteData[i])` instead of copying `lastXP`. The one second since `lastAction` is credited, so the stored total is 1e18 + 1e25 and the position reward is no longer short 1e25.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Dyad-security-review.md",
+    "note": "Pashov H-02 recommends computing totalXP with _computeXP before the note write. The report has no client response. DyadXPv2.sol at review commit 973cb961198890449e0a80b4be4065dccff0abc0 still copies lastXP; commit 761e069 (\"fix init\") is what switched that field from the old totalXP to lastXP, and main no longer contains the file. The patch applies the recommendation to DyadXPv2.initialize. DyadXPv2Fixed, which the control test already uses, is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41689-h-02-totalxp-is-wrongly-calculated-for-existing-users-pashov.sol",
+      "patched": "patch/src/test/41689-h-02-totalxp-is-wrongly-calculated-for-existing-users-pashov.sol"
+    }
+  ],
+  "test": "test/41689-h-02-totalxp-is-wrongly-calculated-for-existing-users-pashov_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "credited",
+    "label": "Reverts with credited: initialize stores 1e18 + 1e25, so the short-total check fails and 1e25 is not left unpaid"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 101,
+    "title": "Fix: totalXP is the elapsed _computeXP",
+    "text": "initialize calls _computeXP on the existing note before writing it. One second has elapsed, the rate is 1e25, and the bonus is the 1e18 deposit, so the value stored in totalXP is 1e18 + 1e25 rather than lastXP alone."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "Same run: seat the existing note",
+      "text": "run() starts as before. lastXP is 1e18, kerosene deposited is 1e18, minted DYAD is 0, stored totalXP is 0, and lastAction is 0. The block timestamp is 1."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 113,
+      "title": "Elapsed time is 1 second",
+      "text": "The preview calls _computeXP. block.timestamp minus lastAction is 1."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 123,
+      "title": "Fair XP is 1e18 plus 1e25",
+      "text": "The accrual rate is 1e25 and the bonus is the 1e18 deposit. One second of that bonus is 1e25, so the fair total is 1e18 + 1e25."
+    },
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "The preview matches the fair total",
+      "text": "fairXP is required to equal 10000001000000000000000000 before initialize writes the note."
+    },
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "The reward pool is funded with the fair XP",
+      "text": "The pool receives 1e18 + 1e25 XP tokens."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 101,
+      "title": "Fix: the elapsed bonus is checkpointed",
+      "text": "initialize stores _computeXP(noteData[i]) in totalXP. That is 1e18 + 1e25, and lastAction moves to this block."
+    },
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "The short-total check reverts",
+      "text": "The run requires the stored total to be lastXP (1e18). It is 1e18 + 1e25, so require(credited == LAST_XP) reverts with credited. The mint, the note write, and the reward are rolled back, and 1e25 is not left unpaid."
+    }
+  ]
+}

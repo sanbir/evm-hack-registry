@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make the per-address cred-id helpers internal",
+  "summary": "`_addCredIdPerAddress` and `_removeCredIdPerAddress` become `internal`, the change Code4rena H-05 recommended. Only `buyShareCred` and `sellShareCred` can update a user's credId list, so the attacker's external strip call matches no function and reverts before the list or the 10 shares change.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2024-08-phi",
+    "note": "H-05's recommended mitigation is to make both functions internal rather than public. Sponsor ZaK3939 confirmed on https://github.com/code-423n4/2024-08-phi-findings/issues/51. The contest snapshot at https://github.com/code-423n4/2024-08-phi/blob/main/src/Cred.sol still declares both functions public, and no published Phi fix commit was found, so the patch follows the report. Some duplicates suggested private; internal is what H-05 specifies, and the only legitimate callers in this model are buyShareCred and sellShareCred in the same contract. The patched Exploit reaches the old selector through ICredHelpersV1 so it still sends the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41091-h-05-exposed-removecredidperaddress-addcredidperaddress-al.sol",
+      "patched": "patch/src/test/41091-h-05-exposed-removecredidperaddress-addcredidperaddress-al.sol"
+    }
+  ],
+  "test": "test/41091-h-05-exposed-removecredidperaddress-addcredidperaddress-al_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts with empty data on the strip call: the victim still holds 10 shares and credId 1"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/41091-h-05-exposed-removecredidperaddress-addcredidperaddress-al.sol",
+    "line": 151,
+    "title": "Fix: the public remover no longer exists",
+    "text": "The exploit sends the same `_removeCredIdPerAddress(1, victim)` call as before. The patched Cred only has that function as internal, so no function matches the selector and there is no fallback. The call reverts with empty data. The victim's list still holds credId 1 and they still hold 10 shares."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41091-h-05-exposed-removecredidperaddress-addcredidperaddress-al.sol",
+      "line": 147,
+      "title": "Same attack: the victim is registered",
+      "text": "run() starts as before. The victim's list still has one entry, credId 1, from the buy in the constructor."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41091-h-05-exposed-removecredidperaddress-addcredidperaddress-al.sol",
+      "line": 148,
+      "title": "The victim still holds 10 shares",
+      "text": "The share balance is 10. The attack has not touched it, and the fix does not change how shares are stored."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41091-h-05-exposed-removecredidperaddress-addcredidperaddress-al.sol",
+      "line": 151,
+      "title": "The strip call goes out",
+      "text": "The exploit calls `_removeCredIdPerAddress(1, victim)` with the same selector and arguments as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41091-h-05-exposed-removecredidperaddress-addcredidperaddress-al.sol",
+      "line": 151,
+      "title": "Fix: the call reverts",
+      "text": "The remover is now internal, so Cred has no function for that selector and reverts with empty data. The list still holds credId 1 and the 10 shares are still there, so a later sell can clear them."
+    }
+  ]
+}

@@ -145,6 +145,55 @@ Actually pull the collateral back:
      emit RemoveCollateral(positionData.positionId, collateralToRemove);
 ```
 
+## Fix
+
+**Pull the removed collateral back from the Exchange.** `removeCollateral` now calls `EXCHANGE.removeCollateral` after it decrements `usedFunds` and `positionData.totalCollateral`. The storage layout and the external interface stay as they are, and the health check is unchanged.
+
+```diff
+-    /// @notice Remove collateral from the position. VERBATIM reduction of the
+-    ///         vulnerable Polynomial removeCollateral — it updates accounting
+-    ///         but never calls EXCHANGE.removeCollateral.
++    /// @notice Remove collateral from the position. Accounting is decremented
++    ///         and the same amount is pulled back from the Exchange.
+     function removeCollateral(uint256 collateralToRemove) external requiresAuth nonReentrant {
+         (uint256 markPrice,) = LIQUIDITY_POOL.getMarkPrice();
+         uint256 minColl = positionData.shortAmount.mulWadDown(markPrice);
+         minColl = minColl.mulWadDown(collRatio);
+
+         require(positionData.totalCollateral >= minColl + collateralToRemove);
+
+         usedFunds -= collateralToRemove;
+-        positionData.totalCollateral -= collateralToRemove; // @> VULN: EXCHANGE.removeCollateral is never called, so no collateral is retrieved
++        positionData.totalCollateral -= collateralToRemove;
++        EXCHANGE.removeCollateral(positionData.positionId, collateralToRemove);
+
+         emit RemoveCollateral(positionData.positionId, collateralToRemove);
+     }
+```
+
+**Why it stops the exploit.** `run()` posts 3e18, calls `removeCollateral(1e18)`, and then requires the vault's sUSD balance to still be 0. The new call makes the Exchange transfer that 1e18 back to the vault, so the require reverts with `vault wrongly received removed collateral` and the whole run rolls back. The vault still holds its 3e18 and the Exchange holds 0. An honest removal of 1e18 returns that 1e18 immediately; `closePosition` then returns the remaining 2e18, and the vault ends with the full 3e18.
+
+**Provenance.** This is the mitigation from Code4rena H-04 on the [Polynomial Protocol report](https://code4rena.com/reports/2023-03-polynomial): call `EXCHANGE.removeCollateral(positionData.positionId, collateralToRemove)` after the accounting updates. The sample in the report is missing a semicolon; the patch adds it. Polynomial confirmed the finding (duplicate issue 111) and the judge raised it to High. The contest source repo has been taken down, and no public Polynomial repository still contains `KangarooVault`, so there is no shipped fix commit to copy.
+
+**Verified with Foundry.** The patched copy is
+[patch/src/test/20227-h-04-kangaroovaultremovecollateral-updates-storage-without-a.sol](patch/src/test/20227-h-04-kangaroovaultremovecollateral-updates-storage-without-a.sol);
+[test/20227-h-04-kangaroovaultremovecollateral-updates-storage-without-a_patch.sol](test/20227-h-04-kangaroovaultremovecollateral-updates-storage-without-a_patch.sol)
+runs the same `Exploit` against it. The control is the original
+[test/20227-h-04-kangaroovaultremovecollateral-updates-storage-without-a_exp.sol](test/20227-h-04-kangaroovaultremovecollateral-updates-storage-without-a_exp.sol).
+
+```bash
+cd 20227-h-04-kangaroovaultremovecollateral-updates-storage-without-a_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_removeCollateralLosesFunds` (control, original code) | PASS: vault recovers 2e18 of the 3e18 deposit; 1e18 stranded in the Exchange |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `vault wrongly received removed collateral`; vault still holds 3e18; Exchange holds 0 |
+| `test_patched_removeReturnsCollateralAndCloseRecoversAll` (honest removal and close) | PASS: removing 3e18 reverts on the health check; removing 1e18 returns 1e18; close returns the remaining 2e18; vault ends with 3e18 and the Exchange holds 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed vault. "Go to the fix" stops on the `EXCHANGE.removeCollateral` call that returns the 1e18.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,67 @@
+--- a/test/25724-h-08-nftfloororacles-asset-and-feeder-structures-can-be-corr.sol
++++ b/test/25724-h-08-nftfloororacles-asset-and-feeder-structures-can-be-corr.sol
+@@ -81,7 +81,7 @@
+     // if asset registered or not
+     bool registered;
+     // index in asset list
+-    uint8 index; // @> uint8 caps the asset registry at 255 slots; index wraps past that
++    uint32 index; // 32-bit index: asset #257 stores 256, it does not wrap to 0
+     // if asset paused,reject the price
+     bool paused;
+     // feeder -> PriceInformation
+@@ -92,7 +92,7 @@
+     // if feeder registered or not
+     bool registered;
+     // index in feeder list
+-    uint8 index;
++    uint32 index;
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────────────────
+@@ -173,7 +173,7 @@
+     {
+         assetFeederMap[_asset].registered = true;
+         assets.push(_asset);
+-        assetFeederMap[_asset].index = uint8(assets.length - 1); // @> truncates: asset #257 gets index uint8(256)==0, colliding with asset #1
++        assetFeederMap[_asset].index = uint32(assets.length - 1); // full index: asset #257 stores 256, not uint8(256) == 0
+         emit AssetAdded(_asset);
+     }
+ 
+@@ -189,8 +189,8 @@
+         internal
+         onlyWhenAssetExisted(_asset)
+     {
+-        uint8 assetIndex = assetFeederMap[_asset].index;
+-        delete assets[assetIndex]; // @> with a collided index, this zeroes the WRONG (existing) asset's slot
++        uint32 assetIndex = assetFeederMap[_asset].index;
++        delete assets[assetIndex]; // this asset's own slot; the index above is not truncated
+         delete assetPriceMap[_asset];
+         delete assetFeederMap[_asset];
+         emit AssetRemoved(_asset);
+@@ -201,7 +201,7 @@
+         onlyWhenFeederNotExisted(_feeder)
+     {
+         feeders.push(_feeder);
+-        feederPositionMap[_feeder].index = uint8(feeders.length - 1); // @> same uint8 truncation on the feeder registry
++        feederPositionMap[_feeder].index = uint32(feeders.length - 1); // full feeder index, same 32-bit width
+         feederPositionMap[_feeder].registered = true;
+         _setupRole(UPDATER_ROLE, _feeder);
+         emit FeederAdded(_feeder);
+@@ -219,7 +219,7 @@
+         internal
+         onlyWhenFeederExisted(_feeder)
+     {
+-        uint8 feederIndex = feederPositionMap[_feeder].index;
++        uint32 feederIndex = feederPositionMap[_feeder].index;
+         if (feederIndex >= 0 && feeders[feederIndex] == _feeder) {
+             feeders[feederIndex] = feeders[feeders.length - 1];
+             feeders.pop();
+@@ -324,7 +324,7 @@
+     // buggy-path harm
+     bool public buggySlotZeroed;               // assets[0] (asset #1) destroyed
+     bool public buggyAsset1StillRegistered;    // yet asset #1 still "registered"
+-    uint8 public buggyAsset257Index;           // == 0 (collided with asset #1)
++    uint32 public buggyAsset257Index;          // stored index; 256 once the cast no longer wraps
+ 
+     // negative control (fixed uint32 variant)
+     bool public fixedSlotIntact;               // assets[0] still == asset #1

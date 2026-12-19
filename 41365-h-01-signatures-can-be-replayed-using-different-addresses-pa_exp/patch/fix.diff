@@ -1,0 +1,11 @@
+--- a/test/41365-h-01-signatures-can-be-replayed-using-different-addresses-pa.sol
++++ b/test/41365-h-01-signatures-can-be-replayed-using-different-addresses-pa.sol
+@@ -132,7 +132,7 @@
+     function commitToMint(uint256 _collectionId, uint256 spins, address minter, bytes memory signature) public payable returns (uint256 ticketNonce) {
+         if (msg.sender != commitController) {
+             uint256 nonce = userNonce[msg.sender];
+-            bytes32 hash = keccak256(abi.encodePacked(_collectionId, spins, nonce, msg.value, minter)); // @> VULN: signed hash omits msg.sender, so the SAME signer signature validates from any fresh account (nonce 0) — replayable across different addresses
++            bytes32 hash = keccak256(abi.encodePacked(_collectionId, spins, nonce, msg.value, minter, msg.sender)); // bound to the caller: one signature is not valid from another address
+             bytes32 signedHash = hash.toEthSignedMessageHash();
+             address approved = ECDSA.recover(signedHash, signature);
+ 

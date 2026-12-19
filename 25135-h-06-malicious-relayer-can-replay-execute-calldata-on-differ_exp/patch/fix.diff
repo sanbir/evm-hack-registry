@@ -1,0 +1,20 @@
+--- a/test/25135-h-06-malicious-relayer-can-replay-execute-calldata-on-differ.sol
++++ b/test/25135-h-06-malicious-relayer-can-replay-execute-calldata-on-differ.sol
+@@ -101,15 +101,15 @@
+         );
+     }
+ 
+-    /// BridgeFacet.execute. Domain is not compared to params.destinationDomain.
++    /// BridgeFacet.execute. Only the destination domain may pay this facet's liquidity.
+     function execute(ExecuteArgs calldata _args) external {
++        require(_args.params.destinationDomain == domain, "domain");
+         (uint32 tokenDomain, bytes32 tokenId) = registry.getTokenId(_args.local);
+         bytes32 transferId = _calculateTransferId(_args, tokenId, tokenDomain);
+         require(_args.routerSignatures[0] == transferId, "router sig");
+         require(!executed[transferId], "replayed");
+         executed[transferId] = true;
+         seenDomain = domain;
+-        // @> VULN: s.domain is not checked against CallParams.destinationDomain
+         require(usdc.transfer(_args.params.recipient, _args.amount), "pay");
+         paidOut += _args.amount;
+     }

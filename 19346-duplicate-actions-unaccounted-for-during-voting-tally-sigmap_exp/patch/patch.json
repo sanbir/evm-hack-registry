@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reserve only the parent's no-action slot",
+  "summary": "EnforcedBinaryGuild.createProposal no longer adds a no-action on top of the slot BaseERC20Guild reserves at index 0, and endProposal rejects only when that index wins. A one-action proposal has two vote slots, so the run that requires three slots reverts before anyone votes and the guild keeps its 100 tokens.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/DXgovernance/dxdao-contracts/pull/192",
+    "note": "PR 192 (merge 7c2747cea2feda545b7b3a805ee6ea4ba70e2482) deleted EnforcedBinaryGuild, which appended a second No action and did totalActions.add(1), and changed BaseERC20Guild.endProposal so action 0 is the single no-option: if it wins the proposal is Rejected, and a real action can win. Sigma Prime DXD-09 recommended not adding the extra totalVotes element in both the parent and the child. This model folds the child's last-index reject into BaseERC20Guild (require best != length - 1). The patch drops the child's add and rejects only when index 0 wins, the same pair of changes. The Exploit is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19346-duplicate-actions-unaccounted-for-during-voting-tally-sigmap.sol",
+      "patched": "patch/src/test/19346-duplicate-actions-unaccounted-for-during-voting-tally-sigmap.sol"
+    }
+  ],
+  "test": "test/19346-duplicate-actions-unaccounted-for-during-voting-tally-sigmap_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "slots",
+    "label": "Reverts with slots: the proposal has 2 vote slots, not 3, so the run never votes and the guild keeps its 100 tokens"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 100,
+    "title": "Fix: the child does not add a second no-action",
+    "text": "createProposal passes totalActions of 1 for the transfer and does not add another. BaseERC20Guild then allocates totalActions plus index 0, so totalVotes has length 2. There is no second no slot to split 40 votes onto."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Same attack: a one-action transfer proposal is created",
+      "text": "run() encodes a transfer of the guild's 100 tokens to the proposer and calls createProposal, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 100,
+      "title": "Fix: only the real action count is forwarded",
+      "text": "The child passes totalActions of 1. It no longer adds 1 for a second no-action. Index 0, added by the parent, is the only no slot."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 55,
+      "title": "The parent allocates two slots",
+      "text": "new uint256[](totalActions + 1) has length 2. Index 0 is no. Index 1 is the transfer. The old length of 3 is gone."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "The run requires three slots and reverts",
+      "text": "require(votesLength == 3) fails with slots. No votes are cast and endProposal is not reached. The revert rolls the call back, so the guild still holds 100 tokens and the proposer holds 0."
+    }
+  ]
+}

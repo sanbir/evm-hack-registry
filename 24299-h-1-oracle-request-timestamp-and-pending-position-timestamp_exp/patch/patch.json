@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Stamp oracle requests with current() instead of block.timestamp",
+  "summary": "`PythOracle.request` stores `current()`, the same granularity-rounded timestamp the pending position already uses, and keeps the original `!=` duplicate check. `commitRequested` then writes the price at that key, so settlement's `oracle.at` hits and the close is applied.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/equilibria-xyz/perennial-v2/pull/57",
+    "note": "Sherlock 2023-07 Perennial H-1 (judging issue 42) recommended recording current() and changing the duplicate check from != to <. Perennial shipped commit dbf04a0 (\"use correct current\", PR 57): request() sets uint256 currentTimestamp = current() and keeps !=, then pushes currentTimestamp. This patch applies that shipped body. onlyAuthorized stays omitted, as in the synthetic oracle: the market is the only caller, and a caller check would not fix the timestamp mismatch. PythOracleFixed in the same file is the control and is left unchanged; it still uses the recommendation's < comparison. In this model granularity is fixed, so != and < accept the same closes."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/24299-h-1-oracle-request-timestamp-and-pending-position-timestamp.sol",
+      "patched": "patch/src/test/24299-h-1-oracle-request-timestamp-and-pending-position-timestamp.sol"
+    }
+  ],
+  "test": "test/24299-h-1-oracle-request-timestamp-and-pending-position-timestamp_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "close was applied",
+    "label": "Reverts with close was applied: the close settles at timestamp 100, so the exploit's require that it was ignored fails and the 1,000 collateral is not left locked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 83,
+    "title": "Fix: the request reads current(), not block.timestamp",
+    "text": "request() sets currentTimestamp from current(). With granularity 100 and block.timestamp 1 that value is 100, the same timestamp the pending position was just stamped with. The push stores 100, so the keeper's commit and settlement's lookup use the same key."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 217,
+      "title": "The trader opens a 1.000000 long and posts 1,000 collateral",
+      "text": "run() starts as before. open() sends update(POSITION_SIZE, 1,000 ether). That size is 1.0 in Perennial's 6-decimal fixed point."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "title": "current() still rounds the position clock up to the next boundary",
+      "text": "With granularity 100 and block.timestamp = 1, ceilDiv returns 100. The pending position is stamped 100, not 1."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 83,
+      "title": "Fix: request reads current(), not block.timestamp",
+      "text": "currentTimestamp is current(), which is 100. The push stores that value. The price will be committed at 100, the position's timestamp, not at block.timestamp 1."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 163,
+      "title": "The market credits 1,000 collateral against the open long",
+      "text": "collateralOf is set to 1,000 COLL after the tokens are pulled in. The long is recorded at 1.000000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 90,
+      "title": "The keeper commits the price at the requested version",
+      "text": "versionToCommit is versionList[0], now 100. The price $100 is written at the position's timestamp, not at block.timestamp 1."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 176,
+      "title": "Settlement applies the close because that timestamp has a price",
+      "text": "oracle.at(100) is valid, so the long is set to the pending size 0 and the 1,000 collateral is transferred back to the trader."
+    },
+    {
+      "contract": "exploit",
+      "line": 227,
+      "title": "The exploit's check that the close was ignored reverts",
+      "text": "require(closeIgnored) fails with close was applied. The whole run rolls back, so no market is left holding the 1,000 collateral."
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert early redeem when RA is below the issuance preview",
+  "summary": "`redeemEarly` still removes liquidity and sells CT with router minimums of 0, then requires the RA received to be at least the amount that same LP returns against the reserves `seed` recorded. The sandwiched redeem gets 150 RA against a 1,500 RA floor and reverts with `InsufficientOutputAmount`, so the vault keeps its 1,000 LP.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Cork-Technology/Depeg-swap/pull/69",
+    "note": "Sherlock 66 asked for minimums on removeLiquidity and swapExactTokensForTokens plus a deadline. Cork PR 69 instead checks the RA actually received after both AMM calls (InsufficientOutputAmount) and leaves the router minimums at 0; the PR 69 note says the user only has to specify how much RA they get back. PR 76 (https://github.com/Cork-Technology/Depeg-swap/pull/76) later passes a caller deadline into those router calls and still leaves amountAMin, amountBMin and amountOutMin at 0. This model's router ignores its deadline argument, and a deadline would not stop a same-transaction sandwich, so the patch is the PR 69 check only. redeemEarly() takes no amountOutMin and the caller in the PoC is the attacker, so a parameter the caller sets would not bind this run. The floor is the RA the vault's LP returns against the 1:1 reserves seed recorded (the preview the control redeem returns, 1,500 RA). issuedRa is latched on the first seed so a later seed cannot move it. The write-up's Remediation says the team passed preview minimums into the router calls in PR 76 and left the deadline open; PR 69 is the slippage fix, the router minimums stayed 0, and PR 76 added the deadline."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41475-h-1-lack-of-slippage-protection-leads-to-loss-of-protocol-fu.sol",
+      "patched": "patch/src/test/41475-h-1-lack-of-slippage-protection-leads-to-loss-of-protocol-fu.sol"
+    }
+  ],
+  "test": "test/41475-h-1-lack-of-slippage-protection-leads-to-loss-of-protocol-fu_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InsufficientOutputAmount",
+    "label": "Reverts with InsufficientOutputAmount: the vault keeps its 1,000 LP and the sandwich keeps its 18,000 CT"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 186,
+    "title": "Fix: 150 RA is below the 1,500 RA issuance floor",
+    "text": "After the router calls, redeemEarly requires the RA received to be at least the amount this 1,000 LP returns against the 2,000/2,000 reserves seed recorded. That floor is 1,500 RA. The sandwiched sale produced 150 RA, so the require reverts with InsufficientOutputAmount and the burn, the sale and the front-run all roll back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 237,
+      "title": "Same attack: sell 18,000 CT into the 2,000/2,000 pool",
+      "text": "run() starts as before. seed already stored issuedRa at 2,000. The attacker sells 18,000 CT and the pool moves to 200 RA and 20,000 CT."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 197,
+      "title": "The front-run swap still has no minimum of its own",
+      "text": "This swap is the attacker's. The vault has not redeemed yet, and issuedRa is still 2,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 238,
+      "title": "The vault redeems its 1,000 LP",
+      "text": "redeemEarly() is called with the same arguments as before. The vault owns 1,000 of 2,000 LP."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 171,
+      "title": "removeLiquidity is still called with minimums of 0",
+      "text": "Cork leaves the router minimums at 0. The vault receives 100 RA and 10,000 CT from the skewed pool."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 179,
+      "title": "The 10,000 CT is still sold with amountOutMin 0",
+      "text": "The sale returns 50 RA. The vault's running total is 150 RA, against 1,500 RA on the unskewed pool."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 186,
+      "title": "Fix: the RA total is below the issuance preview",
+      "text": "The floor for this 1,000 LP is 1,500 RA. 150 is less, so the require reverts with InsufficientOutputAmount. Nothing is booked and the vault keeps its 1,000 LP."
+    }
+  ]
+}

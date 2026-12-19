@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Transfer the contract's whole COMP balance",
+  "summary": "`claimCOMPAndTransfer` still calls `claimComp`, then forwards `COMP.balanceOf(address(this))` to `treasuryManager` instead of the balance delta. COMP already sitting on TreasuryAction from a permissionless `claimComp` is included in that sweep, so the harvest no longer returns 0 and leaves the tokens behind.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/notional-finance/contracts-v2/blob/d89be9474e181b322480830501728ea625e853d0/contracts/external/actions/TreasuryAction.sol#L83-L99",
+    "note": "Notional V2.1 (contracts-v2 commit d89be9474e, 4 Apr 2022) lists code-423n4/2022-01-notional-findings#192 in the commit message and ships claimCOMPAndTransfer as claimComp followed by uint256 bal = COMP.balanceOf(address(this)) and COMP.safeTransfer(msg.sender, bal). msg.sender is the treasury manager there because of onlyManagerContract (C4 #98 also switched the recipient from treasuryManagerContract to msg.sender). This synthetic has no manager check and Exploit.run is the caller, so the patch keeps the constructor-set treasuryManager and MiniToken.transfer. The same delta is back in the March 2023 Sherlock snapshot and on branch audit/sherlock-audit-fixes as of a200877c2b (18 Jul 2023); that later code is not what this patch copies. Code4rena's recommendation is the same: use the entire balance."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/24655-h-01-treasury-cannot-claim-comp-tokens-comp-tokens-are-stuck.sol",
+      "patched": "patch/src/test/24655-h-01-treasury-cannot-claim-comp-tokens-comp-tokens-are-stuck.sol"
+    }
+  ],
+  "test": "test/24655-h-01-treasury-cannot-claim-comp-tokens-comp-tokens-are-stuck_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harvest saw a delta",
+    "label": "Reverts with harvest saw a delta: the harvest returns 1000e18, so the run's check that it got 0 fails and the 1000 COMP is not left in TreasuryAction"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 63,
+    "title": "Fix: amountClaimed is the whole COMP balance",
+    "text": "claimCOMPAndTransfer no longer subtracts a pre-claim snapshot. amountClaimed is COMP.balanceOf(address(this)) after claimComp, which is the 1000 COMP the attacker already pushed in. That amount is transferred to treasuryManager and the call returns 1000e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "Anyone calls claimComp for TreasuryAction",
+      "text": "Compound's claimComp(holder) does not check msg.sender. The attacker names TreasuryAction while 1,000 COMP is still sitting on the comptroller."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 44,
+      "title": "The comptroller measures its remaining COMP",
+      "text": "The full accrued balance, 1,000 COMP, is what this permissionless call will pay out."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 45,
+      "title": "That COMP is pushed onto TreasuryAction",
+      "text": "The tokens move onto TreasuryAction before the manager's harvest. A later claimComp in the same transaction finds an empty comptroller."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "The manager runs the official harvest",
+      "text": "claimCOMPAndTransfer is the function Notional uses to sweep COMP to the treasury manager."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 61,
+      "title": "The harvest claims, and the comptroller is already empty",
+      "text": "claimComp inside the harvest transfers nothing. The 1,000 COMP is already on TreasuryAction."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 63,
+      "title": "Fix: the whole balance is what gets forwarded",
+      "text": "amountClaimed is COMP.balanceOf(address(this)), 1000e18, not a zero delta. The next line transfers that 1,000 COMP to treasuryManager and the call returns 1000e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "occurrence": 7,
+      "title": "The run required a zero harvest",
+      "text": "The harvest call returned 1000e18. via-IR folds require(harvested == 0, \"harvest saw a delta\") into that same call line. This entry stores the return and reverts with harvest saw a delta, so the whole run rolls back. TreasuryAction holds 0 COMP; the 1,000 COMP is still on the comptroller."
+    }
+  ]
+}

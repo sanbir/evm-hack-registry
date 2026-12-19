@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Debit the withdrawal pool and do not pay unbacked excess",
+  "summary": "`__tryRedeemExcessFromAmmPool` now debits `withdrawalPool.raBalance` and `paBalance` by the attributed redemption and returns only that amount. This model has no AMM pool, so the excess leg is not added to the payout.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-08-cork-protocol-judging/issues/144",
+    "note": "Sherlock #144 says to call __redeemfromWithdrawalPool instead of the view helper. The sample keeps view, which cannot debit storage, so the patch drops view and subtracts the attributed ra and pa in place (this reduction has no attributedLv). Cork-Technology/Depeg-swap main removes the expiry-redeem helpers rather than patching them (reserve sets totalLvWithdrawn to 0); that deletion is not applied here because this model has no replacement redeem path. The excess is still priced off the withdrawal-pool rate and paid from the same RA, and there is no ammLiquidityPool to debit, so the patch does not add that leg to the payout. VaultFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41480-h-6-users-will-steal-excess-funds-from-the-vault-due-to-vaul.sol",
+      "patched": "patch/src/test/41480-h-6-users-will-steal-excess-funds-from-the-vault-due-to-vaul.sol"
+    }
+  ],
+  "test": "test/41480-h-6-users-will-steal-excess-funds-from-the-vault-due-to-vaul_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "first redeem paid the whole pool",
+    "label": "Reverts with first redeem paid the whole pool: the payout is 400 RA, so the 1,000 RA pool and the victim's 1,000 RA stay put"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 93,
+    "title": "Fix: the attributed redemption debits the withdrawal pool",
+    "text": "raOut is the 400 RA the caller is eligible for. raBalance and paBalance are decreased by that amount, and the excess is not added, so redeemExpired returns 400 RA instead of 1,000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "Same attack: redeemExpired(1000)",
+      "text": "run() calls redeemExpired with 1,000 RA. Eligible is 400 RA, so this is the excess path."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 100,
+      "title": "The excess-path check passes",
+      "text": "amount is 1,000 RA and userEligible is 400 RA, so require(amount > eligible) passes."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 101,
+      "title": "The excess is 600 RA",
+      "text": "excessAmount is 1,000 minus 400. That 600 is not backed by an AMM balance in this model."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 82,
+      "title": "The attributed 400 RA is priced",
+      "text": "The helper prices the 400 RA eligible amount at the 1:1 exchange rate. raOut is 400 RA."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 93,
+      "title": "Fix: raBalance is decreased by 400 RA",
+      "text": "raBalance is reduced by the 400 RA just priced. paBalance is reduced by the same attributed amount. The excess is not added, so the payout stays 400 RA."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 104,
+      "title": "The vault transfers 400 RA",
+      "text": "paid is 400 RA, and the vault transfers that amount to the caller."
+    },
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "The run requires a 1,000 RA payout",
+      "text": "run() requires the first redeem to equal 1,000 RA. It returned 400 RA, so the require reverts with first redeem paid the whole pool and the transfer is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+--- a/test/27586-h-1-killwoundedagents-sherlock-looksrare-git.sol
++++ b/test/27586-h-1-killwoundedagents-sherlock-looksrare-git.sol
+@@ -36,9 +36,9 @@
+     }
+ }
+ 
+-/// @notice Reduced Infiltration game. Keeps the verbatim vulnerable status-only
+-///         check in `_killWoundedAgents` and the round-based wound/heal/kill
+-///         lifecycle that triggers it.
++/// @notice Reduced Infiltration game. `_killWoundedAgents` kills an agent only
++///         when it is still wounded from that sweep's round, and the round-based
++///         wound/heal/kill lifecycle is otherwise unchanged.
+ contract Infiltration {
+     enum AgentStatus {
+         Active,
+@@ -84,17 +84,17 @@
+         currentRoundId += 1;
+     }
+ 
+-    /// @notice Verbatim reduction of Infiltration._killWoundedAgents
++    /// @notice Reduction of Infiltration._killWoundedAgents
+     ///         (contracts-infiltration/contracts/Infiltration.sol:L1489). Sweeps
+-    ///         the agents that were wounded `ROUNDS_TO_BE_WOUNDED_BEFORE_DEAD`
+-    ///         rounds ago and kills any still Wounded — but never checks WHEN
+-    ///         the agent was wounded, only its current status.
++    ///         the agents wounded `ROUNDS_TO_BE_WOUNDED_BEFORE_DEAD` rounds ago
++    ///         and kills one only when it is still wounded from that round
++    ///         (`status == Wounded` and `woundedAt == roundId`).
+     function killWoundedAgents(uint256 roundId, uint256[] calldata woundedAgentIdsInRound) external {
+         for (uint256 i; i < woundedAgentIdsInRound.length; i++) {
+             uint256 index = woundedAgentIdsInRound[i];
+-            // @> VULN: only checks CURRENT status, never `agents[index].woundedAt == roundId`
+-            // FIX: `if (agents[index].status == AgentStatus.Wounded && agents[index].woundedAt == roundId) {`
+-            if (agents[index].status == AgentStatus.Wounded) {
++            // Only the wound this sweep was scheduled for. A later wound has a
++            // different woundedAt, so a healed-then-rewounded agent is left alone.
++            if (agents[index].status == AgentStatus.Wounded && agents[index].woundedAt == roundId) {
+                 agents[index].status = AgentStatus.Dead;
+             }
+         }

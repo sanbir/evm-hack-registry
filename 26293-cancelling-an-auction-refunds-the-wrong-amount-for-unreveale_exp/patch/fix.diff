@@ -1,0 +1,13 @@
+--- a/test/26293-cancelling-an-auction-refunds-the-wrong-amount-for-unreveale.sol
++++ b/test/26293-cancelling-an-auction-refunds-the-wrong-amount-for-unreveale.sol
+@@ -54,8 +54,8 @@
+ 
+     function cancel() external returns (uint256 refunded) {
+         for (uint256 i = 0; i < count; i++) {
+-            // @> VULN: sortedOffers[i].amount is refunded. The unrevealed offer's own amount is not.
+-            refunded = _pay(unrevealedOfferor[i], sortedAmount[i]);
++            // FIX: refund the unrevealed offer's own amount, not sortedOffers[i].amount.
++            refunded = _pay(unrevealedOfferor[i], unrevealedAmount[i]);
+         }
+     }
+ }

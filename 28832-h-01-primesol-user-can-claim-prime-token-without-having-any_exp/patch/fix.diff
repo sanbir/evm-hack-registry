@@ -1,0 +1,20 @@
+--- a/test/28832-h-01-primesol-user-can-claim-prime-token-without-having-any.sol
++++ b/test/28832-h-01-primesol-user-can-claim-prime-token-without-having-any.sol
+@@ -16,7 +16,7 @@
+         stake[msg.sender] += amount;
+         if (stakedAt[msg.sender] == 0) stakedAt[msg.sender] = nowTime;
+     }
+-    function withdrawAll() external { stake[msg.sender] = 0; }
++    function withdrawAll() external { stake[msg.sender] = 0; if (tokens[msg.sender].exists) stakedAt[msg.sender] = 0; }
+     function elapse(uint256 seconds_) external { nowTime += seconds_; }
+     function _mint(bool irrevocable, address user) internal { tokens[user] = Token(true, irrevocable); }
+     function _initializeMarkets(address) internal {}
+@@ -30,7 +30,7 @@
+                 } else {
+                     _mint(true, users[i]); // @> VULN: irrevocable issuance leaves the user's old stakedAt timestamp live
+                     _initializeMarkets(users[i]);
+-                    // FIX: delete stakedAt[users[i]];
++                    // stakedAt stays set; withdrawAll clears it while the token exists
+                 }
+             }
+         } else {

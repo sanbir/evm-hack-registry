@@ -1,0 +1,38 @@
+--- a/test/27048-h-02-by-delegating-to-a-non-transcoder-a-delegator-can-reduc.sol
++++ b/test/27048-h-02-by-delegating-to-a-non-transcoder-a-delegator-can-reduc.sol
+@@ -98,7 +98,7 @@
+         }
+     }
+ 
+-    /// @dev VERBATIM vulnerable override — missing "delegate is transcoder" check.
++    /// @dev Subtract a delegator's weight only from a transcoder's prior tally.
+     function _handleVotesOverrides(uint256 proposalId, address voter, uint256 _weight) internal {
+         Bond memory bond = bonds[voter];
+         address delegatee = bond.delegateAddress;
+@@ -110,8 +110,8 @@
+         }
+ 
+         Voter memory delegateVoter = proposalVoters[proposalId][delegatee];
+-        // BUG: only checks hasVoted — does NOT require delegatee is a transcoder
+-        if (delegateVoter.hasVoted) {
++        // Non-transcoders never received _weight in getVotes, so leave their tally.
++        if (delegateVoter.hasVoted && isTranscoder[delegatee]) {
+             // this is a delegator overriding its delegated transcoder vote,
+             // we need to update the current totals to move the weight of
+             // the delegator vote to the right outcome.
+@@ -121,13 +121,13 @@
+             if (delegateSupport == VoteType.Against) {
+                 _tally.againstVotes -= _weight;
+             } else if (delegateSupport == VoteType.For) {
+-                _tally.forVotes -= _weight; // @> VULN: subtracts from non-transcoder tally that never included _weight
++                _tally.forVotes -= _weight; // transcoder tally included this delegated weight
+             } else {
+                 assert(delegateSupport == VoteType.Abstain);
+                 _tally.abstainVotes -= _weight;
+             }
+         }
+-        // FIX: if (delegateVoter.hasVoted && isTranscoder[delegatee]) { ... }
++        // A non-transcoder delegate is skipped: their choice never included _weight.
+     }
+ }
+ 

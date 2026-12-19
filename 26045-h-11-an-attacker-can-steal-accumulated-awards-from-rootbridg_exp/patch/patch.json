@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear gasToBridgeOut after each retry spends it",
+  "summary": "After `_retrySettlement` records `userFeeInfo.gasToBridgeOut` on the settlement, it sets that field to 0. A later `retrySettlement` in the same `anyExecute` can no longer pull the same amount out of the reserve.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2023-05-maia-findings/issues/645",
+    "note": "The warden's recommendation is to set userFeeInfo.gasToBridgeOut = 0 after retrySettlement. Maia (0xBugsy) described that clear after each _manageGasOut, plus saving available gas for _payExecutionGas; 0xLightt said Anycall gas findings would not be patched because that path was moving to LayerZero. This PoC reduces _payExecutionGas to deleting userFeeInfo, so there is no available-gas fee math to snapshot. The patch is only the clear, placed after the settlement records the amount just spent. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26045-h-11-an-attacker-can-steal-accumulated-awards-from-rootbridg.sol",
+      "patched": "patch/src/test/26045-h-11-an-attacker-can-steal-accumulated-awards-from-rootbridg.sol"
+    }
+  ],
+  "test": "test/26045-h-11-an-attacker-can-steal-accumulated-awards-from-rootbridg_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "attacker must profit",
+    "label": "Reverts with attacker must profit: the 1 WETH payment funds one bridge-out, so the attacker is not ahead and the reserve stays at 100 WETH"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/26045-h-11-an-attacker-can-steal-accumulated-awards-from-rootbridg.sol",
+    "line": 161,
+    "occurrence": 1,
+    "title": "Fix: gasToBridgeOut is cleared after this retry spends it",
+    "text": "The first retry has just pulled 1 WETH out of the reserve, the user's single payment. userFeeInfo.gasToBridgeOut is then set to 0, so the two retries still queued in this anyExecute cannot spend that 1 WETH again."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/26045-h-11-an-attacker-can-steal-accumulated-awards-from-rootbridg.sol",
+      "line": 280,
+      "title": "Attacker holds a single 1 WETH stake",
+      "text": "run() starts as before. The Root reserve holds 100 WETH. The attacker has one 1 WETH stake, enough to pay for one bridge-out, and three failed settlements."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/26045-h-11-an-attacker-can-steal-accumulated-awards-from-rootbridg.sol",
+      "line": 288,
+      "title": "Fire one anyExecute batch of 3 retries",
+      "text": "The attacker submits one anyExecute carrying 3 retrySettlement calls and pays 1 WETH of gasToBridgeOut into the RootBridgeAgent."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/26045-h-11-an-attacker-can-steal-accumulated-awards-from-rootbridg.sol",
+      "line": 188,
+      "occurrence": 1,
+      "title": "The first retry spends the one paid 1 WETH",
+      "text": "_manageGasOut swaps userFeeInfo.gasToBridgeOut, still 1 WETH, out of the reserve. That outflow is the payment that just arrived, so the reserve is back to 100 WETH."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/26045-h-11-an-attacker-can-steal-accumulated-awards-from-rootbridg.sol",
+      "line": 161,
+      "occurrence": 1,
+      "title": "Fix: gasToBridgeOut is cleared after this retry spends it",
+      "text": "The settlement records the 1 WETH that was bridged out, then userFeeInfo.gasToBridgeOut is set to 0. The payment cannot be reused."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/26045-h-11-an-attacker-can-steal-accumulated-awards-from-rootbridg.sol",
+      "line": 188,
+      "occurrence": 3,
+      "title": "The next retry spends 0",
+      "text": "The second retry calls _gasSwapOut with userFeeInfo.gasToBridgeOut already 0, so nothing leaves the reserve. The third retry does the same."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/26045-h-11-an-attacker-can-steal-accumulated-awards-from-rootbridg.sol",
+      "line": 303,
+      "title": "The profit check reverts",
+      "text": "The attacker paid 1 WETH and received 1 WETH back. require(attackerEnd > attackerStart) fails with attacker must profit, and the whole run rolls back."
+    }
+  ]
+}

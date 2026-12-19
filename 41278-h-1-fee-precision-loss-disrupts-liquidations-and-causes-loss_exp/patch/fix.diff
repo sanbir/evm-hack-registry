@@ -1,0 +1,17 @@
+--- a/test/41278-h-1-fee-precision-loss-disrupts-liquidations-and-causes-loss.sol
++++ b/test/41278-h-1-fee-precision-loss-disrupts-liquidations-and-causes-loss.sol
+@@ -79,13 +79,8 @@
+     function charge() external returns (uint256 fee) {
+         uint256 reserves = RESERVES;
+         uint256 interest = INTEREST;
+-        util = interest / (reserves / 100); // @> VULN: whole percent only. 10.9999 becomes 10.
+-        s1 = util;
+-        rate = (MAX_FEE * s1) / 100;
+-        s2 = s1 + rate;
+-        fee = (COLLATERAL * rate * YEAR_BLOCKS) / DENOM;
++        fee = (token.balanceOf(address(this)) * MAX_FEE * interest * YEAR_BLOCKS) / (reserves * DENOM); // FIX: one final division
+         paid = fee;
+-        s3 = s2 + paid;
+         token.transfer(lp, fee);
+     }
+ }

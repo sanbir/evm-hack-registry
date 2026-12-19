@@ -1,0 +1,31 @@
+--- a/test/41741-h-3-quorum-overflow-in-collectionshutdown-leads-to-complete.sol
++++ b/test/41741-h-3-quorum-overflow-in-collectionshutdown-leads-to-complete.sol
+@@ -56,7 +56,7 @@
+ 
+     CollectionToken public collectionToken;
+     Eth public eth;
+-    uint88 public quorumVotes;
++    uint256 public quorumVotes;
+     uint256 public shutdownVotes;
+     uint256 public availableClaim;
+     address public sweeperPool;
+@@ -74,8 +74,8 @@
+     function start(address) external {
+         uint totalSupply = collectionToken.totalSupply();
+         if (totalSupply > MAX_SHUTDOWN_TOKENS * 10 ** collectionToken.denomination()) revert TooManyItems();
+-        // @> VULN: uint88(newQuorum) wraps 0.3095 ether * 10**9 down to about 1.5e22, and claim divides by that
+-        quorumVotes = uint88(totalSupply * SHUTDOWN_QUORUM_PERCENT / ONE_HUNDRED_PERCENT);
++        // Full width: a uint88 cast wraps 0.3095 ether * 10**9 down to about 1.5e22, and claim would divide by that.
++        quorumVotes = totalSupply * SHUTDOWN_QUORUM_PERCENT / ONE_HUNDRED_PERCENT;
+         uint userVotes = collectionToken.balanceOf(msg.sender);
+         if (userVotes == 0) revert UserHoldsNoTokens();
+         collectionToken.transferFrom(msg.sender, address(this), userVotes);
+@@ -90,7 +90,7 @@
+         if (!canExecute) revert ShutdownNotReachedQuorum();
+         uint newQuorum = collectionToken.totalSupply() * SHUTDOWN_QUORUM_PERCENT / ONE_HUNDRED_PERCENT;
+         if (quorumVotes != newQuorum) {
+-            quorumVotes = uint88(newQuorum);
++            quorumVotes = newQuorum;
+         }
+         sweeperPool = address(this);
+         canExecute = false;

@@ -1,0 +1,11 @@
+--- a/test/27465-flag-can-be-overriden-by-another-user-codehawks-dittoeth-git.sol
++++ b/test/27465-flag-can-be-overriden-by-another-user-codehawks-dittoeth-git.sol
+@@ -95,7 +95,7 @@
+                 flaggerToReplace != address(0) ? offsetTime - flagState[flaggerToReplace].g_updatedAt : 0;
+ 
+             // @dev re-use an inactive flaggerId
+-            if (timeDiff > FIRST_LIQUIDATION_TIME) { // @> VULN: compares against FIRST_LIQUIDATION_TIME - should be SECOND_LIQUIDATION_TIME, the point at which the ORIGINAL flagger's exclusive window actually ends
++            if (timeDiff > SECOND_LIQUIDATION_TIME) { // FIX: reuse a flaggerId only after SECOND_LIQUIDATION_TIME, once the original flagger's exclusive window has ended
+                 delete flagState[flaggerToReplace].g_flaggerId;
+                 sr.flaggerId = flagStorage.g_flaggerId = flaggerHint;
+             } else if (flaggerIdCounter < type(uint16).max) {

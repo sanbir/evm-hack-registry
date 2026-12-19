@@ -114,6 +114,42 @@ flowchart TD
 
 Apply the same change in both `mint` and `mintPhysical`.
 
+## Fix
+
+**Allow a mint that lands exactly on MAX_SUPPLY.** `mint` rejects only when `nextId + amount` is greater than `MAX_SUPPLY`. A mint that fills the collection is allowed, so tokenId `MAX_SUPPLY - 1` can be minted. One token past the supply still reverts. The storage layout and the `mint` interface stay as they are. This is the comparison MuseumOfMahomes shipped ([verified source](https://etherscan.io/address/0x0374Eb69D9DdEcbcc542a40bDDD7511AC6509EFA#code)).
+
+```diff
+-    /// @notice mint() copied VERBATIM from the audited MuseumOfMahomes; the
+-    ///         supply guard uses the vulnerable `>=`.
++    /// @notice mint() follows the deployed MuseumOfMahomes supply guard: `>`
++    ///         allows a mint that lands exactly on MAX_SUPPLY.
+     function mint(address to, uint256 amount, bool mintBoxSet) external payable {
+         if (msg.value != amount * price && !treasury[msg.sender]) revert WrongEthAmount();
+         if (amount == 0) revert MintZero();
+-        if (nextId + amount >= MAX_SUPPLY) revert ExceedsMaxSupply(); // @> VULN: `>=` blocks the final NFT (nextId+amount == MAX_SUPPLY should be allowed)
++        if (nextId + amount > MAX_SUPPLY) revert ExceedsMaxSupply(); // FIX: `>` allows nextId + amount == MAX_SUPPLY
+         if (mintBoxSet) {
+```
+
+**Why it stops the exploit.** The run mints 4 NFTs, then calls `mint` for 1 more with `nextId` at 4. The sum is 5, equal to `MAX_SUPPLY`. `5 > 5` is false, so `ExceedsMaxSupply` does not fire, tokenId 4 is minted, and `totalSupply` becomes 5. The run then requires that this mint failed (`require(lastNftUnmintable, "last NFT was mintable - bug absent")`) and reverts. The whole run rolls back, so `totalSupply` stays 0. On that same museum a treasury mint of 5 succeeds and the buyer owns tokenId 4.
+
+**Provenance.** Pashov H-01 recommends replacing `>=` with `>` in both `mint` and `mintPhysical` ([MuseumOfMahomes, Sep 2023](https://github.com/solodit/solodit_content/blob/main/reports/Pashov%20Audit%20Group/2023-09-01-MuseumOfMahomes.md)). The deployed `MuseumOfMahomes` at `0x0374Eb69D9DdEcbcc542a40bDDD7511AC6509EFA` (solc 0.8.21) uses `>` in `mint` (line 71) and in `mintPhysical` (line 94). This reduction only contains `mint()`, so only that guard changes. `MAX_SUPPLY` stays 5 here; the deployed constant is 3090.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/26477-h-01-last-nft-from-the-supply-cant-be-minted-pashov-none-mus.sol](patch/src/test/26477-h-01-last-nft-from-the-supply-cant-be-minted-pashov-none-mus.sol). [test/26477-h-01-last-nft-from-the-supply-cant-be-minted-pashov-none-mus_patch.sol](test/26477-h-01-last-nft-from-the-supply-cant-be-minted-pashov-none-mus_patch.sol) runs the same `Exploit` against it. The original test is the control.
+
+```bash
+cd 26477-h-01-last-nft-from-the-supply-cant-be-minted-pashov-none-mus_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_last_nft_cannot_be_minted` (control, original code) | PASS: `totalSupply` 4, `nextId` 4, tokenId 4 unminted, a further mint reverts `ExceedsMaxSupply` (gas 1788200) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `last NFT was mintable - bug absent`; `totalSupply` stays 0; a following mint of 5 succeeds and the buyer owns tokenId 4 (gas 2082107) |
+| `test_patched_fullSupplyCanBeMinted` (functionality) | PASS: a paying mint of 4 then 1 fills the supply for 5 ether and tokenId 4 is owned; a sixth mint reverts and the extra ether returns; a treasury mint of 5 in one call also fills the supply (gas 2382337) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the `>` comparison where `nextId` is 4 and `amount` is 1, and `5 > 5` does not revert.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,12 @@
+--- a/test/26299-insufficient-permissions-granted-to-new-auctions-sigmaprime.sol
++++ b/test/26299-insufficient-permissions-granted-to-new-auctions-sigmaprime.sol
+@@ -67,8 +67,7 @@
+ 
+     /// @notice Audited reopen path. The report's fix grants AUCTION_LOCKER here.
+     function reopenToNewAuction(address auction) external onlyRole(DEFAULT_ADMIN_ROLE) {
+-        // @> VULN: the new auction is linked and never receives AUCTION_LOCKER
+-        currentAuction = auction;
++        currentAuction = auction; hasRole[AUCTION_LOCKER][auction] = true;
+     }
+ 
+     function auctionLockCollateral(address, address, uint256) external onlyRole(AUCTION_LOCKER) {}

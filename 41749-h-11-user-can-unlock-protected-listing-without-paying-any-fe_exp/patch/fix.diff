@@ -1,0 +1,29 @@
+--- a/test/41749-h-11-user-can-unlock-protected-listing-without-paying-any-fe.sol
++++ b/test/41749-h-11-user-can-unlock-protected-listing-without-paying-any-fe.sol
+@@ -156,17 +156,23 @@
+         if (protectedListing.owner != msg.sender) revert("CallerIsNotOwner");
+         int256 debt = getProtectedListingHealth(_collection, _tokenId);
+         uint256 absAmount = uint256(_amount < 0 ? -_amount : _amount);
++        // FIX: tokenTaken is principal. Divide the nominal amount by the same factor compound() applies.
++        Checkpoint memory initialCheckpoint = checkpoints[_collection][protectedListing.checkpoint];
++        Checkpoint memory currentCheckpoint = _currentCheckpoint(_collection);
++        uint256 compoundedFactor = initialCheckpoint.timestamp >= currentCheckpoint.timestamp
++            ? 1e18
++            : currentCheckpoint.compoundedFactor * 1e18 / initialCheckpoint.compoundedFactor;
++        uint96 principalDelta = uint96(absAmount * 1e18 / compoundedFactor);
+         CollectionToken collectionToken = locker.collectionToken(_collection);
+         if (_amount < 0) {
+             if (debt + int256(absAmount) >= int256(MAX_PROTECTED_TOKEN_AMOUNT)) revert("IncorrectFunctionUse");
+             collectionToken.transferFrom(msg.sender, address(this), absAmount * 10 ** collectionToken.denomination());
+             paid = absAmount * 10 ** collectionToken.denomination();
+-            // @> VULN: tokenTaken is reduced by the nominal amount, not amount/compoundedFactor
+-            _protectedListings[_collection][_tokenId].tokenTaken -= uint96(absAmount);
++            _protectedListings[_collection][_tokenId].tokenTaken -= principalDelta;
+         } else {
+             if (_amount > debt) revert("InsufficientCollateral");
+             collectionToken.transfer(msg.sender, absAmount * 10 ** collectionToken.denomination());
+-            _protectedListings[_collection][_tokenId].tokenTaken += uint96(absAmount);
++            _protectedListings[_collection][_tokenId].tokenTaken += principalDelta;
+         }
+     }
+ 

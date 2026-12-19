@@ -1,0 +1,33 @@
+--- a/test/41475-h-1-lack-of-slippage-protection-leads-to-loss-of-protocol-fu.sol
++++ b/test/41475-h-1-lack-of-slippage-protection-leads-to-loss-of-protocol-fu.sol
+@@ -52,6 +52,7 @@
+     uint256 public ctReserve;
+     uint256 public lpSupply;
+     mapping(address => uint256) public lpOf;
++    uint256 public issuedRa;
+ 
+     constructor(Token _ra, Token _ct) {
+         ra = _ra;
+@@ -70,6 +71,10 @@
+         lpSupply = raReserve;
+         lpOf[vault] = raReserve / 2;
+         lpOf[market] = raReserve / 2;
++        if (issuedRa == 0) {
++            require(ctReserve == raReserve, "issued");
++            issuedRa = raReserve;
++        }
+     }
+ 
+     function applySwap(bool ctIn, uint256 amountIn, uint256 amountOut, address to) external {
+@@ -174,6 +179,11 @@
+             raAmt += router.swapExactTokensForTokens(ctAmt, 0, path, address(this), block.timestamp)[1];
+             // FIX: pass amountOutMin from the preview and a deadline ahead of this block.
+         }
++        // Cork checks the RA received after both router calls. The floor is this LP
++        // priced against the reserves seed recorded, which a redeem preview would have quoted.
++        uint256 issued = pool.issuedRa();
++        uint256 minRa = lp + (lp * (issued - lp)) / issued;
++        require(raAmt >= minRa, "InsufficientOutputAmount");
+         raGot = raAmt;
+     }
+ }

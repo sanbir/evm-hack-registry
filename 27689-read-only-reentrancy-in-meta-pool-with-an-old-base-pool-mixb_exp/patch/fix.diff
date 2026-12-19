@@ -1,0 +1,15 @@
+--- a/test/27689-read-only-reentrancy-in-meta-pool-with-an-old-base-pool-mixb.sol
++++ b/test/27689-read-only-reentrancy-in-meta-pool-with-an-old-base-pool-mixb.sol
+@@ -55,10 +55,8 @@
+     }
+ 
+     function get_virtual_price() external view returns (uint256) {
+-        if (guardView) {
+-            require(!locked, "locked");
+-        }
+-        // @> VULN: old ETH base pools do not check the reentrancy lock here. D/supply is read while supply is already reduced.
++        // New base pools revert this view while remove_liquidity holds the lock.
++        require(!locked, "locked");
+         return D * 1e18 / supply;
+     }
+ 

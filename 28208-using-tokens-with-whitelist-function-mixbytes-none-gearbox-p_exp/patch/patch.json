@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add totalValue only when the collateral transfer succeeds",
+  "summary": "`_safeTokenTransfer` returns false when `force` swallows a reverting transfer, and `liquidate` calls `note` only when that return is true. A blocked whitelist token stays on the credit account and the quote stays 0, so the liquidator is not charged for it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Gearbox-protocol/gearbox-contracts/commit/08707053a22691388a6c558ce9d805dabd9b244f",
+    "note": "MixBytes finding 15 is marked Fixed at 0b825ff, but that commit only adds an account-transfer plugin allowlist and does not change _transferAssetsTo. The shipped check is 0870705 (after audited commit 0ac33ba): _safeTokenTransfer returns false from the force catch, and totalValue is added only when the call returns true. This patch applies that check. It does not add a caller denylist. The synthetic has no WETH branch. note() stays an external self-call so viaIR cannot delete the add, and it runs only when the transfer returns true. forceOn stays so the force check cannot be optimized away."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/28208-using-tokens-with-whitelist-function-mixbytes-none-gearbox-p.sol",
+      "patched": "patch/src/test/28208-using-tokens-with-whitelist-function-mixbytes-none-gearbox-p.sol"
+    }
+  ],
+  "test": "test/28208-using-tokens-with-whitelist-function-mixbytes-none-gearbox-p_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "totalValue ignored the failed transfer",
+    "label": "Reverts with totalValue ignored the failed transfer: the quote is 0, so no DAI is pulled for the 1,000 whitelist tokens that did not move"
+  },
+  "fix": {
+    "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+    "line": 146,
+    "title": "Fix: a failed transfer does not add tv",
+    "text": "moved is false, so note() is not called. totalValue stays 0 and liquidate returns 0. The 1,000 whitelist tokens are not included in the quote."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 202,
+      "title": "Same attack: 1,000 whitelist tokens are minted to the credit account",
+      "text": "run() starts as before. Neither the credit account nor the liquidator is on the token whitelist. A plain-token account is funded with the same 1,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 205,
+      "title": "Force-liquidate the whitelist account",
+      "text": "liquidate is called with force=true and a quote of 1,000, the path used when a collateral token can be blocked."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 108,
+      "title": "The whitelist transfer reverts",
+      "text": "safeTransfer calls transfer. The token reverts NotWhitelisted because the recipient is not allowed, so no tokens move."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 170,
+      "title": "force=true returns false instead of counting the token",
+      "text": "The catch requires force and then returns false. The revert does not abort the liquidation, and it no longer looks like a successful transfer."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 146,
+      "title": "Fix: totalValue is not increased",
+      "text": "if (moved) is false, so note() does not run and totalValue stays 0. liquidate returns 0. transferFrom then pulls 0 DAI."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 147,
+      "title": "The manager pulls no DAI",
+      "text": "transferFrom is called with the quote, which is 0. The liquidator's 2,000 DAI seed stays put and the manager's DAI balance stays 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 209,
+      "title": "The run still expects the old quote of 1,000",
+      "text": "The credit account still holds 1,000 WUSD and the liquidator holds 0, but charged is 0. require(charged == AMOUNT) reverts with totalValue ignored the failed transfer, and the whole run rolls back."
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+--- a/test/26047-h-13-re-adding-a-deprecated-gauge-in-a-new-epoch-before-call.sol
++++ b/test/26047-h-13-re-adding-a-deprecated-gauge-in-a-new-epoch-before-call.sol
+@@ -96,6 +96,7 @@
+     using AddressSet for AddressSet.Set;
+ 
+     error InvalidGaugeError();
++    error RewardsNotQueued();
+ 
+     event AddGauge(address indexed gauge);
+     event RemoveGauge(address indexed gauge);
+@@ -117,6 +118,10 @@
+     // Settable clock (replaces block.timestamp so cycles advance without cheatcodes).
+     uint256 public mockNow;
+ 
++    // Bound once by FlywheelGaugeRewards. This reduction has no BaseV2GaugeManager,
++    // so the manager's rewards reference lives on the gauge token.
++    FlywheelGaugeRewards public rewards;
++
+     constructor(uint32 _gaugeCycleLength) {
+         gaugeCycleLength = _gaugeCycleLength;
+     }
+@@ -203,8 +208,22 @@
+         _writeGaugeWeight(_getGaugeWeight[gauge], _add112, weight, cycle);
+     }
+ 
++    /// @dev One-time link from the flywheel that queues this token's rewards.
++    function bindRewards(FlywheelGaugeRewards fw) external {
++        require(address(rewards) == address(0) && address(fw) != address(0));
++        rewards = fw;
++    }
++
++    /// @dev Maia: add/remove only once this cycle's rewards are already queued.
++    modifier rewardsAreQueuedForThisCycle() {
++        uint32 queuedCycle = rewards.gaugeCycle();
++        uint256 currentCycle = (uint256(_now()) / gaugeCycleLength) * gaugeCycleLength;
++        if (currentCycle > queuedCycle) revert RewardsNotQueued();
++        _;
++    }
++
+     /*//////////////// addGauge / _addGauge (VERBATIM — the VULN re-add) ////////////////*/
+-    function addGauge(address gauge) external returns (uint112) {
++    function addGauge(address gauge) external rewardsAreQueuedForThisCycle returns (uint112) {
+         return _addGauge(gauge);
+     }
+ 
+@@ -226,7 +245,7 @@
+     }
+ 
+     /*//////////////// removeGauge / _removeGauge (VERBATIM) ////////////////*/
+-    function removeGauge(address gauge) external {
++    function removeGauge(address gauge) external rewardsAreQueuedForThisCycle {
+         _removeGauge(gauge);
+     }
+ 
+@@ -274,7 +293,9 @@
+         gaugeToken = _gaugeToken;
+         gaugeCycleLength = _gaugeToken.gaugeCycleLength();
+         cycleRewardAmount = _cycleRewardAmount;
+-        gaugeCycle = 0; // seed
++        // Seed the cycle current at deployment, as FlywheelGaugeRewards does from block.timestamp.
++        gaugeCycle = (_gaugeToken.mockNow().toUint32() / gaugeCycleLength) * gaugeCycleLength;
++        _gaugeToken.bindRewards(FlywheelGaugeRewards(address(this)));
+     }
+ 
+     /// @dev Reduced minter stream: mint the fixed cycle reward into this contract.
+@@ -428,12 +449,12 @@
+     constructor() {
+         rewardToken = new MockERC20();                                   // CREATE(exploit, 1)
+         gaugeToken = new ERC20Gauges(CYCLE);                             // CREATE(exploit, 2) — vulnerable
++        gaugeToken.setNow(CYCLE); // aligned start (cycle end = 2*CYCLE), before the flywheel seeds gaugeCycle
+         flywheel = new FlywheelGaugeRewards(rewardToken, gaugeToken, REWARDS); // CREATE(exploit, 3)
+         gauge1 = new Gauge();                                           // CREATE(exploit, 4)
+         gauge2 = new Gauge();                                           // CREATE(exploit, 5)
+ 
+         // t0: add both gauges and allocate a 25% / 75% vote split.
+-        gaugeToken.setNow(CYCLE); // aligned start (cycle end = 2*CYCLE)
+         gaugeToken.addGauge(address(gauge1));
+         gaugeToken.addGauge(address(gauge2));
+         gaugeToken.incrementGauge(address(gauge1), 1e18);

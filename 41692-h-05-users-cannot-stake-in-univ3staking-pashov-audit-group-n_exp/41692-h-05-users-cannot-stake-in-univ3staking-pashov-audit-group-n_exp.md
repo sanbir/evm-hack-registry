@@ -103,6 +103,39 @@ forge test -vv
 
 `test_exploit_stake_reverts_lp_stays_with_user` logs `stuck_lp: 1000000` and `recorded_liquidity: 0`, and asserts the NFT holder is still the user. `test_control_stake_records_the_position` asserts the fixed contract holds token 7 and recorded liquidity is 1,000,000.
 
+## Fix
+
+**Implement onERC721Received so stake can receive the LP NFT.** `UniswapV3Staking` implements `onERC721Received` and returns `msg.sig`. Storage layout is unchanged, and `stake` keeps its signature. The new external function is the receiver the position manager calls.
+
+```diff
+         emit Staked(msg.sender, noteId, tokenId, liquidity);
+     }
++
++    function onERC721Received(address, address, uint256, bytes calldata) public pure returns (bytes4) {
++        return msg.sig;
++    }
+ }
+```
+
+**Why it stops the exploit.** `safeTransferFrom` calls `onERC721Received` and reverts `UNSAFE_RECIPIENT` unless the return value is the receiver selector. `msg.sig` is that selector, so the transfer of token 7 completes and `stake` stores liquidity 1,000,000 with `isStaked` true. `Exploit.run` still requires the stake call to have failed, so `run()` reverts with `stake did not revert` and the 1,000,000 LP mint rolls back. Staking the same note and token 7 afterwards moves the NFT into the staking contract and records liquidity 1,000,000.
+
+**Provenance.** The function is the one in Pashov H-05 ([Dyad security review](https://github.com/pashov/audits/blob/master/team/md/Dyad-security-review.md)): `public pure`, returning `msg.sig`. The fixes-review tree [`fe10994`](https://github.com/DyadStablecoin/contracts/tree/fe10994f7ba9477ca464c5ec286f99eaea1dc18c) leaves `onERC721Received` unimplemented. Commit [`0e11e2cd`](https://github.com/DyadStablecoin/contracts/commit/0e11e2cd48) moves the `unstake` transfer to after `delete stakes`, and `fe10994` caches `tokenId` for that transfer. `UniswapV3Staking.sol` is absent from `main`. `UniswapV3StakingFixed`, which the existing control test already uses, is unchanged.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41692-h-05-users-cannot-stake-in-univ3staking-pashov-audit-group-n.sol](patch/src/test/41692-h-05-users-cannot-stake-in-univ3staking-pashov-audit-group-n.sol). [test/41692-h-05-users-cannot-stake-in-univ3staking-pashov-audit-group-n_patch.sol](test/41692-h-05-users-cannot-stake-in-univ3staking-pashov-audit-group-n_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 41692-h-05-users-cannot-stake-in-univ3staking-pashov-audit-group-n_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_stake_reverts_lp_stays_with_user` (control, original code) | PASS: `stuck_lp` 1000000, `recorded_liquidity` 0, NFT still with the user |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `stake did not revert`; the same note and token then record liquidity 1000000 and the staking contract holds the NFT |
+| `test_patched_stakeRecordsThePosition` (functionality) | PASS: an honest stake records liquidity 1000000; a second stake reverts `Note already used for staking`; a non-owner reverts `You are not the Note owner` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed staking contract. "Go to the fix" stops on `onERC721Received` returning `msg.sig`. The replay reverts with `stake did not revert`.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/41692-h-05-users-cannot-stake-in-univ3staking-pashov-audit-group-n.md

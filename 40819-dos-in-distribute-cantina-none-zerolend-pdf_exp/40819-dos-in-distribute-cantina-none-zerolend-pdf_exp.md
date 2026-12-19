@@ -78,6 +78,44 @@ The epoch's 1000e18 never reaches the fee distributor, so stakers cannot claim i
 
 In `checkpointToken`, call `_checkpointToken` only when the deadline has elapsed. Do not revert when it has not. `distribute` can then transfer `amtPerEpoch` either way.
 
+## Fix
+
+**Skip the token checkpoint when one already happened today.** In the branch `Exploit` constructs (`corrected == false`), `checkpointToken` calls `_checkpointToken` only when `block.timestamp > lastTokenTime + 1 days`, and returns otherwise. The `corrected` branch, the storage layout, and the external interface are unchanged.
+
+```diff
+         } else {
+-            // @> VULN: a checkpoint already taken today makes this revert, so distribute cannot pay.
+-            require(block.timestamp > lastTokenTime + TOKEN_CHECKPOINT_DEADLINE, "cant checkpoint now");
+-            _checkpointToken(block.timestamp);
++            // FIX: a checkpoint already taken today is skipped, so distribute can still pay.
++            if (block.timestamp > lastTokenTime + TOKEN_CHECKPOINT_DEADLINE) {
++                _checkpointToken(block.timestamp);
++            }
+         }
+```
+
+**Why it stops the exploit.** `run()` checkpoints once, then `distribute` calls `checkpointToken` again in the same block. The second call used to revert with `cant checkpoint now`, so the 1000e18 transfer never ran and staking kept the epoch. The second call now returns. `distribute` transfers 1000e18, the claim pays the user 1000e18, and `run()` then hits `require(distributed == false)` and reverts with `distributed`. The mint, the transfer, and the claim roll back, so staking holds 0 and the user holds 0. Calling `go()` on that same stack afterwards pays the user 1000e18 and leaves staking at 0.
+
+**Provenance.** Cantina finding 3.1.4 recommends this `if` in place of the `require` ([report](https://cdn.cantina.xyz/reports/cantina_competition_zerolend_jan2024.pdf)). The report does not record a sponsor fix commit. The PoC already had that recommendation on `FeeDistributor`'s `corrected` branch; the patch applies it to the `else` branch `run()` executes and leaves the `corrected` branch as it was.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/40819-dos-in-distribute-cantina-none-zerolend-pdf.sol](patch/src/test/40819-dos-in-distribute-cantina-none-zerolend-pdf.sol);
+[test/40819-dos-in-distribute-cantina-none-zerolend-pdf_patch.sol](test/40819-dos-in-distribute-cantina-none-zerolend-pdf_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 40819-dos-in-distribute-cantina-none-zerolend-pdf_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_sticks_1000e18_rewards` (control, original code) | PASS: staking holds 1000e18, user holds 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `distributed`; staking and the user stay at 0; `go()` then pays the user 1000e18 and staking holds 0 |
+| `test_patched_sameDayCheckpointStillPays` (functionality) | PASS: three epochs pay 3000e18; a same-day checkpoint leaves `lastTokenTime` at 1700000000; the next day records 1700086401 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed distributor. "Go to the fix" stops on the deadline check that skips the second checkpoint.
+
 ## How to reproduce
 
 ```bash

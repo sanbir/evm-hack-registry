@@ -1,0 +1,15 @@
+--- a/test/41476-h-2-flashswaprouteremptyreserve-and-flashswaprouteremptyrese.sol
++++ b/test/41476-h-2-flashswaprouteremptyreserve-and-flashswaprouteremptyrese.sol
+@@ -65,9 +65,9 @@
+     function emptyReservePartial(uint256 amount, address to) external returns (uint256 reserve) {
+         dsPos.ds.transfer(to, amount);
+         dsPos.reserve -= amount;
+-        // @> VULN: returns the leftover reserve, which is 0 after a full empty
+-        reserve = dsPos.reserve;
+-        lastReturned = reserve;
++        // return the DS that was emptied, not the reserve left behind
++        reserve = amount;
++        lastReturned = amount;
+     }
+ 
+     function emptyReservePartialFixed(uint256 amount, address to) external returns (uint256 reserve) {

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Debit fast-path routers the bridged amount, not the signed amount",
+  "summary": "`_handleExecuteLiquidity` takes the liquidity fee on `bridgedAmount[transferId]` (the message amount reconcile credits) instead of `_args.amount`. A fast transfer that bridged 90 is debited at 89.955 and credited 90, so the router earns the fee instead of eating the origin slippage.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/connext/nxtp/commit/f41a156b55a01837c8f57a77e52781f74406e1cd",
+    "note": "Connext commit f41a156 (\"fix: use the bridged amount\") computes the transfer id from bridgedAmt after the origin swap, so the amount routers must supply on execute is the bridged amount, which is also what _reconcile credits. The warden asked to update the spending amount for slippage; the sponsor first disputed, then shipped this commit and marked the finding resolved. This reduction has no transfer-id check (the caller picks the id), so the patch applies the same rule directly: the fast-path debit uses the stored bridged amount, not ExecuteArgs.amount. Layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/25133-h-04-in-execute-the-amount-routers-pay-is-what-user-signed-b.sol",
+      "patched": "patch/src/test/25133-h-04-in-execute-the-amount-routers-pay-is-what-user-signed-b.sol"
+    }
+  ],
+  "test": "test/25133-h-04-in-execute-the-amount-routers-pay-is-what-user-signed-b_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "debited signed-based amount",
+    "label": "Reverts with debited signed-based amount: the router is debited the fee on bridged 90 (89.955), not on signed 100 (99.95), so the run's check fails and the 200 LOCAL seed is unchanged"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 80,
+    "title": "Fix: the liquidity fee is taken on the bridged amount",
+    "text": "toSwap is _getFastTransferAmount(bridgedAmount[transferId], 9995, 10000). The message amount is 90, so routers front 89.955 of LOCAL, not the 99.95 implied by the user-signed 100."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Origin xcall: signed 100, bridged 90",
+      "text": "run() starts as before. xcall stores bridgedAmount 90 for this transfer. The user-signed amount is 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "Fast execute still passes the signed amount",
+      "text": "ExecuteArgs.amount is 100, the same call as the vulnerable run. The router was seeded with 200 LOCAL."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 80,
+      "title": "Fix: fee on the bridged 90, not the signed 100",
+      "text": "The fast-path amount is bridgedAmount 90 times 9995/10000, which is 89.955. The signed 100 is not used."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 90,
+      "title": "Router inventory drops by 89.955",
+      "text": "routerBalances[router][local] is reduced by 89.955, from 200 to 110.045. The old code subtracted 99.95 here."
+    },
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "The signed-amount debit never happened",
+      "text": "The run requires the debit to equal 99.95. It was 89.955, so require reverts with debited signed-based amount. Reconcile does not run, and the router's 200 LOCAL seed is unchanged."
+    }
+  ]
+}

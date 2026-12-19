@@ -1,0 +1,10 @@
+--- a/test/19293-users-can-form-malicious-requests-to-steal-tokens-from-oracl.sol
++++ b/test/19293-users-can-form-malicious-requests-to-steal-tokens-from-oracl.sol
+@@ -36,6 +36,7 @@
+     }
+ 
+     function request(address callbackAddr, bytes4 fn, address who) external virtual {
++        require(callbackAddr != address(link), "Cannot callback to LINK");
+         callback = callbackAddr;
+         functionId = fn;
+         beneficiary = who;

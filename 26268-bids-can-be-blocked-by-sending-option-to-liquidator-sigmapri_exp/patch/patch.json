@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the recipient's allowance before an option can be pushed",
+  "summary": "Option.transfer now spends an allowance the recipient set for the sender, the check Lyra added so a positive option cannot be forced onto an account. The 1 wei pushed at the liquidator reverts, executeBid is never reached with a non-cash balance, and the 1000 insurance cash is not paid to the borrower.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/derivexyz/v2-core/pull/263",
+    "note": "Lyra merge 7e91ee2 changes Option.handleAdjustment to always return needAllowance = true (previously only a negative adjustment needed allowance), so a positive option cannot be forced onto an account that has not set an allowance for the sender. Sigma Prime recommended dropping the cash-only bid check and risk-checking the bidder after the transfer; Lyra kept that check and gated the transfer instead. This reduction applies that gate to Option26268.transfer and leaves executeBid's cash-only require in place. Cash26268 stays freely transferable, matching the PR note that positive cash is still allowed. mint stays an ungated faucet: the attacker must already hold the option, and the push is what the PoC uses."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26268-bids-can-be-blocked-by-sending-option-to-liquidator-sigmapri.sol",
+      "patched": "patch/src/test/26268-bids-can-be-blocked-by-sending-option-to-liquidator-sigmapri.sol"
+    }
+  ],
+  "test": "test/26268-bids-can-be-blocked-by-sending-option-to-liquidator-sigmapri_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UNAPPROVED",
+    "label": "Reverts with UNAPPROVED: the 1 wei of option never reaches the liquidator, and the 1000 shortfall is not paid out"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 47,
+    "occurrence": 5,
+    "title": "Fix: the unapproved option push reverts",
+    "text": "transfer requires allowance[liquidator][attacker] >= 1. The liquidator never approved the attacker, so the allowance is 0 and the call reverts with UNAPPROVED. The 1 wei is not delivered, executeBid is not called, and the 1000 insurance cash is not paid to the borrower."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Fund the auction with 1000 insurance cash",
+      "text": "run() starts as before. 1000 cash is minted into the auction that backs the shortfall."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "The shortfall is 1000",
+      "text": "fund() has recorded uncovered as the cash balance. Nothing has been bid yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "The attacker mints 1 wei of option",
+      "text": "Minting to the attacker is unchanged. The attacker holds the 1 wei. The liquidator holds none."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Push that 1 wei to the liquidator",
+      "text": "This is the unsolicited transfer. The liquidator has not set an allowance for the attacker."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 47,
+      "occurrence": 5,
+      "title": "Fix: the unapproved push reverts",
+      "text": "allowance[liquidator][attacker] is 0, which is less than 1, so transfer reverts with UNAPPROVED. executeBid never runs, and the 1000 is not paid to the borrower."
+    }
+  ]
+}

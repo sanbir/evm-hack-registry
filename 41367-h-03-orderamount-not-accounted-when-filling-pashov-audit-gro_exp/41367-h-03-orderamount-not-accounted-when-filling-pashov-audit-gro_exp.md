@@ -109,6 +109,55 @@ forge test -vv
 
 `test_exploit_fill_exceeds_order_amount` logs `order_amount: 2`, `taken: 5`, `paid_wei: 1000000000000000000`. `test_control_caps_fill_at_order_amount` asserts the filler receives 2, the pool records 2, 8 NFTs remain, and the pool holds 2 ETH.
 
+## Fix
+
+**Cap the fill at the listed amount and charge price times the fill.** `fillAskOrder` reads the pool's `orderAmount`, sets `fill` to `min(order.amount, orderAmount)`, and requires `msg.value == order.price * fill` before the swap. The swap is then funded with that `msg.value`, and the event reports `fill`. Nothing else changes: the storage layout and the `fillAskOrder` signature stay as they are, and `ExchangeFixed` is left unchanged.
+
+```diff
+     function fillAskOrder(FulfillOrder calldata order) public payable {
+-        uint256[] memory amounts = new uint256[](1);
+-        amounts[0] = order.amount;
+-
+-        // @> VULN: pays order.price once and forwards order.amount with no cap at the listed size
+-        order.orderPool.swapTokenForSpecificNFTs{ value: order.price }(
+-            amounts, order.price, payable(msg.sender), false, address(0)
+-        );
+-
+-        emit AskFilled(address(order.orderPool), msg.sender, order.nftId, order.amount, order.price);
++        uint256 cap = order.orderPool.orderAmount();
++        uint256 fill = order.amount > cap ? cap : order.amount;
++        require(msg.value == order.price * fill, "payment");
++
++        uint256[] memory amounts = new uint256[](1);
++        amounts[0] = fill;
++
++        order.orderPool.swapTokenForSpecificNFTs{ value: msg.value }(
++            amounts, msg.value, payable(msg.sender), false, address(0)
++        );
++
++        emit AskFilled(address(order.orderPool), msg.sender, order.nftId, fill, order.price);
+     }
+```
+
+**Why it stops the exploit.** `run()` still calls `fillAskOrder` with `amount` 5, `price` 1 ETH, and value 1 ETH. The listed `orderAmount` is 2, so `fill` is 2 and the required payment is 2 ETH. The `require` reverts with `payment` before `swapTokenForSpecificNFTs`. After the revert the filler holds 0 NFTs, the pool still holds 10 NFTs and 0 ETH, and `filled` is 0. The same request of 5 paid with 2 ETH transfers 2 NFTs and leaves 8 in the pool.
+
+**Provenance.** Pashov H-03 recommends accounting for `order.amount`, and points at `fulfillMultipleOrders`, which sends `order.price * order.amount` ([Sofamon security review, August 2024](https://github.com/pashov/audits/blob/master/team/md/Sofamon-security-review-August.md)). The report names fixes-review commit `355d37a537290225d81f6c11ff28a77e685f19a5` on `Sofamon/sofamon-v2-contracts`; that repository is not public, so the shipped diff was not copied. This reduction also stores a listed `orderAmount` the calldata can exceed, and the pool transfers whatever `amounts[0]` the router passes. Scaling only by the calldata amount would still let a filler take 5 NFTs from a listing of 2 by paying 5 ETH. The patch uses the accounting already in this file's `ExchangeFixed`: cap the fill at `orderAmount` and require `msg.value == price * fill`.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41367-h-03-orderamount-not-accounted-when-filling-pashov-audit-gro.sol](patch/src/test/41367-h-03-orderamount-not-accounted-when-filling-pashov-audit-gro.sol). [test/41367-h-03-orderamount-not-accounted-when-filling-pashov-audit-gro_patch.sol](test/41367-h-03-orderamount-not-accounted-when-filling-pashov-audit-gro_patch.sol) runs the same `Exploit` against it. The original test is the control.
+
+```bash
+cd 41367-h-03-orderamount-not-accounted-when-filling-pashov-audit-gro_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_fill_exceeds_order_amount` (control, original code) | PASS: `order_amount` 2, `taken` 5, `paid_wei` 1000000000000000000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `payment`; filler balance 0; pool keeps 10 NFTs and 0 ETH; `filled` is 0 |
+| `test_patched_capsFillAndChargesUnitPrice` (functionality) | PASS: amount 2 paid with 2 ETH transfers 2 and leaves 8; amount 5 paid with 2 ETH transfers another 2, and the pool holds 4 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed router. "Go to the fix" stops on the `require` that rejects 1 ETH for a capped fill of 2.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/41367-h-03-orderamount-not-accounted-when-filling-pashov-audit-gro.md

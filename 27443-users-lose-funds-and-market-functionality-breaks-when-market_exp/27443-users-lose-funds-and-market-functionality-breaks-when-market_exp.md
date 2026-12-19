@@ -182,6 +182,40 @@ still exists:
  }
 ```
 
+## Fix
+
+**Refund the order owner before unlinking a far-from-oracle cancel.** `cancelOrderFarFromOracle` credits the bid amount back to the order owner and reverts if that order is not active, then unlinks it. Storage layout and the external interface stay the same. This is the refund the later DittoETH `OrdersFacet` performs by routing the cancel through `LibOrders.cancelBid` ([OrdersFacet.sol](https://github.com/code-423n4/2024-07-dittoeth/blob/ca3c5bf8e13d0df6a2c1f8a9c66ad95bbad35bce/contracts/facets/OrdersFacet.sol)).
+
+```diff
+         // @dev if address is not DAO, you can only cancel last order of a side
+         require(bids[lastOrderId].nextId == TAIL, "not last order");
+-        _unlinkAndCancel(lastOrderId); // @> VULN: no escrow refund before unlinking, unlike cancelBid — the owner's funds are never returned
++        Order storage bid = bids[lastOrderId];
++        require(bid.orderType == O.Active, "not active");
++        escrowed[bid.addr] += bid.amount; // refund the owner before unlinking, same as LibOrders.cancelBid
++        _unlinkAndCancel(lastOrderId);
+```
+
+**Why it stops the exploit.** The attack cancels Bob's last bid once `orderId` is 65000 and then requires his escrow to still be 0. The patched cancel credits that 1000 first, so `run()` reverts with `bob was refunded - bug not triggered` and the deposit is rolled back. The OrderBook is left holding 0, not 1000. Called on its own, the same cancel refunds the owner, who withdraws the 1000; a second cancel reverts with `not active` and does not credit the amount again.
+
+**Provenance.** CodeHawks #27443 recommended cancelling only when `orderId` minus the count of reusable ids exceeds 65000. That check does not return the escrow, and this reduction has no reusable-id chain (that bookkeeping is finding #27444). The later DittoETH code calls `LibOrders.cancelBid` from `cancelManyBids`: it refuses a cancelled or matched order, credits `ethEscrowed` to the order owner, then unlinks. The patch applies that credit (`escrowed[bid.addr] += bid.amount`) and the same not-active guard. The later function is also `onlyAdminOrDAO`; this patch does not add a caller restriction. The synthetic has no separate admin, and the fund loss is the missing credit. Anyone can still cancel the last order once `orderId` is at least 65000, but the owner is refunded.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/27443-users-lose-funds-and-market-functionality-breaks-when-market.sol](patch/src/test/27443-users-lose-funds-and-market-functionality-breaks-when-market.sol). [test/27443-users-lose-funds-and-market-functionality-breaks-when-market_patch.sol](test/27443-users-lose-funds-and-market-functionality-breaks-when-market_patch.sol) runs the same `Exploit` against it. The control is the original test.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_UsersLoseFundsWhenMarketReaches65k` (control, original code) | PASS: Bob's escrow stays 0 and the OrderBook holds 1000 |
+| `test_Control_NormalCancelBid_Refunds` (original code) | PASS: owner cancel refunds 1000 and Bob withdraws it |
+| `test_Control_BelowThreshold_Reverts` (original code) | PASS: far-from-oracle cancel reverts while `orderId` is below 65000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `bob was refunded - bug not triggered`; OrderBook balance 0 |
+| `test_patched_farFromOracleCancelRefundsOwner` (functionality) | PASS: a non-owner cancel refunds 1000 and Bob withdraws it; a second cancel does not mint escrow; `cancelBid` still refunds; Bob's token balance ends at 1400 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed order book. "Go to the fix" stops on the escrow credit that runs before the order is unlinked.
+
 ## How to reproduce
 
 ```bash

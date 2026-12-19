@@ -1,0 +1,53 @@
+--- a/test/27454-owner-of-a-bad-shortrecord-can-front-run-flagshort-calls-and.sol
++++ b/test/27454-owner-of-a-bad-shortrecord-can-front-run-flagshort-calls-and.sol
+@@ -7,10 +7,10 @@
+     hash, finding #27454)
+ 
+     SYNTHETIC, CHEATCODE-FREE reproduction for the EVM Playground. The
+-    vulnerable transferShortRecord path is inlined VERBATIM: it checks the
+-    ShortRecord isn't already `Cancelled` or `flagged`, but never checks its
+-    collateral health before letting the owner transfer (and thereby
+-    invalidate) it. No fork, no RPC, no cheatcodes.
++    transferShortRecord path checks the ShortRecord isn't already
++    `Cancelled` or `flagged`, and that collateral/debt is at least the
++    primary liquidation ratio (4), before the owner can transfer it.
++    No fork, no RPC, no cheatcodes.
+ 
+     ROOT CAUSE: transferring a ShortRecord's NFT deletes the OLD ShortRecord
+     (marks it Cancelled) and recreates an identical one under the new owner.
+@@ -37,9 +37,9 @@
+ /// @notice Reduction of DittoETH's LibShortRecord + MarginCallPrimaryFacet +
+ ///         MarginCallSecondaryFacet + ERC721Facet. Price-oracle-derived
+ ///         collateral ratios, the full margin-call reward/liquidation flow,
+-///         and multi-market accounting are out of scope and omitted; the
+-///         exact transfer-invalidates-the-flag-target mechanism this
+-///         finding blames is preserved.
++///         and multi-market accounting are out of scope and omitted. A
++///         transfer below the primary liquidation ratio (collateral/debt
++///         of 4) reverts with InsufficientCollateral.
+ contract ShortRecordManager {
+     enum Status {
+         Cancelled,
+@@ -82,17 +82,17 @@
+     }
+ 
+     /// @dev Reduction of LibShortRecord::transferShortRecord. Verifies the
+-    ///      short isn't already Cancelled or flagged, then deletes the old
+-    ///      ShortRecord and recreates it under the new owner — but NEVER
+-    ///      checks the short's collateral ratio / health first.
++    ///      short isn't already Cancelled or flagged, and that collateral/debt
++    ///      is at least the primary liquidation CR (4), before deleting the
++    ///      old ShortRecord and recreating it under the new owner.
+     function _transferShortRecord(address, address to, uint256 shortId) internal {
+         SR storage short = shortRecords[shortId];
+         require(short.status != Status.Cancelled, "OriginalShortRecordCancelled");
+         require(short.flaggerId == 0, "CannotTransferFlaggedShort");
+-        // (no collateral-ratio / health check here before allowing the transfer, unlike flagShort/liquidateSecondary which both gate on the SAME short's validity)
++        require(short.collateral >= short.debt * 4, "InsufficientCollateral"); // FIX: CR must be >= primary liquidation CR (4)
+         uint256 collateral = short.collateral;
+         uint256 debt = short.debt;
+-        short.status = Status.Cancelled; // @> VULN: deletes the OLD ShortRecord with no health check - invalidates any in-flight flag/liquidation targeting this id
++        short.status = Status.Cancelled; // old id is cancelled only after the CR check; a new id is created below
+ 
+         uint256 newId = nextShortId++;
+         shortRecords[newId] = SR(to, collateral, debt, 0, Status.Active); // recreate under the new owner

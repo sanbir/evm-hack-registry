@@ -1,0 +1,19 @@
+--- a/test/41690-h-03-updatexp-can-be-omitted-during-liquidation-pashov-audit.sol
++++ b/test/41690-h-03-updatexp-can-be-omitted-during-liquidation-pashov-audit.sol
+@@ -473,6 +473,7 @@
+         if (cr >= MIN_COLLAT_RATIO) revert CrTooHigh();
+         uint256 debt = dyad.mintedDyad(id);
+         dyad.burn(id, msg.sender, amount); // changes `debt` and `cr`
++        dyadXP.updateXP(id); // debt changed: resync this note even if no kerosene vault is seized
+ 
+         lastDeposit[to] = block.number; // `move` acts like a deposit
+ 
+@@ -509,7 +510,7 @@
+                 vaultAmounts[i] = asset;
+ 
+                 vault.move(id, to, asset);
+-                if (address(vault) == KEROSENE_VAULT) { // @> VULN: updateXP only runs for the KEROSENE_VAULT branch; a non-kerosene seizure leaves noteData[id].dyadMinted stale after dyad.burn changed the debt
++                if (address(vault) == KEROSENE_VAULT) { // kerosene moved: refresh both notes after the transfer
+                     dyadXP.updateXP(id);
+                     dyadXP.updateXP(to);
+                 }

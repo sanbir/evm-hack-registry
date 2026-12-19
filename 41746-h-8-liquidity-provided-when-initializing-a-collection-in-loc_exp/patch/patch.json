@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let the initializer remove the opening position",
+  "summary": "`initializeCollection` records the user who called the locker, and `unlockCallback` applies the signed delta it is given. `removeLiquidity` lets that user unlock a negative delta and forwards both token balances back, so the 10 WETH and 10 collection tokens are not stuck on the implementation's position.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-08-flayer-judging/issues/248",
+    "note": "Sherlock H-8 (issue 248) is labeled Sponsor Confirmed and Will Fix. The mitigation is to store the initializer, stop casting the liquidity delta to uint, and add a remove function only that user can call, which unlocks and forwards the tokens. No shipped fix of UniswapImplementation was found: the contest source still has a single positive unlock, and the later flaunch contracts use a different PositionManager. This model has one collection, so the mapping is one address. The locker is the only caller of initializeCollection and is the one that sees the user, so it passes msg.sender. ImplementationFixed is unchanged. Exploit.run() asserts the stuck balances and never calls a withdraw, so the patched Playground runs that same run() and then removeLiquidity from the exploit. Without the second call the pool would still hold the 10 WETH deposit, which is the profit metric."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41746-h-8-liquidity-provided-when-initializing-a-collection-in-loc.sol",
+      "patched": "patch/src/test/41746-h-8-liquidity-provided-when-initializing-a-collection-in-loc.sol"
+    }
+  ],
+  "test": "test/41746-h-8-liquidity-provided-when-initializing-a-collection-in-loc_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "The initializer withdraws both sides. The pool ends with 0 WETH and 0 collection tokens"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 123,
+    "title": "Fix: removeLiquidity unlocks a negative delta",
+    "text": "The initializer calls removeLiquidity. The implementation unlocks with -10 ether, the size of the position it recorded. The callback passes that signed delta through, and the pool pays both token balances back to the implementation."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 252,
+      "title": "The user initializes with 10 WETH and 10 collection tokens",
+      "text": "run() starts as before. The exploit approves the locker for both sides and calls initializeCollection(10 ether, 10 ether)."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 148,
+      "title": "The locker forwards the WETH to the implementation",
+      "text": "This line pulls 10 WETH from the user and sends it to the implementation. The next line does the same with 10 collection tokens. The implementation will be the PoolManager caller."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 118,
+      "title": "The opening unlock still adds the position",
+      "text": "initializer and deposited0 are already set: the user, and 10 ether. This unlock passes a positive delta of 10 ether, so the pool still receives both sides."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 68,
+      "title": "The pool credits the implementation as the position owner",
+      "text": "modifyLiquidity records owner = msg.sender. That sender is the implementation, so a different peripheral still has an empty position."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 76,
+      "title": "The other peripheral reverts not owner",
+      "text": "liquidityOf[peripheral] is 0, so the removal of 1 ether reverts. The implementation's 10 ether position is untouched."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 123,
+      "title": "Fix: the initializer unlocks a negative delta",
+      "text": "removeLiquidity checks msg.sender is the stored user, then unlocks with -10 ether. The callback no longer casts the delta to uint, so the pool closes the implementation's position and returns both balances."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 124,
+      "title": "The 10 WETH is forwarded to the user",
+      "text": "The pool has already paid both balances back to the implementation. This line sends that 10 WETH to the initializer. The next line sends the 10 collection tokens. The user holds 10 of each and the pool holds 0."
+    }
+  ],
+  "callScript": [
+    {
+      "to": "exploit",
+      "sig": "run()",
+      "record": true
+    },
+    {
+      "caller": "exploit",
+      "to": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "sig": "removeLiquidity()",
+      "record": true
+    }
+  ]
+}

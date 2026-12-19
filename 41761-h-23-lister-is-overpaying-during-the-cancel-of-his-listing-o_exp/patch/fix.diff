@@ -1,0 +1,11 @@
+--- a/test/41761-h-23-lister-is-overpaying-during-the-cancel-of-his-listing-o.sol
++++ b/test/41761-h-23-lister-is-overpaying-during-the-cancel-of-his-listing-o.sol
+@@ -175,7 +175,7 @@
+         ColToken collectionToken = locker.collectionToken(_collection);
+ 
+         // Burn the ERC20 token that would have been given to the user when it was initially created
+-        uint256 requiredAmount = ((1 ether * _tokenIds.length) * 10 ** collectionToken.denomination()) - refund; // @> VULN: 1 COL minus unused tax. The lister was only paid 1 COL minus unused minus used, so the used tax is paid twice. FIX: subtract fees too.
++        uint256 requiredAmount = ((1 ether * _tokenIds.length) * 10 ** collectionToken.denomination()) - refund - fees; // FIX: also subtract the used tax. Create paid the lister 1 COL minus unused minus used, so that slice is not owed again.
+         payTaxWithEscrow(address(collectionToken), requiredAmount, _payTaxWithEscrow);
+         collectionToken.burn(requiredAmount + refund);
+ 

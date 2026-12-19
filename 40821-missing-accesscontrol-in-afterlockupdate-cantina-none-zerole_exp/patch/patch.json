@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Allow only ZeroLocker to call afterLockUpdate",
+  "summary": "afterLockUpdate now reverts unless msg.sender is the locker. A holder of pool tokens can no longer self-register a reward weight, so the 50 RWD emission stays on the controller.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_competition_zerolend_jan2024.pdf",
+    "note": "Cantina ZeroLend incentive-contracts report §3.1.6 (Jan 2024, ZLRewardsController.sol#L588-L590) recommends onlyZeroLocker: require(msg.sender == address(locker)). The competition snapshot (0x3agle/zerolend-incentives, commit 228c545) has the unguarded function; zerolend/incentive-contracts is 404 and the PDF has no sponsor fix commit. Radiant's ChefIncentivesController checks msg.sender == mfd, which this reduced model does not have. The patch applies the report's check verbatim. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40821-missing-accesscontrol-in-afterlockupdate-cantina-none-zerole.sol",
+      "patched": "patch/src/test/40821-missing-accesscontrol-in-afterlockupdate-cantina-none-zerole.sol"
+    }
+  ],
+  "test": "test/40821-missing-accesscontrol-in-afterlockupdate-cantina-none-zerole_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Unauthorized: caller is not ZeroLocker",
+    "label": "Reverts with Unauthorized: caller is not ZeroLocker: attacker stays unregistered and the controller keeps its 50 RWD"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 90,
+    "title": "Fix: afterLockUpdate rejects anyone but ZeroLocker",
+    "text": "onlyZeroLocker requires msg.sender == locker. The attacker's register() calls afterLockUpdate directly, so this require reverts with Unauthorized: caller is not ZeroLocker before any reward weight is written. The controller still holds the 50 RWD."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "Same attack: pool tokens, no lock, registered weight is 0",
+      "text": "run() starts as before. The attacker holds 100 POOL and has never called ZeroLocker. userInfo still shows a registered amount of 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "Attacker calls afterLockUpdate directly",
+      "text": "register() calls afterLockUpdate on the controller. ZeroLocker.notifyLock is never used."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 90,
+      "title": "Fix: the locker check reverts",
+      "text": "msg.sender is the attacker contract, not locker, so onlyZeroLocker reverts with Unauthorized: caller is not ZeroLocker. No weight is registered and the 50 RWD stays on the controller."
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+--- a/test/20070-h-02-positionmanagers-moveliquidity-can-set-wrong-deposit-ti.sol
++++ b/test/20070-h-02-positionmanagers-moveliquidity-can-set-wrong-deposit-ti.sol
+@@ -211,7 +211,7 @@
+         _;
+     }
+ 
+-    /// @notice Verbatim depositTime copy bug from PositionManager.moveLiquidity.
++    /// @notice Destination deposit time is the pool's renewed lender record.
+     function moveLiquidity(MoveLiquidityParams calldata params_)
+         external
+         mayInteract(params_.pool, params_.tokenId)
+@@ -237,10 +237,9 @@
+ 
+         fromPosition.lps -= lpbAmountFrom;
+         positions[params_.tokenId][params_.toIndex].lps += lpbAmountTo;
+-        // update position deposit time to the from bucket deposit time
+-        positions[params_.tokenId][params_.toIndex].depositTime = vars_depositTime; // @> VULN: copies source depositTime; ignores destination bucket bankruptcy
+-        // FIX: (, vars_depositTime) = pool.lenderInfo(params_.toIndex, address(this));
+-        //      toPosition.depositTime = vars_depositTime;
++        // update position deposit time with the renewed to bucket deposit time
++        (, vars_depositTime) = pool.lenderInfo(params_.toIndex, address(this));
++        positions[params_.tokenId][params_.toIndex].depositTime = vars_depositTime;
+     }
+ 
+     /// @notice Verbatim redeem gate that freezes funds when depositTime is stale.

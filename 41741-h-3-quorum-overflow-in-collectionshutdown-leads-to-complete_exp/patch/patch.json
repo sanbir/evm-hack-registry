@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store the shutdown quorum at full width",
+  "summary": "quorumVotes is a uint256, and start and execute assign half the supply without a uint88 cast. claim divides the 1 ether sale by that full quorum. Exploit.run still requires the wrapped value, so it reverts and the 30000 ether pot is unchanged.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-08-flayer-judging/issues/146",
+    "note": "Issue 146 is sponsor-confirmed and marked Will Fix. Its mitigation is to store quorumVotes in a type that can hold the value, with uint92 as the example. The contest snapshot and the public CollectionShutdown.sol mirror still cast to uint88, and the issue links no fix commit. uint92 holds the start() cap (half of 4 ether * 10**9 is 2e27; uint92 max is about 4.95e27). execute() refreshes the quorum from the live totalSupply with no cap, and uint96 still wraps once that supply reaches about 160 denomination-9 tokens, which is the judging note in the write-up. The patch stores the quorum as uint256 in both assignments. The variable already occupied its own slot ahead of a uint256, so later slots do not move. CollectionShutdownFixed is the control and is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41741-h-3-quorum-overflow-in-collectionshutdown-leads-to-complete.sol",
+      "patched": "patch/src/test/41741-h-3-quorum-overflow-in-collectionshutdown-leads-to-complete.sol"
+    }
+  ],
+  "test": "test/41741-h-3-quorum-overflow-in-collectionshutdown-leads-to-complete_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "wrapped",
+    "label": "Reverts with wrapped: the quorum is 309500000000000000000000000, the run's check for 14990178654931275218944 fails, and the pot stays at 30000 ether"
+  },
+  "fix": {
+    "contract": "0xe1ededa54258374bee631b2d160889a5c0fae7cf",
+    "line": 78,
+    "title": "Fix: start stores the full half-supply quorum",
+    "text": "Half of 0.6190 ether times 10**9 is 309500000000000000000000000. That value is written to quorumVotes with no uint88 cast. The old cast kept 14990178654931275218944."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "The holder approves the shutdown contract",
+      "text": "Same run. The collection token has denomination 9 and a supply of 0.6190 ether times 10**9, still under the 4 ether cap. The holder approves that balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "start() opens the shutdown vote",
+      "text": "The holder calls start and escrows the whole supply as votes."
+    },
+    {
+      "contract": "0xe1ededa54258374bee631b2d160889a5c0fae7cf",
+      "line": 78,
+      "title": "Fix: the quorum is stored at full width",
+      "text": "quorumVotes becomes 309500000000000000000000000, half the supply. A uint88 cast of that value would have stored 14990178654931275218944."
+    },
+    {
+      "contract": "0xe1ededa54258374bee631b2d160889a5c0fae7cf",
+      "line": 84,
+      "title": "The real quorum is still reached",
+      "text": "The holder put in the whole supply, 619000000000000000000000000 votes. That is above the full half-supply quorum, so canExecute is set."
+    },
+    {
+      "contract": "0xe1ededa54258374bee631b2d160889a5c0fae7cf",
+      "line": 92,
+      "title": "execute sees the same full quorum",
+      "text": "execute recomputes half the supply. It equals the stored 309500000000000000000000000, so the branch that used to cast the quorum again does not run."
+    },
+    {
+      "contract": "0xe1ededa54258374bee631b2d160889a5c0fae7cf",
+      "line": 106,
+      "title": "claim divides the 1 ether sale by the full quorum",
+      "text": "The holder has every vote and availableClaim is 1 ether. Dividing by the full quorum pays exactly 1 ether, not 20646851990532126875611 wei."
+    },
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "The run still requires the wrapped quorum",
+      "text": "require(quorumVotes() == 14990178654931275218944) fails with wrapped. The revert rolls the 1 ether claim back, so the shutdown pot stays at 30000 ether."
+    }
+  ]
+}

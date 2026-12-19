@@ -63,6 +63,49 @@ The sender receives 400e18 that had already been withdrawn. That 400e18 is the o
 
 Set `senderBalance` to `depositedShares - streamed`, where `streamed` does not subtract `withdrawnShares`. Sigma Prime records the fix in PR 16.
 
+## Fix
+
+**Pay the sender only the shares that have not streamed.** `cancelStream` computes the shares streamed so far, then sets `senderBalance` to `depositedShares - streamed` and `recipientBalance` to `streamed - withdrawnShares`. Storage layout and the external interface are unchanged. `FuroStreamFixed` is left as the control. This is the accounting Sushi shipped in [furo PR 14](https://github.com/sushiswap/furo/pull/14) and kept in [PR 16](https://github.com/sushiswap/furo/pull/16).
+
+```diff
+     function cancelStream() external {
+         Stream memory s = stream;
+         uint256 timeDelta = block.timestamp - s.startTime;
+-        uint256 recipientBalance =
+-            ((s.depositedShares * timeDelta) / (s.endTime - s.startTime)) - uint256(s.withdrawnShares);
+-        // @> VULN: recipientBalance already subtracted withdrawnShares, so the sender is paid those shares again
+-        uint256 senderBalance = uint256(s.depositedShares) - recipientBalance;
++        uint256 streamed = (s.depositedShares * timeDelta) / (s.endTime - s.startTime);
++        uint256 recipientBalance = streamed - uint256(s.withdrawnShares);
++        // FIX: sender keeps only the shares that have not streamed
++        uint256 senderBalance = uint256(s.depositedShares) - streamed;
+         token.transfer(s.sender, senderBalance);
+         token.transfer(s.recipient, recipientBalance);
+```
+
+**Why it stops the exploit.** Halfway through, 500e18 have streamed and 400e18 were already withdrawn. The patched cancel pays the sender 500e18 and the recipient 100e18. The run still requires the sender balance to be 900e18, so `require(got == 900 ether)` reverts with `sender paid 900` and the whole run rolls back: the sink holds 0 and `senderBalancePaid` stays 0. Completing the same cancel without that check leaves 400e18 in the stream contract. The sink stays empty.
+
+**Provenance.** Sigma Prime SSAF-01. The recommendation is `senderBalance = depositedShares - (depositedShares * timeDelta / duration)`. Sushi's [PR 14](https://github.com/sushiswap/furo/commit/82a2fec559f4e873d0d7cc7261cb59bacb8e17b4) does that by computing `streamed` first and using it for both balances. The report's resolution points at [PR 16](https://github.com/sushiswap/furo/commit/e2f2d24fb0f4d310fe7066e116dac6f8c6c090f5), whose `ssaf-01` commit keeps the same formula, renames `bal` to `streamed`, and narrows those locals to `uint64`/`uint128`. This synthetic stores `uint256` fields, so the patch takes the accounting and not the casts.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/19584-miscalculation-of-amount-returnable-to-sender-sigmaprime-non.sol](patch/src/test/19584-miscalculation-of-amount-returnable-to-sender-sigmaprime-non.sol);
+[test/19584-miscalculation-of-amount-returnable-to-sender-sigmaprime-non_patch.sol](test/19584-miscalculation-of-amount-returnable-to-sender-sigmaprime-non_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 19584-miscalculation-of-amount-returnable-to-sender-sigmaprime-non_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_sender_takes_400_already_withdrawn` (control, original code) | PASS: sender paid 900e18, sink receives 400e18, stream balance 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `sender paid 900`; sink 0; the same cancel pays the sender 500e18 and the recipient 100e18 and leaves 400e18 |
+| `test_patched_cancelPaysUnstreamedShares` (functionality) | PASS: no withdrawal pays 500e18/500e18 and empties the contract; one quarter streamed with 100e18 withdrawn pays the sender 750e18 and the recipient 150e18 and leaves 100e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed stream. "Go to the fix" stops on `senderBalance = depositedShares - streamed`.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/19584-miscalculation-of-amount-returnable-to-sender-sigmaprime-non.md

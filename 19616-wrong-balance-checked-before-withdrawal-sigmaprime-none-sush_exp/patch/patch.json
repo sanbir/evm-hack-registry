@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Set shares from the BentoBox balance when amount and shares are both zero",
+  "summary": "A destination withdraw with `amount` and `shares` both 0 now sets `shares` to `bento.balanceOf(token, address(this))` instead of setting `amount` from the wallet. The zero shortcut pays the bridged shares to the recipient, so they are not left on SushiXSwap.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sushiswap/sushixswap/blob/b759f9b5936b835e9a47bd834dfc5850e9482140/contracts/SushiXSwap.sol",
+    "note": "Sigma Prime said: if both amount and shares are 0, set shares from bentoBox.balanceOf(token, address(this)). Sushi's published cook (ACTION_DST_WITHDRAW_OR_TRANSFER_FROM_BENTOBOX, present in the initial commit b759f9b) does that and then calls _transferFromBentoBox. This synthetic cook has no unwrap flag and withdraws directly, so the patch is only that assignment. cook stays callable by anyone; there is no caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19616-wrong-balance-checked-before-withdrawal-sigmaprime-none-sush.sol",
+      "patched": "patch/src/test/19616-wrong-balance-checked-before-withdrawal-sigmaprime-none-sush.sol"
+    }
+  ],
+  "test": "test/19616-wrong-balance-checked-before-withdrawal-sigmaprime-none-sush_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "user got nothing",
+    "label": "Reverts with user got nothing: the zero cook pays the 1000 shares to the recipient, so the steal never runs"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 61,
+    "title": "Fix: shares are the BentoBox balance",
+    "text": "amount and shares are both 0, so shares is set to bento.balanceOf(token, address(this)), which is 1000. The wallet balance is not read. The withdraw then pays those 1000 shares to the recipient."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Bridge 1000 shares onto SushiXSwap",
+      "text": "run() credits 1000 shares to SushiXSwap in BentoBox. The swap contract's own wallet balance is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "Destination cook uses amount 0 and shares 0",
+      "text": "This is the shortcut that should withdraw the contract's whole BentoBox balance to the recipient."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 61,
+      "title": "Fix: shares are the BentoBox balance",
+      "text": "Both inputs are 0, so shares becomes bento.balanceOf(token, address(this)): 1000. Asset(token).balanceOf(address(this)) is not used."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 65,
+      "title": "The withdraw pays the recipient 1000",
+      "text": "bento.withdraw runs with shares 1000, so the recipient is paid 1000 and the box position goes to 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "The run still requires the user got nothing",
+      "text": "token.balanceOf(victim) is 1000, so the require reverts with user got nothing. The steal cook never runs, and the revert rolls the call back."
+    }
+  ]
+}

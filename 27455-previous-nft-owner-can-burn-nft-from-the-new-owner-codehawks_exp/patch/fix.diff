@@ -1,0 +1,10 @@
+--- a/test/27455-previous-nft-owner-can-burn-nft-from-the-new-owner-codehawks.sol
++++ b/test/27455-previous-nft-owner-can-burn-nft-from-the-new-owner-codehawks.sol
+@@ -257,6 +257,7 @@
+         if (short.status == SR.Cancelled) revert Errors.OriginalShortRecordCancelled();
+         if (short.flaggerId != 0) revert Errors.CannotTransferFlaggedShort();
+ 
++        if (short.tokenId != 0) short.tokenId = 0;
+         deleteShortRecord(asset, from, nft.shortRecordId);
+ 
+         uint8 id = _createShortRecord(

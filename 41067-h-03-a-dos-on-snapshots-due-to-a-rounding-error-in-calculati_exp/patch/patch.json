@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Skip the slash subtraction when conversion rounds above totalRestakedETH",
+  "summary": "startSnapshot sets slashedAssets only when node.totalRestakedETH is greater than convertToAssets(balanceOf(owner)); otherwise it stays 0. A conversion that rounds 1 wei above the cache no longer underflows, so the snapshot returns and can be called again.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-07-karak-findings/issues/36#issuecomment-2288634004",
+    "note": "Karak posted this guard on the finding. The 2024-09 mitigation contest confirmed it (issues 13, 25, and 7): slashed assets stay 0 unless totalRestakedETH is greater than convertToAssets. The mitigation README points at karak-network/karak-arena-mitigations commit fdef9d25 (NativeVault.sol around the rounding check), which returns 404, so the snippet from the issue comment is what was applied. The synthetic reads balanceOf[node.owner] instead of balanceOf(nodeOwner)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41067-h-03-a-dos-on-snapshots-due-to-a-rounding-error-in-calculati.sol",
+      "patched": "patch/src/test/41067-h-03-a-dos-on-snapshots-due-to-a-rounding-error-in-calculati.sol"
+    }
+  ],
+  "test": "test/41067-h-03-a-dos-on-snapshots-due-to-a-rounding-error-in-calculati_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: Bob's snapshot should revert",
+    "label": "Reverts with harm not demonstrated: Bob's snapshot should revert: the snapshot succeeds, so the 30 ETH cache is not bricked"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 82,
+    "title": "Fix: the subtraction is skipped when conversion rounded up",
+    "text": "totalRestakedETH is 30 ether and convertToAssets(balanceOf(bob)) is 30 ether + 1 wei, so the condition is false. slashedAssets stays 0, the subtraction does not run, and startSnapshot returns."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "Bob's validator holds 32 ETH",
+      "text": "run() starts as before. createNodeAndDeposit mints Bob 32 ether of shares and sets totalRestakedETH to 32 ether. totalAssets and totalSupply are both 32 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "The vault is slashed by 2 ETH",
+      "text": "slashAssets drops totalAssets to 30 ether. totalSupply stays 32 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "Bob's cache is re-synced to 30 ETH",
+      "text": "resyncAfterSlash sets totalRestakedETH to convertToAssets(balanceOf(bob)), which is exactly 30 ether. The two readings match."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "The second 15-wei donation rounds Bob's conversion up by 1 wei",
+      "text": "Two createNodeAndDeposit calls of 15 wei each mint 15 shares apiece. totalAssets is 30 ether + 30 wei and totalSupply is 32 ether + 30 wei. convertToAssets(balanceOf(bob)) is now 30 ether + 1 wei, one wei above the cached 30 ether."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 82,
+      "title": "Fix: the subtraction is skipped when conversion rounded up",
+      "text": "startSnapshot evaluates totalRestakedETH > convertToAssets(balanceOf(bob)). 30 ether is not greater than 30 ether + 1 wei, so slashedAssets stays 0 and the subtraction does not run. The call returns."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "The exploit's success check reverts",
+      "text": "run() requires the snapshot to have failed. It succeeded, so the require reverts with harm not demonstrated: Bob's snapshot should revert. The deposits roll back."
+    }
+  ]
+}

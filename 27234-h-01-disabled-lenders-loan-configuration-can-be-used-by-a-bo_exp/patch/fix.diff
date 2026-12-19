@@ -1,0 +1,17 @@
+--- a/test/27234-h-01-disabled-lenders-loan-configuration-can-be-used-by-a-bo.sol
++++ b/test/27234-h-01-disabled-lenders-loan-configuration-can-be-used-by-a-bo.sol
+@@ -104,10 +104,11 @@
+     }
+ 
+     /// @notice Reduction of LoanManager::createLoan. `config.enabled` is
+-    ///         fetched into `config` but NEVER checked before drawing down
+-    ///         `availablePrincipal` — the exact bug the finding blames.
++    ///         checked before any principal is drawn, so a disabled config
++    ///         cannot fund a new loan.
+     function createLoan(uint256 configId, uint256 principalAmount) external returns (uint256 loanId) {
+-        LoanConfig storage config = loanConfigs[configId]; // @> VULN: config.enabled is fetched but never checked below
++        LoanConfig storage config = loanConfigs[configId];
++        require(config.enabled, "config disabled");
+         require(principalAmount <= config.availablePrincipal, "exceeds available principal");
+         config.availablePrincipal -= principalAmount;
+         loanId = ++loanCounter;

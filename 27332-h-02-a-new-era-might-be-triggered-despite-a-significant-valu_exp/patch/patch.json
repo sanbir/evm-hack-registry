@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Start a new era only when a seizure empties the stake pool",
+  "summary": "`seizeRSR` still takes a pro-rata share of RSR, but it calls `beginEra()` only when `stakeRSR` is zero. A `stakeRate` above `MAX_STAKE_RATE` no longer confiscates the remaining RSR or zeroes stRSR balances. The same guard applies to drafts.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/reserve-protocol/protocol/pull/888",
+    "note": "Code4rena H-02 (code-423n4/2023-06-reserve-findings#2) and the Reserve mitigation note point at PR 888, which adds governance resetStakes() when the rate is outside [1e-6, 1e6]. That function is still in current StRSR.sol, and seizeRSR still calls beginEra() when stakeRate > MAX_STAKE_RATE. The shipped function does not stop this seizure. The audit recommendation was a migration of the previous era, which is a larger change than this bug needs. This patch removes only the rate-cap branch so a seizure wipes the era when the pool is actually empty. Unmodified copies of the interfaces, libraries, and PoC helpers sit next to the patched StRSR so its original relative imports resolve inside patch/src; importing the originals from a file under patch/ breaks the interface cycle. Those copies are not targets. StRSRP1 is created by the exploit and has no Playground source view; the diff dialog shows the change."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "src/reserve/target/p1/StRSR.sol",
+      "patched": "patch/src/src/reserve/target/p1/StRSR.sol",
+      "exploitContractName": "StRSRP1"
+    },
+    {
+      "kind": "synthetic",
+      "file": "test/27332-h-02-a-new-era-might-be-triggered-despite-a-significant-valu.sol",
+      "patched": "patch/src/test/27332-h-02-a-new-era-might-be-triggered-despite-a-significant-valu.sol",
+      "exploitContractName": "Exploit"
+    }
+  ],
+  "test": "test/27332-h-02-a-new-era-might-be-triggered-despite-a-significant-valu_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "era-reset wipe not demonstrated",
+    "label": "Reverts with era-reset wipe not demonstrated: the 10% seizure leaves the stRSR balance and the era in place"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/27332-h-02-a-new-era-might-be-triggered-despite-a-significant-valu.sol",
+    "line": 64,
+    "title": "Fix: the 10% seizure does not start a new era",
+    "text": "seizeRSR takes 100000000105000000 of the 1000000001050000000 RSR backing the pool. stakeRSR stays 900000000945000000, so beginEra() does not run. The victim's balance stays 952380953380952380952380953 stRSR and currentEra stays 1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/27332-h-02-a-new-era-might-be-triggered-despite-a-significant-valu.sol",
+      "line": 51,
+      "title": "Victim stakes RSR",
+      "text": "run() starts as before. A separate staker stakes 1 RSR and receives stRSR at rate 1."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27332-h-02-a-new-era-might-be-triggered-despite-a-significant-valu.sol",
+      "line": 60,
+      "title": "Victim holds a large position",
+      "text": "After the near-cap seizure and a second stake of 1 RSR, the victim's balance is 952380953380952380952380953 stRSR. currentEra is still 1."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27332-h-02-a-new-era-might-be-triggered-despite-a-significant-valu.sol",
+      "line": 64,
+      "title": "Fix: the 10% seizure does not wipe the era",
+      "text": "The follow-on seizure is 100000000105000000 RSR, one tenth of the 1000000001050000000 RSR held. stakeRate crosses MAX_STAKE_RATE, but stakeRSR stays 900000000945000000, so beginEra() does not run. The stRSR balance stays 952380953380952380952380953."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27332-h-02-a-new-era-might-be-triggered-despite-a-significant-valu.sol",
+      "line": 70,
+      "title": "The wipe check fails",
+      "text": "proven requires a new era, totalSupply 0, and a zero victim balance. currentEra is still 1 and the balance is still 952380953380952380952380953, so proven is false and require(proven, \"era-reset wipe not demonstrated\") reverts."
+    }
+  ]
+}

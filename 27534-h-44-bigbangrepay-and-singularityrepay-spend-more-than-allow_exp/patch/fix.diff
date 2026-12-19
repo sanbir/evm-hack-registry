@@ -1,0 +1,50 @@
+--- a/test/27534-h-44-bigbangrepay-and-singularityrepay-spend-more-than-allow.sol
++++ b/test/27534-h-44-bigbangrepay-and-singularityrepay-spend-more-than-allow.sol
+@@ -120,33 +120,31 @@
+         totalBorrow = Rebase({elastic: elastic, base: part});
+     }
+ 
+-    modifier allowedBorrow(address from, uint256 part) {
+-        if (from != msg.sender) {
+-            uint256 a = allowanceBorrow[from][msg.sender];
+-            require(a >= part, "borrow allow");
+-            if (a != type(uint256).max) allowanceBorrow[from][msg.sender] = a - part;
+-        }
+-        _;
+-    }
+-
+-    /// @dev Public repay — checks allowance on `part` only.
++    /// @dev Public repay. A spender's allowance is checked inside `_repay`
++    /// against the elastic asset amount, not the debt part.
+     function repay(address from, address to, bool /*skim*/, uint256 part)
+         external
+-        allowedBorrow(from, part)
+         returns (uint256 amount)
+     {
+         return _repay(from, to, part);
+     }
+ 
+-    /// @dev Verbatim reduction: pulls elastic `amount`, not `part`.
++    /// @dev Pulls elastic `amount`. A spender's allowance must cover that amount.
+     function _repay(address from, address to, uint256 part) internal returns (uint256 amount) {
+-        (totalBorrow, amount) = totalBorrow.sub(part, true);
++        Rebase memory next = totalBorrow;
++        (, amount) = next.sub(part, true);
+ 
++        // Allowance is the maximum asset the spender may pull. Spend `amount`,
++        // the same elastic value passed to yieldBox.withdraw.
++        if (from != msg.sender) {
++            uint256 a = allowanceBorrow[from][msg.sender];
++            require(a >= amount, "borrow allow");
++            if (a != type(uint256).max) allowanceBorrow[from][msg.sender] = a - amount;
++        }
++
++        totalBorrow = next;
+         userBorrowPart[to] -= part;
+ 
+-        // @> VULN: allowance was checked on `part`, but `amount` (elastic) is
+-        // withdrawn from `from`. When elastic > base (interest), amount > part.
+-        // FIX: check allowance against `amount` (or convert allowance units).
+         yieldBox.withdraw(assetId, from, address(this), amount, 0);
+     }
+ }

@@ -1,0 +1,39 @@
+--- a/test/27588-h-3-attacker-can-steal-reward-of-actual-winner-by-force-endi.sol
++++ b/test/27588-h-3-attacker-can-steal-reward-of-actual-winner-by-force-endi.sol
+@@ -96,14 +96,14 @@
+         }
+     }
+ 
+-    /// @notice Verbatim reduction of Infiltration.claimGrandPrize. Pays the
+-    ///         prize to whoever owns the agent parked at the FIXED slot 1 —
+-    ///         never checking that slot 1 is the agent that is actually still
+-    ///         active (the real last player standing).
++    /// @notice Pays the grand prize to the owner of the sole agent that is
++    ///         still active. The fixed slot `agents[1]` is not used: escape
++    ///         clears that agent's active flag but leaves its owner in place,
++    ///         so slot 1 is not the last player standing.
+     function claimGrandPrize() external {
+         require(!prizeClaimed, "already claimed");
+         require(gameInfo.activeAgents == 1, "game not over");
+-        uint256 agentId = agents[1].agentId; // @> VULN: winner determined by fixed slot 1, not by who is actually still active
++        uint256 agentId = _soleActiveAgentId(); // the agent that is still active, not agents[1]
+         _assertAgentOwnership(agentId);
+         prizeClaimed = true;
+         prizeToken.mint(msg.sender, GRAND_PRIZE);
+@@ -112,6 +112,16 @@
+     function _assertAgentOwnership(uint256 agentId) internal view {
+         if (agents[agentId].owner != msg.sender) revert NotAgentOwner();
+     }
++
++    /// @dev Id of the one agent whose `active` flag is still set. Escaping
++    ///      does not move slots, so `agents[1]` can be an already-escaped agent.
++    function _soleActiveAgentId() internal view returns (uint256) {
++        for (uint256 id = 1; id <= agentCount; ++id) {
++            if (!agents[id].active) continue;
++            return agents[id].agentId;
++        }
++        revert("no active agent");
++    }
+ }
+ 
+ /// @dev Minimal ERC20 used as the grand-prize token.

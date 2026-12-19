@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Set lastFee when the basket supply is zero",
+  "summary": "When `handleFees` sees `totalSupply == 0`, it now sets `lastFee = block.timestamp` before returning. The next mint measures fees from that checkpoint, so the empty interval mints no fee tokens.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2021-12-defiProtocol",
+    "note": "Code4rena H-01 (kenzo, issue 58) recommends setting lastFee = block.timestamp when startSupply == 0. Sponsor frank-beard confirmed; the report has no fix commit. Findings-repo commit 1004740 only files the issue, and the contest Basket.sol on main still returns without updating lastFee. The patch applies that one assignment to this synthetic handleFees. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19837-h-01-wrong-fee-calculation-after-totalsupply-was-0-code4rena.sol",
+      "patched": "patch/src/test/19837-h-01-wrong-fee-calculation-after-totalsupply-was-0-code4rena.sol"
+    }
+  ],
+  "test": "test/19837-h-01-wrong-fee-calculation-after-totalsupply-was-0-code4rena_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stale fee was not minted",
+    "label": "Reverts with stale fee was not minted: the second mint adds 0 fee tokens, so the check for more than 80,000 fails"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 44,
+    "title": "Fix: the empty basket advances lastFee",
+    "text": "handleFees sees totalSupply == 0 on the first resupply and sets lastFee = block.timestamp before returning. No fee tokens are minted. The second mint in this same block then measures a zero time difference from that checkpoint."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Last holder burns the entire basket",
+      "text": "run() starts as before. burn(INITIAL_SUPPLY) sets totalSupply to 0. lastFee is still the constructor checkpoint, one day behind this block."
+    },
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "First resupply calls handleFees at zero supply",
+      "text": "mint(100 ether) calls handleFees while totalSupply is still 0, the call that used to return without touching lastFee."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 44,
+      "title": "Fix: the empty basket advances lastFee",
+      "text": "startSupply is 0, so handleFees sets lastFee = block.timestamp and returns. No fee tokens are minted, and the mint then adds 100 ether of supply."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "The next mint measures a fresh checkpoint",
+      "text": "The second mint(100 ether) calls handleFees with non-zero supply. timeDiff is block.timestamp minus the checkpoint just written, which is 0 in this block, so the fee balance stays 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "The stale-fee check reverts",
+      "text": "run() requires the fee recipient to hold more than 80,000 tokens. The balance is 0, so the require reverts with stale fee was not minted and the unearned fee supply is not minted."
+    }
+  ]
+}

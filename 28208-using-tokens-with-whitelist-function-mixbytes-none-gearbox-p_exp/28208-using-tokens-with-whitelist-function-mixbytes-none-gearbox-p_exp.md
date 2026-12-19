@@ -85,6 +85,51 @@ The liquidator pays 1,000 DAI and receives none of the collateral those DAI were
 
 Add `tv` only when `safeTransfer` returns. On a caught failure, leave `totalValue` unchanged (the report's fix) and do not pull payment for that token. Do not treat `force` as proof that the balance moved.
 
+## Fix
+
+**Add totalValue only when the collateral transfer succeeds.** `_safeTokenTransfer` now returns false when `force` swallows a reverting `safeTransfer`, and `liquidate` calls `note` only when that return is true. Storage layout is unchanged. `liquidate`'s arguments are unchanged. `forceOn` is unchanged. This reduction has no WETH branch.
+
+```diff
+         if (amount > 1) {
+-            _safeTokenTransfer(creditAccount, token, to, amount - 1, force);
++            bool moved = _safeTokenTransfer(creditAccount, token, to, amount - 1, force);
+             totalValue = 0;
+-            quoted = this.note(tv);
++            if (moved) quoted = this.note(tv);
+             underlying.transferFrom(msg.sender, address(this), quoted);
+         }
+```
+
+```diff
+-    ) internal {
++    ) internal returns (bool) {
+         try CreditAccount(creditAccount).safeTransfer(token, to, amount) {} catch {
+             require(force && forceOn, "CM_TRANSFER_FAILED");
++            return false;
+         }
++        return true;
+     }
+```
+
+**Why it stops the exploit.** The attack still force-liquidates 1,000 WUSD. `transfer` reverts `NotWhitelisted`, the catch returns false, and `note` does not run, so the quote is 0 and `transferFrom` pulls 0 DAI. `run()` still requires `charged == 1_000 ether` and reverts with `totalValue ignored the failed transfer`. The transaction rolls back: the manager's DAI balance stays 0 and the liquidator keeps the 2,000 DAI minted in the constructor. A plain-token liquidation on the same function still quotes 1,000 and delivers `1_000 ether - 1`, leaving 1 wei of dust.
+
+**Provenance.** This is the check Gearbox shipped in [commit 0870705](https://github.com/Gearbox-protocol/gearbox-contracts/commit/08707053a22691388a6c558ce9d805dabd9b244f), after the audited commit `0ac33ba`: `_safeTokenTransfer` returns false from the force catch, and `totalValue` is added only when that call returns true. The MixBytes report marks finding 15 fixed in [0b825ff](https://github.com/Gearbox-protocol/gearbox-contracts/commit/0b825ffb2bc0f30fe47355df1bfa9719c9cf2d2f), but that commit does not change `_transferAssetsTo`. It adds an account-transfer plugin allowlist. This patch does not add a caller denylist. `note()` stays an external self-call so viaIR cannot delete the add, and it runs only after the transfer returns true.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/28208-using-tokens-with-whitelist-function-mixbytes-none-gearbox-p.sol](patch/src/test/28208-using-tokens-with-whitelist-function-mixbytes-none-gearbox-p.sol). [test/28208-using-tokens-with-whitelist-function-mixbytes-none-gearbox-p_patch.sol](test/28208-using-tokens-with-whitelist-function-mixbytes-none-gearbox-p_patch.sol) runs the same `Exploit` against it. The original tests are the control.
+
+```bash
+cd 28208-using-tokens-with-whitelist-function-mixbytes-none-gearbox-p_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_whitelist_tokens_stay_stuck_and_liquidator_is_charged` (control, original code) | PASS: 1000000000000000000000 WUSD stuck, 1000000000000000000000 DAI charged, plain token delivered 999999999999999999999 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `totalValue ignored the failed transfer`; manager DAI stays 0; liquidator keeps 2000000000000000000000 DAI |
+| `test_patched_quoteMatchesTokensThatMoved` (functionality) | PASS: blocked token quotes 0 and pulls 0 DAI; `force=false` reverts `CM_TRANSFER_FAILED`; plain token quotes 1000000000000000000000, delivers 999999999999999999999, and the manager receives 1000000000000000000000 DAI |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on `if (moved) quoted = this.note(tv)`, which is skipped when the transfer returns false.
+
 ## How to reproduce
 
 ```bash

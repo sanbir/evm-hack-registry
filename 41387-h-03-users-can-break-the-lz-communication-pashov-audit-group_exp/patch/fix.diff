@@ -1,0 +1,17 @@
+--- a/test/41387-h-03-users-can-break-the-lz-communication-pashov-audit-group.sol
++++ b/test/41387-h-03-users-can-break-the-lz-communication-pashov-audit-group.sol
+@@ -37,9 +37,11 @@
+     }
+ 
+     function _blockingLzReceive(address buyer) internal {
+-        (bool success,) = address(this).call{gas: gasleft()}(
+-            abi.encodeWithSelector(this.nonblockingLzReceive.selector, buyer)
+-        ); // @> VULN: gasleft() leaves only 1/64 gas if the callee burns its stipend, so the failure store cannot SSTORE
++        bytes memory payload = abi.encodeWithSelector(this.nonblockingLzReceive.selector, buyer);
++        // Keep 30,000 gas for the cold SSTORE in _storeFailedMessage. Do not forward gasleft().
++        uint256 gasAvailable = gasleft();
++        uint256 forwardGas = gasAvailable > 30_000 ? gasAvailable - 30_000 : gasAvailable / 64;
++        (bool success,) = address(this).call{gas: forwardGas}(payload);
+ 
+         if (!success) {
+             _storeFailedMessage();

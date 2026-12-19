@@ -1,0 +1,26 @@
+--- a/test/27450-users-can-avoid-liquidation-while-being-under-the-primary-li.sol
++++ b/test/27450-users-can-avoid-liquidation-while-being-under-the-primary-li.sol
+@@ -102,6 +102,7 @@
+     error SufficientCollateral();
+     error ShortNotFlagged();
+     error MarginCallIneligibleWindow();
++    error InsufficientCollateral();
+ 
+     constructor(Zeth _zeth, address _shorter) {
+         zeth = _zeth;
+@@ -226,9 +227,12 @@
+         yield += short.collateral.mul(uint256(short.zethYieldRate));
+         short.collateral += collateral;
+         short.zethYieldRate = yield.divU80(short.collateral);
+-        // Assign updatedAt
+-        // @> VULN: merging into the last short record sets updatedAt to now, so a flagged underwater short leaves the liquidation window
+-        // FIX: if the short is flagged and the post-merge c-ratio is still under primaryLiquidationCR, revert instead of refreshing updatedAt
++        // Flagged merges follow ShortRecordFacet.combineShorts: still under primaryLiquidationCR
++        // reverts; a healthy result clears the flag before updatedAt is refreshed.
++        if (short.flaggerId != 0) {
++            if (_cRatio(short) < PRIMARY_LIQUIDATION_CR) revert InsufficientCollateral();
++            short.flaggerId = 0;
++        }
+         short.updatedAt = creationTime;
+     }
+ 

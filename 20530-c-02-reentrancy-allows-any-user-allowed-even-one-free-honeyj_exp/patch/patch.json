@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record the HoneyJar claim before minting",
+  "summary": "`claim` now writes `claimed[bundleId_]` and calls `gatekeeper.addClaimed` before `_mintHoneyJarForBear`. The re-entering `onERC721Received` sees the gate already spent, so `_getNumClaimable` returns 0 and the callback mints nothing more.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/0xHoneyJar/bear-cave/blob/89186ce4a7b83a668a0881de8ad6531195275741/src/HibernationDen.sol#L603-L625",
+    "note": "Pashov C-02 (2023-03-01 BearCave) recommended Checks-Effects-Interactions or a nonReentrant modifier on HoneyBox.claim. The shipped HibernationDen.claim (bear-cave @ 89186ce, HoneyBox renamed) does both: solmate nonReentrant, and claimed += / gatekeeper.addClaimed before _mintHoneyJarForBear. This patch applies that accounting reorder. The synthetic Gatekeeper has no consumed-proof map; addClaimed is what _getNumClaimable reads, and moving it above the mint is what makes the re-entry return 0. The solmate guard is not copied: the synthetic file has no ReentrancyGuard base, and once the gate is updated first the callback cannot mint a second jar. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20530-c-02-reentrancy-allows-any-user-allowed-even-one-free-honeyj.sol",
+      "patched": "patch/src/test/20530-c-02-reentrancy-allows-any-user-allowed-even-one-free-honeyj.sol"
+    }
+  ],
+  "test": "test/20530-c-02-reentrancy-allows-any-user-allowed-even-one-free-honeyj_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "did not mint full supply",
+    "label": "Reverts with did not mint full supply: the callback mints nothing more, so run() sees 1 HoneyJar instead of 10 and rolls back"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 200,
+    "title": "Fix: the gate is recorded before the mint",
+    "text": "gatekeeper.addClaimed runs before _mintHoneyJarForBear. The attacker's gate max is 1, so this write spends the only free jar. The onERC721Received callback re-enters claim while that record is already set."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 257,
+      "title": "Same attack: claim the one free jar",
+      "text": "run() calls claim(bundle 1, gate 0, amount 1), the single top-level claim the attacker is entitled to."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 191,
+      "title": "The first claim is for the one entitled jar",
+      "text": "run() calls claim for amount 1. _getNumClaimable reads the gate, which has not been used yet, and returns 1."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 200,
+      "title": "Fix: the gate is recorded before the mint",
+      "text": "claimed[bundleId] and gatekeeper.addClaimed run before any HoneyJar is minted. The gate's claimed count is now 1, equal to its max."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 203,
+      "title": "The mint still calls the recipient",
+      "text": "_mintHoneyJarForBear mints that one jar through _safeMint, which calls the attacker's onERC721Received."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 193,
+      "title": "The re-entry is owed nothing",
+      "text": "The callback calls claim again. _getNumClaimable now sees the gate already at its max and returns 0, so this call returns 0 and mints nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 264,
+      "title": "run() rejects the single jar",
+      "text": "The attacker holds 1 HoneyJar, not 10. require(minted == MAX_HONEYJAR) reverts with did not mint full supply, and the whole run rolls back: 0 minted, claimed 0."
+    }
+  ]
+}

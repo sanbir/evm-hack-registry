@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record the moved feeder's index during swap-and-pop",
+  "summary": "`_removeFeeder` now requires the stored index to point at that feeder, and when the feeder is not last it copies the last feeder into the slot and sets `feederPositionMap[lastFeeder].index` before `pop`. Removing a middle feeder no longer leaves a stale index, so the moved feeder can be removed next.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/parallel-finance/paraspace-core/commit/780ff7944f04fa55a6bb4e01ef2ffbb10f805983",
+    "note": "ParaSpace shipped this in paraspace-core #263 (780ff794, fix: nftOracle remove feeder invalid access): _removeFeeder requires feeders[index] == _feeder, and when the feeder is not last it writes feederPositionMap[lastFeeder].index = feederIndex before pop. The same commit also added onlyRole(DEFAULT_ADMIN_ROLE) on removeFeeder and a removeFeeders batch. Those are omitted: this reduction has no AccessControl, and an owner check would not stop the model because the exploit deploys the oracle. The Code4rena recommendation was the one-line index write inside the old if; the patch follows the shipped function body. Sponsor yubo-ruan confirmed the finding (code-423n4/2022-11-paraspace-findings#79)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/25723-h-01-data-corruption-in-nftfloororacle-denial-of-service-cod.sol",
+      "patched": "patch/src/test/25723-h-01-data-corruption-in-nftfloororacle-denial-of-service-cod.sol"
+    }
+  ],
+  "test": "test/25723-h-01-data-corruption-in-nftfloororacle-denial-of-service-cod_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "C map not updated",
+    "label": "Reverts with C map not updated: after removing B, C's index is 1, so the exploit's require that it is still 2 rolls the run back and leaves the feeder list empty"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 53,
+    "title": "Fix: the moved feeder's index is written",
+    "text": "C was copied into B's slot. feederPositionMap[C].index is set to that slot (1) before pop, so the map matches the array of length 2."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "Same attack: seed feeders A, B, and C",
+      "text": "run() registers the three feeders at indices 0, 1, and 2, the same setup as the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Remove the middle feeder B",
+      "text": "removeFeeder(B) still moves the last feeder into B's slot. C leaves index 2."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 52,
+      "title": "C is copied into B's slot",
+      "text": "feeders[1] becomes C. The array length will drop to 2 on pop. The old code stopped after this copy and left C's map index at 2."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 53,
+      "title": "Fix: C's map index becomes 1",
+      "text": "feederPositionMap[C].index is set to the slot C just moved into. The map and the array now agree, so a later removeFeeder(C) would hit index 1 instead of reading past the end."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "The stale-index check reverts",
+      "text": "run() still requires indexOf(C) == 2. The index is 1, so the call reverts with C map not updated and the whole run rolls back. The feeder list stays empty; C is not left registered."
+    }
+  ]
+}

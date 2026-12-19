@@ -1,0 +1,11 @@
+--- a/test/41479-h-5-incoming-redemption-assets-not-being-tracked-when-repurc.sol
++++ b/test/41479-h-5-incoming-redemption-assets-not-being-tracked-when-repurc.sol
+@@ -93,7 +93,7 @@
+     }
+ 
+     function repurchase(uint256 amount) external {
+-        lockUnchecked(amount, msg.sender);
++        lockFrom(amount, msg.sender); // FIX: incoming RA is added to locked
+         require(pa.transfer(msg.sender, amount), "pa out");
+         ds.mint(msg.sender, amount);
+     }

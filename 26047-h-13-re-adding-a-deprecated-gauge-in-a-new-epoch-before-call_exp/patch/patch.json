@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject gauge add and remove until this cycle's rewards are queued",
+  "summary": "addGauge and removeGauge revert with RewardsNotQueued while the current cycle is newer than FlywheelGaugeRewards.gaugeCycle, the gate Maia put on BaseV2GaugeManager. The re-add in run() hits that check before _totalWeight is rewritten, so the stale total is never used and the whale's rewards are not frozen.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Maia-DAO/eco-c4-contest/commit/15ba5ab586e5778e5aaa1e851ff9471213b034ad",
+    "note": "Code4rena H-13 (issue 639) said to re-add gauges only after rewards are queued. Maia shipped rewardsAreQueuedForThisCycle on BaseV2GaugeManager.addGauge and removeGauge (PR 7, commit 15ba5ab); hermes-v2 still has that modifier. This reduction has no gauge manager and calls ERC20Gauges directly, so the same check sits on those two functions. The flywheel is deployed after the gauge token, so rewards is bound once from the flywheel constructor instead of an immutable on the manager. The clock is mockNow and the cycle is 1000 seconds, so the comparison uses _now()/gaugeCycleLength (the contest formula) rather than hermes-v2's later hardcoded 1 weeks. gaugeCycle is seeded from mockNow at construction, matching FlywheelGaugeRewards; setNow(CYCLE) is moved before that deploy so the seed is the cycle of the initial addGauge. CREATE order is unchanged. The weight write in _addGauge is untouched."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26047-h-13-re-adding-a-deprecated-gauge-in-a-new-epoch-before-call.sol",
+      "patched": "patch/src/test/26047-h-13-re-adding-a-deprecated-gauge-in-a-new-epoch-before-call.sol"
+    }
+  ],
+  "test": "test/26047-h-13-re-adding-a-deprecated-gauge-in-a-new-epoch-before-call_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "RewardsNotQueued",
+    "label": "Reverts with RewardsNotQueued: the re-add never lands, total weight stays 4e18, and no reward tokens are minted"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/26047-h-13-re-adding-a-deprecated-gauge-in-a-new-epoch-before-call.sol",
+    "line": 221,
+    "occurrence": 2,
+    "title": "Fix: re-adding before this cycle is queued reverts",
+    "text": "Cycle 3 has started and queueRewardsForCycle has not run, so the floor cycle is newer than FlywheelGaugeRewards.gaugeCycle. addGauge reverts with RewardsNotQueued before _writeGaugeWeight touches _totalWeight. The stale stored total is never read, and the whale gauge is not booked more than the pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/26047-h-13-re-adding-a-deprecated-gauge-in-a-new-epoch-before-call.sol",
+      "line": 472,
+      "title": "Deprecate the small gauge after cycle 1 was queued",
+      "text": "removeGauge still runs. This cycle's rewards are already queued, so the new gate passes and the small gauge's weight is subtracted from the total. Its own vote weight stays in storage."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/26047-h-13-re-adding-a-deprecated-gauge-in-a-new-epoch-before-call.sol",
+      "line": 477,
+      "title": "Cycle 2 pays the whale the whole pool",
+      "text": "With only the whale active, queueRewardsForCycle books it 100e18 and the claim succeeds. Honest queuing is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/26047-h-13-re-adding-a-deprecated-gauge-in-a-new-epoch-before-call.sol",
+      "line": 480,
+      "title": "A new cycle starts before rewards are queued",
+      "text": "advanceCycle moves the clock into cycle 3. FlywheelGaugeRewards.gaugeCycle is still the cycle 2 value."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/26047-h-13-re-adding-a-deprecated-gauge-in-a-new-epoch-before-call.sol",
+      "line": 481,
+      "title": "The attack re-adds the deprecated gauge before queuing",
+      "text": "addGauge(gauge1) is the same call as before, still ahead of queueRewardsForCycle, with the gauge's 1e18 vote weight preserved."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/26047-h-13-re-adding-a-deprecated-gauge-in-a-new-epoch-before-call.sol",
+      "line": 221,
+      "occurrence": 2,
+      "title": "Fix: the re-add reverts with RewardsNotQueued",
+      "text": "The floor of this cycle is newer than gaugeCycle, so the check reverts. _totalWeight is not rewritten, nothing is queued for cycle 3, and the whale's rewards are not frozen. Total weight stays 4e18."
+    }
+  ]
+}

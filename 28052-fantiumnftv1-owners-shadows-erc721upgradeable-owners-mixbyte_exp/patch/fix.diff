@@ -1,0 +1,21 @@
+--- a/test/28052-fantiumnftv1-owners-shadows-erc721upgradeable-owners-mixbyte.sol
++++ b/test/28052-fantiumnftv1-owners-shadows-erc721upgradeable-owners-mixbyte.sol
+@@ -52,16 +52,13 @@
+     Proceeds public token;
+     uint256 public proceeds;
+ 
+-    // Child mapping. Same name as ERC721Upgradeable._owners, different slot.
+-    mapping(uint256 => address) internal _owners;
+-
+     constructor(Proceeds token_) {
+         token = token_;
+     }
+ 
+     function exists(uint256 _tokenId) public view returns (bool) {
+-        // @> VULN: reads FantiumNFTV1._owners, which mint never writes
+-        return _owners[_tokenId] != address(0);
++        // FIX: ownerOf reads ERC721Upgradeable._owners, the mapping mint writes.
++        return ownerOf(_tokenId) != address(0);
+     }
+ 
+     function mint(address to, uint256 tokenId) external {

@@ -71,6 +71,48 @@ The restoration server loses 100. The requester pays nothing. Pointing every req
 
 Reject a contract target before paying the fee, which is what `fulfillChecked` does.
 
+## Fix
+
+**Reject a contract target before spending the restoration fee.** `fulfill` reverts with `restoration is disabled for contract account` when `target.code.length` is not zero, before `balance` is reduced and before the fee token is transferred. That is the only change: the storage layout and the external interface stay as they are. This is the check kairos ships in `GetRestorationProof` ([20f5871e52](https://github.com/overprotocol/kairos/blob/20f5871e5203db3b533ef19052e1e9a5f2f6fffa/internal/ethapi/api.go#L2287-L2290)).
+
+```diff
+     function fulfill(address target) external {
++        // A contract target is rejected before the fee is spent.
++        if (target.code.length != 0) {
++            revert("restoration is disabled for contract account");
++        }
+         require(balance >= FEE, "server balance");
+         balance -= FEE;
+-        // @> VULN: a contract target is not rejected before the server's fee is spent.
+         token.transfer(stuck, FEE);
+-        if (target.code.length != 0) {
+-            return;
+-        }
+     }
+```
+
+**Why it stops the exploit.** `run()` funds the server with 100 and calls `fulfill` on a contract target. The patched call reverts with `restoration is disabled for contract account` before the transfer, so the box stays at 0 and the mint and `fund` roll back. After a fresh mint of 100, the same `fulfill` reverts again: server balance 100, server token balance 100, box 0. An account with no code still pays once (box 100, server balance 0). A contract target in between reverts and leaves that 100 in place, and a later account with no code pays a second 100 (box 200, server balance 0).
+
+**Provenance.** Spearbit asked `GetRestorationProof` to reject a contract address before a proof is built. Commit `20f5871e52` (`Add state expiry feature`) does that: a non-empty code hash returns `restoration is disabled for contract account` before any proof work, and again for each historical state. The parent of that commit has no `GetRestorationProof`. The lines the finding cites (`api.go` L800–L848) are an earlier draft; the published function is at L2282. This file has no proof builder, so the patch puts that check and that error in `fulfill`, which is where the 100 moves. `fulfillChecked` still returns without paying. A bare return in `fulfill`, matching `fulfillChecked`, keeps the fee too, but via-IR compiled that body onto `fulfillChecked`'s lines, so the changed lines never showed up in the patched recording. The revert is the error the client returns, and it is the line this run hits. No caller list was added.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/40985-malicious-request-could-burn-restoration-server-gas-fees-spe.sol](patch/src/test/40985-malicious-request-could-burn-restoration-server-gas-fees-spe.sol);
+[test/40985-malicious-request-could-burn-restoration-server-gas-fees-spe_patch.sol](test/40985-malicious-request-could-burn-restoration-server-gas-fees-spe_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 40985-malicious-request-could-burn-restoration-server-gas-fees-spe_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_contract_target_sticks_server_fee` (control, original code) | PASS: box 100, server balance 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `restoration is disabled for contract account`; after a fresh mint, box 0, server balance 100, server tokens 100 |
+| `test_patched_eoaTargetStillPaysFee` (functionality) | PASS: an account with no code pays 100; a contract target reverts and leaves the next 100; a later account with no code pays the second 100 (box 200, server balance 0) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed server. "Go to the fix" stops on the revert that rejects a contract target before the fee is transferred.
+
 ## How to reproduce
 
 ```bash

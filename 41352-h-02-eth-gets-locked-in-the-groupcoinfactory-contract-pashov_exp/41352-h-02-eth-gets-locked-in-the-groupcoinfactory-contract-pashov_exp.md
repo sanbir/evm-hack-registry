@@ -74,6 +74,42 @@ The factory holds 1,616,692,000,000,000 wei that buyers paid and that the Uniswa
 
 Wrap `address(this).balance` after the launch checks, or add a sweep for the surplus. The report's note that an `onlyOwner` sweep assumes a trusted owner is still true. The wrap itself should not leave a remainder.
 
+## Fix
+
+**Wrap the factory's full ETH balance on launch.** `launchGroupCoinToUniswapV3` deposits `address(this).balance` into WETH. That is the only change on `GroupcoinFactory`. The storage layout and the external interface stay as they are, and `GroupcoinFactoryFixed` is left as written.
+
+```diff
+     function launchGroupCoinToUniswapV3(uint256 tokenId) external {
+         require(tokenId == tokenId, "id");
+         require(address(this).balance >= config.token1Amount, "short");
+-        // @> VULN: only config.token1Amount is wrapped, so every wei above that stays in the factory with no withdraw
+-        IWETH9(WETH).deposit{ value: config.token1Amount }();
++        // FIX: wrap the whole balance so ETH above config.token1Amount is not left behind
++        IWETH9(WETH).deposit{ value: address(this).balance }();
+     }
+```
+
+**Why it stops the exploit.** The run pays 1.001616692 ETH for 8,357,110 tokens and then requires the factory's WETH balance to equal 1 ETH. The patched deposit wraps 1.001616692 ETH, so `require(wrapped == TOKEN1, "wrapped")` reverts. The payment is rolled back: the factory's native balance is 0 and its WETH balance is 0. The same payment, sent through `buy` and `launchGroupCoinToUniswapV3` directly, wraps 1001616692000000000 wei and leaves a native balance of 0.
+
+**Provenance.** Pashov H-02 recommends an `onlyOwner` withdraw and says that assumes a trusted owner ([Groupcoin security review](https://github.com/pashov/audits/blob/master/team/md/Groupcoin-security-review.md)). The report records no client response and no fix commit, and no public `GroupcoinFactory` patch was found. The finding says the launch is supposed to supply all ETH received from sales as liquidity. This patch does that by depositing `address(this).balance`, the same wrap `GroupcoinFactoryFixed` in this file already uses. An `onlyOwner` sweep would leave `Exploit.run()` unchanged, because that run never withdraws and the exploit is the contract that deploys the factory. No caller denylist was added.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/41352-h-02-eth-gets-locked-in-the-groupcoinfactory-contract-pashov.sol](patch/src/test/41352-h-02-eth-gets-locked-in-the-groupcoinfactory-contract-pashov.sol);
+[test/41352-h-02-eth-gets-locked-in-the-groupcoinfactory-contract-pashov_patch.sol](test/41352-h-02-eth-gets-locked-in-the-groupcoinfactory-contract-pashov_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 41352-h-02-eth-gets-locked-in-the-groupcoinfactory-contract-pashov_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_leaves_1616692000000000_wei_locked` (control, original code) | PASS: factory native balance 1616692000000000 wei, WETH credit 1 ETH |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `wrapped`; factory native 0, WETH 0, payment returned |
+| `test_patched_launchWrapsTheFullPayment` (functionality) | PASS: 1 ETH payment wraps 1 ETH and leaves 0 native; 1.001616692 ETH wraps 1001616692000000000 wei and leaves 0 native; 0.5 ETH still reverts with `short` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed factory. "Go to the fix" stops on the deposit that sends `address(this).balance`.
+
 ## How to reproduce
 
 ```bash

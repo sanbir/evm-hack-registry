@@ -1,0 +1,26 @@
+--- a/test/20018-h-03-when-the-challenge-is-successful-the-user-can-send-toke.sol
++++ b/test/20018-h-03-when-the-challenge-is-successful-the-user-can-send-toke.sol
+@@ -176,6 +176,13 @@
+             cooldown = expiration;
+         }
+         return balance;
++    }
++
++    function _restrictMinting(uint256 period) internal {
++        uint256 horizon = block.timestamp + period;
++        if (horizon > cooldown) {
++            cooldown = horizon;
++        }
+     }
+ 
+     function notifyChallengeSucceeded(address _bidder, uint256 /*_bid*/, uint256 _size)
+@@ -192,6 +199,9 @@
+         uint256 volumeZCHF = (_size * price) / 1e18;
+         uint256 repayment = minted < volumeZCHF ? minted : volumeZCHF;
+         minted -= repayment;
++        // Give time for additional challenges before the owner can mint again. In particular,
++        // the owner might have added collateral only seconds before the challenge ended, preventing a close.
++        _restrictMinting(3 days);
+         internalWithdrawCollateral(_bidder, _size);
+         return (owner, volumeZCHF, volumeZCHF, repayment, 0);
+     }

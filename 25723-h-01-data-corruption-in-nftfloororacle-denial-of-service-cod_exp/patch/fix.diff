@@ -1,0 +1,35 @@
+--- a/test/25723-h-01-data-corruption-in-nftfloororacle-denial-of-service-cod.sol
++++ b/test/25723-h-01-data-corruption-in-nftfloororacle-denial-of-service-cod.sol
+@@ -4,10 +4,10 @@
+ /*  ParaSpace - [H-01] Data corruption in NFTFloorOracle; Denial of Service
+     (Code4rena 2022-11-paraspace; #25723, reporter csanuragjain)
+     SYNTHETIC, cheatcode-free reduction for the EVM Playground.
+-    Root cause: _removeFeeder swap+pops the feeders array but does NOT update the
+-    moved feeder's index in feederPositionMap. Subsequent remove of the moved
+-    feeder OOBs / no-ops incorrectly - data corruption + removal DoS.
+-    Vulnerable _removeFeeder body preserved verbatim (@>). */
++    The original _removeFeeder swap+popped without updating the moved feeder's
++    index, so a later remove read past the array. This copy follows paraspace-core
++    780ff794: require the stored index matches, and if the feeder is not last,
++    write feederPositionMap[lastFeeder].index before pop. */
+ 
+ contract NFTFloorOracle {
+     struct FeederPosition {
+@@ -46,11 +46,13 @@
+     function _removeFeeder(address _feeder) internal {
+         require(feederPositionMap[_feeder].registered, "not exist");
+         uint8 feederIndex = feederPositionMap[_feeder].index;
+-        if (feederIndex >= 0 && feeders[feederIndex] == _feeder) {
+-            feeders[feederIndex] = feeders[feeders.length - 1]; // @> VULN: swap without updating moved feeder's index in map
+-            // FIX: feederPositionMap[feeders[feederIndex]].index = feederIndex;
+-            feeders.pop();
++        require(feeders[feederIndex] == _feeder, "NFTOracle: feeder mismatched");
++        address lastFeeder = feeders[feeders.length - 1];
++        if (_feeder != lastFeeder) {
++            feeders[feederIndex] = lastFeeder;
++            feederPositionMap[lastFeeder].index = feederIndex;
+         }
++        feeders.pop();
+         delete feederPositionMap[_feeder];
+     }
+ 

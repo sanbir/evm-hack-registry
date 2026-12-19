@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep the rollover bid's submitted price",
+  "summary": "`_fillRevealedBidsForAuctionClearing` no longer stores `type(uint256).max` on a rollover bid. It keeps the submitted price and reverts if that price is already the maximum, the value that overflows the clearing average. The run's check that the price became the maximum then reverts, and the 1000 purchase tokens are not left in the auction.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sigp/public-audits/blob/master/reports/term-finance/term1/review.pdf",
+    "note": "Sigma Prime TRM-05 says rollover bids were overwritten to type(uint256).max in _fillRevealedBidsForAuctionClearing and that the finding was resolved in PR 681. The public term-finance-contracts history does not contain PR 681 or the audited commit e57734f. The shipped locker copies bid.bidPriceRevealed through _truncateBidStruct and does not assign uint256 max (https://github.com/term-finance/term-finance-contracts/blob/main/contracts/TermAuctionBidLocker.sol). TermAuctionFixed in this file is that return-unchanged fix and is left unchanged. An identity return is deleted by via-IR here, so the patched TermAuction keeps the submitted price and reverts when it is already uint256 max, the only value the bug wrote and the value that overflows (offer + price) / 2 for any positive offer. Submitted 120 passes that check."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26295-rollover-bids-are-set-to-maximum-price-causing-reverts-sigma.sol",
+      "patched": "patch/src/test/26295-rollover-bids-are-set-to-maximum-price-causing-reverts-sigma.sol"
+    }
+  ],
+  "test": "test/26295-rollover-bids-are-set-to-maximum-price-causing-reverts-sigma_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "price is max",
+    "label": "Reverts with price is max: the rollover stays at 120, so the mint of 1000 purchase tokens is rolled back"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/26295-rollover-bids-are-set-to-maximum-price-causing-reverts-sigma.sol",
+    "line": 50,
+    "title": "Fix: the submitted price is kept",
+    "text": "The rollover branch no longer writes type(uint256).max. require(bid.bidPriceRevealed != type(uint256).max) passes for the submitted 120, and that 120 is what the function returns."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/26295-rollover-bids-are-set-to-maximum-price-causing-reverts-sigma.sol",
+      "line": 112,
+      "title": "Same run: 1000 purchase tokens are minted",
+      "text": "run() starts as before. The auction is funded with 1000e18, the amount a successful clear would pay to the bidder."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/26295-rollover-bids-are-set-to-maximum-price-causing-reverts-sigma.sol",
+      "line": 113,
+      "title": "Fill the rollover submitted at 120",
+      "text": "The bid is still marked rollover and still carries the submitted price of 120."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/26295-rollover-bids-are-set-to-maximum-price-causing-reverts-sigma.sol",
+      "line": 48,
+      "title": "The rollover branch is taken",
+      "text": "isRollover is true, so the fill takes the branch that used to overwrite the price."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/26295-rollover-bids-are-set-to-maximum-price-causing-reverts-sigma.sol",
+      "line": 50,
+      "title": "Fix: 120 is not replaced with the maximum",
+      "text": "The branch checks the submitted price instead of storing type(uint256).max. 120 is not the maximum, so the require passes and the bid is returned at 120."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/26295-rollover-bids-are-set-to-maximum-price-causing-reverts-sigma.sol",
+      "line": 116,
+      "title": "The run required the maximum price",
+      "text": "require(filled.bidPriceRevealed == type(uint256).max) fails. The revert rolls the mint back, so the auction holds 0 purchase tokens and the bidder holds 0."
+    }
+  ]
+}

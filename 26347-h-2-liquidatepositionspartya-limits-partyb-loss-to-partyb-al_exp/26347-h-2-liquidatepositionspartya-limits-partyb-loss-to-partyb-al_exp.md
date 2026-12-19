@@ -75,6 +75,73 @@ Other users' cash backs a credit the protocol did not receive funds for. PartyB 
 
 Sum the signed PnL of every position for a partyB, then apply that one net to the allocated balance. Do not cap each loss against the balance left by the previous position in the same liquidation.
 
+## Fix
+
+**Settle partyB's positions as one net before capping the loss.** `liquidate` adds each position's signed upnl to `settlement`. `withdraw` applies that one net: a positive net is credited, and a negative net is deducted up to the allocated balance. `settlement` is appended after `lastDeducted`. The `liquidate` and `withdraw` signatures are unchanged. When a loss is larger than the allocated balance, `withdraw` returns 0 and leaves the unpaid remainder in `settlement`, so a later `liquidate` still nets against it.
+
+```diff
+     int256 public allocated;
+     uint256 public lastDeducted;
++    int256 public settlement;
+
+     function liquidate(int256 upnl) external {
+         if (upnl < 0) {
+             uint256 amount = uint256(-upnl);
+-            uint256 bal = allocated > 0 ? uint256(allocated) : 0;
+-            uint256 amountToDeduct = amount < bal ? amount : bal;
+-            allocated -= int256(amountToDeduct);
+-            // @> VULN: the loss is capped by partyB's current allocated balance, so a loss that lands before a profit is dropped.
+-            lastDeducted = amountToDeduct;
++            settlement -= int256(amount); // FIX: book the full loss; the cap applies to the net in withdraw
++            lastDeducted = amount;
+         } else {
+-            allocated += upnl;
++            settlement += upnl;
+         }
+     }
+
+     function withdraw(address to) external returns (uint256 paid) {
+-        require(allocated > 0, "zero");
++        if (settlement > 0) {
++            allocated += settlement;
++            settlement = 0;
++        } else if (settlement < 0) {
++            uint256 amount = uint256(-settlement);
++            uint256 bal = allocated > 0 ? uint256(allocated) : 0;
++            uint256 amountToDeduct = amount < bal ? amount : bal;
++            allocated -= int256(amountToDeduct);
++            lastDeducted = amountToDeduct;
++            settlement = -int256(amount - amountToDeduct);
++        }
++        if (allocated <= 0) return 0;
+         paid = uint256(allocated);
+         allocated = 0;
+         cash.transfer(to, paid);
+```
+
+**Why it stops the exploit.** The run liquidates -960 while the allocated balance is 0, then liquidates +1000. The 960 is booked (`lastDeducted` is 960) and the settlement net is +40. `withdraw` transfers 40, and 960 remains in the book. `require(deducted == 0, "deducted")` fails. The revert rolls the 40 transfer back, and the exploit's pulled amount stays 0.
+
+**Provenance.** This is the settlement [SYMMIO shipped in symmio-core#36](https://github.com/SYMM-IO/symmio-core/pull/36). `liquidatePositionsPartyA` sums each position's signed PnL into `settlementStates[partyA][partyB].amount`, and `settlePartyALiquidation` applies that net, capping a net loss at the allocated balance. Commit `0e99564` corrects the profit/loss sign of that sum. This reduction has no quote batch and no CVA, so `liquidate` is the accumulator and `withdraw` is the settlement. The audit recommendation was the same netting. The rest of the pull request (the dispute flow, liquidation types, and CVA) is outside this bug.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/26347-h-2-liquidatepositionspartya-limits-partyb-loss-to-partyb-al.sol](patch/src/test/26347-h-2-liquidatepositionspartya-limits-partyb-loss-to-partyb-al.sol);
+[test/26347-h-2-liquidatepositionspartya-limits-partyb-loss-to-partyb-al_patch.sol](test/26347-h-2-liquidatepositionspartya-limits-partyb-loss-to-partyb-al_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 26347-h-2-liquidatepositionspartya-limits-partyb-loss-to-partyb-al_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_inflated_balance` (control, original code) | PASS: deducted 0, pulled 1000e18, fair 40e18, control book keeps 960e18, extra taken 960e18 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `deducted`; pulled stays 0. A withdraw between -960 and +1000 pays 0, the unpaid 960 stays in settlement, and the later withdraw pays 40e18 and leaves 960e18 |
+| `test_patched_netSettlementPaysFairBalance` (functionality) | PASS: loss-then-profit and profit-then-loss both pay 40e18 and leave 960e18; a lone profit pays 1000e18 |
+| `test_patched_netLossCappedAtAllocatedBalance` (functionality) | PASS: a 960 loss against 0 pays 0, leaves the 960 in settlement, and keeps 1000e18; a 250 loss against a 100e18 credit deducts 100e18, leaves 150e18 unpaid, and pays 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed book. "Go to the fix" stops on the settlement subtraction that books the full 960 loss.
+
 ## How to reproduce
 
 ```bash

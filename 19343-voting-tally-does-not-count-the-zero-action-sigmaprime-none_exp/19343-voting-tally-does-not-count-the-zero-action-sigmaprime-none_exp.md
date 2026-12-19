@@ -80,6 +80,51 @@ The sink receives 1000 GUILD that a majority of the 100 locked votes did not app
 
 Require `_votingPowerForProposalExecution >= 50` in `setConfig`, or tally from index 0 and keep a winner only when its votes are a majority of locked power. Sigma Prime records the fix on PR 192.
 
+## Fix
+
+**Count action 0 and require a majority of locked votes.** `endProposal` now adds every `totalVotes` entry, including action 0, and a non-zero action wins only when its votes are at least half of `totalLocked`. The stored `executionPercent` stays 30, so `getVotingPowerForProposalExecution()` still returns 30; the 50-vote floor is local to the tally. Storage layout and the external interface are unchanged. `ERC20GuildFixed` is untouched.
+
+```diff
+     function endProposal(bytes32 proposalId) external {
+         require(proposals[proposalId].endTime < block.timestamp, "open");
+         uint256 winning = 0;
+-        uint256 i = 1;
++        uint256 i = 0;
+         uint256 scanned = 0;
+-        // @> VULN: tally starts at i = 1, so the zero action is never scanned
+-        for (i = 1; i < proposals[proposalId].totalVotes.length; i++) {
++        // FIX: count action 0, and floor the bar at half of totalLocked (DXD-06).
++        uint256 needed = getVotingPowerForProposalExecution();
++        uint256 majority = (totalLocked * 50) / 100;
++        if (needed < majority) needed = majority;
++        for (i = 0; i < proposals[proposalId].totalVotes.length; i++) {
+             scanned += proposals[proposalId].totalVotes[i];
+             if (
+-                proposals[proposalId].totalVotes[i] >= getVotingPowerForProposalExecution() &&
++                proposals[proposalId].totalVotes[i] >= needed &&
+                 proposals[proposalId].totalVotes[i] > proposals[proposalId].totalVotes[winning]
+             ) winning = i;
+         }
+```
+
+**Why it stops the exploit.** The attack seeds 29 votes on action 0 and 30 on action 1, with 100 locked. The old loop scanned only the 30 and paid 1000 GUILD because 30 met the stored bar and beat 29. The patched tally scans 59. `needed` is 50, so action 1's 30 votes fail the check, `winningAction` stays 0, and `paid` stays 0. `run()` then requires `scanned + omitted == 59`. Scanned is 59 and the action-0 getter is still 29, so that check reverts with `full total` and the guild keeps its 1000 GUILD. A later action with 60 votes, above half of the 100 locked and above action 0, still pays the 1000 GUILD. 40 votes, which clear the stored 30 bar, pay nothing.
+
+**Provenance.** Sigma Prime DXD-06 recommends tallying from `i = 0`, or `require(_votingPowerForProposalExecution >= 50)` in `setConfig` ([review.pdf](https://github.com/sigp/public-audits/blob/master/reports/dxdao/erc20-guild/review.pdf)). The report's resolution says the issue was fixed on [PR 192](https://github.com/DXgovernance/dxdao-contracts/pull/192). That pull request makes option 0 a real No vote and starts the loop at 0. Current `BaseERC20Guild.endProposal` on `main` still elects a later option when it meets `getVotingPowerForProposalExecution()` and strictly beats option 0, so 30 versus 29 at a 30 percent bar still wins. This contract has no `setConfig`, and `executionPercent` is already 30, so the patch floors the bar inside `endProposal` at half of `totalLocked` and counts action 0 in the scan. The Remediation note that Sigma Prime records the fix on PR 192 is what the report says; that pull request is not the 50 percent `setConfig` require.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/19343-voting-tally-does-not-count-the-zero-action-sigmaprime-none.sol](patch/src/test/19343-voting-tally-does-not-count-the-zero-action-sigmaprime-none.sol). [test/19343-voting-tally-does-not-count-the-zero-action-sigmaprime-none_patch.sol](test/19343-voting-tally-does-not-count-the-zero-action-sigmaprime-none_patch.sol) runs the same `Exploit` against it. The original tests are the control.
+
+```bash
+cd 19343-voting-tally-does-not-count-the-zero-action-sigmaprime-none_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_zero_action_omitted_and_payout_flips` (control, original code) | PASS: action 1 wins, scanned total 30, sink receives 1000 GUILD |
+| `test_patched_exploitBlocked` (same votes, patched code) | PASS: scanned 59, winner 0, paid 0, treasury keeps 1000 GUILD; `run()` reverts with `full total` |
+| `test_patched_majorityStillPays` (functionality) | PASS: 40 votes pay 0; 60 votes win and pay 1000 GUILD |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed tally. "Go to the fix" stops on the comparison that rejects action 1's 30 votes.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/19343-voting-tally-does-not-count-the-zero-action-sigmaprime-none.md

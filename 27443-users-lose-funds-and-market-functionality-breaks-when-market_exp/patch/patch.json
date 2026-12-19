@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refund the order owner before unlinking a far-from-oracle cancel",
+  "summary": "cancelOrderFarFromOracle now credits the bid amount back to the order owner and reverts if that order is not active, then unlinks it, the same refund LibOrders.cancelBid performs. The attack's check that Bob's escrow stayed at 0 therefore reverts, and the 1000 units are not left locked in the OrderBook.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-07-dittoeth/blob/ca3c5bf8e13d0df6a2c1f8a9c66ad95bbad35bce/contracts/facets/OrdersFacet.sol",
+    "note": "CodeHawks #27443 recommended gating the cancel on orderId minus reusable ids. That check does not return escrow, and this reduction has no reusable-id chain (finding #27444). The later DittoETH OrdersFacet routes cancelOrderFarFromOracle through cancelManyBids, which calls LibOrders.cancelBid: refuse a Cancelled or Matched order, credit vaultUser[vault][bid.addr].ethEscrowed, then unlink. This patch applies that refund to the synthetic bid (escrowed[bid.addr] += bid.amount, then _unlinkAndCancel) and the same not-active guard, so a second cancel cannot credit the amount again. The later function is also onlyAdminOrDAO; this patch does not add a caller restriction. The synthetic has no separate admin, and the fund loss is the missing credit. Anyone can still cancel the last order once orderId >= 65000, but the owner is refunded and can withdraw."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27443-users-lose-funds-and-market-functionality-breaks-when-market.sol",
+      "patched": "patch/src/test/27443-users-lose-funds-and-market-functionality-breaks-when-market.sol"
+    }
+  ],
+  "test": "test/27443-users-lose-funds-and-market-functionality-breaks-when-market_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bob was refunded - bug not triggered",
+    "label": "Reverts with bob was refunded - bug not triggered: the cancel credits Bob's 1000 back, so those units are not left locked in the OrderBook"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/27443-users-lose-funds-and-market-functionality-breaks-when-market.sol",
+    "line": 151,
+    "title": "Fix: the order owner's escrow is credited before the order is unlinked",
+    "text": "escrowed[bid.addr] increases by the bid's 1000 before _unlinkAndCancel. Bob's escrow is 1000 again, so the order is cancelled without stranding the deposit. A second call reverts with not active and does not credit the amount twice."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/27443-users-lose-funds-and-market-functionality-breaks-when-market.sol",
+      "line": 219,
+      "title": "Bob deposits 1000 into the market",
+      "text": "run() starts as before. Bob deposits 1000 units, crediting his escrowed balance."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27443-users-lose-funds-and-market-functionality-breaks-when-market.sol",
+      "line": 220,
+      "title": "Bob places a bid using all 1000",
+      "text": "Bob places a limit bid for his full 1000. His free escrow drops to 0 and the 1000 is locked into the order."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27443-users-lose-funds-and-market-functionality-breaks-when-market.sol",
+      "line": 228,
+      "title": "The market's orderId counter reaches 65000",
+      "text": "The shared orderId counter is set to 65000, which is what enables cancelOrderFarFromOracle."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27443-users-lose-funds-and-market-functionality-breaks-when-market.sol",
+      "line": 232,
+      "title": "Anyone cancels Bob's now-last-remaining bid",
+      "text": "An unrelated caller invokes cancelOrderFarFromOracle on Bob's bid. There is still no ownership check."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/27443-users-lose-funds-and-market-functionality-breaks-when-market.sol",
+      "line": 151,
+      "title": "Fix: Bob's escrow is credited before the order is unlinked",
+      "text": "The patched path credits escrowed[bob] by the order's 1000, then marks the order Cancelled. The deposit is no longer stranded."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27443-users-lose-funds-and-market-functionality-breaks-when-market.sol",
+      "line": 236,
+      "title": "The attack's own check reverts",
+      "text": "run() requires Bob's escrow to still be 0. It is 1000, so the call reverts with bob was refunded - bug not triggered and the deposit is rolled back. The OrderBook is not left holding 1000."
+    }
+  ]
+}

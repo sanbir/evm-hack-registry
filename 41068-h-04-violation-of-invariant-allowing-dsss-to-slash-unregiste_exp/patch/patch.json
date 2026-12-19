@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Re-check operator registration when finalizing a slash",
+  "summary": "finalizeSlashing() now requires the operator is still registered to the DSS, the check Karak added before finalizing. Once unregisterOperatorFromDSS has cleared that flag, the queued slash reverts with not registered and slashedCount stays 0.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-09-karak-mitigation/blob/main/README.md",
+    "note": "Karak's H-04 mitigation (commit 69644a7b1c3607aea5f876d9ee6be24035c1d9d2, confirmed in code-423n4/2024-09-karak-mitigation-findings#14) calls checkIfOperatorIsRegInRegDSS before finalizeSlashing, which reverts OperatorNotValidatingForDSS if the operator has unregistered. The same commit also skips vaults that are no longer staked. The auditor recommendation was different: block unregisterOperatorFromDSS while a slash is pending. This reduction has no custom errors and no per-vault balances, so the patch uses the file's existing \"not registered\" require. That is the check this attack hits. The vault-skip is not modeled."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41068-h-04-violation-of-invariant-allowing-dsss-to-slash-unregiste.sol",
+      "patched": "patch/src/test/41068-h-04-violation-of-invariant-allowing-dsss-to-slash-unregiste.sol"
+    }
+  ],
+  "test": "test/41068-h-04-violation-of-invariant-allowing-dsss-to-slash-unregiste_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not registered",
+    "label": "Reverts with not registered: the operator is unregistered and slashedCount stays 0"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/41068-h-04-violation-of-invariant-allowing-dsss-to-slash-unregiste.sol",
+    "line": 114,
+    "title": "Fix: finalizeSlashing reverts once the operator has unregistered",
+    "text": "finalizeSlashing loads the queued slash and requires isOperatorRegisteredToDSS for that operator and DSS. unregisterOperatorFromDSS already set that flag to false, so the require fails with not registered. slashedCount is not incremented and the request stays unfinalized."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Operator registers and stakes vaults to the DSS",
+      "text": "run() starts as before. registerAndStake marks the operator registered and the vaults staked."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "Operator requests to unstake (9-day delay, already matured)",
+      "text": "requestUpdateVaultStakeInDSS is backdated by 9 days, so MIN_STAKE_UPDATE_DELAY has already elapsed."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "The DSS requests a slash while the operator is still registered",
+      "text": "requestSlashing passes its registration check and queues slash id 1, backdated by 2 days so the veto window is already over. This request is still legitimate."
+    },
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "The operator finalizes the unstake and unregisters",
+      "text": "finalizeUpdateVaultStakeInDSS clears the staked flag, then unregisterOperatorFromDSS runs. It still only checks that the vaults are unstaked."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/41068-h-04-violation-of-invariant-allowing-dsss-to-slash-unregiste.sol",
+      "line": 97,
+      "title": "Unregister clears the registration flag",
+      "text": "isOperatorRegisteredToDSS is set to false. The queued slash is untouched. The operator is no longer registered with the DSS."
+    },
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "The queued slash is sent to finalizeSlashing",
+      "text": "run() calls finalizeSlashing(slashId) on the same slash that was requested while the operator was registered."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/41068-h-04-violation-of-invariant-allowing-dsss-to-slash-unregiste.sol",
+      "line": 114,
+      "title": "Fix: the registration check reverts",
+      "text": "require(isOperatorRegisteredToDSS[operator][dss]) fails with not registered. The revert unwinds run(), so slashedCount stays 0 and the slash is not finalized."
+    }
+  ]
+}

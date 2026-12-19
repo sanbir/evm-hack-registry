@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Gate memorializePositions with mayInteract",
+  "summary": "memorializePositions now uses the existing mayInteract modifier, so only the NFT owner or an approved operator can attach bucket indexes. An unauthorized griefer reverts with NoAuth before any index is written, so the NFT stays empty and burnable.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ajna-finance/ajna-core/commit/d3106d01a50ea0263c6a58b857e1d0e460af6756",
+    "note": "Ajna commit d3106d0 (#817, add auth modifier to memorializePositions) applies mayInteract(params_.pool, params_.tokenId). That commit also adds a pool field to MemorializePositionsParams. This reduction's struct has no pool argument and the function already loads the pool from poolKey, so the gate is mayInteract(poolKey[params_.tokenId], params_.tokenId). The NoAuth check is the same one burn already uses. The audit's alternative (a minimum position value) was not what shipped. This is an allowlist of the owner or an approved operator, not a caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20071-h-03-position-nft-can-be-spammed-with-insignificant-position.sol",
+      "patched": "patch/src/test/20071-h-03-position-nft-can-be-spammed-with-insignificant-position.sol"
+    }
+  ],
+  "test": "test/20071-h-03-position-nft-can-be-spammed-with-insignificant-position_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NoAuth()",
+    "label": "Reverts with NoAuth(): the griefer attaches nothing, the victim's NFT stays empty and burnable"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/20071-h-03-position-nft-can-be-spammed-with-insignificant-position.sol",
+    "line": 202,
+    "title": "Fix: mayInteract reverts NoAuth for an unauthorized caller",
+    "text": "memorializePositions now runs mayInteract before it writes any bucket index. The griefer is not the NFT owner and is not approved, so this check reverts with NoAuth. positionIndex.add is never reached, and the victim's LP stays put."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/20071-h-03-position-nft-can-be-spammed-with-insignificant-position.sol",
+      "line": 393,
+      "title": "The victim still owns the position NFT",
+      "text": "run() starts as before. ownerOf(tokenId) is the victim."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/20071-h-03-position-nft-can-be-spammed-with-insignificant-position.sol",
+      "line": 394,
+      "title": "The position set is still empty",
+      "text": "positionIndexes[tokenId] has length 0. No bucket index has been written yet."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/20071-h-03-position-nft-can-be-spammed-with-insignificant-position.sol",
+      "line": 398,
+      "title": "The griefer is neither owner nor approved",
+      "text": "isApprovedOrOwner returns false for the exploit. Nothing about the caller has changed; the gate is new on memorializePositions."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/20071-h-03-position-nft-can-be-spammed-with-insignificant-position.sol",
+      "line": 402,
+      "title": "The griefer calls memorializePositions on the victim's NFT",
+      "text": "The same call as before: tokenId is the victim's, indexes are the 20 dust buckets. The call now enters mayInteract."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/20071-h-03-position-nft-can-be-spammed-with-insignificant-position.sol",
+      "line": 202,
+      "title": "Fix: mayInteract reverts NoAuth",
+      "text": "The owner-or-approved check fails. The revert unwinds the call before any index is added and before transferLP runs, so the NFT stays empty and the owner can still burn it."
+    }
+  ]
+}

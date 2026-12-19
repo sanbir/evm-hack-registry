@@ -177,6 +177,50 @@ recommendation:
      ...
 ```
 
+## Fix
+
+**Reject a ShortRecord transfer below the primary liquidation ratio.** `_transferShortRecord` reverts with `InsufficientCollateral` when `collateral < debt * 4`, which is a collateral ratio below 4. The cancelled-status check, the flagged-short check, the storage layout, and the external functions are unchanged. 4 is this reduction's primary liquidation ratio: the PoC has no price oracle, so the ratio is `collateral / debt`. `primaryLiquidationCR` is 4 ether in that deployment; 1.5 ether is `secondaryLiquidationCR`.
+
+```diff
+     /// @dev Reduction of LibShortRecord::transferShortRecord. Verifies the
+-    ///      short isn't already Cancelled or flagged, then deletes the old
+-    ///      ShortRecord and recreates it under the new owner — but NEVER
+-    ///      checks the short's collateral ratio / health first.
++    ///      short isn't already Cancelled or flagged, and that collateral/debt
++    ///      is at least the primary liquidation CR (4), before deleting the
++    ///      old ShortRecord and recreating it under the new owner.
+     function _transferShortRecord(address, address to, uint256 shortId) internal {
+         SR storage short = shortRecords[shortId];
+         require(short.status != Status.Cancelled, "OriginalShortRecordCancelled");
+         require(short.flaggerId == 0, "CannotTransferFlaggedShort");
+-        // (no collateral-ratio / health check here before allowing the transfer, unlike flagShort/liquidateSecondary which both gate on the SAME short's validity)
++        require(short.collateral >= short.debt * 4, "InsufficientCollateral"); // FIX: CR must be >= primary liquidation CR (4)
+         uint256 collateral = short.collateral;
+         uint256 debt = short.debt;
+-        short.status = Status.Cancelled; // @> VULN: deletes the OLD ShortRecord with no health check - invalidates any in-flight flag/liquidation targeting this id
++        short.status = Status.Cancelled; // old id is cancelled only after the CR check; a new id is created below
+```
+
+**Why it stops the exploit.** Alice's first move is `transferFrom` of the 500/1000 short. `500` is less than `1000 * 4`, so the require reverts with `InsufficientCollateral` before `short.status` becomes `Cancelled`. `run()` reverts on that call: `shortId1` and `shortId2` stay 0, and Bob's three attempt flags stay false. The same create, mint, and transfer, issued as separate calls, leave the short `Active` under Alice with 500 collateral and 1000 debt, and `nextShortId` does not advance. `flagShort` then records `flaggerId` 1, and `liquidateSecondary` on that same id does not revert.
+
+**Provenance.** This is the check in the finding's recommended mitigation ([AuditVault #27454](https://github.com/Auditware/AuditVault/blob/main/findings/27454-owner-of-a-bad-shortrecord-can-front-run-flagshort-calls-and.md)): refuse the transfer when the collateral ratio is below `primaryLiquidationCR`, and revert `InsufficientCollateral`. The sample compares `getCollateralRatioSpotPrice` with `LibAsset.primaryLiquidationCR`. Here the ratio is `collateral / debt`. `primaryLiquidationCR` is 4 ether in that deployment and `secondaryLiquidationCR` is 1.5 ether, so the guard is `collateral >= debt * 4`. A ratio equal to 4 still transfers, matching the sample's strict `<`. The March 2024 `LibSRUtil.transferShortRecord` rejects a `Closed` short and a short with zero debt. The July 2024 changelog's added transfer check compares `short.tokenId` with the input token id; `combineShorts` in that snapshot reverts an under-threshold merge. The require string stands in for `Errors.InsufficientCollateral` because this file has no `Errors` library.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/27454-owner-of-a-bad-shortrecord-can-front-run-flagshort-calls-and.sol](patch/src/test/27454-owner-of-a-bad-shortrecord-can-front-run-flagshort-calls-and.sol). [test/27454-owner-of-a-bad-shortrecord-can-front-run-flagshort-calls-and_patch.sol](test/27454-owner-of-a-bad-shortrecord-can-front-run-flagshort-calls-and_patch.sol) runs the same `Exploit` against it. The original tests are the control.
+
+```bash
+cd 27454-owner-of-a-bad-shortrecord-can-front-run-flagshort-calls-and_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_FrontrunFlagShortAndLiquidateSecondary` (control, original code) | PASS: both flag attempts and `liquidateSecondary` return false; the 500/1000 position stays unflagged |
+| `test_Control_NoFrontrun_FlagSucceeds` (control, original code) | PASS: without the transfer, `flagShort` records a non-zero `flaggerId` and the short stays `Active` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `InsufficientCollateral`; the short stays `Active` under Alice at 500/1000, `flaggerId` becomes 1, and `liquidateSecondary` on that id does not revert |
+| `test_patched_healthyShortStillTransfers` (functionality) | PASS: 4000/1000 moves (new record 4000 collateral, 1000 debt); 3999/1000, 2000/1000, and 1500/1000 revert and stay `Active`; a flagged short still reverts `CannotTransferFlaggedShort` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed transfer. "Go to the fix" stops on the collateral-ratio `require` that reverts the transfer.
+
 ## How to reproduce
 
 ```bash

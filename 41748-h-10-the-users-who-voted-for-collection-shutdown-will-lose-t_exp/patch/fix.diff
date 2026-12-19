@@ -1,0 +1,39 @@
+--- a/test/41748-h-10-the-users-who-voted-for-collection-shutdown-will-lose-t.sol
++++ b/test/41748-h-10-the-users-who-voted-for-collection-shutdown-will-lose-t.sol
+@@ -69,6 +69,8 @@
+     mapping(address => mapping(address => uint256)) public shutdownVoters;
+     Locker public locker;
+     bool public cancelled;
++    // Voters who escrowed tokens for a collection, so cancel can return them.
++    mapping(address => address[]) internal votersByCollection;
+ 
+     constructor(Locker _locker) { locker = _locker; }
+ 
+@@ -84,6 +86,7 @@
+         if (userVotes == 0) revert("UserHoldsNoTokens");
+         params.collectionToken.transferFrom(msg.sender, address(this), userVotes); // STORY2
+         params.shutdownVotes += uint96(userVotes);
++        if (shutdownVoters[_collection][msg.sender] == 0) votersByCollection[_collection].push(msg.sender);
+         shutdownVoters[_collection][msg.sender] += userVotes;
+         if (params.shutdownVotes >= 2 ether) params.canExecute = true;
+         return params;
+@@ -101,8 +104,17 @@
+         if (params.collectionToken.totalSupply() <= MAX_SHUTDOWN_TOKENS * 10 ** locker.collectionToken(_collection).denomination()) {
+             revert("InsufficientTotalSupplyToCancel");
+         }
+-        delete _collectionParams[_collection]; // @> VULN: vote escrow is deleted and never refunded
+-        // FIX: transfer shutdownVoters[_collection][voter] back to each voter before delete
++        address[] memory voters = votersByCollection[_collection];
++        uint256 n = voters.length;
++        for (uint256 i; i < n; ++i) {
++            address voter = voters[i];
++            uint256 owed = shutdownVoters[_collection][voter];
++            if (owed == 0) continue;
++            delete shutdownVoters[_collection][voter];
++            params.collectionToken.transfer(voter, owed); // FIX: return the escrowed vote
++        }
++        delete votersByCollection[_collection];
++        delete _collectionParams[_collection];
+         cancelled = true; // STORY5
+     }
+ 

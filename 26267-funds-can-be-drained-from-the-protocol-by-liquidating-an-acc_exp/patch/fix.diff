@@ -1,0 +1,29 @@
+--- a/test/26267-funds-can-be-drained-from-the-protocol-by-liquidating-an-acc.sol
++++ b/test/26267-funds-can-be-drained-from-the-protocol-by-liquidating-an-acc.sol
+@@ -54,22 +54,17 @@
+     function submitTransfer(address alice, address bob, uint256 gift) external {
+         net[alice] -= int256(gift);
+         net[bob] += int256(gift);
+-        if (hookBeforeCheck) {
+-            // @> VULN: managerData runs before the risk check, so the callback can liquidate Alice and move her deficit away.
+-            IManagerHook26267(hook).acceptData(alice);
+-        }
++        // The sender is risk-checked before any manager callback.
+         require(net[alice] >= 0, "insolvent");
+-        if (!hookBeforeCheck) {
+-            IManagerHook26267(hook).acceptData(alice);
+-        }
++        IManagerHook26267(hook).acceptData(alice);
+     }
+ 
+-    // Insolvent auction, same transaction: stepInsolvent is 0. The whole deficit
+-    // moves to the bidder. The bidder is not risk-checked.
++    // The position moves in one step. The bidder must still be solvent afterwards.
+     function bid(address from, address bidder) external {
+         int256 position = net[from];
+         net[from] = 0;
+         net[bidder] += position;
++        require(net[bidder] >= 0, "insolvent");
+     }
+ 
+     function withdraw(address account) external returns (uint256 paid) {

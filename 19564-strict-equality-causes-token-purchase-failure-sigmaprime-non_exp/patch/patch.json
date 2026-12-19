@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accept a rounded royalty total that does not exceed the payment",
+  "summary": "`purchased` checks `purchaseCost >= paid` instead of `paid == purchaseCost`. Two 5000 bps legs of a 10001 cost still sum to 10000, so the check passes and the NFT is transferred. `Exploit.run` then reverts on `require(!ok)` and rolls the mint and the delivery back.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sigp/public-audits/blob/master/reports/satori-sports/satori-sports-token-royalties/review.pdf",
+    "note": "Sigma Prime SAT-01 recommends require(purchaseCost >= totalPaid). The report's resolution says Satori moved the basis-point division to the UI on commit 923c35b (reviewed at a5022db, retested at 6581910). That commit is not in a public repository. This synthetic still divides bps * purchaseCost / 10000 on-chain, so the patch applies the recommended inequality to paid, which was just stored in totalPaid. TokenRoyaltiesHandlerFixed already uses that inequality and also transfers each leg; it is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19564-strict-equality-causes-token-purchase-failure-sigmaprime-non.sol",
+      "patched": "patch/src/test/19564-strict-equality-causes-token-purchase-failure-sigmaprime-non.sol"
+    }
+  ],
+  "test": "test/19564-strict-equality-causes-token-purchase-failure-sigmaprime-non_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buy should revert",
+    "label": "Reverts with buy should revert: the rounded purchase succeeds, so the run's require(!ok) rolls the mint and the delivery back"
+  },
+  "fix": {
+    "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+    "line": 84,
+    "title": "Fix: 10001 >= 10000 passes",
+    "text": "require(purchaseCost >= paid) accepts the rounded total. Two 5000 bps legs sum to 10000, which does not exceed the 10001 payment, so the NFT transfer underneath this check runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "Pay 10001 into the handler",
+      "text": "run() starts as before. pay.mint sends 10001 PAY to the handler. Token 1 is still owned by the handler."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Call purchased for token 1",
+      "text": "The buyer asks the handler to split 10001 across two 5000 bps royalty receivers and then transfer the NFT."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 78,
+      "title": "The first leg rounds 10001 down to 5000",
+      "text": "5000 * 10001 / 10000 is 5000. The second 5000 bps leg rounds the same way, so the recorded sum is 10000."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 82,
+      "title": "totalPaid is stored as 10000",
+      "text": "The handler stores 10000. That is one short of the 10001 paid."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 84,
+      "title": "Fix: 10001 >= 10000 passes",
+      "text": "require(purchaseCost >= paid) accepts the rounded total. The purchase does not revert on this line."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 85,
+      "title": "Token 1 is transferred to the buyer",
+      "text": "nft.transfer sends token 1 to the buyer. The strict-equality path that skipped this transfer is gone."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 86,
+      "title": "delivered is set, then the run reverts",
+      "text": "delivered is stored as true. purchased returned success, so Exploit.run hits require(!ok, \"buy should revert\") and reverts. The mint of 10001 and this delivery roll back: the handler holds 0 PAY, and token 1 is back with the handler."
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the signed chain id to equal block.chainid",
+  "summary": "signatureClaim now binds the chain id it used to discard and reverts unless that id equals block.chainid. A signature made for another chain can no longer mint the art or pay the verifier bounty.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2024-08-phi",
+    "note": "H-01 tells PhiFactory.signatureClaim to repack encodeData_ with block.chainid, the substitution Claimable.signatureClaim already does before forwarding, so a direct call cannot skip it. Sponsor ZaK3939 (https://github.com/code-423n4/2024-08-phi-findings/issues/59) said the chain id is already the sixth tuple slot and the fix is to bind that slot and check it; the sample that prepends a new chainId field is the one they called incorrect. The contest tree at code-423n4/2024-08-phi still discards the slot, and no later fix commit turned up. This patch binds the existing slot and require()s it equals block.chainid, then still verifies the signature over the original bytes. On this abi.encode payload that is the same gate as the repack: chain 999 reverts with wrong chain, a signature for chain 1 still mints and pays 100."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41087-h-01-signature-replay-in-signatureclaim-results-in-unauthori.sol",
+      "patched": "patch/src/test/41087-h-01-signature-replay-in-signatureclaim-results-in-unauthori.sol"
+    }
+  ],
+  "test": "test/41087-h-01-signature-replay-in-signatureclaim-results-in-unauthori_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "wrong chain",
+    "label": "Reverts with wrong chain: no art minted, the reward pool keeps all 1000 PHI-RWD"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 81,
+    "title": "Fix: the foreign chain id is rejected",
+    "text": "The payload's chain id is 999 and block.chainid is 1, so require(chainId_ == block.chainid) reverts with wrong chain. art.mint and the 100-unit verifier transfer never run, and the factory still holds its 1000 PHI-RWD."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "This chain is not the signed chain",
+      "text": "run() starts as before. block.chainid is 1, and the payload was signed for chain id 999, so the setup check that those differ still passes."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "Attacker replays the foreign signature",
+      "text": "The attacker calls PhiFactory.signatureClaim directly with the same precomputed signature and encodeData_ that were only valid for chain id 999."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 80,
+      "title": "The signed chain id is decoded",
+      "text": "abi.decode now binds the sixth tuple slot to chainId_. The value in this payload is 999."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 81,
+      "title": "Fix: 999 is not this chain",
+      "text": "require(chainId_ == block.chainid) fails. The call reverts with wrong chain before the signer check, the mint, or the reward transfer. The participant holds no art and the verifier's balance stays 0."
+    }
+  ]
+}

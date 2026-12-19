@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Leave paid delegate rewards out of the treasury surplus",
+  "summary": "`_updateTreasury` subtracts `fundsAvailable / 10` when `fundingVotePowerCast` is non-zero, so the 10% already paid to voters is not booked again. Proposal tokens that were never granted still return to `treasury`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ajna-finance/ajna-grants/pull/90",
+    "note": "Ajna PR 90 (merge 44785d86235f3cd5ceadf77a5128145bfd56ed61) subtracts fundsAvailable/10 inside _updateTreasury only when fundingVotePowerCast != 0. The Code4rena recommendation always used fundsAvailable * 9/10, which would also drop the 10% when nobody voted and those tokens were never paid out. The patch keeps the reduced GrantFund and the name totalTokensRequested; the PR also renamed that accumulator to totalTokenDistributed. The PR comment says Increment totalTokenDistributed; the code sets totalDelegateRewards, and the comment here names that variable."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20072-h-04-delegation-rewards-are-not-counted-toward-granting-fund.sol",
+      "patched": "patch/src/test/20072-h-04-delegation-rewards-are-not-counted-toward-granting-fund.sol"
+    }
+  ],
+  "test": "test/20072-h-04-delegation-rewards-are-not-counted-toward-granting-fund_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "treasury must be over-accounted",
+    "label": "Reverts with treasury must be over-accounted: the 1.5M delegate rewards are not re-added, so booked AJNA is not above the tokens held"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 181,
+    "title": "Fix: the surplus omits the delegate-reward slice",
+    "text": "fundingVotePowerCast is non-zero, so totalDelegateRewards is fundsAvailable / 10 (1.5M of the 15M GBC). treasury adds (15M - 13.5M - 1.5M) = 0. The 1.5M already sent to voters is not booked again."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 308,
+      "title": "Period 1 starts: reserve 3% GBC",
+      "text": "run() starts as before. startNewDistributionPeriod reserves 15M AJNA (3% of the 500M treasury) into fundsAvailable and deducts it from the treasury book."
+    },
+    {
+      "contract": "exploit",
+      "line": 320,
+      "title": "Execute the proposal: 90% of the GBC paid out",
+      "text": "The funded proposal requesting 13.5M AJNA is executed. Those tokens leave the treasury."
+    },
+    {
+      "contract": "exploit",
+      "line": 323,
+      "title": "Voters claim the other 10%",
+      "text": "Three voters claim 1.5M AJNA in total. The full 15M GBC has left the contract, and the book still matches the tokens held."
+    },
+    {
+      "contract": "exploit",
+      "line": 330,
+      "title": "Period 2 starts and updates the previous treasury",
+      "text": "Starting the next period calls _updateTreasury for period 1, the same call the vulnerable run used to re-add the 1.5M."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 181,
+      "title": "Fix: paid delegate rewards stay out of the surplus",
+      "text": "Someone voted, so the re-add is fundsAvailable - totalTokensRequested - fundsAvailable/10 = 0. The treasury book does not climb by 1.5M."
+    },
+    {
+      "contract": "exploit",
+      "line": 340,
+      "title": "The over-accounting check fails",
+      "text": "run() requires the booked total to exceed the AJNA held. They are equal, so the call reverts with treasury must be over-accounted and the period is rolled back."
+    }
+  ]
+}

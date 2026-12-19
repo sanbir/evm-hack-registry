@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear the sold token id before deleting the sender's short",
+  "summary": "`transferShortRecord` now sets `short.tokenId` to 0 before `deleteShortRecord`. A later fill can revive the partial, but the cancelled short no longer names the NFT the buyer holds, so `combineShorts` does not burn it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-03-dittoeth/blob/91faf46078bb6fe8ce9f55bcb717e5d2d302d22e/contracts/libraries/LibSRUtil.sol#L138-L139",
+    "note": "CodeHawks H-05 (AuditVault 27455) recommends shortRecord.tokenId = 0 inside deleteShortRecord. By the 2024-03 contest the protocol clears the id one call up: LibSRUtil.transferShortRecord sets short.tokenId = 0 and then calls deleteShortRecord (91faf460, lines 138-139). A Code4rena reviewer identified that assignment as the fix for CodeHawks H-05 (code-423n4/2024-03-dittoeth-findings#174). This patch does that write in _transferShortRecord, immediately before deleteShortRecord. Under via-IR a bare assignment had no source location, so the same write is the body of if (short.tokenId != 0); when the id is already 0 the branch is skipped and the stored id stays 0. The hint comment inside deleteShortRecord is left unchanged. The receiver's short is still created with the tokenId argument, so the buyer keeps the NFT."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27455-previous-nft-owner-can-burn-nft-from-the-new-owner-codehawks.sol",
+      "patched": "patch/src/test/27455-previous-nft-owner-can-burn-nft-from-the-new-owner-codehawks.sol"
+    }
+  ],
+  "test": "test/27455-previous-nft-owner-can-burn-nft-from-the-new-owner-codehawks_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "revived short lost the sold tokenId",
+    "label": "Reverts with revived short lost the sold tokenId: the transfer cleared tokenId, the fill left it 0, and the run rolls back so the seller keeps 0 dUSD and NFT 1 is not burned"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 260,
+    "title": "Fix: the sold token id is cleared before the short is deleted",
+    "text": "The seller's short still stores token id 1, so the new check writes short.tokenId = 0 before deleteShortRecord. The NFT is reassigned to the buyer, but the cancelled short no longer stores id 1, so a later fill cannot revive a combinable copy of the sold token."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 417,
+      "title": "Seller opens a partial short backed by 2 ether",
+      "text": "run() starts as before. The short is only partially filled, so its id will not be recycled on transfer. Collateral on the record is 2 ether. Debt is 1 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 418,
+      "title": "Seller mints that short as NFT 1",
+      "text": "mintNFT writes tokenId 1 onto the seller's short and sets nftMapping[1].owner to the seller. This is the token the buyer is about to pay for."
+    },
+    {
+      "contract": "exploit",
+      "line": 422,
+      "title": "Buyer pays 1 dUSD to the seller",
+      "text": "The escrow is funded with 1 dUSD and transfers it to the previous owner before the NFT moves."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 260,
+      "title": "Fix: the sold token id is cleared before the short is deleted",
+      "text": "transferFrom reaches the new check. The seller's short still stores 1, so tokenId is set to 0, then deleteShortRecord marks that short Cancelled. The buyer's new short is created with token id 1. The seller's cancelled short stores 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 428,
+      "title": "ownerOf says the buyer holds NFT 1",
+      "text": "After the transfer, ownerOf(1) is the escrow. The buyer has paid 1 dUSD and their new short holds the 2 ether of collateral. The seller's cancelled short stores tokenId 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 306,
+      "title": "The leftover fill does not restore the sold id",
+      "text": "fillShortRecord sees SR.Cancelled, zeros the old balances, and marks the short FullyFilled. tokenId is not written, so it stays 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 433,
+      "title": "The run requires the stale token id and reverts",
+      "text": "tokenIdOf(seller, stale id) is 0, not 1. require(staleTokenStillSet == soldTokenId) reverts with revived short lost the sold tokenId. combineShorts never runs, so burnNFT is not called. The revert rolls the payment back: the seller keeps 0 dUSD and NFT 1 is not burned."
+    }
+  ]
+}

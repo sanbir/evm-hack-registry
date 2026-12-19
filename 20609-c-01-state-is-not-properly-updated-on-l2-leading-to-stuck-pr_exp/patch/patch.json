@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Message the new sleeper ids onto the L2 party",
+  "summary": "addToParty still pushes the ids on L1, then calls syncSleepers so the L2 party array grows by the same ids. wakeSleeper's length check is unchanged, and it can pay the sleepers that were added after the last sync.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Pashov/2023-06-01-BearCave.md",
+    "note": "Pashov C-01 says addToParty must send a cross-chain message that appends the same sleepers to party.sleepoors on L2. The published HibernationDen (0xHoneyJar/honeyjar-contracts-v2 src/HibernationDen.sol, commit 9c20a8ddb651b7a9f55b592a48ab7e8732df1db5, PR 12, 2023-07-17) still only pushes locally; its NatSpec tells the admin to add an empty sleeper on the other chain, and script/06_AddToParty.s.sol broadcasts that manual zero-sleeper push. That is an operational mirror, not a message inside addToParty. This one-chain model has no portal, so bindL2 is the portal destination (set once from the patched Exploit constructor, after the four CREATE addresses) and addToParty calls L2Den.syncSleepers. No caller denylist. L2DenFixed.mirror is left as the control helper."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20609-c-01-state-is-not-properly-updated-on-l2-leading-to-stuck-pr.sol",
+      "patched": "patch/src/test/20609-c-01-state-is-not-properly-updated-on-l2-leading-to-stuck-pr.sol"
+    }
+  ],
+  "test": "test/20609-c-01-state-is-not-properly-updated-on-l2-leading-to-stuck-pr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "l2 stale",
+    "label": "Reverts with l2 stale: the L2 array is length 10, so the run's check that it stayed 7 fails and no 300 PRIZE is left stuck"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 123,
+    "title": "Fix: the L2 party array receives the new ids",
+    "text": "syncSleepers pushes each new id onto party.sleepoors. This entry appends id 8, then the loop appends 9 and 10. The array was length 7. It is length 10 when addToParty returns, which is what wakeSleeper compares with numUsed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 170,
+      "title": "L2 is seeded with the original 7 sleepers",
+      "text": "run() starts as before. seed pushes ids 1 through 7. That is the party wakeSleeper already knew about."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "Three more prize NFTs sit in the den",
+      "text": "Ids 8, 9 and 10 are minted to the L2 den, each with a 100 PRIZE claim. They are in the den's custody and not yet in party.sleepoors."
+    },
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "Fund 1,000 PRIZE on the den",
+      "text": "Ten prizes of 100. The den holds 1,000 PRIZE before anyone wakes."
+    },
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "L1 addToParty records the 3 new ids",
+      "text": "The same call as before. L1 pushes the three ids into its own array, then messages L2."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 63,
+      "title": "The L1 add still counts its own ids",
+      "text": "The loop pushes ids 8, 9 and 10 into the L1 array. L1's length becomes 3. The call then messages L2 with the same ids."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 123,
+      "title": "Fix: the message appends those ids on L2",
+      "text": "syncSleepers pushes the added ids. The first push is id 8, then 9 and 10. party.sleepoors.length goes from 7 to 10 before addToParty returns."
+    },
+    {
+      "contract": "exploit",
+      "line": 197,
+      "title": "The stale-length check reverts",
+      "text": "Seven wakes pay, and the 8th wake also pays, because numUsed is still below 10. The run then requires L2 length to still be 7. It is 10, so require reverts with l2 stale and the whole run rolls back: the den is not left holding 300 PRIZE."
+    }
+  ]
+}

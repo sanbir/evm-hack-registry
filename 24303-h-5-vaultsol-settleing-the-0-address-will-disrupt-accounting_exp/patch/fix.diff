@@ -1,0 +1,72 @@
+--- a/test/24303-h-5-vaultsol-settleing-the-0-address-will-disrupt-accounting.sol
++++ b/test/24303-h-5-vaultsol-settleing-the-0-address-will-disrupt-accounting.sol
+@@ -315,23 +315,21 @@
+     /// Audited entry. Anyone may pass address(0), which is the global account.
+     function settle(address account) public {
+         Context memory context = _loadContext(account);
+-        _settle(context);
++        _settle(context, account);
+         _saveContext(context, account);
+     }
+ 
+     function _touch(address account, UFixed6 depositAssets, UFixed6 redeemShares, UFixed6 claimAssets) private {
+         Context memory context = _loadContext(account);
+-        _settle(context);
++        _settle(context, account);
+         _checkpoint(context);
+         context.global.update(context.currentId, claimAssets, redeemShares, depositAssets, redeemShares);
+         context.local.update(context.currentId, claimAssets, redeemShares, depositAssets, redeemShares);
+         context.currentCheckpoint.update(depositAssets, redeemShares);
+         if (!depositAssets.isZero()) asset.pull(account, UFixed6.unwrap(depositAssets));
+         if (!claimAssets.isZero()) asset.push(account, UFixed6.unwrap(claimAssets));
+-        // Update-path save. settle() uses the audited _saveContext below.
+-        _accounts[address(0)] = context.global;
+-        _accounts[account] = context.local;
+-        _checkpoints[context.currentId] = context.currentCheckpoint;
++        // Update path uses the same save as settle (perennial-v2#86).
++        _saveContext(context, account);
+     }
+ 
+     function _checkpoint(Context memory context) private {
+@@ -346,7 +344,8 @@
+     }
+ 
+     /// Audited _settle. Global loop, then one local settlement.
+-    function _settle(Context memory context) private {
++    /// address(0) is the global account: settle it, and do not run the per-user fee on it.
++    function _settle(Context memory context, address account) private {
+         // settle global positions
+         while (
+             context.global.current > context.global.latest && _ready[context.global.latest + 1]
+@@ -364,6 +363,9 @@
+             _checkpoints[newLatestId] = context.latestCheckpoint;
+         }
+ 
++        // FIX: perennial-v2#86. The global account has no local fee share.
++        if (account == address(0)) return;
++
+         // settle local position
+         if (context.local.current > context.local.latest && _ready[context.local.current]) {
+             uint256 newLatestId = context.local.current;
+@@ -375,16 +377,17 @@
+     }
+ 
+     function _loadContext(address account) private view returns (Context memory context) {
++        // FIX: a zero-address local copy is the global account. Leave local empty.
++        if (account != address(0)) context.local = _accounts[account];
+         context.global = _accounts[address(0)];
+-        context.local = _accounts[account];
+         context.latestCheckpoint = _checkpoints[context.global.latest];
+     }
+ 
+-    /// Audited save order: global, then local. internal so the control can override it.
++    /// Local first, and only for a real account, then the global account. perennial-v2#86.
+     function _saveContext(Context memory context, address account) internal virtual {
++        // FIX: the global write is last, so a zero-address local copy cannot replace it.
++        if (account != address(0)) _accounts[account] = context.local;
+         _accounts[address(0)] = context.global;
+-        // FIX (perennial-v2#86): store local only when account != address(0), and store global last.
+-        _accounts[account] = context.local;
+         _checkpoints[context.currentId] = context.currentCheckpoint;
+     }
+ 

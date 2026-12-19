@@ -1,0 +1,58 @@
+--- a/test/20020-h-05-position-owners-can-deny-liquidations-code4rena-franken.sol
++++ b/test/20020-h-05-position-owners-can-deny-liquidations-code4rena-franken.sol
+@@ -126,23 +126,28 @@
+         challengedAmount += size;
+     }
+ 
+-    /// @notice Verbatim reduction of Position.tryAvertChallenge. When `price` is
+-    ///         `type(uint256).max`, `price * _collateralAmount` overflows and
+-    ///         reverts, so no bid can ever avert the challenge.
++    /// @notice Reduction of Position.tryAvertChallenge. When `price * _collateralAmount`
++    ///         would overflow, the bid returns false instead of reverting, so the
++    ///         challenge can still succeed.
+     function tryAvertChallenge(uint256 _collateralAmount, uint256 _bidAmountZCHF) external onlyHub returns (bool) {
+         if (block.timestamp >= expiration) {
+             return false; // position expired, let every challenge succeed
+-        } else if (_bidAmountZCHF * ONE_DEC18 >= price * _collateralAmount) { // @> VULN: price * amount overflows when price huge (Position.sol:L307)
+-            challengedAmount -= _collateralAmount;
+-            return true;
+         } else {
+-            return false;
++            uint256 p_ = price;
++            if (_collateralAmount > 0 && type(uint256).max / _collateralAmount < p_) {
++                return false; // FIX: price * amount would overflow; let the challenge succeed (856c7a9)
++            } else if (_bidAmountZCHF * ONE_DEC18 >= p_ * _collateralAmount) {
++                challengedAmount -= _collateralAmount;
++                return true;
++            } else {
++                return false;
++            }
+         }
+     }
+ 
+-    /// @notice Verbatim reduction of Position.notifyChallengeSucceeded. The
+-    ///         `_mulD18(price, _size)` overflows when `price` is huge, so
+-    ///         MintingHub.end can never settle the challenge.
++    /// @notice Reduction of Position.notifyChallengeSucceeded. An absurd `price`
++    ///         no longer overflows: repayment stays `minted` unless `price * _size`
++    ///         fits and is below the outstanding mint.
+     function notifyChallengeSucceeded(address _bidder, uint256 _bid, uint256 _size)
+         external
+         onlyHub
+@@ -154,8 +159,14 @@
+             _bid = _divD18(_mulD18(_bid, colBal), _size);
+             _size = colBal;
+         }
+-        uint256 volumeZCHF = _mulD18(price, _size); // @> VULN: price * size overflows when price huge (Position.sol:L347)
+-        uint256 repayment = minted < volumeZCHF ? minted : volumeZCHF;
++        // FIX: Frankencoin 856c7a9 — do not multiply an absurd price.
++        uint256 volumeZCHF;
++        uint256 repayment = minted;
++        uint256 p_ = price;
++        if (_size > 0 && type(uint256).max / _size > p_) {
++            volumeZCHF = p_ * _size / ONE_DEC18;
++            if (repayment * ONE_DEC18 > p_ * _size) repayment = volumeZCHF;
++        }
+         minted -= repayment;
+         return (owner, _bid, volumeZCHF, repayment, reserveContribution);
+     }

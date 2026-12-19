@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Do not write veSupply for the incomplete week",
+  "summary": "`_checkpointTotalSupply` now breaks when `t >= roundedTimestamp`, so a checkpoint at the epoch boundary does not store `veSupply` for the week that is still open. A later lock is included when that week is checkpointed after it ends, and `claim` divides by that supply instead of the stale one.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_competition_zerolend_jan2024.pdf",
+    "note": "Cantina ZeroLend Jan 2024, finding 3.1.5 (0xarno, AuditVault #40820), recommends changing the loop break from `t > roundedTimestamp` to `t >= roundedTimestamp`. The audited tree is zerolend/incentive-contracts at 3fbcd817; no later fix commit was found (the repository is not public). The patch applies that comparison to this reduction. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40820-incorrect-reward-distribution-when-t-roundedtimestamp-in-fee.sol",
+      "patched": "patch/src/test/40820-incorrect-reward-distribution-when-t-roundedtimestamp-in-fee.sol"
+    }
+  ],
+  "test": "test/40820-incorrect-reward-distribution-when-t-roundedtimestamp-in-fee_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "premature veSupply write",
+    "label": "Reverts with premature veSupply write: the open week is not checkpointed, so Bob is not paid 3 RWD"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 108,
+    "title": "Fix: the open week is not written",
+    "text": "t and roundedTimestamp are both 0, so t >= roundedTimestamp is true and the loop breaks before veSupply[0] is stored. The week supply stays 0 instead of the stale 100 ether."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 189,
+      "title": "Alice locks 100 — supply = 100",
+      "text": "run() starts as before. Alice locks 100 ether and ZeroLocker total supply is 100 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 194,
+      "title": "Bob checkpoints at the exact epoch boundary",
+      "text": "timeCursor and the rounded timestamp are both 0, so this is the open week. Bob calls checkpointTotalSupply(0)."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 108,
+      "title": "Fix: the open week is not written",
+      "text": "t >= roundedTimestamp is true (0 >= 0), so the loop breaks before veSupply[0] is stored. The week supply stays 0 instead of the stale 100 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 195,
+      "title": "The stale-supply claim never runs",
+      "text": "The run requires veSupply[0] == 100 ether. It is 0, so the call reverts with premature veSupply write. Bob's later lock and the 3 RWD claim are rolled back; Bob's reward balance stays 0."
+    }
+  ]
+}

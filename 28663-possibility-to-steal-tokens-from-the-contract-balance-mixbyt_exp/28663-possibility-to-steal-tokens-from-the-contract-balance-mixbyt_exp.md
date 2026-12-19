@@ -84,6 +84,48 @@ The depositor loses **1,000 DAI**. The attacker holds it. Any later balance left
 
 Approve only the amount this call needs, and only to a known protocol. If `addCover` returns false, revert and send the collateral back.
 
+## Fix
+
+**Approve only this deposit and revert if addCover fails.** `_forceApprove` sets the allowance to `_amount` instead of `type(uint256).max`. `_addCover` requires `addCover` to return true, then sends any collateral still on the router back to the caller. Storage layout and the external interface stay the same. `CoverRouterFixed` in the same file is unchanged.
+
+```diff
+     function _addCover(address _protocol, uint256 _amount) internal {
+         _forceApprove(token, _protocol, _amount);
+-        IProtocol(_protocol).addCover(_amount);
++        require(IProtocol(_protocol).addCover(_amount), "addCover");
++        uint256 left = token.balanceOf(address(this));
++        if (left != 0) token.transfer(msg.sender, left);
+     }
+ 
+-    /// Audited helper. No check that _spender is a real protocol.
++    /// Approve only this call's amount. A failed addCover must not leave collateral here.
+     function _forceApprove(Collateral _token, address _spender, uint256 _amount) internal {
+         if (_token.allowance(address(this), _spender) < _amount) {
+-            // @> VULN: audited `approve(_spender, uint256(-1))` grants the caller-chosen protocol the whole balance
+-            _token.approve(_spender, type(uint256).max);
++            _token.approve(_spender, _amount);
+         }
+     }
+```
+
+**Why it stops the exploit.** The attacker's `addCover` returns false. `require(..., "addCover")` reverts that call, so the 1000 DAI pull and the allowance are rolled back and `transferFrom` never runs. With the 1000 DAI minted before the call, the depositor still holds 1000, the router stays at 0, and the attacker holds 0. An honest `addCover` that pulls the full amount still receives 1000 DAI and leaves the router empty. One that pulls half receives 500 and the other 500 is returned to the depositor.
+
+**Provenance.** This follows MixBytes' recommendation for finding 2: do not use an unlimited approve, and check that the router does not keep the collateral ([Cover Protocol Peripheral](https://github.com/mixbytes/audits_public/blob/master/Cover%20Protocol/Cover%20Protocol%20Peripheral/README.md#2-possibility-to-steal-tokens-from-the-contract-balance)). The report marks the finding fixed at `cover-peripheral` commit `492741bc` (final commit `cbf6f30`). That repository is no longer public, so the patch follows the written recommendation rather than that diff. It does not add a protocol allowlist. The exploit deploys the router, so a constructor-set allowlist would be the attacker's own address. The Remediation section above also says "only to a known protocol"; that check is not part of this patch.
+
+**Verified with Foundry.** Patched contracts: [patch/src/test/28663-possibility-to-steal-tokens-from-the-contract-balance-mixbyt.sol](patch/src/test/28663-possibility-to-steal-tokens-from-the-contract-balance-mixbyt.sol). Tests: [test/28663-possibility-to-steal-tokens-from-the-contract-balance-mixbyt_patch.sol](test/28663-possibility-to-steal-tokens-from-the-contract-balance-mixbyt_patch.sol).
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_unlimited_approve_drains_the_router` (control, original code) | PASS: attacker holds 1000 DAI, router 0, depositor 0, allowance `type(uint256).max` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `addCover`; depositor keeps 1000 DAI, router 0, attacker 0 |
+| `test_patched_honestCoverLeavesRouterEmpty` (functionality) | PASS: a full pull leaves the protocol with 1000 DAI and the router empty; a half pull returns the other 500 to the depositor |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed router. "Go to the fix" stops on the `require` that reverts when `addCover` returns false.
+
 ## Sources
 
 - [AuditVault finding 28663](https://github.com/Auditware/AuditVault/blob/main/findings/28663-possibility-to-steal-tokens-from-the-contract-balance-mixbyt.md)

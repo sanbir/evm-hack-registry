@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Hold bridged funds until the Aave portal loan is repaid",
+  "summary": "If portal debt is still outstanding after reconcile, the bridged amount is not added to the router's withdrawable balance. `settleAavePortal` sends those tokens to Aave. The router cannot withdraw them first.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2022-06-connext-findings/issues/143",
+    "note": "Code4rena H-05. The recommendation is to escrow the nomad amount when the Aave repayment fails and let the router settle that escrow, instead of crediting routerBalances immediately. Layne Haber (Connext) acknowledged the issue and said an escrow would stop a router profiting from a failed reconcile; no fix commit is linked. This patch applies that escrow inside BridgeFacet: unpaid proceeds stay in the diamond, and settleAavePortal repays Aave with them. It does not add a caller denylist and does not change the existing portal-router whitelist. Import paths in the patched copies are retargeted so the files compile from patch/src; those lines change no code."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "src/connext/core/connext/facets/BridgeFacet.sol",
+      "patched": "patch/src/connext/core/connext/facets/BridgeFacet.sol",
+      "exploitContractName": "BridgeFacet"
+    },
+    {
+      "kind": "synthetic",
+      "file": "test/25134-h-05-routers-are-not-enforced-to-repay-aave-portal-loan-code.sol",
+      "patched": "patch/src/test/25134-h-05-routers-are-not-enforced-to-repay-aave-portal-loan-code.sol"
+    }
+  ],
+  "extraCodeOverrides": {
+    "0x000000000000000000000000000000000000c0de": "patch/codeoverride/0x000000000000000000000000000000000000c0de.hex"
+  },
+  "test": "test/25134-h-05-routers-are-not-enforced-to-repay-aave-portal-loan-code_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "RoutersFacet__removeRouterLiquidity_insufficientFunds",
+    "label": "Reverts with RoutersFacet__removeRouterLiquidity_insufficientFunds: the router is credited 0 DAI and withdraws nothing"
+  },
+  "fix": {
+    "contract": "0x000000000000000000000000000000000000c0de",
+    "file": "patch/src/connext/core/connext/facets/BridgeFacet.sol",
+    "line": 607,
+    "title": "Fix: unpaid portal funds are not credited to the router",
+    "text": "backUnbacked failed, so portal debt is still 1,000,000 DAI. The patched _reconcile sets toDistribute to 0 instead of crediting that amount to the router. The 1,000,000 DAI stays in the diamond."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/25134-h-05-routers-are-not-enforced-to-repay-aave-portal-loan-code.sol",
+      "line": 172,
+      "title": "Router draws an Aave Portal loan",
+      "text": "takePortalLoan still borrows 1,000,000 DAI from Aave and pays the user. portalDebt is 1,000,000 DAI. The fix is not on this path."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/25134-h-05-routers-are-not-enforced-to-repay-aave-portal-loan-code.sol",
+      "line": 184,
+      "title": "Reconcile runs with repayment disabled",
+      "text": "The slow message arrives. backUnbacked reverts, so _reconcileProcessPortal restores the full portal debt and returns 1,000,000 DAI."
+    },
+    {
+      "contract": "0x000000000000000000000000000000000000c0de",
+      "file": "patch/src/connext/core/connext/facets/BridgeFacet.sol",
+      "line": 607,
+      "title": "Fix: the bridged amount is not withdrawable",
+      "text": "portalDebt is still 1,000,000 DAI, so toDistribute is set to 0. The router's balance stays 0 and the diamond keeps the 1,000,000 DAI."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/25134-h-05-routers-are-not-enforced-to-repay-aave-portal-loan-code.sol",
+      "line": 187,
+      "title": "The withdrawal reverts",
+      "text": "removeRouterLiquidityFor asks for 1,000,000 DAI against a router balance of 0 and reverts with RoutersFacet__removeRouterLiquidity_insufficientFunds. The router receives nothing."
+    }
+  ]
+}

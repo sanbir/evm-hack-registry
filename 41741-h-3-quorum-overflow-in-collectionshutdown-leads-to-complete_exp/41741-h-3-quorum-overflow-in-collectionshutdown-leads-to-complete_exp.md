@@ -84,6 +84,54 @@ The holder is paid 20646851990532126875611 wei out of a pot that only received 1
 
 Store `quorumVotes` in a type that can hold `MAX_SHUTDOWN_TOKENS * 10**denomination / 2`. The judging note suggests `uint96` is still tight at denomination 9 and `uint256`, or a revert when the value does not fit, is the safe fix. The same cast in `execute` has to go as well.
 
+## Fix
+
+**Store the shutdown quorum at full width.** `quorumVotes` is a `uint256`. `start` and `execute` assign half the supply with no `uint88` cast, and `claim` still divides the sale by `quorumVotes * 100 / 50`. The variable already occupied its own slot ahead of `shutdownVotes`, so the later slots stay put. `start`, `execute`, and `claim` keep the same arguments; the public getter now returns `uint256`. `CollectionShutdownFixed` is unchanged.
+
+```diff
+     CollectionToken public collectionToken;
+     Eth public eth;
+-    uint88 public quorumVotes;
++    uint256 public quorumVotes;
+     uint256 public shutdownVotes;
+
+     function start(address) external {
+         uint totalSupply = collectionToken.totalSupply();
+         if (totalSupply > MAX_SHUTDOWN_TOKENS * 10 ** collectionToken.denomination()) revert TooManyItems();
+-        // @> VULN: uint88(newQuorum) wraps 0.3095 ether * 10**9 down to about 1.5e22, and claim divides by that
+-        quorumVotes = uint88(totalSupply * SHUTDOWN_QUORUM_PERCENT / ONE_HUNDRED_PERCENT);
++        // Full width: a uint88 cast wraps 0.3095 ether * 10**9 down to about 1.5e22, and claim would divide by that.
++        quorumVotes = totalSupply * SHUTDOWN_QUORUM_PERCENT / ONE_HUNDRED_PERCENT;
+         uint userVotes = collectionToken.balanceOf(msg.sender);
+
+         uint newQuorum = collectionToken.totalSupply() * SHUTDOWN_QUORUM_PERCENT / ONE_HUNDRED_PERCENT;
+         if (quorumVotes != newQuorum) {
+-            quorumVotes = uint88(newQuorum);
++            quorumVotes = newQuorum;
+         }
+```
+
+**Why it stops the exploit.** The holder still passes the supply cap and still escrows `619000000000000000000000000` votes. `start` stores `309500000000000000000000000`. `execute` recomputes that same half, so the old cast branch does not run. `claim` would pay exactly 1 ether of the 1 ether sale. `Exploit.run` still requires the wrapped quorum `14990178654931275218944`, so that check reverts with `wrapped` and the whole run rolls back. The shutdown pot stays at 30000 ether and the attacker's balance stays 0.
+
+**Provenance.** Sherlock judging issue 146 is sponsor-confirmed and marked Will Fix. Its mitigation is to store `quorumVotes` in a type that can hold the value, and the example it gives is `uint92`. `uint92` holds the `start` cap (half of `4 ether * 10**9` is `2e27`; `uint92` max is about `4.95e27`). `execute` refreshes the quorum from the live `totalSupply` with no cap, so `uint92` wraps once that supply passes about 10 denomination-9 tokens, and `uint96` wraps once it passes about 160. That is the same limit the Remediation section already names. The contest tree and the public `CollectionShutdown.sol` mirror still cast to `uint88`, and issue 146 links no fix commit, so this patch uses `uint256` for both assignments.
+
+**Verified with Foundry.** The patched copy is
+[patch/src/test/41741-h-3-quorum-overflow-in-collectionshutdown-leads-to-complete.sol](patch/src/test/41741-h-3-quorum-overflow-in-collectionshutdown-leads-to-complete.sol).
+[test/41741-h-3-quorum-overflow-in-collectionshutdown-leads-to-complete_patch.sol](test/41741-h-3-quorum-overflow-in-collectionshutdown-leads-to-complete_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_wrapped_quorum_pays_20646_ether` (control, original code) | PASS: quorum `14990178654931275218944`, paid `20646851990532126875611` wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `wrapped`; attacker balance 0, pot stays `30000 ether` |
+| `test_patched_fullQuorumPaysTheSale` (honest shutdown) | PASS: supply `0.6190 ether * 10**9` stores quorum `309500000000000000000000000` and pays `1 ether` (pot left `29999 ether`); a `2 ether` supply stores quorum `1 ether` and pays `1 ether` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed shutdown. "Go to the fix" stops on the `start` assignment that stores the full quorum.
+
 ## How to reproduce
 
 ```bash

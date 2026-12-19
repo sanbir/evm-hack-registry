@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Move rewardToken allowance onto the new swapper",
+  "summary": "`setMultiSwapper` revokes the old swapper's `rewardToken` allowance and approves the new one for `type(uint256).max`. After an upgrade, `compound` can `transferFrom` the rewards instead of reverting.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2023-07-tapioca-findings/issues/990",
+    "note": "Code4rena H-39 (carrotsmuggler), selected for the 2023-07-tapioca report. Tapioca confirmed the duplicate (#222, 0xRektora, sponsor confirmed); that thread has no fix commit. The recommended setter is the one already in ConvexTricryptoStrategy, TricryptoLPStrategy and TricryptoNativeStrategy in the same audit repo: rewardToken.approve(address(swapper), 0), assign the pointer, then rewardToken.approve(_swapper, type(uint256).max). The patch is that body. Storage layout and the external interface are unchanged. Searched the contest findings and the audit tree; no later AaveStrategy commit that lands this change turned up."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27529-h-39-aavestrategysol-changing-swapper-breaks-the-contract-co.sol",
+      "patched": "patch/src/test/27529-h-39-aavestrategysol-changing-swapper-breaks-the-contract-co.sol"
+    }
+  ],
+  "test": "test/27529-h-39-aavestrategysol-changing-swapper-breaks-the-contract-co_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm: compound must revert after swapper change",
+    "label": "Reverts with harm: compound must revert after swapper change — the new swapper is approved, so compound succeeds and the PoC's check that it must fail rolls the run back"
+  },
+  "fix": {
+    "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+    "line": 98,
+    "title": "Fix: the new swapper receives the rewardToken allowance",
+    "text": "After the pointer moves, rewardToken.approve(_swapper, type(uint256).max) gives the new swapper the allowance the constructor had given only to the old one. compound's transferFrom can pull the 100 AAVE."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Owner upgrades multiSwapper",
+      "text": "run() calls setMultiSwapper with the new swapper, the same admin upgrade as on the vulnerable code."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 96,
+      "title": "The old allowance is cleared",
+      "text": "rewardToken.approve(address(swapper), 0) revokes the infinite allowance the constructor granted the old swapper."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 98,
+      "title": "Fix: the new swapper is approved",
+      "text": "rewardToken.approve(_swapper, type(uint256).max) runs after the pointer update. The new swapper can now pull rewardToken."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "compound pulls the 100 AAVE",
+      "text": "The low-level compound call succeeds. The new swapper transferFroms the strategy's 100 AAVE and mints 100 WETH back to it."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "The check that compound must fail reverts",
+      "text": "compoundBroken is false, so require(compoundBroken) reverts with harm: compound must revert after swapper change. The run rolls back: the strategy still holds 100 AAVE and 0 WETH."
+    }
+  ]
+}

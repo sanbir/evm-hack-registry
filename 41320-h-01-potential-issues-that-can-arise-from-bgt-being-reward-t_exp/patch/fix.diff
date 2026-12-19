@@ -1,0 +1,13 @@
+--- a/test/41320-h-01-potential-issues-that-can-arise-from-bgt-being-reward-t.sol
++++ b/test/41320-h-01-potential-issues-that-can-arise-from-bgt-being-reward-t.sol
+@@ -94,8 +94,8 @@
+ 
+     function _transferRewardsToFarmingContract() internal {
+         uint256 rewardBalance = bgt.balanceOf(address(this));
+-        if (rewardBalance > 0) {
+-            bgt.transfer(farming, rewardBalance); // @> VULN: vault forwards BGT without being an approved sender, so withdraw reverts
++        if (rewardBalance > 0 && bgt.isWhitelistedSender(address(this))) {
++            bgt.transfer(farming, rewardBalance);
+         }
+     }
+ 

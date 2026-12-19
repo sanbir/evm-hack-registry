@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert when ecrecover returns the zero address",
+  "summary": "authenticate now reverts with InvalidSignature when ecrecover returns address(0), before comparing the result to termAuth.user. A 65-byte zero signature no longer authenticates, so the vault does not transfer its 1,000 tokens.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sigp/public-audits/blob/master/reports/term-finance/term1/review.pdf",
+    "note": "Sigma Prime retested commit e883f0e and confirmed authenticate reverts with InvalidSignature when ecrecover returns 0 (TRM-07). That commit is not in the public term-finance-contracts history; the authenticator was later removed. The patch applies that check to this PoC's Authenticator, the same check already present on AuthenticatorFixed. The same commit also made nonces per-user (TRM-08); that is a different finding and is not part of this patch."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26297-no-checks-for-non-zero-output-address-when-using-ecrecover-s.sol",
+      "patched": "patch/src/test/26297-no-checks-for-non-zero-output-address-when-using-ecrecover-s.sol"
+    }
+  ],
+  "test": "test/26297-no-checks-for-non-zero-output-address-when-using-ecrecover-s_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidSignature()",
+    "label": "Reverts with InvalidSignature: the vault keeps its 1,000 tokens and the caller receives nothing"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 67,
+    "title": "Fix: a zero ecrecover reverts instead of matching address(0)",
+    "text": "v, r, and s are zero, so ecrecover returns address(0). The new check reverts with InvalidSignature before that result can compare equal to termAuth.user. withdraw never reaches the transfer, and the 1,000 tokens stay in the vault."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "The vault is funded with 1,000 tokens",
+      "text": "run() starts as before. Those tokens are what an unauthenticated caller is about to withdraw."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "The caller builds a 65-byte zero signature",
+      "text": "No private key is used. v, r, and s are all zero, and termAuth.user is address(0)."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "The caller asks the vault to withdraw 1,000 tokens",
+      "text": "withdraw passes the zero TermAuth into authenticate before it transfers."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 115,
+      "title": "withdraw asks authenticate to check the signature",
+      "text": "The vault still calls authenticate and only transfers if that call returns true."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 67,
+      "title": "Fix: a zero ecrecover reverts",
+      "text": "ecrecover returns address(0). InvalidSignature reverts the call, so the transfer does not run and the vault keeps all 1,000 tokens."
+    }
+  ]
+}

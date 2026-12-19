@@ -112,6 +112,38 @@ The new owner loses the NFT after paying for it. In this run the escrow pays 1 d
 
 Set `tokenId = 0` on the deleted short inside `LibShortRecord.deleteShortRecord`, before or when status becomes `Cancelled`. `combineShorts` then sees `tokenId == 0` and does not call `burnNFT`. A direct burn from the previous owner reverts.
 
+## Fix
+
+**Clear the sold token id before deleting the sender's short.** `_transferShortRecord` now sets `short.tokenId` to 0 when it is still set, then calls `deleteShortRecord`. That is the only change: the storage layout and the external interface stay as they are, and the receiver's short is still created with the `tokenId` argument. This is the fix Ditto shipped in [`LibSRUtil.transferShortRecord`](https://github.com/code-423n4/2024-03-dittoeth/blob/91faf46078bb6fe8ce9f55bcb717e5d2d302d22e/contracts/libraries/LibSRUtil.sol#L138-L139).
+
+```diff
+         if (short.status == SR.Cancelled) revert Errors.OriginalShortRecordCancelled();
+         if (short.flaggerId != 0) revert Errors.CannotTransferFlaggedShort();
+
++        if (short.tokenId != 0) short.tokenId = 0;
+         deleteShortRecord(asset, from, nft.shortRecordId);
+```
+
+**Why it stops the exploit.** The burn happens because the cancelled short still stores token id 1, so `combineShorts` calls `burnNFT(1)` on the buyer's NFT. After the fix the transfer stores 0. The later fill does not write `tokenId`, so it stays 0. `Exploit.run` requires the revived short to still store 1 and reverts with `revived short lost the sold tokenId`. The revert rolls the whole run back: the seller's dUSD balance is 0 and NFT 1 is not left burned. The same steps without that require leave `ownerOf(1)` as the escrow, `burnShortNft` reverts with `NotMinted`, and `claim()` returns the 2 ether of collateral. The seller still holds the 1 dUSD paid for the sale.
+
+**Provenance.** CodeHawks H-05 asks for `shortRecord.tokenId = 0` inside `deleteShortRecord`, which is what the Remediation section above describes. By the 2024-03 contest the protocol clears the id one call up: `short.tokenId = 0` immediately before `LibShortRecord.deleteShortRecord` (LibSRUtil.sol lines 138-139 at `91faf460`). A Code4rena reviewer identified that assignment as the fix for this finding ([2024-03-dittoeth #174](https://github.com/code-423n4/2024-03-dittoeth-findings/issues/174)). This patch copies that write into `_transferShortRecord`. Under via-IR a bare assignment had no source location, so the write is the body of `if (short.tokenId != 0)`. When the id is already 0 the branch does not run and the stored id stays 0. The hint comment inside `deleteShortRecord` is unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/27455-previous-nft-owner-can-burn-nft-from-the-new-owner-codehawks.sol](patch/src/test/27455-previous-nft-owner-can-burn-nft-from-the-new-owner-codehawks.sol); [test/27455-previous-nft-owner-can-burn-nft-from-the-new-owner-codehawks_patch.sol](test/27455-previous-nft-owner-can-burn-nft-from-the-new-owner-codehawks_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 27455-previous-nft-owner-can-burn-nft-from-the-new-owner-codehawks_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_previous_owner_burns_buyers_nft` (control, original code) | PASS: seller keeps 1 dUSD, `ownerOf(1)` reverts, 2 ether of collateral stays on the buyer's short |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `revived short lost the sold tokenId`; seller dUSD balance is 0; `ownerOf(1)` reverts because the mint rolled back |
+| `test_patched_buyerKeepsNftAndCanClaim` (functionality) | PASS: buyer claims 2 ether, seller keeps the 1 dUSD sale payment, `ownerOf(1)` stays the escrow, direct burn reverts `NotMinted` |
+| `test_patched_ownerCombineBurnsOnlyItsOwnNft` (functionality) | PASS: combining two shorts the caller owns burns only that caller's second NFT and merges the collateral to 3 ether |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the check in `_transferShortRecord` that clears `tokenId` before `deleteShortRecord`.
+
 ## How to reproduce
 
 ```bash

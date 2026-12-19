@@ -1,0 +1,11 @@
+--- a/test/24319-h-4-cvxaura-distribution-calculation-is-incorrect-and-will-l.sol
++++ b/test/24319-h-4-cvxaura-distribution-calculation-is-incorrect-and-will-l.sol
+@@ -115,7 +115,7 @@
+             totalMinted = quote;
+             claimed = true;
+         }
+-        paid = _getAuraPendingReward(userBal);
++        paid = userBal * totalMinted / (balA + balB); // share of the AURA this claim minted
+         require(AURA.transfer(user, paid), "pay");
+         if (user == userA) paidA = paid;
+         else paidB = paid;

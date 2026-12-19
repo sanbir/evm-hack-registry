@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit the net openShort fee to totalFunds",
+  "summary": "openShort adds feesCollected - externalFee to totalFunds after it keeps that net fee. The 1.8e18 fee is in the LP token price, so Exploit.run reverts on its check that totalFunds stayed 50e18 and the fee is not left stuck in the pool.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2023-03-polynomial-findings/issues/153",
+    "note": "Code4rena H-07 (auditor0517, primary issue 153) recommends totalFunds += feesCollected - externalFee after the net payout. Polynomial (mubaris) confirmed; rivalq had disputed. The contest repo code-423n4/2023-03-polynomial is gone and no later fix commit turned up. The patch is that one assignment. This reduced pool does not model the hedge, so usedFunds stays 0; the separate usedFunds/hedgingFees bug is H-08 and is not part of this fix."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20230-h-07-missing-totalfunds-update-in-liquiditypools-openshort-c.sol",
+      "patched": "patch/src/test/20230-h-07-missing-totalfunds-update-in-liquiditypools-openshort-c.sol"
+    }
+  ],
+  "test": "test/20230-h-07-missing-totalfunds-update-in-liquiditypools-openshort-c_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "totalFunds wrongly changed",
+    "label": "Reverts with totalFunds wrongly changed: the 1.8e18 net fee is booked, so the run stops before the LP redeems and the fee is not left stuck in the pool"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 160,
+    "title": "Fix: the net fee is added to totalFunds",
+    "text": "After paying the trader totalCost, openShort adds feesCollected - externalFee to totalFunds. On this short that is 2e18 of fees minus the 0.2e18 dev cut, so totalFunds goes from 50e18 to 51.8e18 and the LP token price includes the fee."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 205,
+      "title": "Same run: the LP deposits 50e18",
+      "text": "run() starts as before. The LP deposits 50e18 sUSD and receives 50e18 LP tokens at the initial 1e18 price. totalFunds is 50e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 219,
+      "title": "The trader opens a 100e18 short",
+      "text": "The trader opens a 100e18 short. The pool charges a 2e18 fee and forwards 0.2e18 of it to the dev. The call is the same as the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 158,
+      "title": "The trader is paid tradeCost minus fees",
+      "text": "totalCost is tradeCost - fees, 98e18. The pool still keeps the 1.8e18 net fee as sUSD; only the booking of that fee changes."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 160,
+      "title": "Fix: 1.8e18 is added to totalFunds",
+      "text": "totalFunds += feesCollected - externalFee books the 1.8e18 the pool retained. totalFunds is 51.8e18, matching the pool's sUSD balance, and the share price is 1.036e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 225,
+      "title": "The stale-totalFunds check reverts",
+      "text": "The balance check passes: the pool did keep the 1.8e18. require(totalFunds == 50e18) then fails with totalFunds wrongly changed, because totalFunds is 51.8e18. The revert rolls the deposit and the short back, so the LP receives nothing and the fee is not left stuck in the pool."
+    }
+  ]
+}

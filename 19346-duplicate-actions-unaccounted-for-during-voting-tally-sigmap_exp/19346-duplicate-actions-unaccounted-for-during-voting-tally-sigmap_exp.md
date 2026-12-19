@@ -70,6 +70,50 @@ A proposal passes even though more weight voted no than yes, whenever the no wei
 
 Add the extra no-action in only one contract. If both slots remain, `endProposal` must sum index 0 and the last index before it picks a winner.
 
+## Fix
+
+**Reserve only the parent's no-action slot.** `EnforcedBinaryGuild.createProposal` no longer does `totalActions.add(1)`. It forwards the real action count, and `BaseERC20Guild` still allocates one extra slot at index 0 for the single no-vote. `endProposal` rejects only when that index wins, so the one real action can execute. Storage layout and the external interface are unchanged. This is the fix DXdao shipped in [PR 192](https://github.com/DXgovernance/dxdao-contracts/pull/192): delete the child that appended a second No action, and tally action 0 in the parent.
+
+```diff
+         for (uint256 i = 1; i < p.totalVotes.length; i++) {
+             if (p.totalVotes[i] > p.totalVotes[best]) best = i; // STORY: argmax
+         }
+-        require(best != 0 && best != p.totalVotes.length - 1, "rejected");
++        require(best != 0, "rejected");
+         (bool ok,) = p.to.call(p.data); // STORY: execute
+         require(ok, "call");
+         p.executed = true;
+```
+
+```diff
+     function createProposal(address to, bytes memory data) external returns (uint256) {
+         uint256 totalActions = data.length > 0 ? 1 : 0;
+-        totalActions = totalActions.add(1); // @> VULN: child adds a no-action the parent already adds
+-        return base.createProposal(to, data, totalActions);
++        return base.createProposal(to, data, totalActions); // index 0 is the only no-action
+     }
+```
+
+**Why it stops the exploit.** `run()` creates a one-action transfer of the guild's 100 tokens and then `require`s `votesLength == 3` before it can split 40, 50 and 40. The patched child passes `totalActions` of 1, the parent allocates length 2, and that require reverts with `slots`. The call rolls back: the guild still holds 100e18 and the proposer holds 0. With the two-slot layout, 80 yes against 50 no on index 0 executes the transfer, and 80 no against 50 yes reverts with `rejected` and the guild keeps 100e18. Voting index 2 reverts out of bounds, so the second no slot is gone.
+
+**Provenance.** [PR 192](https://github.com/DXgovernance/dxdao-contracts/pull/192) (merge `7c2747c`) removed `EnforcedBinaryGuild`, which appended a No action and incremented `totalActions`, and changed `BaseERC20Guild.endProposal` so a winning action 0 is `Rejected` while a real action can execute. Sigma Prime DXD-09 recommended not adding the extra `totalVotes` element in both the parent and the child; the review records the resolution as removing the two enforced-binary contracts. In this model the parent's `best != length - 1` check is that appended no slot, so it goes away with the extra `add(1)`. The `Exploit` is unchanged.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/19346-duplicate-actions-unaccounted-for-during-voting-tally-sigmap.sol](patch/src/test/19346-duplicate-actions-unaccounted-for-during-voting-tally-sigmap.sol). [test/19346-duplicate-actions-unaccounted-for-during-voting-tally-sigmap_patch.sol](test/19346-duplicate-actions-unaccounted-for-during-voting-tally-sigmap_patch.sol) runs the same `Exploit` against it. The original test is the control.
+
+```bash
+cd 19346-duplicate-actions-unaccounted-for-during-voting-tally-sigmap_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_split_no_votes_let_the_proposal_pass` (control, original code) | PASS: `votesLength` is 3, the proposal executes, the attacker receives 100e18 and the guild balance is 0 |
+| `test_control_single_no_slot_rejects` (original code) | PASS: one no slot of 80e18 against a yes of 50e18 reverts `rejected`, guild keeps 100e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `slots`, guild balance stays 100e18, attacker 0, `drained` 0 |
+| `test_patched_majorityYesExecutesAndMajorityNoRejects` (functionality) | PASS: length 2; index 2 reverts; 80e18 yes against 50e18 no transfers 100e18; 80e18 no against 50e18 yes reverts `rejected` and the guild keeps 100e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. **Go to the fix** lands on `createProposal`'s return, which forwards the real action count and does not add a second no-action.
+
 ## How to reproduce
 
 ```bash

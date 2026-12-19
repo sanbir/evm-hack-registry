@@ -1,0 +1,19 @@
+--- a/test/24902-h-02-timeswapv.sol
++++ b/test/24902-h-02-timeswapv.sol
+@@ -135,6 +135,7 @@
+ 
+     mapping(uint256 => TimeswapV2LiquidityTokenPosition) public _timeswapV2LiquidityTokenPositions;
+     mapping(bytes32 => uint256) public _timeswapV2LiquidityTokenPositionIds;
++    uint256 private counter;
+ 
+     function mint(MintParam calldata param) external {
+         TimeswapV2LiquidityTokenPosition memory timeswapV2LiquidityTokenPosition = TimeswapV2LiquidityTokenPosition({
+@@ -149,7 +150,7 @@
+ 
+         // if the position does not exist, create it
+         if (id == 0) {
+-            id = totalSupply() + 1; // @> VULN: totalSupply() can DECREASE (fully-burned id), so a new position reuses an existing tokenId
++            id = (++counter); // FIX: monotonic id; a full burn can shrink totalSupply() but not this counter
+             _timeswapV2LiquidityTokenPositions[id] = timeswapV2LiquidityTokenPosition;
+             _timeswapV2LiquidityTokenPositionIds[key] = id;
+         }

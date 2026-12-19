@@ -1,0 +1,13 @@
+--- a/test/27687-rebasing-rewards-will-get-stuck-on-the-contract-mixbytes-non.sol
++++ b/test/27687-rebasing-rewards-will-get-stuck-on-the-contract-mixbytes-non.sol
+@@ -54,8 +54,8 @@
+         }
+         value = live * burn / lpSupply;
+         coin.transfer(lp, value);
+-        // @> VULN: stored_balances ignores the rebase. Subtracting the live withdrawal underflows, so the whole removal reverts.
+-        storedBalances -= value;
++        // Include the rebase: stored balance is the live balance minus the amount sent.
++        storedBalances = live - value;
+         lpOf[lp] = 0;
+         lpSupply -= burn;
+     }

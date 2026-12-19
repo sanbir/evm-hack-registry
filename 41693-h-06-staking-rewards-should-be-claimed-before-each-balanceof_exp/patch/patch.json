@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Claim accrued staking rewards before balanceOfNote changes",
+  "summary": "withdrawKerosene claims the note's rewards and pays them to the caller before it sets XP to 0. The elapsed second is priced at 1,000e18 XP, so the staker receives 1,000 KEROSENE and the exploit's check that the balance stayed 0 reverts.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Dyad-security-review.md",
+    "note": "Pashov H-06 says to call claimRewards for a staked note before deposit, withdraw, mintDyad, burnDyad, or liquidate changes balanceOfNote. The fixes-review tree fe10994 does not add that call, and later UniswapV3Staking revisions still read live balanceOfNote, so this is the recommendation rather than a shipped fix. This reduction's only balance-changing path is DyadXP.withdrawKerosene. It claims through the staking contract registered in UniswapV3Staking's constructor, then forwards the payout to the caller because claimRewards pays msg.sender and this model has no note owner. setNote stays a fixture."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41693-h-06-staking-rewards-should-be-claimed-before-each-balanceof.sol",
+      "patched": "patch/src/test/41693-h-06-staking-rewards-should-be-claimed-before-each-balanceof.sol"
+    }
+  ],
+  "test": "test/41693-h-06-staking-rewards-should-be-claimed-before-each-balanceof_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "user received 0",
+    "label": "Reverts with user received 0: the withdraw paid the 1,000 KEROSENE before XP hit 0"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 69,
+    "title": "Fix: the staked note is claimed before its XP is cleared",
+    "text": "withdrawKerosene calls claimRewards while balanceOfNote is still 1,000e18. That closes the one-second window at 1,000 KEROSENE and pays the caller. XP is set to 0 only after that payout."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "The note still has 1,000e18 XP",
+      "text": "run() starts as before. balanceOfNote is 1,000e18, so one second of staking is worth 1,000 KEROSENE."
+    },
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "Kerosene is withdrawn on the staked note",
+      "text": "The reward holder has the 1,000 KEROSENE and has approved the staking contract. withdrawKerosene is the call that used to zero XP with no claim."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 69,
+      "title": "Fix: rewards are claimed before XP is cleared",
+      "text": "The note is staked, so claimRewards runs first. The live XP is still 1,000e18. The 1,000 KEROSENE is pulled from the holder and forwarded to the staker. XP is zeroed only after that."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 112,
+      "occurrence": 1,
+      "title": "The formula reads the XP from before the withdraw",
+      "text": "balanceOfNote is still 1,000e18 on this first claim. timeDiff is 1, rewardsRate is 1, and liquidity is 1."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 114,
+      "occurrence": 1,
+      "title": "The window pays 1,000 KEROSENE",
+      "text": "The product is 1,000e18. The later claim in run() sees a closed window and returns 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 170,
+      "title": "The staker's balance is 1,000, so the attack check reverts",
+      "text": "balanceOf(staker) is 1,000 KEROSENE. require(userBalance == 0) then reverts with user received 0 and rolls the call back. The note's XP and the open reward window are unchanged."
+    }
+  ]
+}

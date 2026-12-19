@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Resync a note's XP as soon as liquidation burns its debt",
+  "summary": "liquidate calls dyadXP.updateXP(id) immediately after dyad.burn. The note's DyadXPv2 snapshot stores the post-burn debt even when the seized vault is not KEROSENE_VAULT, when the deposit is zero, or when the call returns early because total value is zero.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Dyad-security-review.md",
+    "note": "Pashov H-03 says to update the liquidated note's XP after the debt changes. In the audited VaultManagerV5 (commit 973cb96) burnDyad and mintDyad already call dyadXP.updateXP(id) after changing debt; liquidate calls dyad.burn directly and only resyncs inside the KEROSENE_VAULT branch. The patch adds that same updateXP(id) immediately after the burn, before the totalValue == 0 return. The kerosene branch is left in place so a kerosene move still refreshes both notes after the transfer. Later DyadStablecoin/contracts main removes the debt bonus from DyadXP entirely (NoteXPData no longer stores dyadMinted; _computeXP is elapsed times kerosene) and liquidate calls beforeKeroseneWithdrawn/afterKeroseneDeposited instead. That redesign drops the field this bug leaves stale and changes the struct layout, so it is not applied to this PoC's audited DyadXPv2. M-03's beforeKeroseneWithdrawn swap is a different finding and this seizure is wETH."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41690-h-03-updatexp-can-be-omitted-during-liquidation-pashov-audit.sol",
+      "patched": "patch/src/test/41690-h-03-updatexp-can-be-omitted-during-liquidation-pashov-audit.sol"
+    }
+  ],
+  "test": "test/41690-h-03-updatexp-can-be-omitted-during-liquidation-pashov-audit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected stale snapshot debt",
+    "label": "Reverts with expected stale snapshot debt: the snapshot is 800e18, not the pre-liquidation 1600e18, so no excess XP is minted to the sink"
+  },
+  "fix": {
+    "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+    "line": 476,
+    "title": "Fix: updateXP stores the post-burn debt",
+    "text": "dyad.burn has already cut note 1's debt from 1600e18 to 800e18. updateXP(id) settles accrued XP and writes dyadMinted = 800e18 into the snapshot before the wETH seizure. The call is not inside the KEROSENE_VAULT branch, so a non-kerosene liquidation no longer leaves the old debt in the bonus."
+  },
+  "story": [
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 440,
+      "title": "The note is seeded with 1600e18 of debt",
+      "text": "Setup, as before: seedDebt mints 1600e18 DYAD against the note. That balance is the debt the XP bonus will read."
+    },
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 117,
+      "title": "Only non-kerosene collateral is registered",
+      "text": "Setup, as before: adding the wETH vault stores it as the sole entry in vaults[id]. Kerosene stays in its own vault, which this loop will not see."
+    },
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 460,
+      "title": "The note is liquidatable",
+      "text": "collatRatio reads 1600e18 of debt against 2000e18 of wETH collateral. The ratio is 1.25e18, under the 150% minimum, so liquidate continues."
+    },
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 476,
+      "title": "Fix: the snapshot takes the post-burn debt",
+      "text": "Right after dyad.burn, updateXP(id) writes dyadMinted = 800e18. This runs before the vault loop and before the totalValue == 0 return, so a wETH seizure cannot skip it."
+    },
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 505,
+      "title": "The loop still sizes the wETH seizure",
+      "text": "The collateral move is unchanged. valueToMove is the rewarded share of the wETH, and the vault is still the non-kerosene one."
+    },
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 512,
+      "title": "0.44 wETH is moved",
+      "text": "vault.move transfers 0.44e18 wETH from the liquidated note to the liquidator note. The KEROSENE_VAULT branch is not this vault, but the snapshot was already refreshed."
+    },
+    {
+      "contract": "exploit",
+      "line": 626,
+      "title": "The stale-snapshot check reverts",
+      "text": "run() requires noteData[id].dyadMinted to still be the pre-liquidation 1600e18. The snapshot is 800e18, so the require reverts with expected stale snapshot debt. The run rolls back and the sink is minted no XP-LOSS."
+    }
+  ]
+}

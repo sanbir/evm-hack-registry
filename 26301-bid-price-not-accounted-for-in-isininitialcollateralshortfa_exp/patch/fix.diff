@@ -1,0 +1,22 @@
+--- a/test/26301-bid-price-not-accounted-for-in-isininitialcollateralshortfa.sol
++++ b/test/26301-bid-price-not-accounted-for-in-isininitialcollateralshortfa.sol
+@@ -82,15 +82,15 @@
+         released = bidAmount;
+     }
+ 
+-    /// Quoted check: repurchase USD value is `usdValueOfTokens(purchaseToken, bidAmount)`.
+-    function _isInInitialCollateralShortFall(uint256 bidAmount, uint256, uint256 collateral)
++    /// Repurchase USD value is `usdValueOfTokens(purchaseToken, bidAmount * bidPrice / 1e18)`.
++    function _isInInitialCollateralShortFall(uint256 bidAmount, uint256 bidPrice, uint256 collateral)
+         external
+         view
+         returns (bool)
+     {
+         require(msg.sender == address(this), "only self");
+-        // @> VULN: repurchase USD value uses bidAmount and ignores the submitted bid price
+-        Exp memory repurchasePriceUSDValue = termPriceOracle.usdValueOfTokens(purchaseToken, bidAmount);
++        // FIX: price the repurchase (bidAmount * bidPrice / 1e18) before the oracle call
++        Exp memory repurchasePriceUSDValue = termPriceOracle.usdValueOfTokens(purchaseToken, bidAmount * bidPrice / 1e18);
+         uint256 repurchase = repurchasePriceUSDValue.mantissa;
+         bool shortfall = collateral < repurchase;
+         return shortfall;

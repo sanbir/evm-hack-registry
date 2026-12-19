@@ -1,0 +1,40 @@
+--- a/test/28161-possibility-of-taking-burned-shares-mixbytes-none-lido-markd.sol
++++ b/test/28161-possibility-of-taking-burned-shares-mixbytes-none-lido-markd.sol
+@@ -85,6 +85,7 @@
+     uint256 public nonCoverSharesBurnRequested;
+     uint256 public totalCoverSharesBurnt;
+     uint256 public totalNonCoverSharesBurnt;
++    uint256 public maxBurnAmountPerRunBasisPoints = 4;
+ 
+     event StETHBurnt(bool isCover, uint256 amount, uint256 shares);
+ 
+@@ -113,21 +114,26 @@
+             "APP_AUTH_FAILED"
+         );
+ 
++        // FIX: LIP-6 quota. Cover is filled first; the unburned request stays.
++        uint256 maxSharesToBurnNow = Lido(LIDO).totalShares() * maxBurnAmountPerRunBasisPoints / 10000;
++        if (burnAmount > maxSharesToBurnNow) burnAmount = maxSharesToBurnNow;
++        if (memCoverSharesBurnRequested > burnAmount) memCoverSharesBurnRequested = burnAmount;
++        memNonCoverSharesBurnRequested = burnAmount - memCoverSharesBurnRequested;
++
+         if (memCoverSharesBurnRequested > 0) {
+             totalCoverSharesBurnt += memCoverSharesBurnRequested;
+             uint256 coverStETHBurnAmountRequested = ILido(LIDO).getPooledEthByShares(memCoverSharesBurnRequested);
+             emit StETHBurnt(true, coverStETHBurnAmountRequested, memCoverSharesBurnRequested);
+-            coverSharesBurnRequested = 0;
++            coverSharesBurnRequested -= memCoverSharesBurnRequested;
+         }
+         if (memNonCoverSharesBurnRequested > 0) {
+             totalNonCoverSharesBurnt += memNonCoverSharesBurnRequested;
+             uint256 nonCoverStETHBurnAmountRequested =
+                 ILido(LIDO).getPooledEthByShares(memNonCoverSharesBurnRequested);
+             emit StETHBurnt(false, nonCoverStETHBurnAmountRequested, memNonCoverSharesBurnRequested);
+-            nonCoverSharesBurnRequested = 0;
++            nonCoverSharesBurnRequested -= memNonCoverSharesBurnRequested;
+         }
+ 
+-        // @> VULN: the whole requested amount is burned in this report. No per-run cap.
+         ILido(LIDO).burnShares(address(this), burnAmount);
+     }
+ 

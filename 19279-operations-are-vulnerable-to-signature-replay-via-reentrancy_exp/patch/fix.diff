@@ -1,0 +1,19 @@
+--- a/test/19279-operations-are-vulnerable-to-signature-replay-via-reentrancy.sol
++++ b/test/19279-operations-are-vulnerable-to-signature-replay-via-reentrancy.sol
+@@ -27,14 +27,14 @@
+ 
+     function process(address to, uint256 value, uint8 v, bytes32 r, bytes32 s) external virtual {
+         require(recover(value, nonce, v, r, s) == OWNER, "sig");
++        this.commitNonce(); // before the call to prevent reentrancy
+         (bool ok,) = to.call{value: value}("");
+         require(ok, "call");
+-        this.commitNonce();
+     }
+ 
+     function commitNonce() external {
+         require(msg.sender == address(this), "only self");
+-        // @> VULN: the nonce is incremented after the call, so a reentering process still sees the signed nonce.
++        // Nonce is consumed before the value transfer, so a reentering process sees the next nonce.
+         uint256 bumped = nonce + 1;
+         nonce = bumped;
+         // FIX: increment nonce before the external call.

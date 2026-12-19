@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Snapshot one note at a time instead of looping the DNFT supply",
+  "summary": "initialize() now only sets initialized. syncNote(id) writes the same NoteXPData fields the loop wrote, for one id. The 88-note sample no longer extrapolates past the 30,000,000 block gas limit, so run() reverts and no note is snapshotted.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Dyad-security-review.md",
+    "note": "Pashov H-04 says not to loop the entire dnftSupply in initialize. The report has no code diff and no client response. Review commit 973cb961198890449e0a80b4be4065dccff0abc0 and commit 761e069 (\"fix init\") both still loop 0..dnftSupply, and src/staking/DyadXPv2.sol is not on main. The implementation behind proxy 0xeF443646E52d1C28bd757F570D18F4Db30dB70F4 (DyadXPv2 at 0x3305f9f47b783676dbaa2ecdfe8f4d307fee15ef) still loops the supply and only continues when id2asset(i) == 0, so the external read remains once per note. The patch follows the recommendation on this reduced contract: initialize does not read the supply, and syncNote writes one note with the same fields. No new storage. initialize(address) is unchanged; syncNote is the lazy path."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41691-h-04-initialization-of-dyadxpv2-is-impossible-pashov-audit-g.sol",
+      "patched": "patch/src/test/41691-h-04-initialization-of-dyadxpv2-is-impossible-pashov-audit-g.sol"
+    }
+  ],
+  "test": "test/41691-h-04-initialization-of-dyadxpv2-is-impossible-pashov-audit-g_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not a DoS: full-supply init fits inside a block",
+    "label": "Reverts with not a DoS: full-supply init fits inside a block — initialize does not walk the supply, the extrapolated cost stays under 30,000,000 gas, and the run rolls back"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 114,
+    "title": "Fix: initialize returns without walking the supply",
+    "text": "initialized is set and initialize returns. It does not read DNFT.totalSupply() and it does not write noteData. syncNote(id) is what writes one note, and this run does not call it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "Same run: initialize the 88-note sample",
+      "text": "run() records gasleft() and calls xp.initialize(). The DNft still reports the 88-note sample. The supply is not what initialize spends gas on anymore."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 113,
+      "title": "The one-shot check passes",
+      "text": "initialized is still false, so require(!initialized) passes. This is the same guard as before."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 114,
+      "title": "Fix: initialize returns without the supply loop",
+      "text": "initialized is set to true and the function returns. There is no read of DNFT.totalSupply() and no write to noteData. The per-note snapshot moved to syncNote, which this run never calls."
+    },
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "The sample gas is extrapolated to 882 notes",
+      "text": "run() divides the gas used by the 88-note sample and multiplies by the real mainnet supply, 882. Without the loop that product stays under the 30,000,000 block gas limit."
+    },
+    {
+      "contract": "exploit",
+      "line": 193,
+      "title": "The over-limit check reverts",
+      "text": "require(mainnetCost > BLOCK_GAS_LIMIT) fails, so the call reverts with not a DoS: full-supply init fits inside a block. The revert rolls the run back: initialized is false again and no note was snapshotted."
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check repay allowance against the elastic amount pulled",
+  "summary": "`_repay` now converts the debt `part` to the elastic asset `amount` and spends `allowanceBorrow` in that amount before withdrawing. A spender approved for `1e18` cannot pull the larger elastic amount once interest makes elastic greater than base.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2023-07-tapioca-findings/issues/918",
+    "note": "Code4rena H-44 (zzzitron), confirmed by Tapioca (0xRektora), says to calculate the asset amount actually pulled and check the allowance against that amount instead of the debt part. The later BBLendingCommon._repay (sherlock-audit/2024-02-tapioca) previews elastic partInAmount and then converts it to a collateral share with _computeAllowanceAmountInAsset; that share conversion belongs to the separate allowance-unit issue and is not in this reduction, whose allowanceBorrow is already the maximum asset the spender may draw. This patch spends allowanceBorrow by the same elastic amount yieldBox.withdraw pulls. The preview uses sub(part, true), matching the withdrawal. The February 2024 code previewed with sub(part, false), which Sherlock issue 150 later flagged because the allowance could be short of the rounded-up pull. No storage was added and the repay signature is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27534-h-44-bigbangrepay-and-singularityrepay-spend-more-than-allow.sol",
+      "patched": "patch/src/test/27534-h-44-bigbangrepay-and-singularityrepay-spend-more-than-allow.sol"
+    }
+  ],
+  "test": "test/27534-h-44-bigbangrepay-and-singularityrepay-spend-more-than-allow_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "borrow allow",
+    "label": "Reverts with borrow allow: the 1e18 allowance is below the elastic pull of 1000013698756909799, so the victim's 5e18 YieldBox balance stays"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 141,
+    "title": "Fix: allowance is checked against the elastic amount",
+    "text": "require(a >= amount) fails. The spender was approved for 1e18, and sub(part, true) values that 1e18 part at 1000013698756909799 of asset. repay reverts with borrow allow before yieldBox.withdraw."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 193,
+      "title": "Same attack reads the victim YieldBox balance",
+      "text": "run() starts as before. The victim holds 5e18 of the debt asset in YieldBox and has approved this spender for 1e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "Spender repays 1e18 part from the victim",
+      "text": "market.repay is called with the victim as the payer, the spender as the debtor, and part equal to the 1e18 allowance. totalBorrow.elastic is already above base."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 135,
+      "title": "The part converts to a larger elastic amount",
+      "text": "sub(part, true) turns 1e18 part into 1000013698756909799 of asset, 13698756909799 more than the allowance."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 141,
+      "title": "Fix: the allowance check reverts",
+      "text": "allowanceBorrow is 1e18, which is less than amount. require(a >= amount, \"borrow allow\") reverts. Nothing is withdrawn. The 5e18 YieldBox balance and the 10e18 debt stay as they were."
+    }
+  ]
+}

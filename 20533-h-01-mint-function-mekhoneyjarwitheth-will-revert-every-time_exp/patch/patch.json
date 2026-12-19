@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mark mekHoneyJarWithETH payable so a paid mint is accepted",
+  "summary": "`mekHoneyJarWithETH` is marked `payable`. A call that attaches 0.1 ETH now enters the body, `callvalue` matches `PRICE`, and one jar is minted. The run still requires that paid call to revert, so it reverts with `value call must revert` and the mint rolls back.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/0xHoneyJar/honeyjar-contracts-v2/blob/51f144f424ea64781966443e1afd2df21198887d/src/HoneyBox.sol#L305",
+    "note": "Pashov H-01 recommends adding payable. The protocol shipped that one-line change in honeyjar-contracts-v2 commit 51f144f424 (PR #10, message 'H-01: adding payable + test'): mekHoneyJarWithETH(uint8,uint256) is external payable. The V2 commit also changes unrelated findings; this patch takes only the payable keyword. The reduction reads callvalue() because solc 0.8.27 rejects msg.value in a non-payable function; that opcode is the same one msg.value uses in _distributeETHAndMintHoneyJar once the function is payable. Layout and the rest of the interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20533-h-01-mint-function-mekhoneyjarwitheth-will-revert-every-time.sol",
+      "patched": "patch/src/test/20533-h-01-mint-function-mekhoneyjarwitheth-will-revert-every-time.sol"
+    }
+  ],
+  "test": "test/20533-h-01-mint-function-mekhoneyjarwitheth-will-revert-every-time_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "value call must revert",
+    "label": "Reverts with value call must revert: the 0.1 ETH call mints, so the run's require that the paid call reverts fails and the mint rolls back"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/20533-h-01-mint-function-mekhoneyjarwitheth-will-revert-every-time.sol",
+    "line": 27,
+    "title": "Fix: the price check sees the attached 0.1 ETH",
+    "text": "mekHoneyJarWithETH is payable, so the 0.1 ETH call enters. callvalue equals PRICE * 1, WrongAmount_ETH does not fire, and minted increases by 1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/20533-h-01-mint-function-mekhoneyjarwitheth-will-revert-every-time.sol",
+      "line": 47,
+      "title": "Buyer is funded with the mint price",
+      "text": "run receives 0.1 ETH, the listed price of one jar, the same as the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/20533-h-01-mint-function-mekhoneyjarwitheth-will-revert-every-time.sol",
+      "line": 48,
+      "title": "Snapshot the buyer balance",
+      "text": "held is the balance before the purchase. The run still has the 0.1 ETH."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/20533-h-01-mint-function-mekhoneyjarwitheth-will-revert-every-time.sol",
+      "line": 49,
+      "title": "Call mekHoneyJarWithETH with 0.1 ETH",
+      "text": "The function is payable, so the dispatcher accepts the value and enters the body."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/20533-h-01-mint-function-mekhoneyjarwitheth-will-revert-every-time.sol",
+      "line": 23,
+      "title": "callvalue is 0.1 ETH",
+      "text": "The assembly read is the ETH attached to the call, not 0."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/20533-h-01-mint-function-mekhoneyjarwitheth-will-revert-every-time.sol",
+      "line": 27,
+      "title": "Fix: the price check passes",
+      "text": "paid equals PRICE * 1. WrongAmount_ETH does not fire, and the box mints 1 jar."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/20533-h-01-mint-function-mekhoneyjarwitheth-will-revert-every-time.sol",
+      "line": 50,
+      "occurrence": 12,
+      "title": "The run required the paid call to revert",
+      "text": "The call returned success, so require(!paidOk) reverts with value call must revert. The compiler records that require on this encode line. The mint rolls back: minted stays 0 and the box holds 0 ETH."
+    }
+  ]
+}

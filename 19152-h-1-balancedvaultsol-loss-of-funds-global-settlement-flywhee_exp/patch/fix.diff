@@ -1,0 +1,15 @@
+--- a/test/19152-h-1-balancedvaultsol-loss-of-funds-global-settlement-flywhee.sol
++++ b/test/19152-h-1-balancedvaultsol-loss-of-funds-global-settlement-flywhee.sol
+@@ -53,10 +53,10 @@
+ 
+     function pushPendingEpoch(address account, uint256 scheduled) external {
+         require(msg.sender == address(this), "only self");
+-        // @> VULN: a later stale deposit overwrites _pendingEpochs and pushes user settlement past the global mint.
++        // Keep an earlier pending epoch. A later stale deposit must not delay user settlement.
++        if (_pendingEpochs[account] != 0 && scheduled >= _pendingEpochs[account]) return;
+         lastPushed = scheduled;
+         _pendingEpochs[account] = scheduled;
+-        // FIX: keep an earlier pending epoch. Do not move it further out.
+     }
+ 
+     function settleGlobal() public {

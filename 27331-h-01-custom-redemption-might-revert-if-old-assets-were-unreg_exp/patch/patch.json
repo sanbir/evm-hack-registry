@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Skip unregistered collateral when quoting a custom redemption",
+  "summary": "`quoteCustomRedemption` calls `toAsset` before appending an ERC20 and skips tokens that are unregistered or not collateral, caching the collateral for the quantity math. `len` therefore stays within `assetRegistry.size()`, so a historical basket that still names an unregistered asset no longer writes past `erc20sAll`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/reserve-protocol/protocol/pull/857",
+    "note": "Code4rena 2023-06 H-01. tbrent's confirmed alternative was to run toAsset before pushing into erc20sAll and cache the collateral (collsAll), so unregistered ERC20s are omitted from the return list. Reserve shipped that in 3.0.0 via PR 857; the mitigation review (code-423n4/2023-08-reserve-mitigation-findings#30) confirmed a token is not added unless it is registered. This snapshot still uses safeMulDivFloor and the error string \"portions does not mirror basketNonces\"; 3.0.0 also renamed that string and switched the quantity math to a Fix .safeMulDiv method this commit does not have. Those unrelated edits are not included. The patched copies retarget relative imports so they compile from patch/src; those lines do not change the quote. BasketHandlerP1 is created by the exploit and has no Playground source view, so the fix locator is the second quoteCustomRedemption call, which now returns. run() then reverts on require(proven, \"DoS not demonstrated\")."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "src/reserve/target/p1/BasketHandler.sol",
+      "patched": "patch/src/src/reserve/target/p1/BasketHandler.sol",
+      "exploitContractName": "BasketHandlerP1"
+    },
+    {
+      "kind": "synthetic",
+      "file": "test/27331-h-01-custom-redemption-might-revert-if-old-assets-were-unreg.sol",
+      "patched": "patch/src/test/27331-h-01-custom-redemption-might-revert-if-old-assets-were-unreg.sol",
+      "exploitContractName": "Exploit"
+    }
+  ],
+  "test": "test/27331-h-01-custom-redemption-might-revert-if-old-assets-were-unreg_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DoS not demonstrated",
+    "label": "Reverts with DoS not demonstrated: the historical quote returns USDC and DAI, so redemption is not bricked"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/27331-h-01-custom-redemption-might-revert-if-old-assets-were-unreg.sol",
+    "line": 130,
+    "occurrence": 8,
+    "title": "Fix: the second quote skips unregistered USDT",
+    "text": "via-IR shares this try line with the first quote, so earlier entries are not this call. Entry 8 is the STATICCALL after unregister. toAsset(USDT) reverts with erc20 unregistered and that token is not appended. The call returns USDC 900000 and DAI 0.05e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/27331-h-01-custom-redemption-might-revert-if-old-assets-were-unreg.sol",
+      "line": 119,
+      "title": "The 3-asset basket still quotes",
+      "text": "run() starts as before. USDT is still registered, so quoteCustomRedemption of basket nonce 1 returns USDC 900000, USDT 50000 and DAI 0.05e18."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27331-h-01-custom-redemption-might-revert-if-old-assets-were-unreg.sol",
+      "line": 125,
+      "title": "Governance unregisters USDT",
+      "text": "AssetRegistry.size() drops from 3 to 2. basketHistory[1] still holds USDC, USDT and DAI."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27331-h-01-custom-redemption-might-revert-if-old-assets-were-unreg.sol",
+      "line": 130,
+      "occurrence": 8,
+      "title": "Fix: the second quote skips USDT",
+      "text": "toAsset(USDT) reverts with erc20 unregistered and the catch skips it, so erc20sAll is not written past its length of 2. The quote returns USDC 900000 and DAI 0.05e18."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27331-h-01-custom-redemption-might-revert-if-old-assets-were-unreg.sol",
+      "line": 134,
+      "title": "The quote did not revert",
+      "text": "The try takes the success path and sets reverted to false. redemptionBricked stays false."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27331-h-01-custom-redemption-might-revert-if-old-assets-were-unreg.sol",
+      "line": 140,
+      "title": "The DoS assertion fails",
+      "text": "proven is (assetsReturnedBefore == 3) && redemptionBricked, which is false. require(proven, \"DoS not demonstrated\") reverts. The historical basket is still redeemable for its registered collateral."
+    }
+  ]
+}

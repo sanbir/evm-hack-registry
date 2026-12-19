@@ -82,6 +82,42 @@ After one dusted swap, every later USDT swap through this adapter reverts. The v
 
 Approve `amountIn`, not `balanceOf(address(this))`. If a balance-based approval is required, set the allowance to 0 before setting the new value, and do it with a token that allows that sequence.
 
+## Fix
+
+**Approve the swap size, not the adapter's whole balance.** `swapExactInputSingle` now approves the router for `amountIn` instead of `balanceOf(address(this))`. That is the only change: the storage layout and the function's interface stay as they are, and `AdapterFixed` is untouched. This is the change Mugen shipped in `UniswapAdapter` ([6deaed349c](https://github.com/Mugen-Finance/Products/commit/6deaed349cfff10b1aea44e9f57ac77dcc6af67a)).
+
+```diff
+     function swapExactInputSingle(uint256 amountIn) external {
+         require(usdt.transferFrom(msg.sender, address(this), amountIn), "in");
+-        uint256 bal = usdt.balanceOf(address(this));
+-        usdt.approve(address(router), bal); // @> VULN: balanceOf includes donated dust, so allowance is left non-zero
++        usdt.approve(address(router), amountIn); // FIX: amountIn, so donated dust is not left approved
+         router.exactInput(amountIn);
+     }
+```
+
+**Why it stops the exploit.** The run donates 1 wei, then swaps 1 USDT. The old approval was `1e18 + 1`. The router pulled `1e18` and left 1 wei of allowance, so the victim's later 1,000 USDT approve reverted and those tokens stayed put. The patched approval is `1e18`. The pull brings the allowance back to 0, and `require(allowance == 1, "1 wei left")` reverts. The revert rolls the run back: the router holds 0 and the victim is never funded. Replaying the same dust and 1 USDT swap so it commits leaves allowance 0 and 1 wei of dust in the adapter, and the victim's 1,000 USDT swap then succeeds. The router holds 1,001 USDT.
+
+**Provenance.** Mugen's [first audit changes](https://github.com/Mugen-Finance/Products/commit/6deaed349cfff10b1aea44e9f57ac77dcc6af67a) replace `safeApprove(..., balanceOf(address(this)))` with `safeApprove(..., amountIn)` in `swapExactInputSingle` and `swapExactInputMultihop`. Pashov H-02 recommended that ([Mugen security review](https://github.com/pashov/audits/blob/master/solo/pdf/Mugen-security-review.pdf)). A later commit, [approval fixes](https://github.com/Mugen-Finance/Products/commit/9f42cd9e55fac3d58938bcceef9b15482e9b7122), approves `type(uint256).max` when the allowance is short and uses `balanceOf` only when `amountIn` is 0. This reduction always passes a non-zero `amountIn` and the router pulls that amount, so the patch keeps the H-02 change. `swapExactInputMultihop` is not in this model.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/20423-h-02-malicious-user-can-easily-make-the-protocol-revert-on-e.sol](patch/src/test/20423-h-02-malicious-user-can-easily-make-the-protocol-revert-on-e.sol);
+[test/20423-h-02-malicious-user-can-easily-make-the-protocol-revert-on-e_patch.sol](test/20423-h-02-malicious-user-can-easily-make-the-protocol-revert-on-e_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 20423-h-02-malicious-user-can-easily-make-the-protocol-revert-on-e_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_second_usdt_swap_reverts` (control, original code) | PASS: second swap reverts, allowance stays 1 wei, victim still holds 1,000 USDT |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `1 wei left`; replayed, allowance is 0 and the router receives 1,001 USDT |
+| `test_patched_secondSwapSucceedsAfterDust` (functionality) | PASS: 5 USDT, then a dusted 1 USDT, then 1,000 USDT; router holds 1,006 USDT and the allowance is 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed adapter. "Go to the fix" stops on the `approve` of `amountIn`.
+
 ## How to reproduce
 
 ```bash

@@ -127,6 +127,40 @@ Book the earned fee:
 +    totalFunds += feesCollected - externalFee;
 ```
 
+## Fix
+
+**Credit the net openShort fee to totalFunds.** After `openShort` pays the trader `totalCost`, it adds `feesCollected - externalFee` to `totalFunds`. That is the only accounting change: the storage layout and the external interface stay as they are.
+
+```diff
+         // Trader receives the short proceeds net of fees; the fee stays.
+         totalCost = tradeCost - fees;
+-        SUSD.safeTransfer(msg.sender, totalCost); // @> VULN: pool retains (feesCollected - externalFee) here but never runs `totalFunds += feesCollected - externalFee;`
++        SUSD.safeTransfer(msg.sender, totalCost); // pool retains (feesCollected - externalFee)
++        totalFunds += feesCollected - externalFee;
+```
+
+**Why it stops the exploit.** `Exploit.run` deposits `50e18`, opens a `100e18` short, and then requires `totalFunds` to still be `50e18`. The pool keeps `1.8e18` (a `2e18` fee minus the `0.2e18` dev cut). With that amount added, `totalFunds` is `51.8e18`, so the check reverts with `totalFunds wrongly changed` before the LP redeems. The deposit and the short roll back: the pool holds `0` sUSD, the LP receives nothing, and the `1.8e18` is not left stuck. Called directly, the LP who deposited `50e18` before the short withdraws `51.8e18`. A later depositor who pays `51.8e18` for `50e18` shares is paid that `51.8e18` back. The dev still receives `0.2e18`, and the pool is empty after both withdrawals.
+
+**Provenance.** This is the mitigation Code4rena H-07 recommends and Polynomial (mubaris) confirmed ([issue 153](https://github.com/code-423n4/2023-03-polynomial-findings/issues/153)): add `totalFunds += feesCollected - externalFee` after the net payout in `openShort`. rivalq had disputed the finding. The contest source repo has been taken down, and no later fix commit turned up, so the patch is that assignment. This reduced pool does not model the hedge (`hedgingFees` is `0` and `usedFunds` stays `0`); the separate `usedFunds` bug is H-08 and is not changed here.
+
+**Verified with Foundry.** The patched copy is
+[patch/src/test/20230-h-07-missing-totalfunds-update-in-liquiditypools-openshort-c.sol](patch/src/test/20230-h-07-missing-totalfunds-update-in-liquiditypools-openshort-c.sol);
+[test/20230-h-07-missing-totalfunds-update-in-liquiditypools-openshort-c_patch.sol](test/20230-h-07-missing-totalfunds-update-in-liquiditypools-openshort-c_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd ~/RustroverProjects/audits/evm-hack-registry/20230-h-07-missing-totalfunds-update-in-liquiditypools-openshort-c_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_missingTotalFundsUpdate` (control, original code) | PASS: LP redeems `50e18`; `1.8e18` net fee stuck in the pool |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `totalFunds wrongly changed`; pool sUSD `0`, LP paid `0` |
+| `test_patched_lpReceivesTheNetFee` (functionality) | PASS: first LP withdraws `51.8e18` (principal plus the `1.8e18` fee); second LP, who deposited `51.8e18`, withdraws `51.8e18`; dev receives `0.2e18`; pool ends empty |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed pool. "Go to the fix" stops on `totalFunds += feesCollected - externalFee`.
+
 ## How to reproduce
 
 ```bash

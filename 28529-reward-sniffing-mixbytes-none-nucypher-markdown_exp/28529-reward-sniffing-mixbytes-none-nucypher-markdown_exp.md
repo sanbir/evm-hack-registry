@@ -73,6 +73,42 @@ The sniffer extracts 800 tokens from user1's deposit. The pool free balance fall
 
 Do not pay `withdrawAll` while deposits are enabled, which is the check the report suggests. Also stop counting escrow stake as free reward, and add the paid reward to `totalWithdrawnReward` before the next depositor is measured.
 
+## Fix
+
+**Refuse withdrawAll while the escrow still holds this pool's stake.** `withdrawAll` now requires `escrow.getAllTokens(pool) == 0` before it pays the deposit and the reward. That is the `isWithdrawAllAllowed` check NuCypher shipped in [7dfe82fb](https://github.com/nucypher/nucypher/commit/7dfe82fb6efbead00854198206f05545193d4009), inlined here so the storage layout and the external interface stay as they are. Deposits, the reward formula, and the `totalWithdrawnReward` update are unchanged.
+
+```diff
+     function withdrawAll() public {
++        require(escrow.getAllTokens(address(this)) == 0, "Withdraw deposit and reward must be enabled");
+         uint256 balance = token.balanceOf(address(this));
+
+         Delegator storage delegator = delegators[msg.sender];
+         ...
+-        // @> VULN: the reward inside `value` is paid and is not added to totalWithdrawnReward.
++        // Paid only after the escrow stake is zero, so staked tokens are not free reward.
+         token.safeTransfer(msg.sender, value);
+```
+
+**Why it stops the exploit.** The sniff deposits 100 and calls `withdrawAll` while `escrow.getAllTokens` is still 9000. That call now reverts with `Withdraw deposit and reward must be enabled`, before the 100 and the 8 of reward are transferred. `run()` rolls back, so user1 still holds 100000, the sniffer still holds 10000, and the pool holds 0. With the stake cleared and 10000 of real surplus in the pool, the same `withdrawAll` returns the 100000 deposit plus 9999 of reward to the delegator and 1 to the worker.
+
+**Provenance.** MixBytes recommended requiring deposits to be disabled inside `withdrawAll`. Commit 7dfe82fb replaced the owner deposit flag with `isWithdrawAllAllowed()` (`escrow.getAllTokens(pool) == 0`) and the revert string used above, and it also gates `depositTokens` with `isDepositAllowed()`. This patch takes the `withdrawAll` predicate only. The synthetic `depositIsEnabled` flag stays true and is never toggled, so a `!depositIsEnabled` check would reject every withdrawal, including an honest one after the stake is gone. The shipped `withdrawAll` still does not add the paid reward to `totalWithdrawnReward`, and neither does this patch.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/28529-reward-sniffing-mixbytes-none-nucypher-markdown.sol](patch/src/test/28529-reward-sniffing-mixbytes-none-nucypher-markdown.sol). [test/28529-reward-sniffing-mixbytes-none-nucypher-markdown_patch.sol](test/28529-reward-sniffing-mixbytes-none-nucypher-markdown_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 28529-reward-sniffing-mixbytes-none-nucypher-markdown_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_hundred_deposit_withdraws_sniff_800` (control, original code) | PASS: sniffed 800, pool free 99200, user1 owed 108199 |
+| `test_control_unstaked_pool_pays_zero_reward` (control, stake 0) | PASS: sniffed 0, pool free 100000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Withdraw deposit and reward must be enabled`; user1 100000, sniffer 10000, pool 0 |
+| `test_patched_unstakedWithdrawPaysDepositAndReward` (honest withdraw) | PASS: while 9000 is staked the 100000 stays; after the stake is cleared, 109999 returned and worker receives 1 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `withdrawAll`. "Go to the fix" stops on the new `require`, which reverts because the escrow still reports 9000.
+
 ## How to reproduce
 
 ```bash

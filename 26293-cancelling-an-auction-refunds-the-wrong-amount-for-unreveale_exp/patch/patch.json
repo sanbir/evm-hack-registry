@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refund the unrevealed offer's own amount",
+  "summary": "`cancel` pays `unrevealedAmount[i]` instead of `sortedAmount[i]`. The offeror who locked 5000 is refunded 5000, so the run's check that only the revealed 100 came back reverts and the 4900 is not left in the auction.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/term-finance/term-finance-contracts/blob/main/contracts/TermAuction.sol",
+    "note": "Sigma Prime TRM-03 (term1 review) says the cancel loop must pass unrevealedOffers[i].amount, and the retest of commit e883f0e marks that resolved. That hash is not in the public term-finance-contracts history, which starts at the 2023-10-17 import 7951c5b. On main, cancelAuction and completeAuction both pass unrevealedOffers[i].amount to unlockOfferPartial. This reduction applies that one-argument change inside CancelAuction26293.cancel. CancelAuctionFixed26293, the existing control, is left unchanged. Storage layout and the interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26293-cancelling-an-auction-refunds-the-wrong-amount-for-unreveale.sol",
+      "patched": "patch/src/test/26293-cancelling-an-auction-refunds-the-wrong-amount-for-unreveale.sol"
+    }
+  ],
+  "test": "test/26293-cancelling-an-auction-refunds-the-wrong-amount-for-unreveale_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "refunded",
+    "label": "Reverts with refunded: cancel returns the locked 5000, so the run's check that only 100 was refunded fails and the 4900 does not stay in the auction"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 58,
+    "title": "Fix: the refund uses the unrevealed amount",
+    "text": "_pay is called with unrevealedAmount[i], which is 5000, the amount the offeror locked. sortedAmount[i] is still 100 and is not what gets transferred."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Same run: 5000 is locked for the unrevealed offer",
+      "text": "run() starts as before. The auction is minted 5000 purchase tokens. That is the amount a cancel must return."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "The revealed offer at the same index is still 100",
+      "text": "record stores unrevealedAmount[0] = 5000 and sortedAmount[0] = 100. The index is in range, so cancel does not run off the array."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Cancel walks the unrevealed offer",
+      "text": "The admin cancel calls auction.cancel(), which loops count (1) and refunds the offeror."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 58,
+      "title": "Fix: the refund uses the unrevealed amount",
+      "text": "_pay transfers unrevealedAmount[i], 5000, to the offeror. The revealed offer's 100 is not the amount paid."
+    },
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "The auction balance is 0",
+      "text": "stuck is the auction's purchase-token balance after cancel. The full 5000 was returned, so nothing is left behind."
+    },
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "The short-refund check reverts",
+      "text": "The run requires refunded == 100. cancel returned 5000, so require reverts with refunded and the whole run is rolled back. The 4900 never stays in the auction."
+    }
+  ]
+}

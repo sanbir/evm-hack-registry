@@ -155,6 +155,38 @@ Also require `agents[index].woundedAt == roundId` in the kill-sweep check, so
 a kill-sweep only ever kills the agent for the specific wound it was scheduled
 for, never for an unrelated later wound.
 
+## Fix
+
+**Kill a wounded agent only when woundedAt matches the sweep's round.** `killWoundedAgents` now kills an agent only when `status == Wounded` and `agents[index].woundedAt == roundId`. Nothing else changes: the storage layout and the external interface stay the same, and `heal` still only sets the status back to `Active`.
+
+```diff
+-            // @> VULN: only checks CURRENT status, never `agents[index].woundedAt == roundId`
+-            // FIX: `if (agents[index].status == AgentStatus.Wounded && agents[index].woundedAt == roundId) {`
+-            if (agents[index].status == AgentStatus.Wounded) {
++            // Only the wound this sweep was scheduled for. A later wound has a
++            // different woundedAt, so a healed-then-rewounded agent is left alone.
++            if (agents[index].status == AgentStatus.Wounded && agents[index].woundedAt == roundId) {
+                 agents[index].status = AgentStatus.Dead;
+```
+
+**Why it stops the exploit.** The attack wounds the agent at round 1, pays 100 LOOKS to heal it at round 3, wounds it again at round 4, then calls `killWoundedAgents` for round 1. The agent is `Wounded` again, but `woundedAt` is 4, so the sweep does not set it to `Dead`. `Exploit.run()` then requires `Dead` and reverts with `harm not demonstrated: agent survived`. After that revert the player still holds 100 LOOKS, the game holds 0, and the agent is not `Dead`.
+
+**Provenance.** This is the check recommended in [Sherlock #21](https://github.com/sherlock-audit/2023-10-looksrare-judging/issues/21). The sponsor linked `LooksRare/contracts-infiltration` pull requests 148 and 164 and a judge replied "Fix LGTM", but those pull requests now 404 and the repository is gone, so this patch follows the published recommendation rather than an unseen diff. `heal` is left unchanged: it does not clear `woundedAt`, and the status half of the check still keeps an `Active` agent off the sweep.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/27586-h-1-killwoundedagents-sherlock-looksrare-git.sol](patch/src/test/27586-h-1-killwoundedagents-sherlock-looksrare-git.sol). [test/27586-h-1-killwoundedagents-sherlock-looksrare-git_patch.sol](test/27586-h-1-killwoundedagents-sherlock-looksrare-git_patch.sol) runs the same `Exploit` against it. From this folder:
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit`, `test_healThenRewound_stillDies`, `test_control_healWithoutRewound_survives` (control, original code) | PASS: heal-then-rewound leaves the agent `Dead`; a heal with no second wound leaves it `Active` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `harm not demonstrated: agent survived`; player LOOKS stays 100e18, game LOOKS stays 0, agent status stays 0 (`Active`) |
+| `test_patched_killOnlyTheMatchingWound` (kill sweep still works) | PASS: an unhealed round-1 wound dies; heal charges 100 LOOKS and restores `Active`; the round-1 sweep misses a round-4 wound; the round-4 sweep kills it (status 2) and the game keeps 100e18 LOOKS |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the `woundedAt == roundId` check that leaves the re-wounded agent alive.
+
 ## How to reproduce
 
 ```bash

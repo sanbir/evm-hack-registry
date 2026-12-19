@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Burn a short position only when its collateral is also zero",
+  "summary": "`adjustPosition` now burns the position NFT only when `shortAmount` and `collateralAmount` are both 0. Closing a short that still holds collateral leaves the NFT in place, so the owner can still withdraw it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2023-03-polynomial",
+    "note": "Code4rena H-03 (sponsor-confirmed on duplicate issue #65) recommends burning only when shortAmount and collateralAmount are both 0. The contest repo code-423n4/2023-03-polynomial is gone and the report records confirmation, not a fix commit; this is that condition applied to the PoC's ShortToken. Issue #6's require(collateralAmount == 0) would revert the close instead; the selected report keeps the position so the residual can still be withdrawn."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20226-h-03-short-positions-can-be-burned-while-holding-collateral.sol",
+      "patched": "patch/src/test/20226-h-03-short-positions-can-be-burned-while-holding-collateral.sol"
+    }
+  ],
+  "test": "test/20226-h-03-short-positions-can-be-burned-while-holding-collateral_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "position was not burned",
+    "label": "Reverts with \"position was not burned\": the 1e15 sUSD is not locked, and the victim still holds it"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 143,
+    "title": "Fix: the position is kept while collateral remains",
+    "text": "The burn now also requires collateralAmount == 0. This close writes shortAmount = 0 and leaves collateralAmount at 1e15, so the condition is false and _burn is skipped. The position NFT stays with the victim."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 298,
+      "title": "Victim opens a short with collateral",
+      "text": "run() starts as before. The victim deposits 1e15 sUSD and opens a 1e18 short. ShortCollateral takes custody of the collateral and ShortToken mints the position NFT to the victim."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 120,
+      "title": "Position NFT minted to the victim",
+      "text": "adjustPosition (positionId == 0) mints the ERC721 to the trader and records shortAmount = 1e18, collateralAmount = 1e15."
+    },
+    {
+      "contract": "exploit",
+      "line": 304,
+      "title": "Victim fully closes the short, keeps collateral",
+      "text": "The victim calls closeShort(id, 1e18, 0): shortAmount goes to 0 and no collateral is withdrawn, so the position still records its 1e15."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 141,
+      "title": "shortAmount is written to zero",
+      "text": "adjustPosition sets position.collateralAmount = 1e15 and position.shortAmount = 0, the same writes as before."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 143,
+      "title": "Fix: collateral left, so the NFT is not burned",
+      "text": "shortAmount is 0 but collateralAmount is 1e15, so the burn is skipped. ownerOf(positionId) still returns the victim, and the 1e15 stays withdrawable."
+    },
+    {
+      "contract": "exploit",
+      "line": 316,
+      "title": "The exploit's burn check reverts",
+      "text": "run() requires the position to be burned. It is not, so the call reverts with \"position was not burned\". The open and the close roll back: the victim still holds the 1e15 sUSD and ShortCollateral holds none."
+    }
+  ]
+}

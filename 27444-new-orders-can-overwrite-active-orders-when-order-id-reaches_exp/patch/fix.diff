@@ -1,0 +1,10 @@
+--- a/test/27444-new-orders-can-overwrite-active-orders-when-order-id-reaches.sol
++++ b/test/27444-new-orders-can-overwrite-active-orders-when-order-id-reaches.sol
+@@ -150,6 +150,7 @@
+         if (orderId < 65000) revert("order id too low");
+         // @dev if address is not DAO, you can only cancel last order of a side
+         require(orders[lastOrderId].nextId == TAIL, "not last order"); // @> VULN: a CANCELLED order at the head of the reuse chain also satisfies nextId == TAIL
++        if (orders[lastOrderId].orderType != O.Active) revert("not active");
+         _unlinkAndReuse(lastOrderId);
+     }
+ 

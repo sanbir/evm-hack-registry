@@ -213,6 +213,63 @@ control to the two external entry points is a reasonable defense-in-depth
 addition but does not by itself fix the underlying epoch-tracker regression
 bug.
 
+## Fix
+
+**Advance a checkpoint epoch only when the fill moves it forward.** `_checkpoint_lender` and `_checkpoint_market` write their epoch tracker only when `updateUntilEpoch` is ahead of the last checkpoint. A first deposit (`last == 0`) still records `currEpoch`. The storage layout and the external interface are unchanged, and both checkpoint functions stay callable by anyone.
+
+```diff
+     if (lastUserUpdateEpoch == 0) {
+         // Store epoch of first deposit.
+         userClaimedEpoch[_market][_lender] = currEpoch;
++        lendingMarketBalancesEpoch[_market][_lender] = currEpoch;
+     } else if (lastUserUpdateEpoch < currEpoch) {
+         uint256 lastUserBalance = lendingMarketBalances[_market][_lender][lastUserUpdateEpoch];
+         for (uint256 i = lastUserUpdateEpoch; i <= updateUntilEpoch; i += WEEK) {
+             lendingMarketBalances[_market][_lender][i] = lastUserBalance;
+         }
++        if (updateUntilEpoch > lastUserUpdateEpoch) { // FIX: never move the lender epoch backward
++            lendingMarketBalancesEpoch[_market][_lender] = updateUntilEpoch;
++        }
+     }
+-    lendingMarketBalancesEpoch[_market][_lender] = updateUntilEpoch; // @> VULN: unconditional
+```
+
+```diff
+-    if (lastMarketUpdateEpoch > 0 && lastMarketUpdateEpoch < currEpoch) {
++    if (lastMarketUpdateEpoch == 0) {
++        lendingMarketTotalBalanceEpoch[_market] = currEpoch;
++    } else if (lastMarketUpdateEpoch < currEpoch) {
+         uint256 lastMarketBalance = lendingMarketTotalBalance[_market][lastMarketUpdateEpoch];
+         for (uint256 i = lastMarketUpdateEpoch; i <= updateUntilEpoch; i += WEEK) {
+             lendingMarketTotalBalance[_market][i] = lastMarketBalance;
+         }
++        if (updateUntilEpoch > lastMarketUpdateEpoch) { // FIX: never move the market epoch backward
++            lendingMarketTotalBalanceEpoch[_market] = updateUntilEpoch;
++        }
+     }
+-    lendingMarketTotalBalanceEpoch[_market] = updateUntilEpoch; // @> unconditional too
+```
+
+**Why it stops the exploit.** `checkpoint_lender(M2, victim, 0)` still runs, but `updateUntilEpoch` is 0 and the last checkpoint is the deposit epoch, so the tracker is not written. `claim` then copies the victim's 10 ETH balance forward. On M2 the victim holds 10 of 20, so the 6 ETH epoch reward pays 3 ETH; on M1 the victim is the only depositor and the claim pays 6 ETH. `Exploit.run()` requires the griefed claim to be 0, so it reverts with `expected griefed claim to be 0`. Both payouts roll back and the ledger keeps its 20 ETH.
+
+**Provenance.** This is the body in the veRWA contest snapshot ([`LendingLedger.sol` at `a693b4d`](https://github.com/code-423n4/2023-08-verwa/blob/a693b4db05b9e202816346a6f9cada94f28a2698/src/LendingLedger.sol)). [OpenCoreCH's comment](https://github.com/code-423n4/2023-08-verwa-findings/issues/142#issuecomment-1680549736) says callers should stay unrestricted and the epoch must never decrease. The comment's sketch does not show the `last == 0` branch; the snapshot sets the epoch to `currEpoch` in that case, and the patch does too, so the first `sync_ledger` still records an epoch. No caller check was added.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/26975-h-07-lack-of-access-control-in-lendingledgersolcheckpoint-le.sol](patch/src/test/26975-h-07-lack-of-access-control-in-lendingledgersolcheckpoint-le.sol). [test/26975-h-07-lack-of-access-control-in-lendingledgersolcheckpoint-le_patch.sol](test/26975-h-07-lack-of-access-control-in-lendingledgersolcheckpoint-le_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 26975-h-07-lack-of-access-control-in-lendingledgersolcheckpoint-le_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_realTimeGriefReproduction` (control, original code) | PASS: `checkpoint_lender(..., 0)` then `claim` pays 0 |
+| `test_control_noGrief_fullReward` (original code, no grief call) | PASS: the same claim pays a non-zero reward |
+| `test_patched_exploitBlocked` (same `Exploit.run()`, patched code) | PASS: `run()` reverts with `expected griefed claim to be 0`; the same grief call then pays 3 ETH on M2 and 6 ETH on M1 |
+| `test_patched_honestCheckpointAndClaim` (functionality) | PASS: `checkpoint(..., 0)` leaves both epochs at the deposit; a forward checkpoint fills the gap; `claim` pays 6 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed ledger. "Go to the fix" stops on the lender-epoch guard that refuses to move the tracker backward.
+
 ## How to reproduce
 
 ```bash

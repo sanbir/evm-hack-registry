@@ -133,6 +133,45 @@ flowchart TD
 
 (The same fix applies to `TimeswapV2Token`.)
 
+## Fix
+
+**Assign each new liquidity position the next monotonic id.** `mint` gives a position that does not yet exist `id = (++counter)` instead of `totalSupply() + 1`. A `uint256 private counter` is appended after the two existing mappings. Nothing else changes: the external interface stays the same, and no existing variable is reordered or retyped.
+
+```diff
+     mapping(uint256 => TimeswapV2LiquidityTokenPosition) public _timeswapV2LiquidityTokenPositions;
+     mapping(bytes32 => uint256) public _timeswapV2LiquidityTokenPositionIds;
++    uint256 private counter;
+```
+
+```diff
+         // if the position does not exist, create it
+         if (id == 0) {
+-            id = totalSupply() + 1; // @> VULN: totalSupply() can DECREASE (fully-burned id), so a new position reuses an existing tokenId
++            id = (++counter); // FIX: monotonic id; a full burn can shrink totalSupply() but not this counter
+             _timeswapV2LiquidityTokenPositions[id] = timeswapV2LiquidityTokenPosition;
+             _timeswapV2LiquidityTokenPositionIds[key] = id;
+         }
+```
+
+**Why it stops the exploit.** The run still mints A (id 1), mints B to the victim (id 2, balance 100), and burns A, which drops `totalSupply()` from 2 to 1. The counter stays at 2, so C is assigned 3 rather than `totalSupply() + 1` = 2. `run()` then fails `require(idB == 2 && idC == 2)` and reverts with `expected collision on tokenId 2`. That revert rolls the whole run back: `totalSupply` is 0, the victim's balance of id 2 is 0, and `positions[2]` is empty.
+
+**Provenance.** This is the assignment Timeswap ships in [`TimeswapV2LiquidityToken.mint`](https://github.com/Moment-Labs-Eth/Timeswap-V2-Contracts/blob/main/v2-token/contracts/TimeswapV2LiquidityToken.sol#L307-L308): `uint256 private counter` and `id = (++counter)`. vhawk19 marked the finding fixed on [Code4rena issue 219](https://github.com/code-423n4/2023-01-timeswap-findings/issues/219#issuecomment-1429307516), citing Timeswap-V2-Monorepo PR 293, which no longer resolves; the contracts now live in that repository. The warden's sample used a public `tokenIdCounter`. The published counter is private and named `counter`, so this patch adds no getter. It is appended after the two mappings in this reduction; in the published contract it is also the last state variable. `TimeswapV2Token` uses the same counter and is not in this PoC.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/24902-h-02-timeswapv.sol](patch/src/test/24902-h-02-timeswapv.sol). [test/24902-h-02-timeswapv_patch.sol](test/24902-h-02-timeswapv_patch.sol) runs the same `Exploit` against it. The control is the PoC's own test.
+
+```bash
+cd 24902-h-02-timeswapv_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_tokenId_collision_after_burn` (control, original code) | PASS: A is id 1, B and C share id 2, `positions[2]` is C's pair, id 2 supply is 200 (100 + 100) |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `expected collision on tokenId 2`; `totalSupply` 0, victim balance of id 2 is 0 |
+| `test_patched_distinctIdsAfterBurn` (functionality) | PASS: ids 1, 2 and 3; after the burn, C is id 3 and `positions[2]` stays B; reminting A reuses id 1; topping up B makes its balance 140; `totalSupply` is 3 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed token. "Go to the fix" stops on `id = (++counter)`, the assignment that gives position C id 3.
+
 ## How to reproduce
 
 ```bash

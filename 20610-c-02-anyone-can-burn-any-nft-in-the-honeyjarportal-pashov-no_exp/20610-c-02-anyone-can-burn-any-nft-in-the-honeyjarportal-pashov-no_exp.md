@@ -87,6 +87,41 @@ The victim loses the NFT. **ownerOf is 0**. **1,000 USDC** of backing can no lon
 
 Before burning, require `honeyJar.ownerOf(_tokenId) == msg.sender`.
 
+## Fix
+
+**Require the caller to own the jar before burning it.** `_debitFrom` now reverts with `OwnerNotCaller` unless `honeyJar.ownerOf(_tokenId)` is the caller, then burns. Storage layout and the external interface stay as they are. This is the check HoneyJar shipped in [`HoneyJarPortal`](https://github.com/0xHoneyJar/honeyjar-contracts-v2/blob/89186ce4a7b83a668a0881de8ad6531195275741/src/HoneyJarPortal.sol#L132-L136).
+
+```diff
+-    // Quoted check. _from is not used to identify the owner. The jar is burned.
++    // Only the jar's owner may burn it.
+     function _debitFrom(address _from, uint16, bytes memory, uint256 _tokenId) internal virtual {
+-        if (_from != _msgSender()) revert OwnerNotCaller();
+-        // @> VULN: burn ignores ownerOf; any caller who sets _from to themselves destroys the jar
++        if (honeyJar.ownerOf(_tokenId) != _msgSender()) revert OwnerNotCaller();
++
+         honeyJar.burn(_tokenId);
+     }
+```
+
+**Why it stops the exploit.** The attacker calls `sendFrom` with `_from` set to themselves and token id 7. The old check compared `_from` with `msg.sender` and passed. The new check reads `ownerOf(7)`, which is the victim, and reverts with `OwnerNotCaller` before `burn`. `run()` reverts with that error. The same `sendFrom` after a mint leaves the victim as `ownerOf(7)`, with 1000000000000000000000 wei (1000 USDC) still on the jar, and the victim's `claim` succeeds.
+
+**Provenance.** Pashov C-02 says the `_from != _msgSender()` check does not read the owner, and that the caller must own the NFT about to be burned ([BearCave second review](https://github.com/pashov/audits/blob/e615d8a5319647f95e217616d21770b3d8372f50/solo/md/BearCave-second-security-review.md#L115)). HoneyJar shipped `if (honeyJar.ownerOf(_tokenId) != _msgSender()) revert OwnerNotCaller();` then `honeyJar.burn` ([HoneyJarPortal.sol](https://github.com/0xHoneyJar/honeyjar-contracts-v2/blob/89186ce4a7b83a668a0881de8ad6531195275741/src/HoneyJarPortal.sol#L132-L136)). This PoC already has `_msgSender`, `OwnerNotCaller`, and `burn`, so the patch is that check and drops the redundant `_from` comparison. `HoneyJarPortalFixed` is unchanged. The Solodit report URL in Sources returns 404; the review above is the June 2023 report.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/20610-c-02-anyone-can-burn-any-nft-in-the-honeyjarportal-pashov-no.sol](patch/src/test/20610-c-02-anyone-can-burn-any-nft-in-the-honeyjarportal-pashov-no.sol). [test/20610-c-02-anyone-can-burn-any-nft-in-the-honeyjarportal-pashov-no_patch.sol](test/20610-c-02-anyone-can-burn-any-nft-in-the-honeyjarportal-pashov-no_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 20610-c-02-anyone-can-burn-any-nft-in-the-honeyjarportal-pashov-no_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_anyone_burns_the_jar` (control, original code) | PASS: `ownerOf(7)` became 0; 1000000000000000000000 wei stuck; `claim` reverted |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `OwnerNotCaller`; the same `sendFrom` leaves `ownerOf(7)` as `0x000000000000000000000000000000000000bEEF` and 1000000000000000000000 wei on the jar; the victim's `claim` succeeds |
+| `test_patched_ownerCanBridgeOwnJar` (owner bridge) | PASS: the owner's `sendFrom` burns jar 7 (`ownerOf` 0); jar 8 stays with `0x000000000000000000000000000000000000cafE`; 1000000000000000000000 wei stays on the jar; that holder still claims |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed portal. "Go to the fix" stops on the `ownerOf` check in `_debitFrom` that reverts with `OwnerNotCaller`.
+
 ## Sources
 
 - [AuditVault finding 20610](https://github.com/Auditware/AuditVault/blob/main/findings/20610-c-02-anyone-can-burn-any-nft-in-the-honeyjarportal-pashov-no.md)

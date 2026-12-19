@@ -70,6 +70,40 @@ flowchart TD
 
 The cover-token holder receives none of the RA that was paid in at repurchase. 1000 RA remains in the PSM and is absent from the archive, so no later CT redemption can claim it. The `lockFrom` control archives 1000 RA, pays it out, and leaves the PSM empty.
 
+## Fix
+
+**Lock the RA that repurchase pulls in.** `repurchase` calls `lockFrom` instead of `lockUnchecked`, so the incoming RA is added to `locked` before the transfer. The storage layout and the external interface are unchanged. This is the `lockFrom` call from the fix Cork shipped ([PR 77](https://github.com/Cork-Technology/Depeg-swap/pull/77)). That PR also subtracts a repurchase fee from `locked` when one is charged; this model has no fee, so that subtraction is not in the patch.
+
+```diff
+     function repurchase(uint256 amount) external {
+-        lockUnchecked(amount, msg.sender);
++        lockFrom(amount, msg.sender); // FIX: incoming RA is added to locked
+         require(pa.transfer(msg.sender, amount), "pa out");
+         ds.mint(msg.sender, amount);
+```
+
+**Why it stops the exploit.** The attack uses a DS plus PA redeem to bring `locked` back to 0, then `repurchase` pulls 1000 RA. Expiry archives only `locked`, so the archive stays 0, `redeemWithCt` pays 0, and the 1000 RA remains in the PSM. With the fix, `locked` is 1000 again, `separateLiquidity` archives 1000 RA, and `redeemWithCt` pays 1000 RA. The run then requires the archive to still be 0 and reverts with `archive missed the repurchase`. The revert rolls the run back: the PSM holds 0 RA and the caller still has the 1000 RA.
+
+**Provenance.** Sherlock issue 126 recommends `lockFrom` instead of `lockUnchecked`. Cork's [PR 77](https://github.com/Cork-Technology/Depeg-swap/pull/77) is the cited fix: `repurchase` calls `lockFrom(amount, buyer)`, then `decLocked(fee)` when a fee is taken, because that fee is spent as AMM liquidity rather than reserved for CT redemption (issue 155). This model charges no fee and has no AMM leg, so the patch is only the `lockFrom` call. `repurchaseFixed` already used that call and is unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/41479-h-5-incoming-redemption-assets-not-being-tracked-when-repurc.sol](patch/src/test/41479-h-5-incoming-redemption-assets-not-being-tracked-when-repurc.sol);
+[test/41479-h-5-incoming-redemption-assets-not-being-tracked-when-repurc_patch.sol](test/41479-h-5-incoming-redemption-assets-not-being-tracked-when-repurc_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 41479-h-5-incoming-redemption-assets-not-being-tracked-when-repurc_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_ra_stuck` (control, original code) | PASS: archive 0, CT payout 0, 1000 RA stuck in the PSM |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `archive missed the repurchase`; PSM holds 0 RA, caller still has 1000 RA |
+| `test_patched_repurchaseLocksRaForCtRedemption` (functionality) | PASS: `repurchase` sets `locked` to 1000, the archive is 1000 RA, the CT redemption pays 1000 RA, and the PSM ends empty |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed PSM. "Go to the fix" stops on `locked += amount` inside `lockFrom`, the addition `repurchase` now reaches.
+
 ## How to reproduce
 
 ```bash

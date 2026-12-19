@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Stamp relist created to the current block timestamp",
+  "summary": "`relist` still stores the caller's listing, then sets `created` to `uint40(block.timestamp)`. A relist that passes `uint32.max` no longer leaves that value in storage, so the run's check that `created` stayed at `uint32.max` reverts and the 1000 FLOOR is not left in the shutdown escrow.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-08-flayer-judging/issues/164",
+    "note": "Sherlock 2024-08 Flayer issue 164 (H-4, Sponsor Confirmed, Will Fix) adds `_listings[collection][tokenId].created = uint40(block.timestamp)` after the storage assignment. The contest snapshot of Listings.relist still stores the calldata struct, and the issue links no fix commit or redeployed source. Duplicate reports 192, 210, 429 and 554 recommend the same stamp; issue 429 writes it on the memory struct before the store so the tax payment and ListingRelisted see the new timestamp. This model has no tax and CollectionShutdown reads storage, so the patch is the issue 164 storage write. ListingsFixed already stamps before the store and is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41742-h-4-in-the-listingssolrelist-function-listingcreated-is-not.sol",
+      "patched": "patch/src/test/41742-h-4-in-the-listingssolrelist-function-listingcreated-is-not.sol"
+    }
+  ],
+  "test": "test/41742-h-4-in-the-listingssolrelist-function-listingcreated-is-not_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "created stamped",
+    "label": "Reverts with created stamped: relist stores block.timestamp, so the run's check that created is uint32.max fails and the 1000 FLOOR is not left in the escrow"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/41742-h-4-in-the-listingssolrelist-function-listingcreated-is-not.sol",
+    "line": 47,
+    "occurrence": 2,
+    "title": "Fix: created is stamped to block.timestamp",
+    "text": "After the caller's listing is copied into storage, created is overwritten with uint40(block.timestamp). The uint32.max the relister passed is not what shutdown later reads."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41742-h-4-in-the-listingssolrelist-function-listingcreated-is-not.sol",
+      "line": 135,
+      "title": "A floor listing exists for another owner",
+      "text": "seed writes token 1 with created equal to the current timestamp. The caller is not that owner, so relist is allowed."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41742-h-4-in-the-listingssolrelist-function-listingcreated-is-not.sol",
+      "line": 136,
+      "title": "1000 FLOOR is escrowed for collection shutdown",
+      "text": "The illiquid collection's inventory is moved into CollectionShutdown before anyone tries to execute it."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41742-h-4-in-the-listingssolrelist-function-listingcreated-is-not.sol",
+      "line": 137,
+      "title": "relist is called with created = uint32.max",
+      "text": "duration is 30 days. The caller still passes the max uint32 timestamp instead of the current block time."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/41742-h-4-in-the-listingssolrelist-function-listingcreated-is-not.sol",
+      "line": 44,
+      "title": "The previous owner is not the caller",
+      "text": "CallerIsAlreadyOwner does not fire. The listing is available, so the caller's struct is copied and then its created field is replaced."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/41742-h-4-in-the-listingssolrelist-function-listingcreated-is-not.sol",
+      "line": 47,
+      "occurrence": 2,
+      "title": "Fix: created is stamped to block.timestamp",
+      "text": "listings[tokenId].created is set to uint40(block.timestamp). The stored listing no longer carries uint32.max."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/41742-h-4-in-the-listingssolrelist-function-listingcreated-is-not.sol",
+      "line": 95,
+      "title": "A shutdown one year out no longer sees a live listing",
+      "text": "created plus the 30 day duration is inside block.timestamp + 365 days, so the live-listing check passes and execute pays the 1000 FLOOR back to the caller."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41742-h-4-in-the-listingssolrelist-function-listingcreated-is-not.sol",
+      "line": 144,
+      "title": "The run's check for uint32.max reverts",
+      "text": "require(storedCreated == uint32.max) fails with created stamped. The whole run rolls back, so the payout is undone and CollectionShutdown still holds 0 FLOOR."
+    }
+  ]
+}

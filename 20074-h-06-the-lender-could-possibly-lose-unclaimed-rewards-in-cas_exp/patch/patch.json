@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep already-earned staking rewards after bucket bankruptcy",
+  "summary": "calculateRewards and _calculateAndClaimRewards walk every staked bucket, including one that later went bankrupt, and skip only a burn that happened after bankruptcy. AJNA already accrued against the stake-time LP snapshot stays claimable; the wiped LP stays unredeemable.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2023-05-ajna",
+    "note": "H-06 (code4rena issue 329) said to claim rewards before memorializePositions zeroes tracked LP. Ajna disputed that because it would couple PositionManager to RewardsManager, and ajna-finance/audits marks H-06 Acknowledged, not Fixed. No later protocol patch of this path was found. This PoC never calls memorializePositions again: calculateRewards uses getPositionIndexesFiltered, which drops the bucket once depositTime <= bankruptcyTime, even though the AJNA amount is the stake-time LP snapshot times the exchange rate already recorded for that burn. The patch keeps that snapshot in the reward loop and ignores only a burn whose timestamp is after bankruptcyTime. Redeemable LP is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20074-h-06-the-lender-could-possibly-lose-unclaimed-rewards-in-cas.sol",
+      "patched": "patch/src/test/20074-h-06-the-lender-could-possibly-lose-unclaimed-rewards-in-cas.sol"
+    }
+  ],
+  "test": "test/20074-h-06-the-lender-could-possibly-lose-unclaimed-rewards-in-cas_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected rewards wiped after bankruptcy",
+    "label": "Reverts with expected rewards wiped after bankruptcy: calculateRewards still returns the AJNA earned before bankruptcy, so the wipe assertion fails"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/20074-h-06-the-lender-could-possibly-lose-unclaimed-rewards-in-cas.sol",
+    "line": 104,
+    "title": "Fix: bankruptcy no longer drops already-earned rewards",
+    "text": "checkAfterAndUnstake reads calculateRewards again after the bucket is bankrupt. The patched RewardsManager still counts the stake-time LP snapshot for this burn, so rewardAfter stays equal to the amount checkBefore recorded. The next require, which expects 0, reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/20074-h-06-the-lender-could-possibly-lose-unclaimed-rewards-in-cas.sol",
+      "line": 98,
+      "title": "Position accrued real rewards",
+      "text": "While the bucket is solvent, checkBefore records calculateRewards for burn epoch 1. The amount is still greater than zero."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/20074-h-06-the-lender-could-possibly-lose-unclaimed-rewards-in-cas.sol",
+      "line": 104,
+      "title": "Fix: the same rewards are still claimable",
+      "text": "The bucket's bankruptcyTime is now at least the position's depositTime. calculateRewards walks getPositionIndexes and keeps this burn, because the burn timestamp is not after bankruptcy. rewardAfter is the AJNA earned while the bucket was solvent."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/20074-h-06-the-lender-could-possibly-lose-unclaimed-rewards-in-cas.sol",
+      "line": 105,
+      "title": "The wipe assertion reverts",
+      "text": "require(rewardAfter == 0) fails with expected rewards wiped after bankruptcy. unstake is not reached, and the earned AJNA is not discarded."
+    }
+  ]
+}

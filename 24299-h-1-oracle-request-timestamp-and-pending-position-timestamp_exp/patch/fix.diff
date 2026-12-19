@@ -1,0 +1,15 @@
+--- a/test/24299-h-1-oracle-request-timestamp-and-pending-position-timestamp.sol
++++ b/test/24299-h-1-oracle-request-timestamp-and-pending-position-timestamp.sol
+@@ -80,9 +80,9 @@
+     /// @notice Audited PythOracle.request (perennial-oracle PythOracle.sol).
+     ///         onlyAuthorized omitted: this market is the only caller.
+     function request(address) external {
+-        if (versionList.length == 0 || versionList[versionList.length - 1] != block.timestamp) {
+-            // @> VULN: request key is block.timestamp, not current(), so the price misses the position
+-            versionList.push(block.timestamp);
++        uint256 currentTimestamp = current();
++        if (versionList.length == 0 || versionList[versionList.length - 1] != currentTimestamp) {
++            versionList.push(currentTimestamp);
+         }
+     }
+ 

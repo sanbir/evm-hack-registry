@@ -1,0 +1,21 @@
+--- a/test/40983-malicious-restoration-servers-can-replay-restoredata-message.sol
++++ b/test/40983-malicious-restoration-servers-can-replay-restoredata-message.sol
+@@ -23,6 +23,7 @@
+ contract RestorationDesk {
+     MoveToken public immutable token;
+     mapping(address => uint256) public credit;
++    mapping(bytes32 => bool) public used;
+ 
+     constructor(MoveToken token_) {
+         token = token_;
+@@ -35,8 +36,9 @@
+     function restore(address account, uint256 amount, bytes calldata sig) external {
+         bytes32 hash = keccak256(abi.encode(account, amount));
+         require(_recover(hash, sig) == account, "signer");
++        if (used[hash]) revert("replay");
++        used[hash] = true;
+         credit[account] -= amount;
+-        // @> VULN: RestoreData has no nonce and is not rooted to a single RestorationTX.
+         token.transfer(msg.sender, amount);
+     }
+ 

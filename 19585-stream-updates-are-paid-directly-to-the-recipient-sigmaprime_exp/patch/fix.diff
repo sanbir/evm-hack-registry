@@ -1,0 +1,13 @@
+--- a/test/19585-stream-updates-are-paid-directly-to-the-recipient-sigmaprime.sol
++++ b/test/19585-stream-updates-are-paid-directly-to-the-recipient-sigmaprime.sol
+@@ -58,8 +58,8 @@
+     function updateStream(uint256 topUpAmount) external returns (uint256 deposited) {
+         address to = payRecipient ? recipient : address(this);
+         if (payRecipient) {
+-            // @> VULN: top-up shares are credited while the tokens are paid to the recipient
+-            deposited = _depositToken(msg.sender, recipient, topUpAmount);
++            // FIX: top-up shares are credited only after the tokens are deposited here
++            deposited = _depositToken(msg.sender, address(this), topUpAmount);
+         } else {
+             deposited = _depositToken(msg.sender, to, topUpAmount);
+         }

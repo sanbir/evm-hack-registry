@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Consume only the caller's allow-list permit",
+  "summary": "mint now requires _to to be msg.sender and reads and clears allowList[collectionId][msg.sender]. Passing the victim reverts with to before any permit is written, so the victim's paused-collection mint still succeeds.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/metaxu-art/fantium-smart-contracts/commit/fdb089fa02c36560645f5ae7a3ab06d63f37ee1f",
+    "note": "MixBytes marks finding 3 Fixed in commit fdb089fa. That repository returns 404. The shipped mint is the verified FantiumV1 at 0x107cdE830181f13e70B979CC43C8Db1E23709AA4 on Polygon: mint(uint256) has no _to, a paused collection requires and decrements collectionIdToAllowList[id][msg.sender], and the token is minted to msg.sender. Allow-list edits are onlyRole(PLATFORM_MANAGER_ROLE). This synthetic keeps mint(address,uint256) so the same attack calldata still enters the function, rejects _to != msg.sender, and keys the existing bool permit by msg.sender. The later uint256 allocation is not copied: this model is still one permit, one mint. mintFixed is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/28051-an-intruder-can-block-any-users-mixbytes-none-fantium-markdo.sol",
+      "patched": "patch/src/test/28051-an-intruder-can-block-any-users-mixbytes-none-fantium-markdo.sol"
+    }
+  ],
+  "test": "test/28051-an-intruder-can-block-any-users-mixbytes-none-fantium-markdo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "to",
+    "label": "Reverts with to: the victim's permit stays true and the attacker holds 0 NFTs"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 38,
+    "title": "Fix: the recipient must be the caller",
+    "text": "require(_to == msg.sender, \"to\") fails. The attacker passed the victim. The allow-list write never runs, so allowList[1][victim] stays true and no NFT is minted."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "The victim still starts with a permit",
+      "text": "run() starts as before. The collection is paused and allowList[1][victim] is true."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "The attacker is still not on the list",
+      "text": "allowList[1][attacker] is false. The call can no longer borrow the victim's permit."
+    },
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "The attacker calls mint and passes the victim",
+      "text": "The same mint(victim, 1) call is sent, with the 100000000000000 wei price."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 38,
+      "title": "Fix: the recipient must be the caller",
+      "text": "require(_to == msg.sender) reverts with to. allowList[1][victim] stays true, the attacker balance stays 0, and the victim can still mint token 1000001."
+    }
+  ]
+}

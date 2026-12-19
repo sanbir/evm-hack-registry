@@ -76,6 +76,58 @@ Other sellers' ETH in the post is paid to the caller, and the gold bonus is paid
 
 Write `open = false` before the token transfer and the ETH call, and put `nonReentrant` on `setTradeOer` and `cancelTradeOer`.
 
+## Fix
+
+**Close the order and guard setTradeOer before the refund.** `setTradeOer` takes a `nonReentrant` lock, stored in `_locked` after the last state variable, and writes `orders[id].open = false` before the gold transfer and the ETH refund. The price update is unchanged. No other function, the storage layout of the existing variables, or the external interface changes. `cancelTradeOer` is not in this reduction.
+
+```diff
+     uint256 public constant BONUS = 100;
+     Gold public gold;
+     mapping(uint256 => Order) public orders;
++    bool private _locked;
+
++    modifier nonReentrant() {
++        require(!_locked, "ReentrancyGuard: reentrant call");
++        _locked = true;
++        _;
++        _locked = false;
++    }
++
+     constructor(Gold gold_) {
+         gold = gold_;
+     }
+...
+-    function setTradeOer(uint256 id) external payable virtual {
++    function setTradeOer(uint256 id) external payable virtual nonReentrant {
+         Order memory prev = orders[id];
+         require(prev.seller == msg.sender && prev.open, "order");
++        orders[id].open = false;
+         gold.transfer(msg.sender, BONUS);
+-        // @> VULN: ETH refund is sent before the order is closed, with no reentrancy guard
+         (bool ok,) = msg.sender.call{value: prev.price}("");
+         require(ok, "refund");
+         if (msg.value > 0) orders[id].price = msg.value;
+```
+
+**Why it stops the exploit.** The seller's `receive` calls `setTradeOer` again during the 1 ETH refund. On the patched code that order is already closed and the `nonReentrant` lock is held, so the re-entered call reverts with `ReentrancyGuard: reentrant call` and the exploit's `try/catch` swallows it. The outer call pays 1 ETH and 100 gold and leaves 4 ETH in the post. `run()` then hits `require(balance == 5 ether)` and reverts with `eth drained`, so the recorded profit is 0.
+
+**Provenance.** AuditOne's recommendation is to use OpenZeppelin `ReentrancyGuard`, or another method that makes `setTradeOer` and `cancelTradeOer` atomic ([Lotaheros report](https://github.com/solodit/solodit_content/blob/main/reports/AuditOne/2023-04-13-Lotaheros.md)). The cited Crelde commit `3e345747` is unpublished, and the AuditOne project page marks the high findings resolved without a public diff, so this is the recommendation applied to the reduction rather than a copied fix commit. The reduction has no OpenZeppelin import and no `cancelTradeOer`. The guard is inlined with the v4 revert string `ReentrancyGuard: reentrant call`. The reduction also never writes `open = false`, so a later call would pay `prev.price` again even with the guard; the patch closes the order before either transfer, which is the control already in this folder and the remediation above. Finding 21014 states that same checks-effects-interactions step for `cancelTradeOer`.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/21013-settradeoer-and-canceltradeoer-functions-does-not-use-reentr.sol](patch/src/test/21013-settradeoer-and-canceltradeoer-functions-does-not-use-reentr.sol). [test/21013-settradeoer-and-canceltradeoer-functions-does-not-use-reentr_patch.sol](test/21013-settradeoer-and-canceltradeoer-functions-does-not-use-reentr_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 21013-settradeoer-and-canceltradeoer-functions-does-not-use-reentr_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_setTradeOer_reenters_and_drains_escrow` (control, original code) | PASS: seller takes 5 ETH and 500 gold, post balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `eth drained`; replayed steps pay 1 ETH and 100 gold, leave 4 ETH, and the re-entered call reverts with `ReentrancyGuard: reentrant call` |
+| `test_patched_refundPaysOnceAndPriceUpdateStillWorks` (functionality) | PASS: a seller is refunded 1 ETH and 100 gold, a second call reverts with `order`, and a 2 ETH update records price 2, closes that order, and leaves the new deposit in the post |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `TradingPost`. "Go to the fix" stops on the guard that refuses the re-entered `setTradeOer`.
+
 ## How to reproduce
 
 ```bash

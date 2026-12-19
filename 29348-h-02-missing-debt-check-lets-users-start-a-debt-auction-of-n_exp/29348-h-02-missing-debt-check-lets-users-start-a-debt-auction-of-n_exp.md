@@ -148,6 +148,62 @@ Re-run the insufficient-debt check **after** `_settleDebt` completes, using
 the post-settle debt balance, so the auction only starts when real bad debt
 still remains to justify it.
 
+## Fix
+
+**Require post-settle bad debt to cover a debt auction.** `auctionDebt` now settles only the surplus, then reverts with `AccEng_InsufficientDebt` unless the remaining unqueued debt is still at least `debtAuctionBidSize`. Storage layout and the external interface are unchanged. This is the ordering Open Dollar shipped ([PR 253](https://github.com/open-dollar/od-contracts/pull/253)).
+
+```diff
+-    /// @notice Verbatim reduction of AccountingEngine.auctionDebt
+-    ///         (AccountingEngine.sol#L181-183). The insufficient-debt check
+-    ///         runs against the PRE-settle debt balance; `settleDebt` is then
+-    ///         free to consume all of the debt the check just validated, yet
+-    ///         the auction still proceeds at the full `debtAuctionBidSize`.
++    /// @notice Debt auction with Open Dollar's shipped ordering (PR 253):
++    ///         settle surplus first, then require the remaining bad debt to
++    ///         cover one `debtAuctionBidSize`. The amount settled is
++    ///         min(coin, unqueued debt), which is what
++    ///         `_settleDebt(..., coinBalance)` burns when it does not revert.
+     function auctionDebt() external returns (uint256 id) {
+         uint256 debtBalance = safeEngine.debtBalance(address(this));
+-        // @> VULN: checked BEFORE settling — validates the PRE-settle amount only
+-        // FIX: re-check `debtAuctionBidSize <= _unqueuedUnauctionedDebt(...)` AFTER settling
++        uint256 unqueued = _unqueuedUnauctionedDebt(debtBalance);
++        uint256 coinBalance = safeEngine.coinBalance(address(this));
++        uint256 toSettle = coinBalance < unqueued ? coinBalance : unqueued;
++        if (toSettle != 0) settleDebt(toSettle);
++        debtBalance = safeEngine.debtBalance(address(this));
++        // FIX: post-settle balance. Checking before the settle lets the auction
++        // start after that settle has already erased the debt it measured.
+         if (debtAuctionBidSize > _unqueuedUnauctionedDebt(debtBalance)) {
+             revert AccEng_InsufficientDebt();
+         }
+-        // @> VULN: settling with the FULL pre-settle unqueued/unauctioned amount can
+-        // zero out the very debt the check above just validated
+-        settleDebt(_unqueuedUnauctionedDebt(debtBalance));
+         totalOnAuctionDebt += debtAuctionBidSize;
+         id = debtAuctionHouse.startAuction(msg.sender, initialDebtAuctionMintedTokens, debtAuctionBidSize);
+     }
+```
+
+**Why it stops the exploit.** The attack seeds exactly 100 rad of bad debt and 100 rad of surplus, then calls `auctionDebt()` directly. The patched call settles that 100 rad surplus first, so the post-settle unqueued debt is 0. `debtAuctionBidSize` (100) is greater than 0, and the call reverts with `AccEng_InsufficientDebt`. The revert rolls the settle back: the engine still holds 100 rad of debt and 100 rad of surplus, `totalOnAuctionDebt` stays 0, and no ODG is minted.
+
+**Provenance.** Open Dollar's [PR 253](https://github.com/open-dollar/od-contracts/pull/253) (commit `397c11b`) deletes the pre-settle copy of the check and keeps the one that runs after `_settleDebt(coinBalance, debtBalance, coinBalance)`. That call burns the surplus, and `_settleDebt` reverts if the rad exceeds unqueued debt. This reduction had settled the entire unqueued balance, which matches the surplus only in the exploit's setup; checking after that settle would reject every auction, including one still backed by residual debt. The patch therefore settles `min(coinBalance, unqueued debt)` — the amount the shipped call burns when it does not revert — and then applies the same post-settle check. When surplus exceeds unqueued debt and the bid size is positive, both versions revert with `AccEng_InsufficientDebt` and no auction starts.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/29348-h-02-missing-debt-check-lets-users-start-a-debt-auction-of-n.sol](patch/src/test/29348-h-02-missing-debt-check-lets-users-start-a-debt-auction-of-n.sol); [test/29348-h-02-missing-debt-check-lets-users-start-a-debt-auction-of-n_patch.sol](test/29348-h-02-missing-debt-check-lets-users-start-a-debt-auction-of-n_patch.sol) runs the same `Exploit` against it. The original tests are the control.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: debt settled to 0, attacker holds 500 ODG |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `AccEng_InsufficientDebt`; debt and surplus stay 100 rad, `totalOnAuctionDebt` is 0, ODG supply stays 0 |
+| `test_patched_residualDebtStillAuctions` (honest auction) | PASS: 50 rad surplus settled, 200 rad debt left, auction of 100 rad mints 500 ODG to the bidder |
+| `test_patched_shortfallAfterSettleReverts` (post-settle debt below the bid) | PASS: 149 rad debt and 50 rad surplus, call reverts and both balances roll back, no mint |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `auctionDebt`. "Go to the fix" stops on the post-settle comparison that reverts with `AccEng_InsufficientDebt`.
+
 ## How to reproduce
 
 ```bash

@@ -208,6 +208,64 @@ if (pt.slope >= d_slope) {
 }
 ```
 
+## Fix
+
+**Floor the gauge slope when a scheduled decrease exceeds it.** In `_get_weight` and `_get_sum`, a scheduled slope decrease is subtracted only when `pt.slope >= d_slope`; otherwise `pt.slope` is set to `0`. Storage layout and the external interface are unchanged.
+
+```diff
+             if (pt.bias > d_bias) {
+                 pt.bias -= d_bias;
+                 uint256 d_slope = changes_sum[t];
+-                pt.slope -= d_slope;
++                // Same floor as _get_weight: a weight override can desync this slope too.
++                if (pt.slope >= d_slope) {
++                    pt.slope -= d_slope;
++                } else {
++                    pt.slope = 0;
++                }
+             } else {
+                 pt.bias = 0;
+                 pt.slope = 0;
+```
+
+```diff
+                 if (pt.bias > d_bias) {
+                     pt.bias -= d_bias;
+                     uint256 d_slope = changes_weight[_gauge_addr][t];
+-                    pt.slope -= d_slope; // @> VULN: underflows when a governance weight-zero-then-raise
+-                    //          left slope == 0 while a pending vote-exit's changes_weight[t] > 0.
+-                    //          FIX: `pt.slope = d_slope > pt.slope ? 0 : pt.slope - d_slope;`
++                    // Floor: a weight override can leave slope below a still-pending changes_weight entry.
++                    if (pt.slope >= d_slope) {
++                        pt.slope -= d_slope;
++                    } else {
++                        pt.slope = 0;
++                    }
+                 } else {
+                     pt.bias = 0;
+                     pt.slope = 0;
+```
+
+**Why it stops the exploit.** `run()` still calls `checkpoint_gauge` on the planted checkpoint (bias `5e18`, slope `0`, `changes_weight` one week ahead `1e15`). The new branch sets the slope to `0` instead of subtracting `1e15` from `0`, so the call returns. `run()` then hits `require(!ok1, "expected checkpoint_gauge to revert (underflow not present)")` and reverts. After that revert, `checkpoint_gauge` succeeds, `get_gauge_weight` is `5e18`, and the stored slope at the next week is `0`. On the zero-then-raise sequence, the same checkpoint returns `1e18`, `change_gauge_weight(gauge, 2 ether)` sets the weight to `2e18`, and `remove_gauge` clears it. An ordinary vote still decays: after three catch-up steps the slope is still `1e15` and the bias is `3629800000000000000000` (`1 ether + 1e15 * 6 weeks`).
+
+**Provenance.** This is the H-05 recommendation from the [Code4rena veRWA report](https://code4rena.com/reports/2023-08-verwa): subtract only when `pt.slope >= d_slope`, otherwise zero the slope. OpenCoreCH confirmed and, on the duplicate, shipped a different change ([canto-neofinance-coordinator PR 4](https://github.com/mkt-market/canto-neofinance-coordinator/pull/4), commit `6fad5fc`): `change_gauge_weight` was replaced by `remove_gauge_weight`, which writes weight and slope `0` and clears scheduled slope changes. That commit leaves both `pt.slope -= d_slope` lines unguarded. This run plants the checkpoint and calls `checkpoint_gauge`, so the unguarded `_get_weight` line is what still reverts; the floor is what stops it. The same sequence also underflows `_get_sum` on `changes_sum`, and `checkpoint_gauge` calls both, so the same floor is applied there. [2024-03-neobase issue 25](https://github.com/code-423n4/2024-03-neobase-findings/issues/25) reports the unguarded `_get_weight` subtraction and recommends this floor.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/26973-h-05-it-is-possible-to-dos-all-the-functions-related-to-some.sol](patch/src/test/26973-h-05-it-is-possible-to-dos-all-the-functions-related-to-some.sol). [test/26973-h-05-it-is-possible-to-dos-all-the-functions-related-to-some_patch.sol](test/26973-h-05-it-is-possible-to-dos-all-the-functions-related-to-some_patch.sol) runs the same `Exploit` against it. The original tests are the control.
+
+```bash
+cd ~/RustroverProjects/audits/evm-hack-registry/26973-h-05-it-is-possible-to-dos-all-the-functions-related-to-some_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit`, `test_fullTimeWarpReproduction`, `test_control_noPriorZeroing_neverUnderflows` (control, original code) | PASS: the planted run and the zero-then-raise sequence revert; the control path checkpoints, changes weight, and removes |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `expected checkpoint_gauge to revert (underflow not present)`; a later `checkpoint_gauge` keeps weight `5e18` and slope `0` |
+| `test_patched_voteDecayThenRemove` (functionality) | PASS: slope stays `1e15`, bias is `3629800000000000000000`, then the weight is set to `2e18` and `remove_gauge` clears it |
+| `test_patched_zeroThenRaiseStaysOperable` (functionality) | PASS: after zero-then-raise, checkpoint weight is `1e18`, then `2e18`, then remove clears it |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed controller. "Go to the fix" stops on `pt.slope = 0` in `_get_weight`, where the pending `1e15` decrease is no longer subtracted from a slope of `0`.
+
 ## How to reproduce
 
 ```bash

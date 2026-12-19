@@ -1,0 +1,16 @@
+--- a/test/20057-h-02-it-is-impossible-to-slash-queued-withdrawals-that-conta.sol
++++ b/test/20057-h-02-it-is-impossible-to-slash-queued-withdrawals-that-conta.sol
+@@ -133,10 +133,10 @@
+                     // tell the strategy to send the appropriate amount of funds to the recipient
+                     queuedWithdrawal.strategies[i].withdraw(recipient, tokens[i], queuedWithdrawal.shares[i]);
+                 }
+-                unchecked {
+-                    ++i; // @> VULN: increment is INSIDE the else — a skipped index never advances `i`, so the "skip" is ignored and the strategy is withdrawn anyway (or reverts if malicious)
+-                }
+             }
++            unchecked {
++                ++i; // FIX: advance on every iteration, including a skipped index (EigenLayer H-205)
++            }
+         }
+     }
+ }

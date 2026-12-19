@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the stored TWAP instead of the spot reserve ratio",
+  "summary": "`buyAtSpot` prices the sale at `twapPrice` (1 TKA per TKB) instead of `reserveA / reserveB`. The flash loan can still move the pool to 4,000/250, but the treasury pays 20 TKA for 20 TKB, the attacker is short of the 3,000 TKA repayment, and the token pull reverts.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/Cover%20Protocol/Cover%20Protocol%20Peripheral/README.md#1-it-is-possible-to-carry-out-attacks-to-manipulate-pools-within-one-transaction-using-a-flash-loan",
+    "note": "MixBytes' sample is a same-block tx.origin lock, and the report marks the finding fixed in CoverProtocol/cover-peripheral@492741bc. That repository returns 404, so the shipped diff is unpublished and was not copied. The sample lock is a caller restriction; this patch does not add one. On this reduction the pool is a separate contract and buyAtSpot runs once, so that lock would not fire. The price this router pays is the cause: buyAtSpot now uses the stored twapPrice, the price the PoC's control path already uses. No new storage and no interface change."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/28662-it-is-possible-to-carry-out-attacks-to-manipulate-pools-with.sol",
+      "patched": "patch/src/test/28662-it-is-possible-to-carry-out-attacks-to-manipulate-pools-with.sol"
+    }
+  ],
+  "test": "test/28662-it-is-possible-to-carry-out-attacks-to-manipulate-pools-with_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on repayment: the router pays 20 TKA, the attacker is short 408163265306122448 wei of the 3,000 TKA loan, and the treasury keeps its 1,000 TKA"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 103,
+    "title": "Fix: the sale is priced at the stored TWAP",
+    "text": "After the router takes the 20 TKB, paid is bAmount * twapPrice / 1 ether. twapPrice is 1 TKA per TKB and is not updated inside the loan, so the sale is priced at 20 TKA. The 4,000/250 spot ratio is not read."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "Borrow 3,000 token A in one transaction",
+      "text": "run() calls lender.flash with 3,000 TKA. The lender sends the tokens and calls onFlash before it is repaid."
+    },
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "Dump the borrowed A into the pool",
+      "text": "swapAforB(3000 ether) still runs. Reserves move from 1,000/1,000 to 4,000/250, and the caller receives 750 TKB."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 71,
+      "title": "The pool pays out 750 token B",
+      "text": "outB = reserveB - newB. The constant-product swap completes. Nothing in the pool prices the router's sale."
+    },
+    {
+      "contract": "exploit",
+      "line": 200,
+      "title": "Sell 20 token B to the router",
+      "text": "useTwap is false, so onFlash calls buyAtSpot(20 ether), the same call as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 103,
+      "title": "Fix: the sale is priced at the stored TWAP",
+      "text": "paid = 20 TKB * twapPrice / 1 ether = 20 TKA. The manipulated reserve ratio is not the price."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 104,
+      "title": "The treasury sends 20 TKA",
+      "text": "a.transfer sends the 20 TKA. For this call the router's balance goes from 1,000 TKA to 980 TKA."
+    },
+    {
+      "contract": "exploit",
+      "line": 203,
+      "title": "The leftover TKB is swapped back",
+      "text": "swapBforA returns the remaining 730 TKB to the pool. The caller then holds 2999591836734693877552 wei, 408163265306122448 wei short of the 3,000 TKA the lender pulls next, so that pull reverts and the treasury transfer is rolled back."
+    }
+  ]
+}

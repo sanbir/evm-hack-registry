@@ -73,6 +73,43 @@ The LP cannot withdraw. 1,100, principal plus rewards, stays in a pool that cann
 
 Before subtracting a live withdrawal from `stored_balances`, raise `stored_balances` to the live balance when the coin has rebated up. The stored figure has to include rewards or the subtraction cannot succeed.
 
+## Fix
+
+**Set stored_balances from the pre-transfer live balance.** `removeLiquidity` still reads `balanceOf` before the transfer and still pays `live * burn / lpSupply`. The stored update is now `storedBalances = live - value` instead of `storedBalances -= value`. The storage layout and the external interface, including the `syncRewards` constructor flag, are unchanged.
+
+```diff
+        value = live * burn / lpSupply;
+        coin.transfer(lp, value);
+-        // @> VULN: stored_balances ignores the rebase. Subtracting the live withdrawal underflows, so the whole removal reverts.
+-        storedBalances -= value;
++        // Include the rebase: stored balance is the live balance minus the amount sent.
++        storedBalances = live - value;
+        lpOf[lp] = 0;
+        lpSupply -= burn;
+```
+
+**Why it stops the exploit.** The LP deposits 1,000 and the coin rebases by 100, so the live balance is 1,100 and `storedBalances` is still 1,000. The withdrawal pays 1,100. The old update did `1000 - 1100` and underflowed, the call reverted, and the pool kept 1,100. The new update sets `storedBalances` to `1100 - 1100`. The removal succeeds: the LP holds 1,100 and the pool is empty. `Exploit.run` still requires that the removal reverted, so it reverts with `reverted` and the whole run is rolled back. The patched replay's profit is 0.
+
+**Provenance.** This is the fix Curve shipped in [5207bd1](https://github.com/curvefi/stableswap-ng/commit/5207bd1cf5d476652d8071d3a615c5af82fd5ceb) (14 Sep 2023, "mixbytes auditor comment. fix: gulp while transfer out; but gulp into stored_balances"). `_transfer_out` caches `balanceOf` before the transfer and assigns `stored_balances = coin_balance - _amount`, replacing `stored_balances -= _amount`, in `CurveStableSwapNG` and `CurveStableSwapMetaNG`. That commit's `test_rebase` donates tokens and then calls `remove_liquidity`, which must not revert. MixBytes recommended accounting for rebases and gave no sample. [cf74a886](https://github.com/curvefi/stableswap-ng/commit/cf74a8869218087fec7f3194c0b9673930094a93) (27 Nov 2023) keeps that assignment only when asset type 2 (rebasing) is in the pool; other pools transfer and then subtract. This reduction's coin is rebasing, so the patch always assigns. The `syncRewards` flag stays and is no longer what lets the withdrawal succeed. Raising `storedBalances` to the live balance and then subtracting, which the control path already does, leaves the same stored value on this positive rebase (`live - value`).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/27687-rebasing-rewards-will-get-stuck-on-the-contract-mixbytes-non.sol](patch/src/test/27687-rebasing-rewards-will-get-stuck-on-the-contract-mixbytes-non.sol);
+[test/27687-rebasing-rewards-will-get-stuck-on-the-contract-mixbytes-non_patch.sol](test/27687-rebasing-rewards-will-get-stuck-on-the-contract-mixbytes-non_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 27687-rebasing-rewards-will-get-stuck-on-the-contract-mixbytes-non_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_rebase_stuck` (control, original code) | PASS: stored 1000e18, live 1100e18, stuck 1100e18, LP received 0, control paid 1100e18 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `reverted`; the same deposit and rebase then pay 1100e18, pool balance 0, `storedBalances` 0 |
+| `test_patched_sharedRebaseAndPlainWithdrawal` (functionality) | PASS: two LPs each receive 1100e18 of a 200e18 rebase on 2000e18; a withdrawal with no rebase returns 1000e18; `syncRewards` true still pays 1100e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed pool. "Go to the fix" stops on the assignment that sets `storedBalances` to the live balance minus the amount sent.
+
 ## How to reproduce
 
 ```bash

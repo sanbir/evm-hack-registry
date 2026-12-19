@@ -1,0 +1,24 @@
+--- a/test/41349-c-01-uniswap-v3-launch-can-be-enabled-without-raising-enough.sol
++++ b/test/41349-c-01-uniswap-v3-launch-can-be-enabled-without-raising-enough.sol
+@@ -6,8 +6,8 @@
+     SYNTHETIC, cheatcode-free reduction for the EVM Playground.
+     The report's test buys 8,200,000 tokens while liquidity needs about 8,357,142.
+     This reduction keeps that ratio: unit price crosses the threshold after 820 tokens,
+-    but the launch still pulls ETH for 835. The missing 15 ETH is taken from the other
+-    token's reserve. Vulnerable line preserved verbatim below (@> VULN). */
++    but liquidity still needs ETH for 835. Those 15 ETH must not come from the other
++    token's reserve. Launch requires sold >= TOKENS_FOR_LIQUIDITY (835). */
+ 
+ contract Token {
+     string public symbol;
+@@ -78,9 +78,7 @@
+     }
+ 
+     function enableUniswapV3Launch(uint256 tokenId) external {
+-        uint256 unitPrice = getUnitPrice(tokenId);
+-        require(unitPrice >= THRESHOLD_PRICE, "NotAtThreshold"); // @> VULN: unit price reaches the threshold before token1Amount of ETH has been raised
+-        // FIX: require(sold[tokenId] >= TOKENS_FOR_LIQUIDITY, "not enough sold");
++        require(sold[tokenId] >= TOKENS_FOR_LIQUIDITY, "not enough sold");
+         uint256 need = TOKENS_FOR_LIQUIDITY * 1 ether;
+         uint256 have = raised[tokenId];
+         uint256 shortfall = need - have;

@@ -75,6 +75,40 @@ Both LPs lose half of the AURA that was minted for them: 975 each, 1950 in total
 
 When the claim mints AURA into the wrapper, snapshot aura-per-BAL from the amount actually received. Pay withdrawals from that snapshot. Only still-unminted AURA should go through the live cliff formula.
 
+## Fix
+
+**Pay each LP their share of the AURA the claim actually minted.** `withdraw` stops calling `_getAuraPendingReward` after the mint. It pays `userBal * totalMinted / (balA + balB)`, the caller's share of the AURA the minter already sent. Storage layout and the external interface are unchanged. `_minterQuote` still prices the unminted claim at the live cliff, and `_getAuraPendingReward` remains that estimate. This is the cache [Blueberry shipped in PR #92](https://github.com/Blueberryfi/blueberry-core/pull/92).
+
+```diff
+             totalMinted = quote;
+             claimed = true;
+         }
+-        paid = _getAuraPendingReward(userBal);
++        paid = userBal * totalMinted / (balA + balB); // share of the AURA this claim minted
+         require(AURA.transfer(user, paid), "pay");
+         if (user == userA) paidA = paid;
+         else paidB = paid;
+```
+
+**Why it stops the exploit.** User A's withdraw still claims both LPs and the minter still sends 3900 AURA at cliff 0. The payout is no longer `500 * 975 / 500`. It is `500 * 3900 / 1000 = 1950` for A and the same for B, and the wrapper balance ends at 0. The run then requires `paidA == 975` and reverts with `A paid at cliff 390`. That rolls the mint and both transfers back, so the wrapper holds 0 AURA.
+
+**Provenance.** Sherlock H-4 asked to cache reward-per-token for AURA already received and to keep the cliff formula for AURA that has not been minted. Blueberry did that in [PR #92](https://github.com/Blueberryfi/blueberry-core/pull/92): `_updateAuraReward` claims, measures the AURA balance increase, and adds `(auraReceived * 1e18) / currentDeposits` to a per-pool cache. [0x52's fix review](https://github.com/Blueberryfi/audits/blob/main/BlueberryFixReview.md) marks H-04 fixed by that hybrid. This model has one claim and already stores the received amount in `totalMinted`, so `withdraw` pays `userBal * totalMinted / (balA + balB)`. That is the same integer as `(auraReceived * 1e18 / currentDeposits) * amount / 1e18` for these balances, without a stored per-pool accumulator. The pid, escrow, and per-position debt mappings are not in this file. PR #92's later `auraPerShareDebt +=` bug is not in this model either. `WAuraPoolsFixed` is left as the original control.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/24319-h-4-cvxaura-distribution-calculation-is-incorrect-and-will-l.sol](patch/src/test/24319-h-4-cvxaura-distribution-calculation-is-incorrect-and-will-l.sol); [test/24319-h-4-cvxaura-distribution-calculation-is-incorrect-and-will-l_patch.sol](test/24319-h-4-cvxaura-distribution-calculation-is-incorrect-and-will-l_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 24319-h-4-cvxaura-distribution-calculation-is-incorrect-and-will-l_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_post_claim_cliff_underpays_both_lps` (control, original code) | PASS: minted 3900 at cliff 0, A and B paid 975 each, 1950 AURA stuck |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `A paid at cliff 390`; wrapper, both LPs, and `totalMinted` are 0 |
+| `test_patched_withdrawPaysShareOfMintedAura` (functionality) | PASS: pre-mint quote for 500 BAL is 1950; equal LPs receive 1950 and 1950 with 0 stuck; 100 and 900 BAL receive 390 and 3510 of the same 3900 mint |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed wrapper. "Go to the fix" stops on the pay line that divides `totalMinted` by the two BAL balances.
+
 ## How to reproduce
 
 ```bash

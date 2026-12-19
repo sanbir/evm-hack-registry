@@ -179,6 +179,48 @@ it was once validly priced, and bound how much the liquidation price can change 
 adjustment (e.g., a maximum percentage step). This prevents a freshly-created or
 just-repriced position from being self-challenged at an arbitrary price.
 
+## Fix
+
+**Pay the challenger 2% of the bid instead of the self-reported price.** `MintingHub.end` sets `reward` to `(effectiveBid * CHALLENGER_REWARD) / 1000_000`. Storage layout and the external signatures are unchanged. `notifyChallengeSucceeded` still computes `volumeZCHF` as the repayment ceiling and still returns it; `end` does not read that return. This is the change Frankencoin shipped ([commit 37bc6656c4](https://github.com/Frankencoin-ZCHF/Frankencoin/commit/37bc6656c4386b7256e071456f1f968a8404a90c)).
+
+```diff
+-    /// @notice Verbatim reduction of Position.notifyChallengeSucceeded. `volumeZCHF`
+-    ///         scales linearly with the unbounded `price`, and is returned to the
+-    ///         hub where it sizes the challenger reward.
++    /// @notice Reduction of Position.notifyChallengeSucceeded. `volumeZCHF` remains
++    ///         the repayment ceiling and is still returned. end() ignores it and
++    ///         sizes the challenger reward from the bid instead.
+```
+
+```diff
+-        (address owner, uint256 effectiveBid, uint256 volume, uint256 repayment, uint32 reservePPM) =
++        (address owner, uint256 effectiveBid, , uint256 repayment, uint32 reservePPM) =
+             challenge.position.notifyChallengeSucceeded(recipient, challenge.bid, challenge.size);
+         if (effectiveBid < challenge.bid) {
+             zchf.transfer(challenge.bidder, challenge.bid - effectiveBid);
+         }
+-        uint256 reward = (volume * CHALLENGER_REWARD) / 1000_000; // @> VULN: reward scales with attacker-set price (MintingHub.sol:L265)
++        uint256 reward = (effectiveBid * CHALLENGER_REWARD) / 1000_000; // 2% of the highest bid, not of the self-reported volume
+```
+
+**Why it stops the exploit.** `run` ends a challenge whose recorded bid is 0. The reward is 2% of that bid, so it is 0. `fundsNeeded` is 0, and `notifyLoss` is not called. `run` then requires the attacker balance to equal 20,000 ZCHF and reverts with `reward not received`. The attacker balance stays 0, the reserve stays 5,000 ZCHF, and total supply stays 5,000 ZCHF.
+
+**Provenance.** Frankencoin's note on H-06 ([audits/V1/code4rena-audit.md](https://github.com/Frankencoin-ZCHF/Frankencoin/blob/main/audits/V1/code4rena-audit.md)) says the reward was made to depend on the highest bid. Commit 37bc6656c4 is that edit, and it also drops `volume` from the return of `notifyChallengeSucceeded`. This reduction still returns `volume`, because the hub unpacks that slot; `end` ignores it. The Remediation section above restates the warden recommendation (restrict when a challenge can start, and cap each price step). That recommendation is not the change that shipped, and this patch does not add those checks. The reduced hub has no `bid` function, so this attack's bid stays 0.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/20021-h-06-challenger-reward-can-be-used-to-drain-reserves-and-fre.sol](patch/src/test/20021-h-06-challenger-reward-can-be-used-to-drain-reserves-and-fre.sol). [test/20021-h-06-challenger-reward-can-be-used-to-drain-reserves-and-fre_patch.sol](test/20021-h-06-challenger-reward-can-be-used-to-drain-reserves-and-fre_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_challengerReward_drainsReserve_and_freeMints` (control, original code) | PASS: attacker balance 20,000 ZCHF, reserve 0, supply 20,000 ZCHF |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `reward not received`; attacker 0, reserve 5,000 ZCHF, supply 5,000 ZCHF |
+| `test_patched_zeroBidChallengeLeavesReserve` (functionality) | PASS: owner sets the price to 2e18, the challenge closes, the challenger is paid 0, reserve stays 5,000 ZCHF |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. **Go to the fix** marks `reward = (effectiveBid * CHALLENGER_REWARD) / 1000_000` in `MintingHub.end`.
+
 ## How to reproduce
 
 ```bash

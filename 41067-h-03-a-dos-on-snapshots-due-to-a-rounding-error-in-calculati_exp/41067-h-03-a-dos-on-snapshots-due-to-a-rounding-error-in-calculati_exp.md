@@ -194,6 +194,41 @@ Guard the subtraction: only compute `slashedAssets` when
 `node.totalRestakedETH > convertToAssets(balanceOf(nodeOwner))`; otherwise
 treat it as zero. This is exactly Karak's shipped mitigation.
 
+## Fix
+
+**Skip the slash subtraction when conversion rounds above totalRestakedETH.** `startSnapshot` sets `slashedAssets` only when `node.totalRestakedETH` is greater than `convertToAssets(balanceOf(owner))`. Otherwise `slashedAssets` stays 0 and the update is `totalRestakedETH -= 0`. Storage layout and the external interface are unchanged. This is the guard Karak posted on the finding ([comment](https://github.com/code-423n4/2024-07-karak-findings/issues/36#issuecomment-2288634004)); the September 2024 mitigation review confirmed it.
+
+```diff
+         //    FIX: guard with `if (node.totalRestakedETH > convertToAssets(...))`.
+-        uint256 slashedAssets = node.totalRestakedETH - convertToAssets(balanceOf[node.owner]);
++        uint256 slashedAssets;
++        // Account for rounding errors which might make convertToAssets() > totalRestakedETH
++        if (node.totalRestakedETH > convertToAssets(balanceOf[node.owner])) {
++            slashedAssets = node.totalRestakedETH - convertToAssets(balanceOf[node.owner]);
++        }
+ 
+         node.totalRestakedETH -= slashedAssets;
+```
+
+**Why it stops the exploit.** After the two 15-wei donations, `convertToAssets(balanceOf(bob))` is 30000000000000000001 and `totalRestakedETH` is 30000000000000000000. The condition is false, so `startSnapshot` returns, and a second call returns with the cache still 30000000000000000000. Bob still holds 32 ether of shares and `totalAssets` stays 30000000000000000030. `run()` then hits `require(!snapshotSucceeded, "harm not demonstrated: Bob's snapshot should revert")` and reverts. That call rolls back: the vault it deployed keeps `totalAssets` and `totalSupply` at 0. A snapshot that follows a real 2 ETH slash still sets the cache to 30000000000000000000. After the same 1-wei gap, a further 1 ETH slash sets it to 29000000000000000002.
+
+**Provenance.** The snippet is the one Karak posted on [issue 36](https://github.com/code-423n4/2024-07-karak-findings/issues/36#issuecomment-2288634004). The mitigation contest marked it confirmed: [sl1](https://github.com/code-423n4/2024-09-karak-mitigation-findings/issues/13), [KupiaSec](https://github.com/code-423n4/2024-09-karak-mitigation-findings/issues/25), and [0xCiphky](https://github.com/code-423n4/2024-09-karak-mitigation-findings/issues/7). The mitigation README names `karak-network/karak-arena-mitigations` commit `fdef9d25` for this check; that repository returns 404, so the comment's snippet is what was copied. The synthetic reads `balanceOf[node.owner]` where `NativeVault._transferToSlashStore` reads `balanceOf(nodeOwner)`.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41067-h-03-a-dos-on-snapshots-due-to-a-rounding-error-in-calculati.sol](patch/src/test/41067-h-03-a-dos-on-snapshots-due-to-a-rounding-error-in-calculati.sol). [test/41067-h-03-a-dos-on-snapshots-due-to-a-rounding-error-in-calculati_patch.sol](test/41067-h-03-a-dos-on-snapshots-due-to-a-rounding-error-in-calculati_patch.sol) runs the same `Exploit` against it. From this folder:
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_control_noDustDonation_snapshotsAlwaysSucceed` (control, original code) | PASS: snapshots after a 2 ETH slash succeed |
+| `test_run_dustDonation_bricksSnapshotPermanently` (control, original code) | PASS: `startSnapshot` reverts, and the retry reverts |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: conversion 30000000000000000001, cache stays 30000000000000000000, `totalAssets` 30000000000000000030; `run()` reverts with `harm not demonstrated: Bob's snapshot should revert` and leaves `totalAssets` 0 |
+| `test_patched_slashSnapshotStillReducesRestakedEth` (functionality) | PASS: a 2 ETH slash sets the cache to 30000000000000000000; a later 1 ETH slash sets it to 29000000000000000002 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. **Go to the fix** highlights the `if` in `startSnapshot` that leaves `slashedAssets` at 0 when `convertToAssets` has rounded above `totalRestakedETH`.
+
 ## How to reproduce
 
 ```bash

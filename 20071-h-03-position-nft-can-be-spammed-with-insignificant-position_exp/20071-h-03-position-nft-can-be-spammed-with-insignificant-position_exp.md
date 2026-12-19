@@ -155,6 +155,39 @@ Gate `memorializePositions` with `mayInteract` (require `msg.sender` is the NFT
 owner or approved), or enforce a minimum position value to make the griefing
 economically unattractive. Ajna confirmed the finding.
 
+## Fix
+
+**Gate memorializePositions with mayInteract.** The function now uses the `mayInteract` modifier already used by `burn`. Only the NFT owner or an approved operator can attach bucket indexes. Storage layout and the `MemorializePositionsParams` shape are unchanged. This is the fix Ajna shipped ([ajna-core commit d3106d0](https://github.com/ajna-finance/ajna-core/commit/d3106d01a50ea0263c6a58b857e1d0e460af6756)).
+
+```diff
+     /*//////////////////// memorializePositions (VERBATIM — the VULN) ////////////////////*/
+-    // NOTE: no `mayInteract` / owner / approval gate — anyone can call this for ANY tokenId.
+-    function memorializePositions(MemorializePositionsParams calldata params_) external {
++    // FIX: mayInteract — only the NFT owner or an approved operator may attach positions.
++    function memorializePositions(MemorializePositionsParams calldata params_) external mayInteract(poolKey[params_.tokenId], params_.tokenId) {
+         EnumerableSet.UintSet storage positionIndex = positionIndexes[params_.tokenId];
+```
+
+**Why it stops the exploit.** The griefer is not the owner and holds no approval. `memorializePositions` now enters `mayInteract` and reverts with `NoAuth()` before `positionIndex.add` and before `transferLP`. The victim's position set stays at length 0, the 1 wei of LP at the first bucket stays with the victim, and the owner's `burn` succeeds.
+
+**Provenance.** Ajna commit d3106d0 (`#817`, "add auth modifier to memorializePositions") adds `mayInteract(params_.pool, params_.tokenId)`. That commit also adds a `pool` field to `MemorializePositionsParams`. This reduction's struct has no pool argument — the function already loads the pool from `poolKey` — so the gate is `mayInteract(poolKey[params_.tokenId], params_.tokenId)`. The `NoAuth` check is the one `burn` already uses. The Code4rena write-up also suggested a minimum position value, and said an owner-or-approved gate would break third-party tests; Ajna shipped the gate and updated those tests so an unapproved caller reverts and an approved one still can. The audits index marks H-03 Fixed.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/20071-h-03-position-nft-can-be-spammed-with-insignificant-position.sol](patch/src/test/20071-h-03-position-nft-can-be-spammed-with-insignificant-position.sol). [test/20071-h-03-position-nft-can-be-spammed-with-insignificant-position_patch.sol](test/20071-h-03-position-nft-can-be-spammed-with-insignificant-position_patch.sol) runs the same `Exploit` against it. The original PoC test is the control.
+
+```bash
+cd ~/RustroverProjects/audits/evm-hack-registry/20071-h-03-position-nft-can-be-spammed-with-insignificant-position_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_spam_byAnyone_bricksNFT` (control, original code) | PASS: a non-owner writes 20 indexes; the owner's burn is bricked |
+| `test_rewards_DoS_coldScan_exceedsBlockGas` (control, original code) | PASS: cold scan 193524 gas for 20 entries, 9676 gas/entry, extrapolated 71486288 gas at 7388 buckets |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `NoAuth()`; position length stays 0; victim LP stays 1; owner burn succeeds |
+| `test_patched_ownerAndApprovedCanMemorialize` (functionality) | PASS: a stranger reverts `NoAuth()`; the owner memorializes 3 buckets and the manager receives the 1 wei LP; an approved operator memorializes 2 buckets |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the `NoAuth` check inside `mayInteract`.
+
 ## How to reproduce
 
 ```bash

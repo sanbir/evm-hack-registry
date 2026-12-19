@@ -1,0 +1,12 @@
+--- a/test/25506-h-05-approval-is-not-reset-if-the-call-to-ifulfillhelper-fai.sol
++++ b/test/25506-h-05-approval-is-not-reset-if-the-call-to-ifulfillhelper-fai.sol
+@@ -74,8 +74,8 @@
+         require(token.approve(callTo, toSend), "fulfill: APPROVAL_FAILED");
+         try IFulfillHelper(callTo).addFunds(user, transactionId, address(token), toSend) {}
+         catch {
+-            // @> VULN: the fallback transfer runs and the approval of callTo is left in place
+             require(token.transfer(receivingAddress, toSend), "fulfill: TRANSFER_FAILED");
++            require(token.approve(callTo, 0), "fulfill: APPROVAL_RESET_FAILED"); // FIX: reset on failure
+         }
+     }
+ }

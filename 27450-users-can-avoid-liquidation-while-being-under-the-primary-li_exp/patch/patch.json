@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert a flagged merge that stays under the primary collateral ratio",
+  "summary": "merge reverts InsufficientCollateral when the short is flagged and the post-merge c-ratio is still below primaryLiquidationCR, and clears the flag only once the position is healthy. A 1-wei dust fill can no longer set updatedAt to the current offset hour, so the 1,200 zETH stays inside the liquidation window.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://codehawks.cyfrin.io/c/2023-09-ditto/s/270",
+    "note": "CodeHawks finding by 0xf. The sample adds the combineShorts check after fillShortRecord on the SHORT_MAX_ID path, but it calls methods on Constants.SHORT_MAX_ID. In this reduction merge is that path, so the check reads the merged short after debt and collateral update and before updatedAt is written. A healthy result clears flaggerId, matching combineShorts resetFlag. The 2024 DittoETH short-record rewrite reverts CannotMakeMoreThanMaxSR instead of merging into the last id; that redesign is not what this finding asked for, and it is not applied here."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27450-users-can-avoid-liquidation-while-being-under-the-primary-li.sol",
+      "patched": "patch/src/test/27450-users-can-avoid-liquidation-while-being-under-the-primary-li.sol"
+    }
+  ],
+  "test": "test/27450-users-can-avoid-liquidation-while-being-under-the-primary-li_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InsufficientCollateral()",
+    "label": "Reverts with InsufficientCollateral: the dust fill never refreshes updatedAt, and the book does not keep 1,200 zETH outside the liquidation window"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/27450-users-can-avoid-liquidation-while-being-under-the-primary-li.sol",
+    "line": 233,
+    "title": "Fix: a flagged merge under the primary ratio reverts",
+    "text": "After the 1 wei of debt is added, the c-ratio is still under primaryLiquidationCR (1.5) and the short is flagged, so merge reverts InsufficientCollateral instead of storing the current offset hour in updatedAt. The dust fill rolls back. The 1,200 zETH is not left on short 254 with a reset liquidation clock."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/27450-users-can-avoid-liquidation-while-being-under-the-primary-li.sol",
+      "line": 314,
+      "title": "Same attack: approve 2,400 zETH",
+      "text": "run() starts as before. The shorter approves 2,400 zETH, enough for the last-record short and the control short, 1,200 zETH of collateral each."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/27450-users-can-avoid-liquidation-while-being-under-the-primary-li.sol",
+      "line": 163,
+      "title": "Short 254 is flagged 11 offset-hours ago",
+      "text": "openFlaggedShort writes updatedAt as hoursNow minus 11. Offset hour 20 minus 11 is hour 9, inside the flagger's (10, 12] window. viaIR folds the following store into this statement."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27450-users-can-avoid-liquidation-while-being-under-the-primary-li.sol",
+      "line": 318,
+      "title": "The last short is inside the liquidation window",
+      "text": "hoursNow() minus updatedAt is 11, so the flagger would be allowed to liquidate short 254 before anyone refreshes the timer."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27450-users-can-avoid-liquidation-while-being-under-the-primary-li.sol",
+      "line": 319,
+      "title": "A 1-wei fill hits the exhausted id path",
+      "text": "nextShortId is already 255, so createShortRecord does not open a new record. It merges 0 collateral and 1 wei of debt into short 254."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/27450-users-can-avoid-liquidation-while-being-under-the-primary-li.sol",
+      "line": 233,
+      "title": "Fix: the underwater flagged merge reverts",
+      "text": "The post-merge c-ratio is still under 1.5 and flaggerId is set, so merge reverts InsufficientCollateral before writing updatedAt. run() unwinds. The book keeps none of the 1,200 zETH, and the liquidation clock is never reset."
+    }
+  ]
+}

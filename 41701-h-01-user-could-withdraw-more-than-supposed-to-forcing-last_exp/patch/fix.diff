@@ -1,0 +1,95 @@
+--- a/test/41701-h-01-user-could-withdraw-more-than-supposed-to-forcing-last.sol
++++ b/test/41701-h-01-user-could-withdraw-more-than-supposed-to-forcing-last.sol
+@@ -57,6 +57,9 @@
+ 
+     function closeMarket() external {
+         closed = true;
++        // Wildcat b25e528: pendingWithdrawalExpiry = 0, so this batch can be
++        // executed and later queueWithdrawal calls cannot join it.
++        batchFrozen = true;
+     }
+ 
+     function queueWithdrawal(address lender, uint256 amount) external {
+@@ -75,6 +78,7 @@
+     }
+ 
+     function _queue(address lender, uint256 scaled, uint256 normalized) internal {
++        if (batchFrozen) return _queueFresh(lender, scaled, normalized);
+         scaledQueued[lender] += scaled;
+         normalizedAmountPaid += normalized;
+         scaledTotalAmount += scaled;
+@@ -83,16 +87,72 @@
+ 
+     function executeWithdrawal(address lender) external returns (uint256) {
+         require(closed, "open");
++        // Batch 0 stopped accepting queues at close. A lender who queued only
++        // after that is paid from the later batch, once it is no longer pending.
++        if (scaledQueued[lender] == 0) return _payFresh(lender);
+         uint128 newTotalWithdrawn = uint128(
+             MathUtils.mulDiv(normalizedAmountPaid, scaledQueued[lender], scaledTotalAmount)
+-        ); // @> VULN: the batch is still open, so this share uses a total later rounding will shrink
++        ); // frozen at close: later queues no longer change this total
+         uint256 owed = uint256(newTotalWithdrawn) - normalizedWithdrawn[lender];
+-        require(owed > 0, "zero owed");
++        if (owed == 0) return _payFresh(lender);
+         normalizedWithdrawn[lender] = newTotalWithdrawn;
+         normalizedUnclaimedWithdrawals -= owed;
+         asset.transfer(lender, owed);
+         return owed;
+     }
++
++    // Appended. Post-close batches. A closed market uses duration 0, so the
++    // batch expires when block.timestamp moves past the timestamp it opened at
++    // (hasPendingExpiredBatch is expiry < block.timestamp). Until then it is
++    // the pending batch and executeWithdrawal reverts, as in
++    // `expiry == pendingWithdrawalExpiry`.
++    bool internal batchFrozen;
++    uint256 internal pendingId;
++    uint256 internal nextId = 1;
++    mapping(uint256 => uint256) internal batchPaid;
++    mapping(uint256 => uint256) internal batchScaled;
++    mapping(uint256 => uint256) internal batchUnclaimed;
++    mapping(uint256 => uint256) internal batchExpiry;
++    mapping(uint256 => mapping(address => uint256)) internal batchQueued;
++    mapping(uint256 => mapping(address => uint256)) internal batchWithdrawn;
++    mapping(address => uint256[]) internal lenderBatches;
++
++    function _roll() internal {
++        if (pendingId != 0 && batchExpiry[pendingId] < block.timestamp) pendingId = 0;
++    }
++
++    function _queueFresh(address lender, uint256 scaled, uint256 normalized) internal {
++        _roll();
++        if (pendingId == 0) {
++            pendingId = nextId++;
++            batchExpiry[pendingId] = block.timestamp;
++        }
++        uint256 n = lenderBatches[lender].length;
++        if (n == 0 || lenderBatches[lender][n - 1] != pendingId) lenderBatches[lender].push(pendingId);
++        batchQueued[pendingId][lender] += scaled;
++        batchPaid[pendingId] += normalized;
++        batchScaled[pendingId] += scaled;
++        batchUnclaimed[pendingId] += normalized;
++    }
++
++    function _payFresh(address lender) internal returns (uint256) {
++        _roll();
++        uint256 n = lenderBatches[lender].length;
++        for (uint256 i; i < n; i++) {
++            uint256 id = lenderBatches[lender][i];
++            if (id == pendingId || batchQueued[id][lender] == 0) continue;
++            uint256 newTotal = MathUtils.mulDiv(batchPaid[id], batchQueued[id][lender], batchScaled[id]);
++            if (newTotal == batchWithdrawn[id][lender]) continue;
++            uint256 owed = newTotal - batchWithdrawn[id][lender];
++            batchWithdrawn[id][lender] = newTotal;
++            batchUnclaimed[id] -= owed;
++            asset.transfer(lender, owed);
++            return owed;
++        }
++        // The newest batch is still pending: Wildcat reverts WithdrawalBatchNotExpired.
++        if (n != 0 && lenderBatches[lender][n - 1] == pendingId) revert("not expired");
++        revert("zero owed");
++    }
+ }
+ 
+ contract Exploit {

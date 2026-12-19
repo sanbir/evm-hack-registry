@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Floor the gauge slope when a scheduled decrease exceeds it",
+  "summary": "`_get_weight` and `_get_sum` subtract a scheduled slope decrease only when the stored slope is at least that large, and set the slope to 0 otherwise. A checkpoint left with slope 0 and a still-pending exit no longer underflows, so `checkpoint_gauge` succeeds.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2023-08-verwa",
+    "note": "H-05 says to perform pt.slope -= d_slope only when pt.slope >= d_slope and otherwise zero the slope. OpenCoreCH confirmed and, on duplicate issue 386, shipped a different change (https://github.com/mkt-market/canto-neofinance-coordinator/pull/4, commit 6fad5fc): change_gauge_weight was replaced by remove_gauge_weight, which writes weight and slope 0 and clears scheduled slope changes. That commit leaves both subtractions unguarded. This PoC plants the gauge checkpoint and calls checkpoint_gauge, which still executes the unguarded _get_weight line. The same zero-then-raise sequence also underflows _get_sum on changes_sum, so the same floor is applied there; checkpoint_gauge calls both. 2024-03-neobase issue 25 reports the unguarded _get_weight subtraction and recommends this floor. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26973-h-05-it-is-possible-to-dos-all-the-functions-related-to-some.sol",
+      "patched": "patch/src/test/26973-h-05-it-is-possible-to-dos-all-the-functions-related-to-some.sol"
+    }
+  ],
+  "test": "test/26973-h-05-it-is-possible-to-dos-all-the-functions-related-to-some_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected checkpoint_gauge to revert (underflow not present)",
+    "label": "Reverts with expected checkpoint_gauge to revert (underflow not present): checkpoint_gauge succeeds, so run() rolls back and the gauge weight stays 5e18"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/26973-h-05-it-is-possible-to-dos-all-the-functions-related-to-some.sol",
+    "line": 160,
+    "title": "Fix: slope is set to 0 instead of underflowing",
+    "text": "d_slope is the pending exit, 1e15, and pt.slope is 0. The new check fails pt.slope >= d_slope, so pt.slope is set to 0. checkpoint_gauge returns the gauge bias, 5e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/26973-h-05-it-is-possible-to-dos-all-the-functions-related-to-some.sol",
+      "line": 328,
+      "title": "Same call: checkpoint_gauge(GAUGE1)",
+      "text": "run() starts as before. The planted checkpoint has bias 5e18, slope 0, and changes_weight one week ahead equal to 1e15."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/26973-h-05-it-is-possible-to-dos-all-the-functions-related-to-some.sol",
+      "line": 153,
+      "title": "The catch-up still takes the bias branch",
+      "text": "d_bias is slope * WEEK = 0, and bias 5e18 is greater, so the loop enters the branch that used to subtract the pending exit from the slope."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/26973-h-05-it-is-possible-to-dos-all-the-functions-related-to-some.sol",
+      "line": 160,
+      "title": "Fix: slope is set to 0",
+      "text": "pt.slope (0) is below d_slope (1e15), so the slope is set to 0. The subtraction that used to underflow does not run. The checkpoint stores bias 5e18 and slope 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/26973-h-05-it-is-possible-to-dos-all-the-functions-related-to-some.sol",
+      "line": 329,
+      "occurrence": 2,
+      "title": "run() reverts because the checkpoint succeeded",
+      "text": "require(!ok1) fails with expected checkpoint_gauge to revert (underflow not present). The call is rolled back. The gauge stays valid with weight 5e18, and a later checkpoint_gauge succeeds."
+    }
+  ]
+}

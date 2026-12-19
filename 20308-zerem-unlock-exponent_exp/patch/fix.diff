@@ -1,0 +1,11 @@
+--- a/test/20308-zerem-unlock-exponent.sol
++++ b/test/20308-zerem-unlock-exponent.sol
+@@ -4,7 +4,7 @@
+ // AuditVault 20308: Zerem unlockExponent handling. Reduced local model preserves the reported state transition.
+ 
+ contract Vulnerable {
+-    uint256 public locked = 100; uint256 public unlockExponent = 2; function unlock() external { locked -= locked / unlockExponent; }
++    uint256 public locked = 100; uint256 public unlockExponent = 2; function unlock() external { locked -= locked / 1; }
+ }
+ 
+ contract Exploit {

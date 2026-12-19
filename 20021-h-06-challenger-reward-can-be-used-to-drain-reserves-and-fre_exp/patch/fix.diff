@@ -1,0 +1,30 @@
+--- a/test/20021-h-06-challenger-reward-can-be-used-to-drain-reserves-and-fre.sol
++++ b/test/20021-h-06-challenger-reward-can-be-used-to-drain-reserves-and-fre.sol
+@@ -128,9 +128,9 @@
+         challengedAmount += size;
+     }
+ 
+-    /// @notice Verbatim reduction of Position.notifyChallengeSucceeded. `volumeZCHF`
+-    ///         scales linearly with the unbounded `price`, and is returned to the
+-    ///         hub where it sizes the challenger reward.
++    /// @notice Reduction of Position.notifyChallengeSucceeded. `volumeZCHF` remains
++    ///         the repayment ceiling and is still returned. end() ignores it and
++    ///         sizes the challenger reward from the bid instead.
+     function notifyChallengeSucceeded(address _bidder, uint256 _bid, uint256 _size)
+         external
+         onlyHub
+@@ -185,12 +185,12 @@
+         require(challenge.challenger != address(0x0));
+         require(block.timestamp >= challenge.end, "period has not ended");
+         address recipient = challenge.bidder == address(0x0) ? msg.sender : challenge.bidder;
+-        (address owner, uint256 effectiveBid, uint256 volume, uint256 repayment, uint32 reservePPM) =
++        (address owner, uint256 effectiveBid, , uint256 repayment, uint32 reservePPM) =
+             challenge.position.notifyChallengeSucceeded(recipient, challenge.bid, challenge.size);
+         if (effectiveBid < challenge.bid) {
+             zchf.transfer(challenge.bidder, challenge.bid - effectiveBid);
+         }
+-        uint256 reward = (volume * CHALLENGER_REWARD) / 1000_000; // @> VULN: reward scales with attacker-set price (MintingHub.sol:L265)
++        uint256 reward = (effectiveBid * CHALLENGER_REWARD) / 1000_000; // 2% of the highest bid, not of the self-reported volume
+         uint256 fundsNeeded = reward + repayment;
+         if (effectiveBid > fundsNeeded) {
+             zchf.transfer(owner, effectiveBid - fundsNeeded);

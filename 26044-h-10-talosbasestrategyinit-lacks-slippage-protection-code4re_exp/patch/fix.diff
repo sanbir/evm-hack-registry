@@ -1,0 +1,31 @@
+--- a/test/26044-h-10-talosbasestrategyinit-lacks-slippage-protection-code4re.sol
++++ b/test/26044-h-10-talosbasestrategyinit-lacks-slippage-protection-code4re.sol
+@@ -202,10 +202,11 @@
+         totalSupply += shares;
+     }
+ 
+-    /// @notice VERBATIM vulnerable init — no checkDeviation, amount0Min/1Min = 0.
++    /// @notice Initial mint. Runs checkDeviation first, the same guard deposit uses.
+     function init(uint256 amount0Desired, uint256 amount1Desired, address receiver)
+         external
+         virtual
++        checkDeviation
+         returns (uint256 shares, uint256 amount0, uint256 amount1)
+     {
+         token0.transferFrom(msg.sender, address(this), amount0Desired);
+@@ -224,13 +225,13 @@
+                 tickUpper: tickUpper,
+                 amount0Desired: amount0Desired,
+                 amount1Desired: amount1Desired,
+-                amount0Min: 0, // @> VULN: hardcoded 0 mins + no checkDeviation on init → sandwich drains deposit
++                amount0Min: 0, // still 0 here; checkDeviation above is what stops this sandwich
+                 amount1Min: 0,
+                 recipient: address(this),
+                 deadline: block.timestamp
+             })
+         );
+-        // FIX: add checkDeviation modifier; pass caller-supplied amount0Min/amount1Min
++        // Caller mins are a separate change. checkDeviation has already run.
+         tokenId = _tokenId;
+         liquidity = _liquidity;
+         shares = uint256(_liquidity);

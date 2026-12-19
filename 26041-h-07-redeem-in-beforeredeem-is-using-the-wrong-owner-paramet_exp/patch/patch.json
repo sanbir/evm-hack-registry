@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accrue the owner whose shares redeem burns",
+  "summary": "`redeem` calls `beforeRedeem` with `_owner` instead of `receiver`, so `flywheel.accrue` records the owner's yield while they still hold the shares. Paying the underlying to a different address no longer strands that yield.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Maia-DAO/eco-c4-contest/blob/577-57-504-658-583-730/src/talos/base/TalosBaseStrategy.sol",
+    "note": "Code4rena H-07 (issue 730) recommended beforeRedeem(_tokenId, _owner). Maia confirmed and shipped that argument on branch 577-57-504-658-583-730; Maia-DAO/talos main has the same call (redeem there also takes a deadline). This reduced contract keeps its five-argument redeem and adopts only the owner argument. redeemFixed, the control helper, is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26041-h-07-redeem-in-beforeredeem-is-using-the-wrong-owner-paramet.sol",
+      "patched": "patch/src/test/26041-h-07-redeem-in-beforeredeem-is-using-the-wrong-owner-paramet.sol"
+    }
+  ],
+  "test": "test/26041-h-07-redeem-in-beforeredeem-is-using-the-wrong-owner-paramet_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "owner lost rewards - never accrued before burn",
+    "label": "Reverts with owner lost rewards - never accrued before burn: the owner is accrued 100 RWD before the burn, so the run's check that the claim was 0 fails and the redeem is rolled back"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 121,
+    "title": "Fix: beforeRedeem accrues the owner",
+    "text": "redeem calls beforeRedeem(_tokenId, _owner). flywheel.accrue records the owner's 100 RWD while they still hold 100 shares; the shares are burned only after that."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "Same redeem to a different receiver",
+      "text": "run() still calls strategy.redeem for 100 shares, paying the underlying to 0xBEEF while the Exploit contract is the owner."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 121,
+      "title": "Fix: beforeRedeem is called with the owner",
+      "text": "The call passes _owner, the address whose shares will be burned, instead of the receiver."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 104,
+      "title": "The owner is accrued while the shares still exist",
+      "text": "flywheel.accrue(_owner) credits 100 RWD against the owner's 100 shares. The receiver, who holds 0 shares, is not the account that is updated."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 125,
+      "title": "The owner's shares are burned after the accrue",
+      "text": "_burn removes the 100 strategy shares and sets the owner's flywheel shares to 0. The 100 RWD is already stored in accrued, so clearing that share balance does not wipe it."
+    },
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "The claim pays the owner 100 RWD",
+      "text": "flywheel.claim transfers the accrued 100 RWD to the owner. The flywheel balance drops to 0; nothing is stranded."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "The run's check that the claim was 0 reverts",
+      "text": "require(ownerClaimed == 0) fails with owner lost rewards - never accrued before burn. The redeem, the burn and the claim are rolled back: the owner still holds 100 shares and can claim the 100 RWD."
+    }
+  ]
+}

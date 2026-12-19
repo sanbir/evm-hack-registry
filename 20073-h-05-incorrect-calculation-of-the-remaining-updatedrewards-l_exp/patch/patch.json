@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Saturate an over-cap epoch reward to zero",
+  "summary": "When rewards already claimed for an epoch exceed that pool's cap, the remaining reward is 0 instead of `cap - claimed`. `unstake` and `claimRewards` no longer underflow, so the staked LP NFT can be withdrawn.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ajna-finance/ajna-core/commit/b24eceed58",
+    "note": "Code4rena H-05 (issue 440). The recommendation, confirmed by MikeHathaway, is to set the remaining reward to zero when rewards claimed in the epoch already exceed the pool cap. Ajna shipped that check in ajna-core#831 (b24eceed, RewardsManager.sol): `claimed > cap ? 0 : cap - claimed` at both subtraction sites. The same expression is applied at the audited lines 549 and 725. Later RewardsManager commits are not included. The patched copy re-points relative imports at the unchanged originals so it compiles from patch/src; those lines change no code. RewardsManager is created by the exploit and has no Playground source view; the diff dialog shows the change."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "src/ajna/src/RewardsManager.sol",
+      "patched": "patch/src/src/ajna/src/RewardsManager.sol",
+      "exploitContractName": "RewardsManager"
+    },
+    {
+      "kind": "synthetic",
+      "file": "test/20073-h-05-incorrect-calculation-of-the-remaining-updatedrewards-l.sol",
+      "patched": "patch/src/test/20073-h-05-incorrect-calculation-of-the-remaining-updatedrewards-l.sol",
+      "exploitContractName": "Exploit"
+    }
+  ],
+  "test": "test/20073-h-05-incorrect-calculation-of-the-remaining-updatedrewards-l_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DoS not demonstrated",
+    "label": "Reverts with DoS not demonstrated: unstake returns the LP NFT, so the position is not locked"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/20073-h-05-incorrect-calculation-of-the-remaining-updatedrewards-l.sol",
+    "line": 103,
+    "title": "Fix: unstake saturates the over-cap update instead of underflowing",
+    "text": "unstake calls the patched RewardsManager. updateRewardsClaimed[1] is 100 AJNA and this pool's rewardsCap is 0, so the remaining update reward is 0 rather than 0 - 100 AJNA. The call returns and the LP NFT is no longer held by RewardsManager."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/20073-h-05-incorrect-calculation-of-the-remaining-updatedrewards-l.sol",
+      "line": 100,
+      "title": "The LP NFT is staked",
+      "text": "run() starts as before. The position was staked at burn epoch 0, and the NFT is held by RewardsManager."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/20073-h-05-incorrect-calculation-of-the-remaining-updatedrewards-l.sol",
+      "line": 103,
+      "title": "Fix: unstake no longer underflows",
+      "text": "The shared updateRewardsClaimed[1] is 100 AJNA, above this pool's rewardsCap of 0. The patched subtraction sets the remaining update reward to 0, and unstake returns the NFT to the staker."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/20073-h-05-incorrect-calculation-of-the-remaining-updatedrewards-l.sol",
+      "line": 112,
+      "title": "The NFT is not locked",
+      "text": "ownerOf is the staker, not RewardsManager, so stillLocked is false."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/20073-h-05-incorrect-calculation-of-the-remaining-updatedrewards-l.sol",
+      "line": 115,
+      "title": "The lock assertion reverts",
+      "text": "proven is unstakeReverted && stillLocked, both false. require(proven, \"DoS not demonstrated\") reverts on this check. The position was not left in RewardsManager."
+    }
+  ]
+}

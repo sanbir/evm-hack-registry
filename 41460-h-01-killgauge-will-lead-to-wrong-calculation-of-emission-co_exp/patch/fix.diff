@@ -1,0 +1,14 @@
+--- a/test/41460-h-01-killgauge-will-lead-to-wrong-calculation-of-emission-co.sol
++++ b/test/41460-h-01-killgauge-will-lead-to-wrong-calculation-of-emission-co.sol
+@@ -116,8 +116,9 @@
+         require(state.isAlive, "alive");
+         delete gaugesState[gauge_].isAlive;
+         uint256 epochTimestamp = epoch;
+-        // @> VULN: epoch total loses the weight, weightsPerEpoch[pool] is left in place
+-        totalWeightsPerEpoch[epochTimestamp] -= weightsPerEpoch[epochTimestamp][state.pool];
++        uint256 killedWeight = weightsPerEpoch[epochTimestamp][state.pool];
++        totalWeightsPerEpoch[epochTimestamp] -= killedWeight;
++        if (killedWeight != 0) weightsPerEpoch[epochTimestamp][state.pool] = 0;
+     }
+ 
+     function notifyRewardAmount(uint256 amount_) external {

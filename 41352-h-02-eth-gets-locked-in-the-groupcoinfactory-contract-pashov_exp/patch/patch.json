@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Wrap the factory's full ETH balance on launch",
+  "summary": "`launchGroupCoinToUniswapV3` deposits `address(this).balance` into WETH instead of `config.token1Amount`. The 1.001616692 ETH paid for 8,357,110 tokens is wrapped in full, so the 1,616,692,000,000,000 wei surplus is not left as native ETH. The run's check that only 1 ETH was wrapped then reverts.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Groupcoin-security-review.md",
+    "note": "Pashov H-02 (Groupcoin security review, 2024-10-11) recommends an onlyOwner withdraw and notes that this assumes a trusted owner. The report has no client response and no fix commit; no public GroupcoinFactory patch was found. The finding says the launch is supposed to supply all ETH received from sales as Uniswap liquidity, and this write-up's remediation says the wrap should not leave a remainder. The PoC's GroupcoinFactoryFixed already deposits address(this).balance. An onlyOwner sweep would not stop this run: Exploit.run() never withdraws, and the exploit deploys the factory, so a constructor owner would be the attacker. No caller denylist was added. The patch changes only the deposit value on GroupcoinFactory; GroupcoinFactoryFixed, the storage layout, and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41352-h-02-eth-gets-locked-in-the-groupcoinfactory-contract-pashov.sol",
+      "patched": "patch/src/test/41352-h-02-eth-gets-locked-in-the-groupcoinfactory-contract-pashov.sol"
+    }
+  ],
+  "test": "test/41352-h-02-eth-gets-locked-in-the-groupcoinfactory-contract-pashov_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "wrapped",
+    "label": "Reverts with wrapped: the factory wraps the full 1.001616692 ETH, so the run's check that only 1 ETH was wrapped fails and the 0.001616692 ETH is not left behind"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 48,
+    "title": "Fix: the launch wraps the factory's whole ETH balance",
+    "text": "deposit is called with address(this).balance, the 1.001616692 ETH the buyer just paid, instead of config.token1Amount (1 ETH). The extra 1,616,692,000,000,000 wei is wrapped in the same call."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "The buyer pays for 8,357,110 tokens",
+      "text": "run() starts as before. buy is called with 1.001616692 ETH, token1Amount plus the 0.001616692 ETH the report leaves stuck."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 41,
+      "title": "The factory keeps the full payment",
+      "text": "raised becomes 1.001616692 ETH. The contract balance is the same number. There is no refund on this path."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "launchGroupCoinToUniswapV3 runs",
+      "text": "The balance is above config.token1Amount, so the launch check passes. The call still does not stop at the fixed 1 ETH."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 48,
+      "title": "Fix: the whole balance is wrapped",
+      "text": "deposit is called with address(this).balance, 1.001616692 ETH, instead of config.token1Amount. The surplus is included in the wrap."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 21,
+      "title": "WETH credits the factory the full payment",
+      "text": "balanceOf[factory] increases by 1.001616692 ETH. That is the amount the Uniswap position was supposed to receive."
+    },
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "The 1 ETH wrap never appears",
+      "text": "The run requires WETH.balanceOf(factory) to be token1Amount, 1 ETH. It is 1.001616692 ETH, so require(wrapped == TOKEN1) reverts with wrapped. The payment is rolled back and the factory's native balance stays 0."
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+--- a/test/41067-h-03-a-dos-on-snapshots-due-to-a-rounding-error-in-calculati.sol
++++ b/test/41067-h-03-a-dos-on-snapshots-due-to-a-rounding-error-in-calculati.sol
+@@ -77,7 +77,11 @@
+         //    reverts, permanently, until resynced (which itself requires a
+         //    successful snapshot: a deadlock).
+         //    FIX: guard with `if (node.totalRestakedETH > convertToAssets(...))`.
+-        uint256 slashedAssets = node.totalRestakedETH - convertToAssets(balanceOf[node.owner]);
++        uint256 slashedAssets;
++        // Account for rounding errors which might make convertToAssets() > totalRestakedETH
++        if (node.totalRestakedETH > convertToAssets(balanceOf[node.owner])) {
++            slashedAssets = node.totalRestakedETH - convertToAssets(balanceOf[node.owner]);
++        }
+ 
+         node.totalRestakedETH -= slashedAssets;
+     }

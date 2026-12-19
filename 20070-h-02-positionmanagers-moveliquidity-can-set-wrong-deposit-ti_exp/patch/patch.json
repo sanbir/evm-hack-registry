@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Read the destination deposit time from the pool",
+  "summary": "After moveQuoteToken, moveLiquidity stores pool.lenderInfo's deposit time for the destination bucket instead of copying the source deposit time. A bucket that defaulted at 500 is stamped 501, so redeemPositions no longer treats the moved LP as bankrupt.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ajna-finance/ajna-core/commit/7e35f4acfca641819b7018ddff9adf63c072238d",
+    "note": "Ajna PR 815 commit 7e35f4a (Codearena-494) replaces the source-time copy with (, vars.depositTime) = IPool(params_.pool).lenderInfo(params_.toIndex, address(this)). Later commits on that PR also reset LP for finding 179 (H-09); this patch takes only the H-02 deposit-time read. hyh's Code4rena recommendation is the same line and ith-harvey confirmed it. The synthetic PositionManager has no toPosition local and already holds MockPool pool, so the read is pool.lenderInfo into vars_depositTime. The file header still describes the original bug."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20070-h-02-positionmanagers-moveliquidity-can-set-wrong-deposit-ti.sol",
+      "patched": "patch/src/test/20070-h-02-positionmanagers-moveliquidity-can-set-wrong-deposit-ti.sol"
+    }
+  ],
+  "test": "test/20070-h-02-positionmanagers-moveliquidity-can-set-wrong-deposit-ti_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stale depositTime copied",
+    "label": "Reverts with stale depositTime copied: destination deposit time is 501, not the stale 100, so the move rolls back and the 50 LP stays on index 1000"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 241,
+    "title": "Fix: destination deposit time comes from the pool",
+    "text": "lenderInfo(toIndex, address(this)) returns 501, the destination bankruptcy time 500 plus 1 that moveQuoteToken just recorded. That value replaces vars_depositTime before it is stored, so the position is not left at the source time 100."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 309,
+      "title": "Same attack: move healthy LP into the bankrupt bucket",
+      "text": "run() calls moveLiquidity from index 1000 (depositTime 100, bankruptcyTime 0) to index 2000 (bankruptcyTime 500), the same call as the vulnerable run. The position holds 50 LP."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 227,
+      "title": "The source bucket is still healthy",
+      "text": "depositTime 100 is greater than the source bucket's bankruptcyTime 0, so the existing BucketBankrupt check passes and the move continues."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 236,
+      "title": "The pool renews the destination deposit time",
+      "text": "moveQuoteToken moves the 50 LP. Destination bankruptcy 500 is at or after the source deposit time, so the pool records lender deposit time 501."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 241,
+      "title": "Fix: the position takes the pool's time",
+      "text": "lenderInfo(toIndex, address(this)) returns 501. The next line stores 501 on the destination position instead of the stale source time 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 318,
+      "title": "The stale-time check reverts",
+      "text": "run() requires the destination deposit time to still be 100. It is 501, so the call reverts with stale depositTime copied. The move rolls back: the 50 LP stays on index 1000 and redeemPositions is never reached."
+    }
+  ]
+}

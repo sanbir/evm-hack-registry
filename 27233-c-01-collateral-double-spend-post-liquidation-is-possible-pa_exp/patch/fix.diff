@@ -1,0 +1,13 @@
+--- a/test/27233-c-01-collateral-double-spend-post-liquidation-is-possible-pa.sol
++++ b/test/27233-c-01-collateral-double-spend-post-liquidation-is-possible-pa.sol
+@@ -125,8 +125,8 @@
+         UserDeposit storage userDepositFrom = depositOf[from];
+         UserDeposit storage userDepositTo = depositOf[to];
+         if (action == AssetActionType.Seize) {
+-            userDepositFrom.lockedAmount -= amount; // @> VULN: depositAmount is never decremented alongside lockedAmount
+-            // FIX: userDepositFrom.depositAmount -= amount;
++            userDepositFrom.lockedAmount -= amount;
++            userDepositFrom.depositAmount -= amount;
+             userDepositTo.depositAmount += amount;
+         }
+     }

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Treat an unswapped rank-1 id of 0 as agent 1",
+  "summary": "`claimGrandPrize` treats a zero `agents[1].agentId` as agent 1, then pays that agent's owner. This reduction has no agent NFT, so an empty `ownerOf[1]` falls back to the owner stored on the rank. The unswapped winner receives the 1,000 prize and the run's check that the claim reverted fails.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/LooksRare/contracts-infiltration/pull/178",
+    "note": "Sherlock 2023-10 LooksRare issue 31 (https://github.com/sherlock-audit/2023-10-looksrare-judging/issues/31) recommends `if (agentId == 0) agentId = 1` before the ownership check. The sponsor linked that change as LooksRare/contracts-infiltration PRs 153 and 178 and the lead marked it LGTM. Those PR pages now 404, so the patch follows the accepted diff rather than an unread commit. The real contract then calls ERC-721 ownerOf(1), which exists from mint even when the rank was never swapped. This reduction stores that unswapped winner on agents[1].owner and leaves ownerOf[1] unset, so when ownerOf of the resolved id is address(0) the claim uses the stored rank owner. A zero owner is rejected so an empty seat cannot pay address(0). Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27587-h-2-winning-agent-id-may-be-uninitialized-when-game-is-over.sol",
+      "patched": "patch/src/test/27587-h-2-winning-agent-id-may-be-uninitialized-when-game-is-over.sol"
+    }
+  ],
+  "test": "test/27587-h-2-winning-agent-id-may-be-uninitialized-when-game-is-over_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "claim",
+    "label": "Reverts with claim: the unswapped winner is paid the 1000 prize, so the run's check that the claim failed does not hold"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 54,
+    "title": "Fix: a zero rank-1 id is agent 1",
+    "text": "agents[1].agentId is still 0 because this rank was never swapped. The claim now uses 1, the id Infiltration keeps for an unswapped index, instead of failing the old agentId != 0 check."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "Same run: park the 1000 prize",
+      "text": "run() starts as before. 1000 prize tokens are minted to the game. The winner should be able to claim them."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "Seat the winner without a swap",
+      "text": "seatWinner(winner, false) writes the winner on the rank and leaves agentId at its zero default. ownerOf[1] stays unset."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "The stored id is still 0",
+      "text": "Reading agents[1] returns agentId 0. The fix does not write that slot; it only interprets 0 as agent 1 at claim time."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 54,
+      "title": "Fix: the zero id is read as agent 1",
+      "text": "claimGrandPrize sees agentId 0 and sets the local id to 1. That is the unswapped winner."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 57,
+      "title": "The rank's stored owner is the winner",
+      "text": "ownerOf[1] is empty in this reduction, so the claim uses agents[1].owner, the address seatWinner wrote. The caller is that owner."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 60,
+      "title": "The 1000 prize is transferred",
+      "text": "The ownership check passes. prize.transfer sends the game's full balance, 1000, to the winner. The game is left with 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "The run required the claim to fail",
+      "text": "require(claimReverted) fails: the claim paid instead of reverting. The revert reason is claim, and the whole run rolls back."
+    }
+  ]
+}

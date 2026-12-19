@@ -1,0 +1,67 @@
+--- a/src/symm/contracts/libraries/LibMuon.sol
++++ b/src/symm/contracts/libraries/LibMuon.sol
+@@ -5,9 +5,9 @@
+ pragma solidity >=0.8.18;
+ 
+ import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+-import "../libraries/LibMuonV04ClientBase.sol";
+-import "../storages/MuonStorage.sol";
+-import "../storages/AccountStorage.sol";
++import "../../../../../src/symm/contracts/libraries/LibMuonV04ClientBase.sol";
++import "../../../../../src/symm/contracts/storages/MuonStorage.sol";
++import "../../../../../src/symm/contracts/storages/AccountStorage.sol";
+ 
+ library LibMuon {
+     using ECDSA for bytes32;
+@@ -39,8 +39,8 @@
+         // multi-party key (impractical to reproduce in a unit test); the gateway
+         // ECDSA leg below is itself a complete, real signature check over `hash`,
+         // which is exactly what the replay demonstration exercises. The
+-        // vulnerable schema in `verifyLiquidationSig` (the nonce-free `hash`) is
+-        // left byte-for-byte as audited.
++        // schema in `verifyLiquidationSig` binds partyANonces[partyA] (PR 34).
++        // The gateway ECDSA check below is the production check, unchanged.
+ //       bool verified = LibMuonV04ClientBase.muonVerify(
+ //           uint256(hash),
+ //           sign,
+@@ -66,8 +66,9 @@
+                 liquidationSig.reqId,
+                 liquidationSig.liquidationId,
+                 address(this),
+-                "verifyPrices",
++                "verifyLiquidationSig",
+                 partyA,
++                AccountStorage.layout().partyANonces[partyA],
+                 liquidationSig.upnl,
+                 liquidationSig.totalUnrealizedLoss,
+                 liquidationSig.symbolIds,
+--- a/test/26346-h-1-liquidatepartya-requires-signature-which-doesnt-have-non.sol
++++ b/test/26346-h-1-liquidatepartya-requires-signature-which-doesnt-have-non.sol
+@@ -1,18 +1,18 @@
+ // SPDX-License-Identifier: MIT
+ pragma solidity >=0.8.18;
+ 
+-// Real audited SYMMIO source (unmodified) — the same files the registry PoC deploys.
++// Patched diamond: LiquidationFacet is the PR 34 copy (partyA nonce in the hash).
+ // This synthetic is compiled inside the registry Foundry project, so these imports
+ // resolve exactly like the forge test. It uses NO cheatcodes (no forge-std / vm.*):
+ // the in-browser EVM deploys `Exploit` and calls run().
+-import "../src/symm/contracts/facets/liquidation/LiquidationFacet.sol";
+-import "../src/symm/contracts/libraries/LibAccount.sol";
+-import "../src/symm/contracts/libraries/LibAccessibility.sol";
+-import "../src/symm/contracts/storages/MuonStorage.sol";
+-import "../src/symm/contracts/storages/MAStorage.sol";
+-import "../src/symm/contracts/storages/AccountStorage.sol";
+-import "../src/symm/contracts/storages/GlobalAppStorage.sol";
+-import "../src/symm/contracts/storages/QuoteStorage.sol";
++import "../symm/contracts/facets/liquidation/LiquidationFacet.sol";
++import "../../../src/symm/contracts/libraries/LibAccount.sol";
++import "../../../src/symm/contracts/libraries/LibAccessibility.sol";
++import "../../../src/symm/contracts/storages/MuonStorage.sol";
++import "../../../src/symm/contracts/storages/MAStorage.sol";
++import "../../../src/symm/contracts/storages/AccountStorage.sol";
++import "../../../src/symm/contracts/storages/GlobalAppStorage.sol";
++import "../../../src/symm/contracts/storages/QuoteStorage.sol";
+ 
+ /// @dev Inherits the REAL LiquidationFacet, so liquidatePartyA / setSymbolsPrice /
+ /// liquidatePositionsPartyA run the real LiquidationFacetImpl + LibMuon signature

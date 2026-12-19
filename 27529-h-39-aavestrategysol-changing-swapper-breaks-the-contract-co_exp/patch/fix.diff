@@ -1,0 +1,19 @@
+--- a/test/27529-h-39-aavestrategysol-changing-swapper-breaks-the-contract-co.sol
++++ b/test/27529-h-39-aavestrategysol-changing-swapper-breaks-the-contract-co.sol
+@@ -90,13 +90,12 @@
+         _;
+     }
+ 
+-    /// @dev Verbatim reduction of the broken setter (no approve/revoke).
++    /// @dev Move the infinite rewardToken allowance from the old swapper to the new one.
+     function setMultiSwapper(address _swapper) external onlyOwner {
+         emit MultiSwapper(address(swapper), _swapper);
+-        // @> VULN: updates pointer only — never approve(_swapper) / revoke old.
+-        // FIX: rewardToken.approve(address(swapper), 0); swapper = ISwapper(_swapper);
+-        //      rewardToken.approve(_swapper, type(uint256).max);
++        rewardToken.approve(address(swapper), 0);
+         swapper = ISwapper(_swapper);
++        rewardToken.approve(_swapper, type(uint256).max);
+     }
+ 
+     /// @dev Reduced compound: swap all rewardToken into wrappedNative via swapper.

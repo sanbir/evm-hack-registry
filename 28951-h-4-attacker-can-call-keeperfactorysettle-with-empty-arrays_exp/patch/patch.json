@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert settle when the id array is empty",
+  "summary": "`settle` now reverts with `KeeperFactoryInvalidSettleError` when `ids.length` is 0, before the settlement loop. The `keep` modifier pays only if the body returns, so an empty call no longer pulls DSU from the fee pot.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/equilibria-xyz/perennial-v2/pull/167",
+    "note": "Sherlock H-4 recommended reverting when ids.length == 0. Perennial shipped that check in perennial-v2#167; the mitigation review marks the issue Fixed. The PR also moves the calldata-stuffing comment onto the encodeCall line. This patch leaves that comment on its own line and only adds the length check. The synthetic VULN comment is rewritten so the patched source does not still describe the bug as open."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/28951-h-4-attacker-can-call-keeperfactorysettle-with-empty-arrays.sol",
+      "patched": "patch/src/test/28951-h-4-attacker-can-call-keeperfactorysettle-with-empty-arrays.sol"
+    }
+  ],
+  "test": "test/28951-h-4-attacker-can-call-keeperfactorysettle-with-empty-arrays_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "KeeperFactoryInvalidSettleError()",
+    "label": "Reverts with KeeperFactoryInvalidSettleError: the fee pot is not paid and the caller receives 0 DSU"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 182,
+    "title": "Fix: empty ids revert before keep pays",
+    "text": "ids.length == 0 is now the first invalid-settle condition. Four empty arrays hit it immediately, the body reverts with KeeperFactoryInvalidSettleError, and the keep modifier never pulls the 7 DSU fee. The caller's DSU stays 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 212,
+      "title": "The oracle fee pot is funded with 35 DSU",
+      "text": "run() starts as before. previewFee is 7 DSU at basefee 7 and a keeper-token price of 1. The pot is minted five times that fee."
+    },
+    {
+      "contract": "exploit",
+      "line": 213,
+      "title": "The attacker balance starts at zero",
+      "text": "The caller has no DSU. The balance snapshot is taken before the settle loop."
+    },
+    {
+      "contract": "exploit",
+      "line": 219,
+      "title": "settle is called with four empty arrays",
+      "text": "ids, markets, versions, and maxCounts are all length 0. This is the first call of the loop that used to drain the pot."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 182,
+      "title": "Fix: empty ids revert before keep pays",
+      "text": "The new ids.length == 0 check fails. settle reverts with KeeperFactoryInvalidSettleError, so the keep modifier does not claim from the pot or push DSU to the caller. run() reverts with that error. The caller still holds 0 DSU."
+    }
+  ]
+}

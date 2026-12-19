@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a zero-share mint and price shares in token units",
+  "summary": "On the path Exploit deploys, shares are `tokens * tokenUnit / pricePerShare` and `supplyTokenTo` reverts with `AaveV3YS/shares-gt-zero` when that is 0. The 9,999 deposit is refused before the underlying is pulled.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/pooltogether/aave-v3-yield-source/pull/15",
+    "note": "PR 15 (commit 88e46c5) replaces the balance ratio with pricePerShare = tokenUnit * aToken balance / totalSupply and require(_shares > 0, \"AaveV3YS/shares-gt-zero\") on supply and redeem. The shipped _tokenUnit is an immutable 10**decimals set in the constructor. This synthetic underlying is fixed at 18 decimals and Exploit constructs AaveV3YieldSource with the existing four arguments, so TOKEN_UNIT is the constant 1e18. The useOffset branch is the PoC's existing virtual-offset control and is left as it was; Exploit passes false. The write-up's Remediation shows an offset formula and attributes it to this PR. PR 15 does not add an offset. For this 1-wei deposit plus 10,000 aToken donation the new rate still rounds 9,999e18 to 0 shares, and the new require is what stops the pull."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/24991-h-01-a-malicious-early-userattacker-can-manipulate-the-vault.sol",
+      "patched": "patch/src/test/24991-h-01-a-malicious-early-userattacker-can-manipulate-the-vault.sol"
+    }
+  ],
+  "test": "test/24991-h-01-a-malicious-early-userattacker-can-manipulate-the-vault_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AaveV3YS/shares-gt-zero",
+    "label": "Reverts with AaveV3YS/shares-gt-zero: the 9,999 deposit is refused and the pool never takes it"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/24991-h-01-a-malicious-early-userattacker-can-manipulate-the-vault.sol",
+    "line": 164,
+    "occurrence": 3,
+    "title": "Fix: a zero-share deposit is refused before tokens move",
+    "text": "supplyTokenTo computed 0 shares for the 9,999 deposit. require(_shares > 0, \"AaveV3YS/shares-gt-zero\") fails before transferFrom, so the underlying stays with the depositor and run() reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/24991-h-01-a-malicious-early-userattacker-can-manipulate-the-vault.sol",
+      "line": 213,
+      "title": "The attacker deposits 1 wei",
+      "text": "run() calls supplyTokenTo(1). totalSupply is 0, so this mint does not use the new rate."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/24991-h-01-a-malicious-early-userattacker-can-manipulate-the-vault.sol",
+      "line": 137,
+      "title": "An empty vault still mints 1 share",
+      "text": "_tokenToShares returns the 1 wei deposit while totalSupply is 0. The shares > 0 check passes and 1 share is minted."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/24991-h-01-a-malicious-early-userattacker-can-manipulate-the-vault.sol",
+      "line": 217,
+      "title": "10,000 aTokens are donated into the vault",
+      "text": "The aToken transfer increases the vault's aToken balance and does not mint shares."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/24991-h-01-a-malicious-early-userattacker-can-manipulate-the-vault.sol",
+      "line": 219,
+      "title": "The second depositor sends 9,999 underlying",
+      "text": "victim.deposit calls supplyTokenTo(9,999e18). Shares are priced against the donated aToken balance."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/24991-h-01-a-malicious-early-userattacker-can-manipulate-the-vault.sol",
+      "line": 159,
+      "title": "pricePerShare is the donated aToken balance, scaled by 1e18",
+      "text": "totalSupply is 1. pricePerShare returns tokenUnit times the vault aToken balance divided by that 1 share."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/24991-h-01-a-malicious-early-userattacker-can-manipulate-the-vault.sol",
+      "line": 143,
+      "occurrence": 2,
+      "title": "9,999e18 converts to 0 shares",
+      "text": "shares = 9,999e18 * tokenUnit / pricePerShare. That division is 0."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/24991-h-01-a-malicious-early-userattacker-can-manipulate-the-vault.sol",
+      "line": 164,
+      "occurrence": 3,
+      "title": "Fix: the zero-share mint is refused",
+      "text": "require(_shares > 0) fails with AaveV3YS/shares-gt-zero. transferFrom has not run, the 9,999 stays put, and the redeem never starts."
+    }
+  ]
+}

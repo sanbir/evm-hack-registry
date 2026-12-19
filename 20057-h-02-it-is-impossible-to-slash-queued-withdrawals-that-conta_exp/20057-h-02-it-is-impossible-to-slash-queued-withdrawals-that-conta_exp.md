@@ -154,6 +154,47 @@ Move `++i` out of the `else` branch so the counter advances on every iteration:
     }
 ```
 
+## Fix
+
+**Advance the slash loop counter on every iteration.** `++i` in `slashQueuedWithdrawal` now runs after the if/else, so a skipped index still advances `i`. That is the only change: the storage layout and the function signature stay as they are. This is the fix EigenLayer shipped ([commit 2cbb4ee](https://github.com/Layr-Labs/eigenlayer-contracts/commit/2cbb4ee5f729a262dde0785a122422022d6f8132)).
+
+```diff
+                 } else {
+                     // tell the strategy to send the appropriate amount of funds to the recipient
+                     queuedWithdrawal.strategies[i].withdraw(recipient, tokens[i], queuedWithdrawal.shares[i]);
+                 }
+-                unchecked {
+-                    ++i; // @> VULN: increment is INSIDE the else — a skipped index never advances `i`, so the "skip" is ignored and the strategy is withdrawn anyway (or reverts if malicious)
+-                }
+             }
++            unchecked {
++                ++i; // FIX: advance on every iteration, including a skipped index (EigenLayer H-205)
++            }
+         }
+```
+
+**Why it stops the exploit.** `run()` passes `indicesToSkip = [0]` for a one-strategy queue holding 1e18. The skip branch matches, `withdraw` is not called, and `++i` still moves `i` from 0 to 1, so the loop ends. The recipient's balance stays 0, `skipWasIgnored` is false, and `require(skipWasIgnored)` reverts with `indicesToSkip NOT ignored - bug absent`. The call rolls back: the benign strategy still holds 1e18 shares and the malicious strategy still holds 5e18. Called directly, the same manager slashes a queue of `[benign, malicious, benign]` with `indicesToSkip = [1]`: both benign strategies pay (2e18) and the malicious strategy's 5e18 shares are left in place, because its `withdraw` is never called.
+
+**Provenance.** Siddhartha Jagannath (Sidu28), who confirmed [Code4rena issue 205](https://github.com/code-423n4/2023-04-eigenlayer-findings/issues/205), committed this brace move on 2023-05-11 (`H-205: relocated incrementor for slashQueuedWithdrawal loop`). The finding's recommended mitigation is the same diff. The patch applies it to this reduction's loop.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/20057-h-02-it-is-impossible-to-slash-queued-withdrawals-that-conta.sol](patch/src/test/20057-h-02-it-is-impossible-to-slash-queued-withdrawals-that-conta.sol);
+[test/20057-h-02-it-is-impossible-to-slash-queued-withdrawals-that-conta_patch.sol](test/20057-h-02-it-is-impossible-to-slash-queued-withdrawals-that-conta_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_slash_ignores_indicesToSkip_and_cannot_slash_malicious` (control, original code) | PASS: the skip is ignored and the recipient receives 1e18; the malicious slash reverts and 5e18 shares stay |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `indicesToSkip NOT ignored - bug absent`; recipient balance 0, benign shares 1e18, malicious shares 5e18 |
+| `test_patched_skipLetsSlashContinue` (functionality) | PASS: an empty skip pays 1e18; skipping the middle strategy pays the two neighbors 2e18 and leaves the malicious shares at 5e18; skipping the only strategy pays 0; an unskipped malicious strategy still reverts. Recipient ends at 3e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed manager. "Go to the fix" stops on the `++i` that now runs after the skip branch.
+
 ## How to reproduce
 
 ```bash

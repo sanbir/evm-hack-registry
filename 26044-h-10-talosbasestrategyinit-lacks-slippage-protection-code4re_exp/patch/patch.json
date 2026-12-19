@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check TWAP deviation before the initial mint",
+  "summary": "init() now uses the same checkDeviation modifier as deposit(). A spot more than maxTwapDeviation from the TWAP reverts before the Uniswap mint, so the sandwich never takes the 100+100 deposit.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Maia-DAO/eco-c4-contest/blob/577-57-504-658-583-730/src/talos/base/TalosBaseStrategy.sol",
+    "note": "Code4rena H-10 (issue 658) asks to apply checkDeviation to init(); Maia confirmed and pointed at branch 577-57-504-658-583-730. That init also takes caller amount0Min, amount1Min and deadline, which is the separate slippage-parameter fix for issue 577 bundled into the same branch. This patch applies only the checkDeviation modifier, the part that addresses H-10. The reduced init keeps its three-argument signature and the hardcoded zero mins; those zeros are not what this PoC's 10000-tick move exploits once the TWAP check runs, and changing the signature would change the call the exploit already makes. https://github.com/code-423n4/2023-05-maia-findings/issues/658"
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26044-h-10-talosbasestrategyinit-lacks-slippage-protection-code4re.sol",
+      "patched": "patch/src/test/26044-h-10-talosbasestrategyinit-lacks-slippage-protection-code4re.sol"
+    }
+  ],
+  "test": "test/26044-h-10-talosbasestrategyinit-lacks-slippage-protection-code4re_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "deviation",
+    "label": "Reverts with deviation: the user keeps 100 T0 and 100 T1, and the pool extracts 0"
+  },
+  "fix": {
+    "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+    "line": 184,
+    "title": "Fix: init's deviation check reverts before the mint",
+    "text": "init now runs checkDeviation. pool.checkDeviation compares the manipulated spot (10000) with the TWAP (0) against maxTwapDeviation (100) and reverts with deviation. The mint with amount0Min=0 and amount1Min=0 never runs, so the pool extracts nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 278,
+      "title": "User prepares the 100+100 init deposit",
+      "text": "run() starts as before. The user holds 100 T0 and 100 T1 to seed the strategy's position."
+    },
+    {
+      "contract": "exploit",
+      "line": 282,
+      "title": "Adversary moves spot 10000 ticks from the TWAP",
+      "text": "spotTick is set to 10000 while the TWAP is 0. That gap is far past maxTwapDeviation of 100, which is why deposit() already reverts."
+    },
+    {
+      "contract": "exploit",
+      "line": 287,
+      "title": "User calls init with the full deposit",
+      "text": "The same init(100 ether, 100 ether, user) follows the two approvals. On the vulnerable code this is the mint that gives up 99 of each token."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 184,
+      "title": "Fix: the deviation check reverts",
+      "text": "checkDeviation calls pool.checkDeviation before any token is pulled into the mint. The 10000-tick gap fails the require, the call reverts with deviation, and the 100+100 deposit stays with the user."
+    }
+  ]
+}

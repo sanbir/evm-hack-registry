@@ -1,0 +1,40 @@
+--- a/test/20533-h-01-mint-function-mekhoneyjarwitheth-will-revert-every-time.sol
++++ b/test/20533-h-01-mint-function-mekhoneyjarwitheth-will-revert-every-time.sol
+@@ -1,11 +1,11 @@
+ // SPDX-License-Identifier: MIT
+ pragma solidity ^0.8.24;
+ 
+-/*  BearCave HoneyBox — mekHoneyJarWithETH is not payable (Pashov H-01, #20533).
+-    SYNTHETIC, cheatcode-free. The audited signature has no payable keyword, so
+-    every purchase that attaches the mint price reverts in the dispatcher.
+-    The body still reads msg.value to check the price. A zero-value call enters
+-    that line and reverts WrongAmount_ETH. No jar is minted and no ETH is taken. */
++/*  BearCave HoneyBox — mekHoneyJarWithETH is payable (Pashov H-01, #20533).
++    SYNTHETIC, cheatcode-free. The audited signature omitted payable, so a paid
++    mint reverted in the dispatcher. The fix adds payable. The body reads
++    callvalue(), the same opcode as msg.value, and mints when it equals the price.
++    A wrong value still reverts WrongAmount_ETH. */
+ 
+ contract HoneyBox {
+     error WrongAmount_ETH(uint256 expected, uint256 paid);
+@@ -13,17 +13,17 @@
+     uint256 public constant PRICE = 0.1 ether;
+     uint256 public minted;
+ 
+-    // Audited signature: external, not payable (Pashov diff).
++    // H-01 fix: payable, matching the audited one-line diff.
+     // solc 0.8.27 rejects msg.value in a non-payable function, so the price
+     // read is callvalue(), which is the same opcode.
+-    function mekHoneyJarWithETH(uint8 bundleId_, uint256 amount_) external returns (uint256) {
++    function mekHoneyJarWithETH(uint8 bundleId_, uint256 amount_) external payable returns (uint256) {
+         bundleId_;
+         uint256 expected = PRICE * amount_;
+         uint256 paid;
+         assembly {
+             paid := callvalue()
+         }
+-        // @> VULN: callvalue is 0 because this function is not payable, so the price check reverts
++        // callvalue is the ETH attached to this payable call and must equal the price.
+         if (paid != expected) revert WrongAmount_ETH(expected, paid);
+         minted += amount_;
+         return minted;

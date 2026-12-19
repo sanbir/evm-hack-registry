@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay each LP their share of the AURA the claim actually minted",
+  "summary": "`withdraw` pays `userBal * totalMinted / (balA + balB)` from the AURA the minter already sent, instead of calling `_getAuraPendingReward` on the post-mint supply. Each of the two 500 BAL LPs receives 1950 of the 3900 minted, and the wrapper keeps 0.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Blueberryfi/blueberry-core/pull/92",
+    "note": "Sherlock H-4 (issue 109) asked to cache reward-per-token for AURA already received and to keep the cliff formula only for still-unminted AURA. Blueberry shipped that in PR #92: `_updateAuraReward` claims, measures the AURA balance increase, and adds `(auraReceived * 1e18) / currentDeposits` to `auraPerShareByPid`; payout is that cache times the user's amount. 0x52's fix review (https://github.com/Blueberryfi/audits/blob/main/BlueberryFixReview.md) marks H-04 fixed by that hybrid. This model has one claim, no pid or escrow, and already stores the received amount in `totalMinted`, so `withdraw` pays `userBal * totalMinted / (balA + balB)`. That is the same integer as `(auraReceived * 1e18 / currentDeposits) * amount / 1e18` for these balances, without a stored per-pool accumulator. `_getAuraPendingReward` stays as the live cliff estimate and is no longer used after the mint; `_minterQuote` still prices the unminted claim. PR #92's later `auraPerShareDebt +=` bug (review A-01) is not in this model. `WAuraPoolsFixed` is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/24319-h-4-cvxaura-distribution-calculation-is-incorrect-and-will-l.sol",
+      "patched": "patch/src/test/24319-h-4-cvxaura-distribution-calculation-is-incorrect-and-will-l.sol"
+    }
+  ],
+  "test": "test/24319-h-4-cvxaura-distribution-calculation-is-incorrect-and-will-l_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "A paid at cliff 390",
+    "label": "Reverts with A paid at cliff 390: each LP is paid 1950 of the 3900 minted, so the run's check for 975 fails and the 1950 does not stay stuck"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 118,
+    "title": "Fix: the payout is the share of AURA actually minted",
+    "text": "withdraw no longer calls _getAuraPendingReward on the post-mint supply. paid is userBal * totalMinted / (balA + balB): 500 * 3900 / 1000 = 1950, the half of the 3900 AURA the minter sent at cliff 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "Two LPs are each owed 500 BAL",
+      "text": "run() starts as before. The minter quote at cliff 0 is 3.9 AURA per BAL, 1950 each."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "User A withdraws",
+      "text": "The rewarder still claims every participant, not just A."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 114,
+      "title": "Minter sends 3900 AURA into the wrapper",
+      "text": "That quote used cliff 0, before totalSupply moved. totalMinted stores the 3900 actually received."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 118,
+      "title": "Fix: A is paid from the minted amount",
+      "text": "500 * 3900 / 1000 = 1950. The post-mint cliff is not consulted, so A is not cut to 975."
+    },
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "User B withdraws",
+      "text": "Nothing new is minted. B is paid from the same totalMinted."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "The short payout never sticks",
+      "text": "The run requires paidA == 975. A was paid 1950, so require reverts with A paid at cliff 390 and the whole run rolls back: the wrapper holds 0 AURA."
+    }
+  ]
+}

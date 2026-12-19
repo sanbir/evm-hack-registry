@@ -177,6 +177,53 @@ function _validateArtCreationSignature(bytes memory signedData_, bytes calldata 
 }
 ```
 
+## Fix
+
+**Bind `createArt`'s signature to the submitter and their nonce.** The phi signer is now recovered from `keccak256(abi.encode(signedData_, msg.sender, nonce))`, and a successful call increments that caller's nonce. `createArt`'s arguments are unchanged. `CreateConfig` stays out of the signature, `createERC1155Internal` is unchanged, and the new `nonces` mapping is private and appended after `artData`.
+
+```diff
+     mapping(bytes32 => address) public artByUriHash;
+     mapping(address => CreateConfig) public artData;
++    mapping(address => uint256) private nonces;
+
+         if (expiresIn_ <= block.timestamp) revert("SignatureExpired");
+-        if (_recoverSigner(keccak256(signedData_), signature_) != phiSignerAddress) revert("AddressNotSigned");
+-
+-        // @> VULN: the signed payload covers only (expiresIn_, uri_, credHash_) -- it never
+-        // binds config_ (artist/receiver/royaltyBPS), nor does it bind the caller. Anyone who
+-        // observes a valid createArt tx in the mempool can reuse signedData_/signature_ with
+-        // their OWN config_.
+-        // FIX: include config_ in the signed payload (e.g. a nonce/creator/executor scheme),
+-        // and/or restrict execution to a specific submitter.
+-        return createERC1155Internal(uri_, config_);
++        // Phi's H-02 response: the signer binds the submitter and that submitter's nonce.
++        // A signature over signedData_ alone does not recover to phiSignerAddress.
++        uint256 nonce_ = nonces[msg.sender];
++        bytes32 bound_ = keccak256(abi.encode(signedData_, msg.sender, nonce_));
++        if (_recoverSigner(bound_, signature_) != phiSignerAddress) revert("AddressNotSigned");
++        artAddr = createERC1155Internal(uri_, config_);
++        nonces[msg.sender] = nonce_ + 1;
+```
+
+**Why it stops the exploit.** `Exploit.run()` still submits the precomputed signature over `(expiresIn, uri, credHash)` with the attacker as `receiver`. That signature does not recover to `phiSignerAddress` under the new hash, so the first `createArt` reverts with `AddressNotSigned` and the rest of `run()` never executes. No art is stored. The factory still holds its 1000 PHI-RWD, and both the attacker and the legitimate receiver stay at 0.
+
+**Provenance.** This follows Phi's response on [H-02](https://github.com/code-423n4/2024-08-phi-findings/issues/70#issuecomment-2334655098): ZaK3939 rejected putting `CreateConfig` in the signature and reverting when the art already exists, and instead bound a nonce plus a creator and an executor. In the sponsor's check both of those addresses have to equal the caller when they are set, so this reduction binds one submitter. The address(0) wildcard is not kept, because an unbound signature is the bug. The reduction still encodes `(expiresIn, uri, credHash)`, so the binding is folded into the signed hash instead of a new `SignatureData` layout; the attack calldata still decodes and fails the signer check. No fix commit is on `code-423n4/2024-08-phi` (main still has the vulnerable validator).
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41088-h-02-signature-replay-in-createart-allows-to-impersonate-art.sol](patch/src/test/41088-h-02-signature-replay-in-createart-allows-to-impersonate-art.sol). [test/41088-h-02-signature-replay-in-createart-allows-to-impersonate-art_patch.sol](test/41088-h-02-signature-replay-in-createart-allows-to-impersonate-art_patch.sol) runs the same `Exploit` against it. The original tests are the control.
+
+```bash
+cd ~/RustroverProjects/audits/evm-hack-registry/41088-h-02-signature-replay-in-createart-allows-to-impersonate-art_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: attacker is the stored receiver and is paid 100; legitimate receiver balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `AddressNotSigned`; no art created; royalty pool stays 1000; attacker and legitimate receiver stay at 0 |
+| `test_patched_authorizedSubmitterIsPaid` (authorized submitter) | PASS: a different account's reuse reverts; the bound submitter's receiver is stored; `claimRoyalty` pays that receiver 100 and leaves the pool at 900; replaying the same signature reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed factory. "Go to the fix" stops on the signer check that reverts with `AddressNotSigned`.
+
 ## How to reproduce
 
 ```bash

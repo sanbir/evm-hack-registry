@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the sender only the shares that have not streamed",
+  "summary": "`cancelStream` computes the shares streamed so far, then sets `senderBalance` to `depositedShares - streamed`. The 400 already withdrawn are no longer added back, so a halfway cancel pays the sender 500 and leaves the other depositor's 400 in the contract.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sushiswap/furo/pull/14",
+    "note": "Sigma Prime SSAF-01. The audited _balanceOf set senderBalance = depositedShares - recipientBalance after recipientBalance had already subtracted withdrawnShares. Sushi Patch 1 (PR 14, 82a2fec) computes streamed shares first and sets senderBalance = depositedShares - streamed, with recipientBalance = streamed - withdrawnShares. PR 16 (e2f2d24, labeled ssaf-01), which the report's resolution cites, keeps that formula and renames bal to streamed while narrowing the locals to uint64/uint128. This synthetic stores uint256 fields, so the patch takes the accounting and not those casts (SSAF-15). FuroStreamFixed in the same file is the control and is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19584-miscalculation-of-amount-returnable-to-sender-sigmaprime-non.sol",
+      "patched": "patch/src/test/19584-miscalculation-of-amount-returnable-to-sender-sigmaprime-non.sol"
+    }
+  ],
+  "test": "test/19584-miscalculation-of-amount-returnable-to-sender-sigmaprime-non_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "sender paid 900",
+    "label": "Reverts with sender paid 900: cancel pays the sender 500, so the run's check for 900 fails and the 400 already withdrawn is not taken"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 69,
+    "title": "Fix: senderBalance is the unstreamed shares",
+    "text": "senderBalance is depositedShares minus streamed. Halfway through, streamed is 500, so the sender is owed 500. The 400 already withdrawn are not added back on top."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "Open a half-elapsed stream",
+      "text": "run() starts as before. 1000 shares were deposited, 400 were already withdrawn, and half the duration has passed, so 500 have streamed."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Fund the contract with 1000 shares",
+      "text": "600 belong to this stream's remainder. The other 400 are the next depositor's shares sitting in the same balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "Cancel the stream",
+      "text": "cancelStream still pays the sender and the recipient from that shared balance."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 66,
+      "title": "Streamed shares are 500",
+      "text": "streamed is depositedShares * timeDelta / duration: 1000 * 1/2 = 500. withdrawnShares are not part of this figure."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 67,
+      "title": "Recipient is still owed 100",
+      "text": "recipientBalance is streamed minus withdrawnShares: 500 - 400 = 100. That net figure is no longer what gets subtracted from the deposit."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 69,
+      "title": "Fix: sender is credited 500",
+      "text": "senderBalance is depositedShares - streamed: 1000 - 500 = 500. The fair unstreamed amount. The 400 already withdrawn stay out of the payment."
+    },
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "The 900-share check fails",
+      "text": "The sender's balance is 500, not 900. require(got == 900 ether) reverts with sender paid 900, and the whole run rolls back: the sink receives nothing and the other depositor's 400 is not taken."
+    }
+  ]
+}

@@ -73,6 +73,49 @@ flowchart TD
 
 The caller takes the original 1,000 RA and the victim's 1,000 RA. Other withdrawal-pool claims cannot be paid. The vault is insolvent while its own accounting still shows a 1,000 RA balance.
 
+## Fix
+
+**Debit the withdrawal pool and do not pay unbacked excess.** `__tryRedeemExcessFromAmmPool` is no longer a `view`. It subtracts the attributed redemption from `withdrawalPool.raBalance` and `paBalance`, and it does not add the excess to the payout. `redeemExpired`'s signature and the storage layout are unchanged. `VaultFixed` is left as it was.
+
+```diff
+-    /// Quoted shape of VaultPoolLib.__tryRedeemExcessFromAmmPool. The inner
+-    /// redeem is the view helper, so the withdrawal-pool balances stay put.
+-    function __tryRedeemExcessFromAmmPool(uint256 amountAttributed, uint256 excessAmount)
++    /// Attributed redemption debits the withdrawal pool. No AMM balance
++    /// backs the excess here, so that leg is not added to the payout.
++    function __tryRedeemExcessFromAmmPool(uint256 amountAttributed, uint256)
+         internal
+-        view
+         returns (uint256 raOut, uint256 paOut, uint256 withdrawnFromAmm)
+     {
+         (raOut, paOut) = __tryRedeemfromWithdrawalPool(amountAttributed);
+-        withdrawnFromAmm = (excessAmount * withdrawalPool.raExchangeRate) / 1e18; // @> VULN: excess RA is paid while raBalance and paBalance are not decreased
+-        raOut += withdrawnFromAmm;
++        withdrawalPool.raBalance -= raOut;
++        withdrawalPool.paBalance -= paOut;
++        withdrawnFromAmm = 0;
+     }
+```
+
+**Why it stops the exploit.** `run()` still calls `redeemExpired(1000 ether)`. The return is 400 RA, so `require(first == 1000 ether, "first redeem paid the whole pool")` reverts. The 400 RA transfer is rolled back: the attacker holds 0, the victim still holds 1,000 RA, and the vault still holds 1,000 RA. An honest `redeemExpired(1000 ether)` pays 400 RA, leaves both pool balances at 600 RA, and a following 1,000 RA deposit is still in the vault after `redeemStale` pays only that remaining 600 RA.
+
+**Provenance.** [Sherlock issue 144](https://github.com/sherlock-audit/2024-08-cork-protocol-judging/issues/144) says to call `__redeemfromWithdrawalPool` instead of the view helper. That sample is still marked `view`, so it cannot debit storage. Cork's later [`VaultPoolLib`](https://github.com/Cork-Technology/Depeg-swap/blob/main/contracts/libraries/VaultPoolLib.sol) deletes the expiry-redeem helpers instead of patching them (`reserve` sets `totalLvWithdrawn` to 0). This model has no replacement redeem path and no `ammLiquidityPool`, so the patch debits the attributed `ra` and `pa` in place and does not pay the excess.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41480-h-6-users-will-steal-excess-funds-from-the-vault-due-to-vaul.sol](patch/src/test/41480-h-6-users-will-steal-excess-funds-from-the-vault-due-to-vaul.sol). [test/41480-h-6-users-will-steal-excess-funds-from-the-vault-due-to-vaul_patch.sol](test/41480-h-6-users-will-steal-excess-funds-from-the-vault-due-to-vaul_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd ~/RustroverProjects/audits/evm-hack-registry/41480-h-6-users-will-steal-excess-funds-from-the-vault-due-to-vaul_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_stale_withdrawal_pool_pays_the_next_deposit` (control, original code) | PASS: attacker holds 2,000 RA, victim and vault hold 0, `raBalance` stays 1,000 RA |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `first redeem paid the whole pool`; attacker 0, victim 1,000 RA, vault 1,000 RA |
+| `test_patched_eligibleRedeemLeavesTheNextDeposit` (honest excess-path redeem) | PASS: payout 400 RA, pool balances 600, and the next 1,000 RA deposit is still in the vault |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed vault. "Go to the fix" stops on the `raBalance` debit.
+
 ## Sources
 
 - [AuditVault 41480](https://github.com/Auditware/AuditVault/blob/main/findings/41480-h-6-users-will-steal-excess-funds-from-the-vault-due-to-vaul.md)

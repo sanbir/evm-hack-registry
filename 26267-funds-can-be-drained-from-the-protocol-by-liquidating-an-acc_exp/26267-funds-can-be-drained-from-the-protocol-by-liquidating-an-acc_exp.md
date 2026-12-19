@@ -82,6 +82,56 @@ The victim deposited 1,000 and cannot withdraw it. Bob, who deposited nothing, r
 
 Run the external manager call only after every account that lost value has passed its risk check, and risk-check the bidder who receives a liquidated position. A system-wide reentrancy lock around the transfer is the other half of the fix the report asked for.
 
+## Fix
+
+**Risk-check the sender before the callback and the bidder after a bid.** `submitTransfer` applies the cash delta, then requires the sender's balance to be non-negative before it calls `acceptData`. `bid` requires the bidder's balance to be non-negative after the position is added. Storage layout and the external interface are unchanged. `hookBeforeCheck` is still stored and no longer selects the call order.
+
+```diff
+     function submitTransfer(address alice, address bob, uint256 gift) external {
+         net[alice] -= int256(gift);
+         net[bob] += int256(gift);
+-        if (hookBeforeCheck) {
+-            // @> VULN: managerData runs before the risk check, so the callback can liquidate Alice and move her deficit away.
+-            IManagerHook26267(hook).acceptData(alice);
+-        }
++        // The sender is risk-checked before any manager callback.
+         require(net[alice] >= 0, "insolvent");
+-        if (!hookBeforeCheck) {
+-            IManagerHook26267(hook).acceptData(alice);
+-        }
++        IManagerHook26267(hook).acceptData(alice);
+     }
+
+-    // Insolvent auction, same transaction: stepInsolvent is 0. The whole deficit
+-    // moves to the bidder. The bidder is not risk-checked.
++    // The position moves in one step. The bidder must still be solvent afterwards.
+     function bid(address from, address bidder) external {
+         int256 position = net[from];
+         net[from] = 0;
+         net[bidder] += position;
++        require(net[bidder] >= 0, "insolvent");
+     }
+```
+
+**Why it stops the exploit.** The gift takes Alice to -1000 before any callback. `require(net[alice] >= 0, "insolvent")` then reverts, so `acceptData` never runs and `bid` cannot move that deficit. The book's 1000 cash stays put and the victim withdraws all of it. The attacker receives 0. A bid that would leave the bidder negative reverts with the same reason; a bidder who already holds enough cash can take the position.
+
+**Provenance.** Lyra's [PR 273](https://github.com/lyra-finance/v2-core/pull/273) whitelists `managerData` callees and, in `DutchAuction._bidOnInsolventAuction` ([dcf9f82](https://github.com/lyra-finance/v2-core/commit/dcf9f8255c0ea12fc2390696a5a5d768f161b3d7)), reverts with `DA_BidderInsolvent` when the bidder's maintenance margin is negative. This model has no separate owner: the exploit deploys the book and sets the hook, so a callee whitelist would not hold, and this patch adds no caller denylist. The review's resolution notes that a whitelisted callee can still finish the transfer. The sender-before-callback order is recommendation 1 from the Sigma Prime review; the bidder check is the margin check Lyra shipped, written with this file's `net >= 0` test and the existing `insolvent` string. The review also suggested a system-wide reentrancy lock. This patch does not add one. AuditVault's resolution paragraph mentions only the whitelist.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/26267-funds-can-be-drained-from-the-protocol-by-liquidating-an-acc.sol](patch/src/test/26267-funds-can-be-drained-from-the-protocol-by-liquidating-an-acc.sol). [test/26267-funds-can-be-drained-from-the-protocol-by-liquidating-an-acc_patch.sol](test/26267-funds-can-be-drained-from-the-protocol-by-liquidating-an-acc_patch.sol) runs the same gift against it.
+
+```bash
+cd 26267-funds-can-be-drained-from-the-protocol-by-liquidating-an-acc_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_drain` (control, original code) | PASS: Bob pulls 1000 cash, the book is left with 0, Cynthia's balance is -1000, and the control victim still withdraws 1000 |
+| `test_patched_exploitBlocked` (same gift, patched code) | PASS: `submitTransfer` and `run()` revert with `insolvent`; the victim withdraws 1000 cash; attacker cash is 0 |
+| `test_patched_solventTransferAndBid` (honest transfer and bid) | PASS: a 400 transfer leaves Alice 600 and Bob 400, the hook runs once, and both withdraw; Cynthia takes a solvent 600 position and withdraws 700; a bid that would leave her at -1000 reverts, and one she can cover leaves both at 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed book. "Go to the fix" stops on the sender check that reverts before `acceptData`.
+
 ## How to reproduce
 
 ```bash

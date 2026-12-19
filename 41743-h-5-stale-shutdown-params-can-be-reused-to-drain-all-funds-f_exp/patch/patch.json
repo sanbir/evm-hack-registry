@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear the previous sale and sweeper when a shutdown restarts",
+  "summary": "`start` now sets `availableClaim` to 0, `sweeperPool` to `address(0)` and `canExecute` to false before the new vote is stored. The restarted shutdown no longer keeps the previous 100 ether sale, so the run's check that `availableClaim` is still 100 ether reverts with `stale` and the 1100 ETH stays in the contract.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-08-flayer-judging/issues/173",
+    "note": "Sherlock H-5 (issue 173) says to clean up all CollectionShutdownParams in start, and to disallow reclaimVote after the shutdown can be executed. The sponsor labeled the issue Will Fix. The final Sherlock report of 15 September 2024 repeats that mitigation and contains no fix diff. FloorDAO/flayer is not public, and the only public CollectionShutdown.sol is the contest snapshot, so there is no shipped patch to copy. This model has no execute(); the seeded state already has canExecute false, so the existing reclaimVote guard does not fire, and blocking reclaimVote would remove the only way this model starts a second shutdown. The patch applies the cleanup in start, in place of the clearOnStart branch. Each reset is a condition (nonzero claim, nonzero sweeper, canExecute) because via-IR drops the source map for a plain assignment; the stored result is the same as assigning the zero value. clearOnStart and enableClear stay, so the storage layout and the interface do not change. Re-keying params by collection token, the report's additional recommendation, would change every function's key and is not this fix."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41743-h-5-stale-shutdown-params-can-be-reused-to-drain-all-funds-f.sol",
+      "patched": "patch/src/test/41743-h-5-stale-shutdown-params-can-be-reused-to-drain-all-funds-f.sol"
+    }
+  ],
+  "test": "test/41743-h-5-stale-shutdown-params-can-be-reused-to-drain-all-funds-f_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stale",
+    "label": "Reverts with stale: start cleared availableClaim, so the run's check that it is still 100 ether fails and the 1100 ETH stays in the shutdown contract"
+  },
+  "fix": {
+    "contract": "0x344168a7c6c55ddd7badbf27de3986c836ebfcd2",
+    "file": "test/41743-h-5-stale-shutdown-params-can-be-reused-to-drain-all-funds-f.sol",
+    "line": 141,
+    "title": "Fix: the previous sale is cleared",
+    "text": "availableClaim is 100 ether, so start sets it to 0. The sweeper pool is cleared on the next line. The 100 ether sale is not stored with the new vote."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41743-h-5-stale-shutdown-params-can-be-reused-to-drain-all-funds-f.sol",
+      "line": 190,
+      "title": "reclaimVote runs with canExecute already false",
+      "text": "The seeded shutdown has canExecute false, so the 1 ether vote can be reclaimed and shutdownVotes returns to 0."
+    },
+    {
+      "contract": "0x344168a7c6c55ddd7badbf27de3986c836ebfcd2",
+      "file": "test/41743-h-5-stale-shutdown-params-can-be-reused-to-drain-all-funds-f.sol",
+      "line": 129,
+      "title": "shutdownVotes is reduced to 0",
+      "text": "The stored vote is subtracted and the collection token is returned. start() no longer reverts with ShutdownProcessAlreadyStarted."
+    },
+    {
+      "contract": "0x34184ddd5579a419dd8fbb6e00ec7f8dcd4e63d8",
+      "file": "test/41743-h-5-stale-shutdown-params-can-be-reused-to-drain-all-funds-f.sol",
+      "line": 70,
+      "title": "A new collection token is created",
+      "text": "createCollection deploys the replacement token. Shutdown params stay keyed by the same collection address."
+    },
+    {
+      "contract": "0x344168a7c6c55ddd7badbf27de3986c836ebfcd2",
+      "file": "test/41743-h-5-stale-shutdown-params-can-be-reused-to-drain-all-funds-f.sol",
+      "line": 139,
+      "title": "The new token's 1 ether supply passes the cap",
+      "text": "totalSupply of the new token is 1 ether, under the 4 ether shutdown cap, so the check passes."
+    },
+    {
+      "contract": "0x344168a7c6c55ddd7badbf27de3986c836ebfcd2",
+      "file": "test/41743-h-5-stale-shutdown-params-can-be-reused-to-drain-all-funds-f.sol",
+      "line": 141,
+      "title": "Fix: the previous sale is cleared",
+      "text": "availableClaim is set to 0 and sweeperPool to address(0). The new vote is stored without the 100 ether sale."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41743-h-5-stale-shutdown-params-can-be-reused-to-drain-all-funds-f.sol",
+      "line": 197,
+      "title": "The run still requires the old 100 ether claim",
+      "text": "availableClaim is 0, so require(availableClaim == 100 ether) reverts with stale. The transfer of 1100 ETH does not run, and the shutdown contract keeps that balance."
+    }
+  ]
+}

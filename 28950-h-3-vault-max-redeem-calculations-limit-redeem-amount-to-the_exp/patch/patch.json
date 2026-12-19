@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap maxRedeem by the room before an under-target market must shrink",
+  "summary": "`maxRedeem` no longer mins the vault's assets by each market's current collateral. A market still below its target caps the redeem by the assets that can leave before that market would have to shrink. Here that room is 1999998, so a 2000000 redeem is not cut to 1.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/equilibria-xyz/perennial-v2/pull/173",
+    "note": "Perennial fixed Sherlock H-3 in equilibria-xyz/perennial-v2#173 (merge e5c66560): maxRedeem computes target positions with _allocate and limits from the target, not from the current maker. PR 191 later adjusts only the full-close check. This synthetic vault has no markets and does not rebalance positions on redeem, so _allocate cannot be copied. The patch applies that target-versus-current comparison in the form the finding recommends and maxRedeemFair already computes: if current collateral is below the market's share of totalAssets, the cap is totalAssets minus the assets that market still has to hold. The min() of the current collateral is removed. Storage layout and the external interface are unchanged. run() still requires lastCap == 1 ether, so the patched attack reverts with cap."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/28950-h-3-vault-max-redeem-calculations-limit-redeem-amount-to-the.sol",
+      "patched": "patch/src/test/28950-h-3-vault-max-redeem-calculations-limit-redeem-amount-to-the.sol"
+    }
+  ],
+  "test": "test/28950-h-3-vault-max-redeem-calculations-limit-redeem-amount-to-the_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "cap",
+    "label": "Reverts with cap: maxRedeem is 1999998, not 1, so the run's check that the cap is 1 rolls the redeem back and the vault keeps none of the deposit"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 147,
+    "title": "Fix: the cap is the room before market 1 must shrink",
+    "text": "Market 1's collateral is 1 and its target on a 2000000 vault is 1000000, so it is under target. The room is 2000000 minus the 2 that market still has to hold, 1999998. Market 2 sits on its 1000000 target and does not lower the cap. The old min() that stored 1 is gone."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 209,
+      "title": "Mint the 2000000 deposit",
+      "text": "run() starts as before. The depositor is funded with 2000000 of the vault asset."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 127,
+      "title": "Vault takes the 2000000",
+      "text": "deposit pulls the full 2000000. totalAssets becomes the depositor's balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 212,
+      "title": "Ask to redeem 2000000",
+      "text": "The depositor requests the whole deposit back, the same call as the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 141,
+      "occurrence": 1,
+      "title": "Market 1's collateral quote is still 1",
+      "text": "The weight scale still turns market 1's maker into collateral of 1. Market 2 would quote 1000000. The cap no longer mins by those quotes."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 147,
+      "title": "Fix: the room is 1999998, not 1",
+      "text": "Market 1 is below its 1000000 target, so the cap becomes 2000000 - 2 = 1999998. Market 2 is at its target and does not tighten that room."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 183,
+      "title": "Redeem pays the room",
+      "text": "The payout is 1999998. The vault would keep 2, which is the collateral market 1 still has to sit above."
+    },
+    {
+      "contract": "exploit",
+      "line": 215,
+      "title": "The run still requires a cap of 1",
+      "text": "require(lastCap == 1 ether) fails with cap. The revert rolls the deposit and the 1999998 payout back, so the vault balance is 0 and nothing is stuck."
+    }
+  ]
+}

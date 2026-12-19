@@ -1,0 +1,13 @@
+--- a/test/19837-h-01-wrong-fee-calculation-after-totalsupply-was-0-code4rena.sol
++++ b/test/19837-h-01-wrong-fee-calculation-after-totalsupply-was-0-code4rena.sol
+@@ -41,8 +41,8 @@
+     function handleFees() public {
+         uint256 startSupply = totalSupply;
+         if (startSupply == 0) {
+-            return; // @> VULN: lastFee is not updated while the basket is empty
+-            // FIX: set lastFee = block.timestamp before returning.
++            lastFee = block.timestamp; // FIX: checkpoint the empty interval, mint nothing
++            return;
+         }
+ 
+         uint256 timeDiff = (block.timestamp - lastFee);

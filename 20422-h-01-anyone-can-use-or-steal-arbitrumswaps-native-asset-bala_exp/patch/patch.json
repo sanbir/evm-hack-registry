@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refund the Stargate surplus to the caller",
+  "summary": "stargateSwap passes msg.sender as the Stargate refund address, so the 2 ETH surplus returns to the caller. ArbitrumSwaps keeps no balance for a later WETH_DEPOSIT and WETH_WITHDRAW to take.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Mugen-Finance/Products/commit/c8cf19dd9c8c59b4d1789685ab1bbe8104a02277",
+    "note": "Review commit 61564a3 passed payable(address(this)). Commit 6deaed349c (first audit changes) switched the refund to params.to. Commit c8cf19dd9c (audit changes round 2) set it to msg.sender, matching Pashov's recommendation, and that argument stayed. The same commit also quotes the LayerZero fee and reserves gas for other findings; this patch takes only the refund-address change. The synthetic stargateSwap has no StargateParams, so msg.sender is the caller of stargateSwap."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20422-h-01-anyone-can-use-or-steal-arbitrumswaps-native-asset-bala.sol",
+      "patched": "patch/src/test/20422-h-01-anyone-can-use-or-steal-arbitrumswaps-native-asset-bala.sol"
+    }
+  ],
+  "test": "test/20422-h-01-anyone-can-use-or-steal-arbitrumswaps-native-asset-bala_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "refund",
+    "label": "Reverts with refund: the router sends the 2 ETH surplus to the Exploit, that transfer fails, and the thief is never called"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 49,
+    "title": "Fix: Stargate refunds the surplus to msg.sender",
+    "text": "stargateSwap passes the Exploit, which called it, as the refund address. The router tries to send the 2 ETH surplus there. The Exploit has no receive function, so the transfer fails and swap reverts with refund. thief.steal() does not run, and the bridged 1 ETH rolls back with the call."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Same 3 ETH call",
+      "text": "run() still requires msg.value of 3 ETH before it forwards that value to stargateSwap."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "Swapper calls stargateSwap",
+      "text": "1 ETH is the amount the router keeps as bridged. The other 2 ETH is the surplus it refunds."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 49,
+      "title": "Fix: surplus is refunded to msg.sender",
+      "text": "The refund address is the Exploit. The router sends it 2 ETH, the Exploit cannot receive the value, and the call reverts with refund. The thief never unwraps a parked balance."
+    }
+  ]
+}

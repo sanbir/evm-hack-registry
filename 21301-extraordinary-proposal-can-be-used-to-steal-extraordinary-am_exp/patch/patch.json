@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count only the caller's own delegated votes",
+  "summary": "`voteExtraordinary` no longer takes an account. It records `msg.sender`'s delegated balance, so one caller cannot cast Alice's 60 and Bob's 40 and the 250000000 AJNA transfer never executes.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ajna-finance/ajna-grants/commit/d4749c548c3f2fc64a3a3613fcc8db33a36cbb02",
+    "note": "Trail of Bits TOB-AJNA-6 recommended replacing the account argument with msg.sender. Ajna shipped that in ajna-grants PR #57 (commit d4749c548c3f2fc64a3a3613fcc8db33a36cbb02, 'ToB GH issue #55'): voteExtraordinary(uint256) votes msg.sender, and the internal helper was inlined. This synthetic keeps _extraordinaryFundingVote and only removes the account argument, which is the change that stops the theft. The patched Exploit still sends voteExtraordinary(address,uint256) through IVoteExtraordinary so the calldata matches the vulnerable run. Ajna later removed extraordinary funding entirely (ajna-grants #91); that removal is not this fix."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/21301-extraordinary-proposal-can-be-used-to-steal-extraordinary-am.sol",
+      "patched": "patch/src/test/21301-extraordinary-proposal-can-be-used-to-steal-extraordinary-am.sol"
+    }
+  ],
+  "test": "test/21301-extraordinary-proposal-can-be-used-to-steal-extraordinary-am_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the vote for Alice: the fund keeps 250000000 AJNA and the attacker receives 0"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 107,
+    "title": "Fix: the vote for Alice has no function",
+    "text": "The exploit sends voteExtraordinary(alice, proposalId), the same selector as before. The patched GrantFund only has voteExtraordinary(uint256), which votes msg.sender. No function matches and there is no fallback, so the call reverts with empty data. Alice's 60 votes are not counted, Bob is never voted, and executeExtraordinary never runs. The fund keeps 250000000 AJNA."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Same attack: a treasury transfer is proposed",
+      "text": "run() still calls proposeExtraordinary. The recipient is the attacker and the amount is the fund's entire 250000000 AJNA. Proposal creation is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "The attacker sends Alice's vote",
+      "text": "The next call is voteExtraordinary(alice, proposalId). Alice delegated 60 AJNA and is not the caller. The calldata is the pre-fix selector."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "Fix: that call reverts",
+      "text": "GrantFund no longer has voteExtraordinary(address,uint256). The call reverts with empty data, the proposal is rolled back, and the attacker still holds 0 AJNA."
+    }
+  ]
+}

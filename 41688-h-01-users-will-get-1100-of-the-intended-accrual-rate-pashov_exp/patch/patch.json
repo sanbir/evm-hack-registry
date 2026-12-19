@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Multiply the base accrual modifier by 1e9",
+  "summary": "`DyadXPv2._computeXP` now sets `adjustedAccrualRate` to `accrualRateModifier * 1e9`. One second on 1 kerosene returns 1,000,000,000 XP, so `Exploit.run`'s check for the short 10,000,000 credit reverts with `credited`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Dyad-security-review.md",
+    "note": "Pashov H-01 recommends changing the base scale from 1e7 to 1e9. The fixes-review commit fe10994f7ba9477ca464c5ec286f99eaea1dc18c still multiplies by 1e7, and src/staking/DyadXPv2.sol is no longer on main. The patch is that scale change on the vulnerable DyadXPv2 the exploit deploys. DyadXPv2Fixed in the same file already used 1e9 for the control test and is left unchanged. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41688-h-01-users-will-get-1100-of-the-intended-accrual-rate-pashov.sol",
+      "patched": "patch/src/test/41688-h-01-users-will-get-1100-of-the-intended-accrual-rate-pashov.sol"
+    }
+  ],
+  "test": "test/41688-h-01-users-will-get-1100-of-the-intended-accrual-rate-pashov_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "credited",
+    "label": "Reverts with credited: the formula returns 1,000,000,000 XP, so the check for the short 10,000,000 credit fails and the run rolls back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 81,
+    "title": "Fix: the return uses the 1e9 scale",
+    "text": "The return consumes adjustedAccrualRate, now accrualRateModifier * 1e9. The base modifier is 1e18, so the rate is 1e27 and the bonus is still 1 kerosene. (1 * 1e27 * 1e18) / 1e18 = 1e27: 1,000,000,000 XP instead of 10,000,000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "The note holder accrues XP",
+      "text": "run() calls accrue on the note, as before. The note holds 1 kerosene, totalXP is still 0, and lastAction is 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "title": "The window is one second",
+      "text": "The model clock is timestamp 1 and lastAction is 0, so elapsed is 1."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 75,
+      "title": "Bonus stays the kerosene deposit",
+      "text": "No DYAD has been minted. The bonus starts at the 1 kerosene deposit, and the wad ratio on the next line is 0, so the bonus does not grow."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "title": "The DYAD ratio is zero",
+      "text": "divWadDown(0, deposit) is 0. The deposit is still the whole bonus."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 81,
+      "title": "Fix: the formula returns 1,000,000,000 XP",
+      "text": "adjustedAccrualRate is the base modifier 1e18 times 1e9, so 1e27. (1 * 1e27 * 1e18) / 1e18 = 1e27. The vulnerable scale 1e7 returned 1e25, which is 10,000,000 XP."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 91,
+      "title": "That credit is minted to the note",
+      "text": "The receipt is minted 1,000,000,000 XP. This mint is still inside run(), which is about to reject it."
+    },
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "The short credit never sticks",
+      "text": "run() requires the credit to be the short 10,000,000 XP. It got 1,000,000,000, so require(paid == BUGGY) reverts with credited and the mint is rolled back. The note still holds 1 kerosene and 0 XP."
+    }
+  ]
+}

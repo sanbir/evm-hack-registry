@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject proposal creation when the locked base is below the minimum",
+  "summary": "createProposal now requires totalLocked >= minimumTokensLockedForProposalCreation (1 ether in this model) before the percentage check, the check DXdao added in PR #182. A zero base fails that require, so a stranger with no lock cannot transfer the guild's 100e18.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/DXgovernance/dxdao-contracts/pull/182",
+    "note": "PR #182 checks totalLocked against minimumTokensLockedForProposalCreation and totalMembers against minimumMembersForProposalCreation at the start of createProposal. Both parameters default to 0 until setConfig, which is why Sigma Prime called the fix partial. This model has no members and no setConfig, so only the tokens check is applied, and the floor is the control's 1 ether (GuildFixed.MIN_LOCK) rather than 0. With that floor, any base that passes makes creation power totalLocked/100 at least 0.01 ether, so the unchanged 0 >= 0 comparison cannot succeed. GuildFixed is left as the control wrote it."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19347-zero-totallocked-allows-everyone-to-create-proposals-sigmapr.sol",
+      "patched": "patch/src/test/19347-zero-totallocked-allows-everyone-to-create-proposals-sigmapr.sol"
+    }
+  ],
+  "test": "test/19347-zero-totallocked-allows-everyone-to-create-proposals-sigmapr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20Guild: Not enough tokens locked to create a proposal",
+    "label": "Reverts with ERC20Guild: Not enough tokens locked to create a proposal: the mint of 100e18 rolls back and the stranger's balance stays 0"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 45,
+    "title": "Fix: creation requires a locked base of 1 ether",
+    "text": "totalLocked is 0 and minimumTokensLockedForProposalCreation is 1 ether, so this require reverts. The percentage check underneath, which would have been 0 >= 0, never runs. The mint of 100e18 rolls back with the call and the stranger receives nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "The guild treasury is minted 100e18",
+      "text": "run() still mints 100e18 of the guild asset to the guild. totalLocked is still 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "Nothing is locked",
+      "text": "totalLocked() reads 0. The new floor is 1 ether; this read itself is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Creation power is still 0",
+      "text": "getVotingPowerForProposalCreation still returns totalLocked / 100, which is 0. The percentage formula is not what changed."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "The stranger still has no lock",
+      "text": "locked of the caller is 0. The attack reaches createProposal with the same zero base as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "The stranger calls createProposal",
+      "text": "The same call that used to transfer 100e18. The new minimum check runs before the percentage comparison."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 45,
+      "title": "Fix: creation requires a locked base of 1 ether",
+      "text": "totalLocked (0) is below minimumTokensLockedForProposalCreation (1 ether). The call reverts with ERC20Guild: Not enough tokens locked to create a proposal, so the mint and the transfer roll back and the stranger's balance stays 0."
+    }
+  ]
+}

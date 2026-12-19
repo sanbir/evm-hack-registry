@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a deposit unless the underlying's local token is the hToken",
+  "summary": "`checkParams` and the copy inlined in `bridgeIn` now reject a deposit when `getLocalTokenFromUnder(token)` is not `hToken`. Depositing 10 USDC while naming hEther no longer mints 10 global hEther, so the exploit's check that it received that hEther reverts and the USDC transfer rolls back.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Maia-DAO/eco-c4-contest/commit/275496d42d8a0e760ba6d24617b6d25bfb9dc5d2",
+    "note": "Maia confirmed H-09 and pointed at branch 687 (https://github.com/Maia-DAO/eco-c4-contest/tree/687). The checkParams change on that branch is commit 275496d (message \"Address #273\"): it replaces `isUnderlyingToken(token)` with `getLocalTokenFromUnder(token) != hToken`. The synthetic inlines that check in RootBridgeAgent.bridgeIn; CheckParamsLib.checkParams in the same file is not called on this path. Both copies get the same replacement, kept on one line instead of the commit's four-line wrap. The finding's sample uses amount 0 and deposit 10, which this check already rejects because amount < deposit; the PoC uses amount = deposit = 10, which is the path that mints."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26043-h-09-rootbridgeagent-checkparamslibcheckparams-does-not-chec.sol",
+      "patched": "patch/src/test/26043-h-09-rootbridgeagent-checkparamslibcheckparams-does-not-chec.sol"
+    }
+  ],
+  "test": "test/26043-h-09-rootbridgeagent-checkparamslibcheckparams-does-not-chec_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "minted 10 hEther for 10 USDC",
+    "label": "Reverts with minted 10 hEther for 10 USDC: no global hEther minted, the 10 USDC stays with the attacker"
+  },
+  "fix": {
+    "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+    "line": 128,
+    "title": "Fix: USDC is not the underlying of hEther",
+    "text": "bridgeIn requires port.getLocalTokenFromUnder(token) == hToken whenever deposit > 0. USDC's registered local token is hUSDC, not hEther, so the check fails and bridgeIn returns false without minting."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 209,
+      "title": "Same attack: approve 10 USDC",
+      "text": "run() starts as before. hToken is hEther and token is USDC, amount and deposit are both 10. The attacker approves BranchPort for 10 USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 210,
+      "title": "callOutAndBridge sends the mismatched deposit",
+      "text": "BranchPort pulls 10 USDC, then RootBridgeAgent.bridgeIn sees the same DepositParams."
+    },
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 128,
+      "title": "Fix: the underlying's local token is not hEther",
+      "text": "deposit is 10, so the new check runs. getLocalTokenFromUnder(USDC) is hUSDC, which is not hEther, so the condition fails the call."
+    },
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 130,
+      "title": "bridgeIn returns false and mints nothing",
+      "text": "RootPort.bridgeToRoot is not called. The attacker receives no global hEther and no global hUSDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 217,
+      "title": "The mint check reverts",
+      "text": "run() requires the attacker to hold 10 global hEther. The balance is 0, so the call reverts with minted 10 hEther for 10 USDC and the 10 USDC transfer rolls back."
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+--- a/test/21013-settradeoer-and-canceltradeoer-functions-does-not-use-reentr.sol
++++ b/test/21013-settradeoer-and-canceltradeoer-functions-does-not-use-reentr.sol
+@@ -33,7 +33,15 @@
+     uint256 public constant BONUS = 100;
+     Gold public gold;
+     mapping(uint256 => Order) public orders;
++    bool private _locked;
+ 
++    modifier nonReentrant() {
++        require(!_locked, "ReentrancyGuard: reentrant call");
++        _locked = true;
++        _;
++        _locked = false;
++    }
++
+     constructor(Gold gold_) {
+         gold = gold_;
+     }
+@@ -48,11 +56,11 @@
+ 
+     function fund() external payable {}
+ 
+-    function setTradeOer(uint256 id) external payable virtual {
++    function setTradeOer(uint256 id) external payable virtual nonReentrant {
+         Order memory prev = orders[id];
+         require(prev.seller == msg.sender && prev.open, "order");
++        orders[id].open = false;
+         gold.transfer(msg.sender, BONUS);
+-        // @> VULN: ETH refund is sent before the order is closed, with no reentrancy guard
+         (bool ok,) = msg.sender.call{value: prev.price}("");
+         require(ok, "refund");
+         if (msg.value > 0) orders[id].price = msg.value;

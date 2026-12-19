@@ -1,0 +1,37 @@
+--- a/test/26043-h-09-rootbridgeagent-checkparamslibcheckparams-does-not-chec.sol
++++ b/test/26043-h-09-rootbridgeagent-checkparamslibcheckparams-does-not-chec.sol
+@@ -95,7 +95,7 @@
+         uint256 deposit;
+     }
+ 
+-    /// @dev VERBATIM checkParams from the finding — missing hToken↔underlying link.
++    /// @dev checkParams binds the underlying's local token to hToken (Maia commit 275496d).
+     function checkParams(address _localPortAddress, DepositParams memory _dParams, uint24 _fromChain)
+         internal
+         view
+@@ -104,13 +104,11 @@
+         if (
+             (_dParams.amount < _dParams.deposit) //Deposit can't be greater than amount.
+                 || (_dParams.amount > 0 && !IPort(_localPortAddress).isLocalToken(_dParams.hToken, _fromChain)) //Check local exists.
+-                || (_dParams.deposit > 0 && !IPort(_localPortAddress).isUnderlyingToken(_dParams.token, _fromChain)) //Check underlying exists.
++                || (_dParams.deposit > 0 && IPort(_localPortAddress).getLocalTokenFromUnder(_dParams.token, _fromChain) != _dParams.hToken) //Check underlying's local token equals hToken.
+         ) {
+             return false;
+         }
+         return true;
+-        // FIX: also require
+-        // IPort(_localPortAddress).getLocalTokenFromUnder(_dParams.token, _fromChain) == _dParams.hToken
+     }
+ }
+ 
+@@ -127,9 +125,8 @@
+         if (
+             (dParams.amount < dParams.deposit)
+                 || (dParams.amount > 0 && !port.isLocalToken(dParams.hToken, FROM_CHAIN))
+-                || (dParams.deposit > 0 && !port.isUnderlyingToken(dParams.token, FROM_CHAIN)) // @> VULN: checks underlying exists but NOT that getLocalTokenFromUnder[token]==hToken
++                || (dParams.deposit > 0 && port.getLocalTokenFromUnder(dParams.token, FROM_CHAIN) != dParams.hToken) // FIX: registered local token of the underlying must equal hToken
+         ) {
+-            // FIX: || (port.getLocalTokenFromUnder(dParams.token, FROM_CHAIN) != dParams.hToken)
+             return false;
+         }
+         port.bridgeToRoot(recipient, dParams.hToken, dParams.deposit, FROM_CHAIN);

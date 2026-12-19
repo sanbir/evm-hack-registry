@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a shortHintArray longer than ten hints",
+  "summary": "liquidate reverts with TooManyHints when shortHintArray.length is above 10, the bound Ditto shipped so the TAPP is not billed for an arbitrary hint walk. A walk of ten hints or fewer still finds the short and is reimbursed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-03-dittoeth/blob/main/contracts/facets/PrimaryLiquidationFacet.sol#L54-L56",
+    "note": "Codehawks 2023-09 said to check shortHintArray.length. Ditto's PrimaryLiquidationFacet.liquidate reverts Errors.TooManyHints() above 10, with the comment that the TAPP gas reimbursement is capped to limit arbitrary high cost. That check is in the March 2024 contest code and still in the July 2024 snapshot (https://github.com/code-423n4/2024-07-dittoeth/blob/main/contracts/facets/PrimaryLiquidationFacet.sol). The synthetic MarginCallPrimary has no Errors library, so the same parameterless error is declared on the contract. The PoC's control subclass uses a cap of 4; this patch uses the protocol's 10. Storage layout and the liquidate signature are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27473-margin-callers-can-drain-the-tapp-during-liquidation-by-will.sol",
+      "patched": "patch/src/test/27473-margin-callers-can-drain-the-tapp-during-liquidation-by-will.sol"
+    }
+  ],
+  "test": "test/27473-margin-callers-can-drain-the-tapp-during-liquidation-by-will_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TooManyHints()",
+    "label": "Reverts with TooManyHints: the 401-hint liquidation never walks the book, and the 0.01 ETH TAPP stays untouched"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/27473-margin-callers-can-drain-the-tapp-during-liquidation-by-will.sol",
+    "line": 66,
+    "title": "Fix: a 401-hint array is rejected before the walk",
+    "text": "shortHintArray.length is 401, above the cap of 10, so liquidate reverts with TooManyHints. The hint loop never runs, no gas fee is computed, and the TAPP does not transfer."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/27473-margin-callers-can-drain-the-tapp-during-liquidation-by-will.sol",
+      "line": 127,
+      "title": "The TAPP still holds 0.01 ETH of escrow",
+      "text": "run() starts as before. The pool balance is the full 0.01 ETH. This is the balance the uncapped walk would have billed."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27473-margin-callers-can-drain-the-tapp-during-liquidation-by-will.sol",
+      "line": 134,
+      "title": "The caller still builds 400 distinct dead hints",
+      "text": "The ids are 2, 3, 4, and so on, then id 1. The array length is 401. Nothing in the caller changed."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27473-margin-callers-can-drain-the-tapp-during-liquidation-by-will.sol",
+      "line": 138,
+      "title": "The caller liquidates with that array",
+      "text": "liquidate is called with the 401-element array. The shorter is 0x000000000000000000000000000000000000bEEF, not the caller."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/27473-margin-callers-can-drain-the-tapp-during-liquidation-by-will.sol",
+      "line": 64,
+      "title": "The caller is not the shorter",
+      "text": "The self-liquidation check passes. The length check is the next statement."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/27473-margin-callers-can-drain-the-tapp-during-liquidation-by-will.sol",
+      "line": 66,
+      "title": "Fix: 401 hints exceed the cap of 10",
+      "text": "shortHintArray.length is 401, so liquidate reverts with TooManyHints. The walk, the gas bill, and the TAPP transfer never run. The pool stays at 0.01 ETH."
+    }
+  ]
+}

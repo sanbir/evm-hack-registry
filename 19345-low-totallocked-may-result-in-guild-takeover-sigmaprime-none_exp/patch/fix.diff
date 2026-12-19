@@ -1,0 +1,17 @@
+--- a/test/19345-low-totallocked-may-result-in-guild-takeover-sigmaprime-none.sol
++++ b/test/19345-low-totallocked-may-result-in-guild-takeover-sigmaprime-none.sol
+@@ -41,13 +41,12 @@
+ 
+     function execute(address to, uint256 amount) external {
+         require(locked[msg.sender] * 2 > totalLocked, "majority");
++        require(totalLocked >= 1000 ether, "threshold");
+         _move(to, amount);
+     }
+ 
+     function _move(address to, uint256 amount) internal virtual {
+-        // @> VULN: execution has no minimum totalLocked, so 1 wei of lock spends the treasury.
+         asset.transfer(to, amount);
+-        // FIX: require totalLocked >= a real threshold before the transfer.
+     }
+ }
+ 

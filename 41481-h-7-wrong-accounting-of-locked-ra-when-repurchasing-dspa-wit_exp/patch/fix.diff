@@ -1,0 +1,17 @@
+--- a/test/41481-h-7-wrong-accounting-of-locked-ra-when-repurchasing-dspa-wit.sol
++++ b/test/41481-h-7-wrong-accounting-of-locked-ra-when-repurchasing-dspa-wit.sol
+@@ -68,10 +68,10 @@
+         credit[buyer] += amount;
+     }
+ 
+-    function unsafeIssueToLv(uint256 amount) internal {
+-        // @> VULN: incLocked adds the CT mint on top of RA that lockUnchecked already counted
+-        locked += amount;
+-        credit[msg.sender] += amount;
++    function unsafeIssueToLv(uint256 amount) internal view {
++        // FIX: `amount` was already counted by lockUnchecked. Do not add it again.
++        uint256 cash = ra.balanceOf(address(this));
++        require(cash >= locked && cash >= amount, "cash");
+     }
+ 
+     function redeem(address user) external returns (uint256 amount) {

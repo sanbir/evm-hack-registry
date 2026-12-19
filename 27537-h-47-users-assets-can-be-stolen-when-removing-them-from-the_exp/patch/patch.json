@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require both markets to be registered before Magnetar approves them",
+  "summary": "exitPositionAndRemoveCollateral() now requires cluster.isWhitelisted(0, bigBang) and the same check on the Singularity before it removes assets or grants a YieldBox allowance. An unregistered FakeBigBang is rejected, so it never receives the allowance.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2023-07-tapioca-findings/issues/849",
+    "note": "The finding's recommended mitigation is penrose.isMarketRegistered on both markets at the start of _exitPositionAndRemoveCollateral. This reduction has no Penrose. The patch adds a Cluster with no setter and the two requires, using the cluster.isWhitelisted(0, target) name already in the file's FIX comment and in the later MagnetarOptionModule (quoted in Code4rena 2024-02 issue 179). tapioca-periph is no longer public, so a shipped diff for H-47 could not be checked. Both markets are constants in Magnetar's constructor body. Exploit calls new Magnetar(yieldBox); run() is the same call. There is no caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27537-h-47-users-assets-can-be-stolen-when-removing-them-from-the.sol",
+      "patched": "patch/src/test/27537-h-47-users-assets-can-be-stolen-when-removing-them-from-the.sol"
+    }
+  ],
+  "test": "test/27537-h-47-users-assets-can-be-stolen-when-removing-them-from-the_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BigBang market is not a valid market supported by the protocol",
+    "maxProfitWei": "0",
+    "label": "Reverts with BigBang market is not a valid market supported by the protocol: the victim keeps 1000 ether of Singularity shares, the attacker holds 0"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 103,
+    "title": "Fix: the unregistered BigBang is rejected",
+    "text": "Magnetar asks the Cluster whether bigBang is registered before it removes assets or approves YieldBox. FakeBigBang was not registered at deployment, so the call reverts with BigBang market is not a valid market supported by the protocol. No allowance is granted and the victim's 1000 ether of shares stay in Singularity."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "Same attack: run() starts",
+      "text": "run() starts exactly as before. The attacker holds no YieldBox shares, and the victim still has 1000 ether of Singularity shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "The victim is still funded",
+      "text": "The second check passes: Singularity still records 1000 ether for the victim. Nothing has moved yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "Call with FakeBigBang",
+      "text": "The attacker calls exitPositionAndRemoveCollateral with the real Singularity and FakeBigBang as the repay market, the same arguments as in the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 103,
+      "title": "Fix: the unregistered market reverts",
+      "text": "FakeBigBang is not in the Cluster, so the BigBang registration require reverts. removeAsset and setApprovalForAll never run. The victim keeps 1000 ether of shares and the attacker receives none."
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+--- a/test/20423-h-02-malicious-user-can-easily-make-the-protocol-revert-on-e.sol
++++ b/test/20423-h-02-malicious-user-can-easily-make-the-protocol-revert-on-e.sol
+@@ -67,8 +67,7 @@
+ 
+     function swapExactInputSingle(uint256 amountIn) external {
+         require(usdt.transferFrom(msg.sender, address(this), amountIn), "in");
+-        uint256 bal = usdt.balanceOf(address(this));
+-        usdt.approve(address(router), bal); // @> VULN: balanceOf includes donated dust, so allowance is left non-zero
++        usdt.approve(address(router), amountIn); // FIX: amountIn, so donated dust is not left approved
+         router.exactInput(amountIn);
+     }
+ }

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Freeze the batch on close so later queues open a new one",
+  "summary": "closeMarket detaches the current batch, as Wildcat did by clearing pendingWithdrawalExpiry. Later queues accrue a new batch that stays pending until the next timestamp, so executeWithdrawal reverts instead of paying mulDiv against a total those queues can still change.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/wildcat-finance/v2-protocol/commit/b25e528420617504f1ae6393b4be281a967c3e41",
+    "note": "Code4rena H-01 was closed as fixed by the M-01 mitigation: on closeMarket, set pendingWithdrawalExpiry to 0 so new withdrawals are not added to a batch that can already be executed, and revert executeWithdrawal while expiry == pendingWithdrawalExpiry. A closed market's new batches use duration 0 and become executable only once block.timestamp is past that expiry (hasPendingExpiredBatch is expiry < block.timestamp). The audit's addNormalizedUnclaimedRewards suggestion was a recovery hatch, not the shipped fix. This model has one accumulator instead of expiry-keyed batches, so the patch freezes those accumulators on close and stores later batches by id. The id key means the commit's expiry+1 collision batch is unnecessary. mulDiv is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41701-h-01-user-could-withdraw-more-than-supposed-to-forcing-last.sol",
+      "patched": "patch/src/test/41701-h-01-user-could-withdraw-more-than-supposed-to-forcing-last.sol"
+    }
+  ],
+  "test": "test/41701-h-01-user-could-withdraw-more-than-supposed-to-forcing-last_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not expired",
+    "label": "Reverts with not expired: Bob's post-close batch is still pending, so the run rolls back and the market keeps none of Laurence's 3 ETH"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 153,
+    "title": "Fix: the new batch is still pending",
+    "text": "Bob's executeWithdrawal finds his post-close batch still pending (it opened at this timestamp, and a closed market's duration is 0). The call reverts with not expired, the same gate as expiry == pendingWithdrawalExpiry. Alice's 300 ETH payout, Bob's queues and Laurence's burned scaled balance all roll back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "Alice queues her full balance",
+      "text": "Same run. Her scaled balance is 100 ETH of units. At the 3x scale factor the batch reserves 300 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "Market is closed and the batch freezes",
+      "text": "closeMarket sets batchFrozen. This batch can now be executed, and later queueWithdrawal calls will not add to its totals."
+    },
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "Alice withdraws 300 ETH from the frozen batch",
+      "text": "She is the whole frozen batch, so mulDiv still pays her 300 ETH. That payout no longer shares a total with anyone who queues after close."
+    },
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "Bob's 1 wei opens a new batch",
+      "text": "scaleAmount still rounds 1 wei up to 1 scaled unit and reserves 1 wei, but those units go to a new batch whose expiry is this timestamp, not into Alice's batch."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 153,
+      "title": "Fix: the new batch is still pending",
+      "text": "Bob's executeWithdrawal reverts with not expired. The batch opened at this timestamp, so it is still the pending batch. The revert unwinds the run: the market holds 0 and Laurence is not left with a burned claim."
+    }
+  ]
+}

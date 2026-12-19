@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock the RA that repurchase pulls in",
+  "summary": "`repurchase` calls `lockFrom` instead of `lockUnchecked`, so the 1000 RA it pulls is added to `locked`. Expiry archives that balance and the CT redemption can pay it out. The exploit's check that the archive stayed 0 then reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Cork-Technology/Depeg-swap/pull/77",
+    "note": "Sherlock issue 126 recommends replacing lockUnchecked with lockFrom in repurchase. The sponsor confirmed it and pointed at PR 77: that repurchase path calls lockFrom(amount, buyer), then decLocked(fee) when a fee is taken, because the fee is spent as AMM liquidity and must not stay in the CT redemption inventory (issue 155). This model charges no fee and has no AMM leg, so the patch is only the lockFrom call — the same change repurchaseFixed already uses. Storage layout and the external interface are unchanged. via-IR then inlines lockFrom and combines repurchase with repurchaseFixed, so the call site has no source-map entry. The fix locator is lockFrom's locked += amount at occurrence 3: the deposit enters that line twice, and the repurchase is the third entry."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41479-h-5-incoming-redemption-assets-not-being-tracked-when-repurc.sol",
+      "patched": "patch/src/test/41479-h-5-incoming-redemption-assets-not-being-tracked-when-repurc.sol"
+    }
+  ],
+  "test": "test/41479-h-5-incoming-redemption-assets-not-being-tracked-when-repurc_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "archive missed the repurchase",
+    "label": "Reverts with archive missed the repurchase: locked records the 1000 RA, so the archive is not 0 and the run rolls back with nothing stuck"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 69,
+    "occurrence": 3,
+    "title": "Fix: locked increases for the repurchased RA",
+    "text": "repurchase now calls lockFrom, so this addition runs for the 1000 RA just sent in. locked was 0 after the DS plus PA redeem and becomes 1000 before the transfer. The deposit already entered this line; this entry is the repurchase."
+  },
+  "story": [
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 84,
+      "title": "The deposit locks 1000 RA and mints CT",
+      "text": "lockFrom increases locked by 1000. This is the path repurchase now uses as well. The user receives 1000 CT and 1000 DS."
+    },
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "After a DS plus PA redeem, repurchase sends the RA back",
+      "text": "The DS plus PA redeem has returned locked to 0 and left the CT in place. run() calls repurchase with 1000 RA."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 69,
+      "occurrence": 3,
+      "title": "Fix: locked increases for the repurchased RA",
+      "text": "repurchase now calls lockFrom, so locked += amount runs for this inflow. locked was 0 and becomes 1000. The PSM then pulls in the 1000 RA."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 117,
+      "title": "Expiry archives the tracked 1000 RA",
+      "text": "separateLiquidity stores convertAllToFree(), which is locked. archivedRa is 1000, not 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "The CT redemption pays the archived RA",
+      "text": "redeemWithCt pays 1000 RA against the 1000 CT supply. The PSM balance drops to 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "The run's check that the archive stayed 0 reverts",
+      "text": "require(archivedRa == 0) fails with archive missed the repurchase. The whole run rolls back: the PSM keeps 0 RA and the 1000 RA is back with the caller."
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+--- a/test/41090-h-04-forced-endtime-extension-in-updateartsettings-allows-at.sol
++++ b/test/41090-h-04-forced-endtime-extension-in-updateartsettings-allows-at.sol
+@@ -7,17 +7,17 @@
+ 
+     SYNTHETIC, cheatcode-free reduction for the EVM Playground.
+ 
+-    PhiFactory.updateArtSettings requires endTime_ >= block.timestamp
+-    (EndTimeInPast). After a mint event has already ended, an honest artist who
+-    only wants to update uri / soulBounded / royalties is forced to reopen the
+-    mint window by setting endTime to "now". Claim validation uses
+-    `if (block.timestamp > art.endTime) revert ArtEnded()` (strict >), so at
+-    timestamp == endTime minting still succeeds. An attacker who was eligible
+-    during the original event can therefore backrun the artist and mint leftover
+-    supply, diluting existing holders.
++    PhiFactory.updateArtSettings still requires endTime_ >= block.timestamp
++    (EndTimeInPast). After a mint event has already ended, an artist can set
++    endTime to "now" to refresh uri / soulBounded without opening a later
++    window. Claim validation uses
++    `if (block.timestamp >= art.endTime) revert ArtEnded()`, so at
++    timestamp == endTime minting does not succeed. An attacker who was eligible
++    during the original event can no longer backrun that refresh and mint leftover
++    supply.
+ 
+-    Harm: post-event unauthorized mints of residual maxSupply after the artist
+-    is forced to reopen endTime.
++    The forced minimum endTime (now) is closed: ArtEnded is inclusive, so a
++    same-block backrun cannot take residual maxSupply.
+ //////////////////////////////////////////////////////////////////////////*/
+ 
+ /// @dev Minimal art receipt token (ERC-1155-like balances).
+@@ -107,11 +107,11 @@
+             revert InvalidTimeRange();
+         }
+ 
+-        // @> VULN: after the mint event ended the artist is FORCED to set
+-        // endTime_ >= block.timestamp to update any other setting (uri, royalties, …),
+-        // reopening minting for at least the current block.
+-        // FIX: allow post-event updates of uri/soulBounded/royalties without touching
+-        // endTime, and/or use `>=` in ArtEnded so timestamp==endTime is closed.
++        // Past endTimes stay rejected, so mintFee and maxSupply cannot change
++        // under an already-closed window. endTime == block.timestamp is still
++        // accepted so an artist can refresh uri / soulBounded. That timestamp
++        // does not reopen minting: ArtEnded below treats it as closed.
++        // (A strict `>` used to leave endTime == now mintable.)
+         if (endTime_ < block.timestamp) {
+             revert EndTimeInPast();
+         }
+@@ -142,8 +142,8 @@
+         PhiArt storage art = arts[artId_];
+ 
+         if (block.timestamp < art.startTime) revert ArtNotStarted();
+-        // strict `>`: when endTime was just forced to block.timestamp, minting still passes
+-        if (block.timestamp > art.endTime) revert ArtEnded();
++        // Closed at endTime, so endTime == block.timestamp does not mint.
++        if (block.timestamp >= art.endTime) revert ArtEnded();
+         if (quantity_ == 0) revert InvalidQuantity();
+         if (art.numberMinted + quantity_ > art.maxSupply) revert OverMaxAllowedToMint();
+ 

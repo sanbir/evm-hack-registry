@@ -151,6 +151,43 @@ be bypassed by calling the factory directly:
 require(chainId_ == block.chainid, "wrong chain");
 ```
 
+## Fix
+
+**Require the signed chain id to equal block.chainid.** `signatureClaim` now binds the sixth decoded slot, `chainId_`, and reverts unless it equals `block.chainid`. The signature is still checked over the original `encodeData_` bytes. Storage layout and the function arguments are unchanged.
+
+```diff
+-        (uint256 expiresIn_, address minter_, address ref_, address verifier_, uint256 artId_,, bytes32 data_) =
++        (uint256 expiresIn_, address minter_, address ref_, address verifier_, uint256 artId_, uint256 chainId_, bytes32 data_) =
+             abi.decode(encodeData_, (uint256, address, address, address, uint256, uint256, bytes32));
+-        // @> VULN: the decoded chainId (6th tuple slot, between artId_ and data_) is thrown
+-        // away -- never checked against block.chainid.
+-        // FIX: require(chainId_ == block.chainid, "wrong chain");
++        require(chainId_ == block.chainid, "wrong chain");
+```
+
+**Why it stops the exploit.** The attack calls `signatureClaim` with a payload signed for chain id 999 while `block.chainid` is 1. The new require reverts with `wrong chain` before the mint and before `rewardToken.transfer`. The participant's art balance stays 0, the verifier's balance stays 0, and the factory keeps its 1000 reward tokens. On the unpatched code the same call mints 1 art token and pays the verifier 100.
+
+**Provenance.** This follows the Code4rena H-01 recommendation ([2024-08-phi](https://code4rena.com/reports/2024-08-phi)): enforce the chain binding inside `PhiFactory.signatureClaim` so a direct call cannot skip the substitution `Claimable.signatureClaim` already performs. The report's wording is to repack `encodeData_` with `block.chainid` and let the signature check fail. Sponsor ZaK3939 said the chain id is already the sixth tuple slot and the fix is to bind that slot ([issue #59](https://github.com/code-423n4/2024-08-phi-findings/issues/59)); the sample that prepends a new `chainId` field is the one they called incorrect. No fix commit was found in the contest repository, which still discards the slot. Binding the existing slot and requiring equality, then verifying the signature over the original bytes, is the same gate for this `abi.encode` payload: chain 999 reverts, a signature for chain 1 still claims.
+
+**Verified with Foundry.** The patched copy is
+[patch/src/test/41087-h-01-signature-replay-in-signatureclaim-results-in-unauthori.sol](patch/src/test/41087-h-01-signature-replay-in-signatureclaim-results-in-unauthori.sol);
+[test/41087-h-01-signature-replay-in-signatureclaim-results-in-unauthori_patch.sol](test/41087-h-01-signature-replay-in-signatureclaim-results-in-unauthori_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd ~/RustroverProjects/audits/evm-hack-registry/41087-h-01-signature-replay-in-signatureclaim-results-in-unauthori_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: participant art balance 1, verifier paid 100 |
+| `test_signatureReplayAcrossChains` (control, original code) | PASS: a signature for chain id 99999 still mints 1 art and pays 100 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `wrong chain`; art balance 0, verifier balance 0, pool keeps 1000 |
+| `test_patched_sameChainSignatureStillClaims` (honest claim) | PASS: a signature for chain 1 mints 1 art and pays 100, pool left at 900; a second claim reverts with `already claimed` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed factory. "Go to the fix" stops on the `require(chainId_ == block.chainid, "wrong chain")` that rejects chain id 999.
+
 ## How to reproduce
 
 ```bash

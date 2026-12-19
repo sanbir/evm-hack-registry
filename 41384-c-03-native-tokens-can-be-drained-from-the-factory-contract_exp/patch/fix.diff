@@ -1,0 +1,11 @@
+--- a/test/41384-c-03-native-tokens-can-be-drained-from-the-factory-contract.sol
++++ b/test/41384-c-03-native-tokens-can-be-drained-from-the-factory-contract.sol
+@@ -32,7 +32,7 @@
+         (bool ok,) = dao.call{value: DEPOSIT}(""); // S2
+         require(ok, "dao");
+         uint256 fees = FEES;
+-        comm.sendMsg{value: msg.value - fees}(refundTo); // @> VULN: S3 value ignores the deposit already paid
++        comm.sendMsg{value: msg.value - fees - DEPOSIT}(refundTo); // FIX: subtract the deposit already paid
+     }
+ }
+ 

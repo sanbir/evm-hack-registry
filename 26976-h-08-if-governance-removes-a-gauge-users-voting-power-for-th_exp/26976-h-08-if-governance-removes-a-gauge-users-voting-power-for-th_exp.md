@@ -175,6 +175,38 @@ Alternatively (or additionally), `remove_gauge` could walk/void outstanding
 votes itself, or an external "force-release" function could be added for
 voters stuck on a removed gauge.
 
+## Fix
+
+**Allow a zero-weight vote on a removed gauge.** `vote_for_gauge_weights` now accepts `_user_weight == 0` when `isValidGauge` is false. That is the only change: storage layout and the rest of the interface stay as they are. This is the fix mkt.market shipped ([canto-verwa-protocol PR 3](https://github.com/mkt-market/canto-verwa-protocol/pull/3)).
+
+```diff
+         require(_user_weight >= 0 && _user_weight <= 10_000, "Invalid user weight");
+-        require(isValidGauge[_gauge_addr], "Invalid gauge address"); // @> VULN: blocks even a 0-weight "give my power back" vote once the gauge is removed
++        require(_user_weight == 0 || isValidGauge[_gauge_addr], "Can only vote 0 on non-gauges"); // We allow withdrawing voting power from invalid (removed) gauges
+         MockVotingEscrow ve = votingEscrow;
+```
+
+**Why it stops the exploit.** The run has already voted 10,000 bps on gauge1. Governance removes gauge1, then the run tries to move that power to gauge2 and to vote 0 on gauge1. The move to gauge2 still reverts `Used too much power` while the old allocation is booked. The vote of 0 now passes the new require, sets `vote_user_power` to 0, and returns success. The run's `require(!ok2)` then reverts with `expected vote_for_gauge_weights(gauge1, 0) to revert (Invalid gauge address)`, and the whole run rolls back: gauge1 stays valid and the 10,000 bps stay on a live gauge. Left in place, the same zero-weight vote after `remove_gauge` sets `vote_user_power` to 0, and a following vote of 10,000 on gauge2 books that power again.
+
+**Provenance.** Code4rena's recommended mitigation for H-08 is this require. The sponsor confirmed the finding and shipped that line in [canto-verwa-protocol PR 3](https://github.com/mkt-market/canto-verwa-protocol/pull/3) (commit `9ce70c7`). Later `canto-neofinance-coordinator` master also replaces removal with `is_removed` and `_remove_gauge_weight`, and guards a slope-change underflow. Those edits depend on gauge types this reduction does not have, so the patch keeps the PR 3 line only. This reduction's `remove_gauge` still zeroes the gauge through `_change_gauge_weight` without clearing scheduled slope changes, so a later zero-weight vote subtracts the old bias from `points_sum` again. In the functionality test `get_total_weight` is 100 after removal (gauge2's admin weight) and `157075201000000000000000` after the power is released and voted onto gauge2: slope `1e15` times the `157075201` seconds of lock left after the next week boundary, with the admin 100 floored out of the sum. `vote_user_power` is still released and can be reused.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/26976-h-08-if-governance-removes-a-gauge-users-voting-power-for-th.sol](patch/src/test/26976-h-08-if-governance-removes-a-gauge-users-voting-power-for-th.sol); [test/26976-h-08-if-governance-removes-a-gauge-users-voting-power-for-th_patch.sol](test/26976-h-08-if-governance-removes-a-gauge-users-voting-power-for-th_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 26976-h-08-if-governance-removes-a-gauge-users-voting-power-for-th_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `vote_user_power` stays 10,000 and gauge1 stays removed |
+| `test_removedGaugeStrandsVotingPower` (control, original code) | PASS: gauge2 vote reverts `Used too much power`; gauge1 weight 0 reverts `Invalid gauge address`; power stays 10,000 |
+| `test_removingAnUnusedGauge_isHarmless` (control, original code) | PASS: a fresh 10,000 vote on the remaining gauge succeeds |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `expected vote_for_gauge_weights(gauge1, 0) to revert (Invalid gauge address)`; gauge1 stays valid; power stays 10,000 |
+| `test_patched_zeroVoteReleasesRemovedGaugePower` (functionality) | PASS: after removal, weight 0 sets power to 0 and a 10,000 vote on gauge2 succeeds; weight 1 on the removed gauge reverts `Can only vote 0 on non-gauges` |
+| `test_patched_liveGaugeVotesStillAccount` (functionality) | PASS: 6,000 + 4,000, replace gauge1 with 2,500 (power 6,500), clear gauge1 (power 4,000 left on gauge2) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed controller. "Go to the fix" stops on the require that now allows a zero-weight vote on a removed gauge.
+
 ## How to reproduce
 
 ```bash

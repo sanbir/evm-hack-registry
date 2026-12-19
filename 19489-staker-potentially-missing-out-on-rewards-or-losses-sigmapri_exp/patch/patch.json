@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Fold pending rewards in before a withdrawal is priced",
+  "summary": "`withdraw` now calls `updateStrategyRewards` before it prices the shares, so `totalStaked` includes `pendingReward`. The 100e18 stake is 10 percent of the pool and is paid 110e18, and the exploit's check that it was paid the bare 100e18 reverts.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sigp/public-audits/blob/master/linkpool/linkpool-2/review.pdf",
+    "note": "Sigma Prime recommends calling updateStrategyRewards on every strategy before withdraw, so a withdrawal is priced on the updated stake. The report's resolution says the team added SlashingKeeper, which updates rewards only after a loss; a profit still stays out of totalStaked until something else calls the update, and a staker who withdraws first misses it. This synthetic pool has one pending gain and one updateStrategyRewards(), so the patch calls that function at the start of StakingPool.withdraw — the same call StakingPoolFixed already uses for the control. StakingPoolFixed is left unchanged. Storage layout and the external interface are unchanged. Later stake.link StakingPool.withdraw still does not make this call; it burns liquid-staking shares against the last updated totalStaked, which is a different contract than the one this finding describes."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19489-staker-potentially-missing-out-on-rewards-or-losses-sigmapri.sol",
+      "patched": "patch/src/test/19489-staker-potentially-missing-out-on-rewards-or-losses-sigmapri.sol"
+    }
+  ],
+  "test": "test/19489-staker-potentially-missing-out-on-rewards-or-losses-sigmapri_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid is not 100e18",
+    "label": "Reverts with paid is not 100e18: withdraw folded the pending 100e18 in and paid 110e18, so the run's check for the bare stake fails and the short payment is rolled back"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 58,
+    "title": "Fix: the pending reward is added to totalStaked",
+    "text": "withdraw calls updateStrategyRewards before it prices the shares, and that update runs here. totalStaked grows by the pending 100e18, from 1000e18 to 1100e18, and pendingReward is cleared. The 100e18 shares are then 10 percent of 1100e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "Other stakers deposit 900e18",
+      "text": "run() starts as before. The other stakers take the first 900e18 of shares and totalStaked becomes 900e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "This staker deposits 100e18",
+      "text": "That is 100e18 shares of 1000e18, ten percent of the pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "The strategy earns 100e18 and it stays pending",
+      "text": "earn adds 100e18 to pendingReward. totalStaked is still 1000e18. Fair value, read next, is 110e18."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 58,
+      "title": "Fix: the pending 100e18 is added to totalStaked",
+      "text": "withdraw calls updateStrategyRewards before pricing, so this addition now runs. totalStaked goes from 1000e18 to 1100e18 and pendingReward is cleared. The vulnerable withdraw never reached this line."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 69,
+      "title": "The shares are priced on the updated total",
+      "text": "100e18 shares times 1100e18 divided by 1000e18 shares is 110e18. The vulnerable formula would have used 1000e18 and paid 100e18."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 75,
+      "title": "110e18 is transferred",
+      "text": "asset.transfer pays the 110e18 just computed. The staker's 10e18 share of the reward leaves with the withdrawal."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "The bare-stake check reverts",
+      "text": "The run requires the payout to be the bare 100e18. It was 110e18, so require(paid == STAKE) reverts with paid is not 100e18 and the whole run is rolled back."
+    }
+  ]
+}

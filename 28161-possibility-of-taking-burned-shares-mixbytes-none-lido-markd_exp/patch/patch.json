@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap each oracle report at 4 basis points of total shares",
+  "summary": "`processLidoOracleReport` now burns at most `maxBurnAmountPerRunBasisPoints` (4) of total shares, cover first, and leaves the rest requested. A 200000 request beside a 100000 deposit burns 440 shares, so the deposit is worth 100040 and the exploit's check for 122222 reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/lidofinance/lido-dao/commit/3d6a3f527e27a87e33c97726cce7de1ae7262d9f",
+    "note": "MixBytes asked for a limit on the amount burned. Lido shipped it in commit 3d6a3f5 (PR 389, also 6bed77d, b076c6c, f3d8950): processLidoOracleReport burns at most maxBurnAmountPerRunBasisPoints of getTotalShares(), cover first, and leaves the remainder requested. The default is 4 basis points (0.04%). This model has no voting address and the exploit deploys the burner, so the patch keeps that shipped default as a state variable and does not take the quota as a constructor argument or add the voting-only setter; either would let the deployer raise the cap to 10000. totalShares() is this model's getTotalShares(). The same cover-then-non-cover split is applied before burnShares."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/28161-possibility-of-taking-burned-shares-mixbytes-none-lido-markd.sol",
+      "patched": "patch/src/test/28161-possibility-of-taking-burned-shares-mixbytes-none-lido-markd.sol"
+    }
+  ],
+  "test": "test/28161-possibility-of-taking-burned-shares-mixbytes-none-lido-markd_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "worth 122222",
+    "label": "Reverts with worth 122222: the report burns 440 shares, the 100000 deposit is worth 100040, and the rolled-back run leaves the 200000 request and the searcher's 0 stETH"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 119,
+    "title": "Fix: this report burns 440 shares, not 200000",
+    "text": "maxSharesToBurnNow is 1100000 * 4 / 10000 = 440. burnAmount is lowered from 200000 to 440. The other 199560 shares stay requested. burnShares then destroys 440, so the 100000 deposit is worth 100040."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "The searcher holds no stETH yet",
+      "text": "run() starts as before. The burner already has 200000 shares marked for cover. The searcher's stETH balance is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "They submit 100000 just before the report",
+      "text": "The rate is still 1. submit mints 100000 shares. Total shares are 1100000 and pooled ether is 1100000."
+    },
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "The oracle runs processLidoOracleReport",
+      "text": "The caller is the oracle, the same as in the vulnerable run. The 200000 cover request is still pending."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 119,
+      "title": "Fix: the burn is cut to 440 shares",
+      "text": "The quota is 4 basis points of 1100000, which is 440. burnAmount drops from 200000 to 440. The other 199560 shares stay on coverSharesBurnRequested."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 137,
+      "title": "burnShares destroys 440, not 200000",
+      "text": "Total shares fall from 1100000 to 1099560. Pooled ether stays 1100000. The 100000 shares are worth 100040, an excess of 40."
+    },
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "The 122222 check fails",
+      "text": "The run requires the deposit to be worth 122222. It is worth 100040, so require reverts with worth 122222. The deposit and the burn roll back: the searcher holds no stETH and the 200000 request is unchanged."
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+--- a/test/41743-h-5-stale-shutdown-params-can-be-reused-to-drain-all-funds-f.sol
++++ b/test/41743-h-5-stale-shutdown-params-can-be-reused-to-drain-all-funds-f.sol
+@@ -138,10 +138,9 @@
+         uint256 totalSupply = params.collectionToken.totalSupply();
+         if (totalSupply > MAX_SHUTDOWN_TOKENS * 10 ** params.collectionToken.denomination()) revert("TooManyItems");
+         params.quorumVotes = uint88(totalSupply * SHUTDOWN_QUORUM_PERCENT / ONE_HUNDRED_PERCENT);
+-        if (clearOnStart) {
+-            params.availableClaim = 0;
+-            params.sweeperPool = address(0);
+-        }
++        if (params.availableClaim != 0) params.availableClaim = 0;
++        if (params.sweeperPool != address(0)) params.sweeperPool = address(0);
++        if (params.canExecute) params.canExecute = false;
+         _collectionParams[_collection] = _vote(_collection, params);
+     }
+ 

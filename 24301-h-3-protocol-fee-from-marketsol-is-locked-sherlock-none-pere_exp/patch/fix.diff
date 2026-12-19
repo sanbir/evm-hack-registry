@@ -1,0 +1,71 @@
+--- a/test/24301-h-3-protocol-fee-from-marketsol-is-locked-sherlock-none-pere.sol
++++ b/test/24301-h-3-protocol-fee-from-marketsol-is-locked-sherlock-none-pere.sol
+@@ -29,6 +29,7 @@
+ 
+ interface IMarketFactory {
+     function oracleFactory() external view returns (address);
++    function owner() external view returns (address);
+ }
+ 
+ struct Global {
+@@ -113,7 +114,7 @@
+     function claimFee() external {
+         Global memory newGlobal = _global.read();
+ 
+-        if (_claimFee(address(factory()), newGlobal.protocolFee)) newGlobal.protocolFee = UFixed6Lib.ZERO;
++        if (_claimFee(IMarketFactory(address(factory())).owner(), newGlobal.protocolFee)) newGlobal.protocolFee = UFixed6Lib.ZERO;
+         if (_claimFee(address(IMarketFactory(address(factory())).oracleFactory()), newGlobal.oracleFee))
+             newGlobal.oracleFee = UFixed6Lib.ZERO;
+         if (_claimFee(coordinator, newGlobal.riskFee)) newGlobal.riskFee = UFixed6Lib.ZERO;
+@@ -139,9 +140,11 @@
+ 
+     address public immutable oracleFactory;
+     mapping(address => bool) private _instances;
++    address public owner;
+ 
+     constructor(address oracleFactory_) {
+         oracleFactory = oracleFactory_;
++        owner = msg.sender;
+     }
+ 
+     function instances(IInstance instance) public view returns (bool) {
+@@ -151,14 +154,6 @@
+     function register(address market) external {
+         _instances[market] = true;
+     }
+-
+-    /// @notice Claims the protocol's fee from the given market
+-    /// @param market The market to claim from
+-    function fund(IMarket market) external {
+-        if (!instances(IInstance(address(market)))) revert FactoryNotInstanceError();
+-        // @> VULN: claimFee pays the protocol fee to this factory, which has no withdraw and no allowance out
+-        market.claimFee();
+-    }
+ }
+ 
+ contract Exploit {
+@@ -194,7 +189,7 @@
+         uint256 treasuryBefore = token.balanceOf(TREASURY);
+         require(treasuryBefore == 0, "treasury not empty");
+ 
+-        factory.fund(market);
++        IMarketFactoryV1(address(factory)).fund(market);
+ 
+         uint256 locked = token.balanceOf(address(factory));
+         require(locked == FEE, "fee not locked");
+@@ -202,8 +197,14 @@
+         require(token.balanceOf(address(market)) == 0, "market still holds fee");
+         require(market.protocolFee() == 0, "fee still accrued");
+ 
+-        factory.fund(market);
++        IMarketFactoryV1(address(factory)).fund(market);
+         require(token.balanceOf(address(factory)) == FEE, "second claim changed the lock");
+         require(token.balanceOf(TREASURY) == 0, "treasury paid on the second claim");
+     }
+ }
++
++// The pre-fix entry point. The caller keeps sending fund(IMarket); the patched
++// MarketFactory no longer exposes it, so the call hits no function.
++interface IMarketFactoryV1 {
++    function fund(IMarket market) external;
++}

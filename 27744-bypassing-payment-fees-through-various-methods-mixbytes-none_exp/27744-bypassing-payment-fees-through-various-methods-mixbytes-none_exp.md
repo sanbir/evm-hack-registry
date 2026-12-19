@@ -76,6 +76,55 @@ The fee recipient is owed 10 and is paid 0. The caller keeps 10 more than the co
 
 Take the fee on the output amount before the path can move it, in a token the caller does not choose. The report's suggestion is a fixed fee in a fixed token, taken in the facade rather than from whatever balance the executor happens to hold.
 
+## Fix
+
+**Take the fee on the output before the path can move it.** `execute` charges `gross * FEE_BPS / BPS` on the output balance and writes that balance to `feeBase` before `dustOut` can transfer the output away. Storage layout and the `execute(address,bool)` interface are unchanged. The skim then runs on the post-fee balance, and only when more than 2 wei remain, so it does not ask for `gross - 2` after the fee has already left. The remainder transfer still forwards those last 2 wei to the caller.
+
+```diff
+     function execute(address user, bool dustOut) external returns (uint256 fee) {
+         uint256 gross = token.balanceOf(address(this));
+-        if (dustOut) {
+-            token.transfer(user, gross - 2);
+-        }
+-        uint256 amount = token.balanceOf(address(this));
+-        // @> VULN: the fee is a percentage of the tokenToTransfer still on this contract. Leaving 2 wei rounds that fee to 0.
+-        feeBase = amount;
+-        fee = amount * FEE_BPS / BPS;
++        // FIX: the fee is a percentage of the output produced, taken before the path can move it.
++        fee = (feeBase = gross) * FEE_BPS / BPS;
+         if (fee > 0) {
+             token.transfer(feeTo, fee);
+         }
++        if (dustOut) {
++            uint256 left = token.balanceOf(address(this));
++            if (left > 2) {
++                token.transfer(user, left - 2);
++            }
++        }
+         uint256 rest = token.balanceOf(address(this));
+         if (rest > 0) {
+             token.transfer(user, rest);
+```
+
+**Why it stops the exploit.** The dust path used to transfer 1,000 minus 2 wei to the caller first. The fee was then `2 * 100 / 10000`, which is 0, and the caller kept all 1,000. The fee is now 1% of the 1,000 still on the executor, so `feeBase` is 1,000 and the fee is 10. `Exploit.run` requires `leftForFee == 2` and reverts with `base`. The mint, the 10 fee transfer and the skim roll back. Calling the patched `execute` directly with the same dust flag pays 10 to the fee recipient and leaves the caller 990.
+
+**Provenance.** MixBytes recommended a fixed fee in a fixed token, taken in `SwapFacade` rather than from whatever balance `SwapExecutor` still holds ([Barter DAO (diff), finding 1](https://github.com/mixbytes/audits_public/blob/master/Barter%20DAO/Barter%20DAO%20(diff)/README.md#1-bypassing-payment-fees-through-various-methods)). The client instead removed every fee in [commit 8f4592bb](https://github.com/BarterLab/argon/commit/8f4592bbcf1e9328c18632813fef80a68b465a74); MixBytes marked the issue gone because the contracts no longer charge one. This reduction has no facade, and its control path is the 1% charge on the full output. Deleting the fee would make a zero charge the new result and would not fail the run's check that the fee base was 2. The patch keeps `FEE_BPS` and takes it on the executor's own output token before the caller-supplied transfer.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/27744-bypassing-payment-fees-through-various-methods-mixbytes-none.sol](patch/src/test/27744-bypassing-payment-fees-through-various-methods-mixbytes-none.sol); [test/27744-bypassing-payment-fees-through-various-methods-mixbytes-none_patch.sol](test/27744-bypassing-payment-fees-through-various-methods-mixbytes-none_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 27744-bypassing-payment-fees-through-various-methods-mixbytes-none_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_fee_bypass` (control, original code) | PASS: fee base 2, fee paid 0, caller keeps 1000; control fee 10, control caller keeps 990 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `base`; a direct dust `execute` pays 10 and the caller keeps 990 |
+| `test_patched_fullOutputPaysTheFee` (functionality) | PASS: `dustOut` false and true both pay 10 on 1000 and deliver 990; a later 250 pays 2.5 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed executor. "Go to the fix" stops on the line that sets the fee base to the full output and charges 1% of it before the skim.
+
 ## How to reproduce
 
 ```bash

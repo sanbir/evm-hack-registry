@@ -70,6 +70,43 @@ The victim loses their only paused-collection mint. The permit goes from 1 to 0.
 
 Do not let `mint` rewrite `allowList[_to]` unless `_to` is `msg.sender`, and do not treat an arbitrary `_to` as the allow-list subject. Permit changes that are not part of the caller's own mint should stay behind `onlyPlatformManager`.
 
+## Fix
+
+**Consume only the caller's allow-list permit.** `mint` requires `_to == msg.sender` before it does anything else, and the permit it reads and clears is `allowList[collectionId][msg.sender]`. The storage layout and the `mint(address,uint256)` arguments stay the same. `mintFixed` is unchanged.
+
+```diff
+     function mint(address _to, uint256 collectionId) external payable {
++        require(_to == msg.sender, "to");
+         require(msg.value == PRICE, "price");
+-        require(!paused || allowList[collectionId][_to], "not on allow list");
++        require(!paused || allowList[collectionId][msg.sender], "not on allow list");
+         uint256 thisTokenId = collectionId * 1_000_000 + 1;
+-        allowList[collectionId][_to] = false;
+-        // @> VULN: _to was not checked, so this mint follows a cleared permit of someone else.
++        allowList[collectionId][msg.sender] = false;
+         fantiumNFTContract.mintTo(msg.sender, thisTokenId);
+     }
+```
+
+**Why it stops the exploit.** The attack calls `mint(victim, 1)` and pays `100000000000000` wei. `_to` is the victim and `msg.sender` is the attacker, so the new require reverts with `to` and the allow-list write never runs. After that revert `allowList[1][victim]` is still true and the attacker holds 0 NFTs. The victim's own mint then succeeds: they own token 1000001 and their balance is 1.
+
+**Provenance.** MixBytes marks this finding Fixed in [commit fdb089fa](https://github.com/metaxu-art/fantium-smart-contracts/commit/fdb089fa02c36560645f5ae7a3ab06d63f37ee1f). The recommendation text is only "rethink the logic of `allowList`", and that repository no longer resolves. The shipped function is verified `FantiumV1.mint(uint256)` at [0x107cdE830181f13e70B979CC43C8Db1E23709AA4](https://polygonscan.com/address/0x107cdE830181f13e70B979CC43C8Db1E23709AA4#code) on Polygon: there is no `_to`, a paused collection requires and decrements `collectionIdToAllowList[id][msg.sender]`, and the token is minted to `msg.sender`. Allocation changes are `onlyRole(PLATFORM_MANAGER_ROLE)`. This patch applies that caller-scoped rule inside the synthetic `mint`. It keeps the boolean permit and the `_to` argument so the same attack calldata still reaches the guard, and it does not copy the later uint256 allocation counter.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/28051-an-intruder-can-block-any-users-mixbytes-none-fantium-markdo.sol](patch/src/test/28051-an-intruder-can-block-any-users-mixbytes-none-fantium-markdo.sol). [test/28051-an-intruder-can-block-any-users-mixbytes-none-fantium-markdo_patch.sol](test/28051-an-intruder-can-block-any-users-mixbytes-none-fantium-markdo_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 28051-an-intruder-can-block-any-users-mixbytes-none-fantium-markdo_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_intruder_clears_another_users_permit` (control, original code) | PASS: victim permit 0, attacker holds 1 NFT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `to`; permit stays 1, attacker holds 0, then the victim mints token 1000001 |
+| `test_patched_allowlistedCallerMints` (honest mint) | PASS: the caller owns token 1000001 and holds 1 NFT; a second mint reverts with `not on allow list` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `mint`. "Go to the fix" stops on `require(_to == msg.sender, "to")`, which reverts this call.
+
 ## How to reproduce
 
 ```bash

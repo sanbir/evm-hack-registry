@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove a curator's share-balance entry when they sell out",
+  "summary": "On a full sell, `_updateCuratorShareBalance` calls `shareBalance[credId].remove(sender)` instead of `set(sender, 0)`. The map keeps only current holders, so `distribute()` no longer walks every address that has ever traded.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2024-08-phi-findings/issues/65",
+    "note": "Code4rena 2024-08 Phi H-03 (finding 41089). ZaK3939 confirmed and said Phi would remove zero entries (also issue 188); the published report and the contest repo have no fix commit or patched redeploy. The call site is the report's mitigation: remove when the post-sell balance is 0, set only on a partial sell (braced else, same control flow as the report and issue 282). This reduction's EnumerableMapMini named remove but did not implement it, so the patch adds OpenZeppelin's swap-and-pop remove. The 60 seedTrader steps stay in the unrecorded setup; the patched replay records one seedTrader, where remove runs, and then the original run(), which reverts because those sells no longer leave orphaned entries."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41089-h-03-sharebalance-bloating-eventually-blocks-curator-rewards.sol",
+      "patched": "patch/src/test/41089-h-03-sharebalance-bloating-eventually-blocks-curator-rewards.sol"
+    }
+  ],
+  "test": "test/41089-h-03-sharebalance-bloating-eventually-blocks-curator-rewards_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "orphaned entries missing (call seedTrader first)",
+    "label": "Reverts with orphaned entries missing (call seedTrader first): full sells leave no map entries, so run() sees length 0 instead of 60 and never starts the 30M-gas extrapolation"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 97,
+    "title": "Fix: a full sell deletes the map entry",
+    "text": "The post-sell balance is 0, so _updateCuratorShareBalance calls shareBalance[1].remove(sender) instead of set(sender, 0). The trader is dropped from the key list. After the 60 setup sells and this one, shareBalanceLength(1) is 0, not 61."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "A trader buys one share and sells it all",
+      "text": "seedTrader() deploys one curator and calls buyThenSell(1, 1), the same full round-trip the 60 setup traders already made. On the original code that leaves a permanent zero-balance entry."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 105,
+      "title": "The buy still records the share",
+      "text": "buyShareCred adds this trader to shareBalance[1] with balance 1. Buying is unchanged."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 97,
+      "title": "Fix: the full sell deletes the map entry",
+      "text": "The sell brings the balance to 0, so the new branch calls remove instead of set(trader, 0). The entry is taken out of the key list and the map length stays 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 187,
+      "title": "run() reverts: no orphaned entries were left",
+      "text": "run() requires shareBalanceLength(1) == 60. Every full sell removed its entry, so the length is 0 and the call reverts with orphaned entries missing (call seedTrader first). distribute() is never measured, and the extrapolation to 4000 traders never starts."
+    }
+  ],
+  "callScript": [
+    {
+      "to": "exploit",
+      "sig": "seedTrader()",
+      "args": [],
+      "record": true,
+      "note": "one full sell, recorded so remove is in the trace; the 60 setup seeds are not recorded"
+    },
+    {
+      "to": "exploit",
+      "sig": "run()",
+      "args": [],
+      "record": true,
+      "note": "the original attack call"
+    }
+  ]
+}

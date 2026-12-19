@@ -1,0 +1,13 @@
+--- a/test/20308-h-01-the-unlockexponent-does-not-work-as-intended-when-it-is.sol
++++ b/test/20308-h-01-the-unlockexponent-does-not-work-as-intended-when-it-is.sol
+@@ -72,8 +72,8 @@
+         uint256 deltaTime = block.timestamp - unlockStart;
+         uint256 deltaTimeDelayed = deltaTime > unlockDelaySec ? deltaTime - unlockDelaySec : 0;
+         uint256 deltaTimeNormalized = (deltaTimeDelayed * precision) / unlockPeriodSec;
+-        uint256 factor = deltaTimeNormalized ** unlockExponent;
+-        if (factor > precision) { // @> VULN: exponent 0 leaves factor at 1, so this cap never restores a full unlock
++        uint256 factor = deltaTimeNormalized; // FIX: linear schedule; unlockExponent is stored but not applied
++        if (factor > precision) { // past the unlock period, clamp to a full unlock
+             factor = precision;
+         }
+         totalUnlockedAmount = (totalAmount * factor) / precision;

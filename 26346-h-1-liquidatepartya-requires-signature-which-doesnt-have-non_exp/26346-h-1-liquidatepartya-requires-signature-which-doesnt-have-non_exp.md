@@ -56,6 +56,40 @@ PartyA has `allocated = 109`, an open LONG position with `cva = 6`, `mm = 10`, `
 hash is byte-identical at nonce 0 and nonce 1 (replayable), whereas the nonce-bearing
 `verifyPartyAUpnl` schema's hash changes (not replayable).
 
+## Fix
+
+**Bind partyA's nonce into the liquidation signature.** `verifyLiquidationSig` now packs `partyANonces[partyA]` and the method name `verifyLiquidationSig` into the Muon hash. This is the change SYMMIO shipped in [PR 34](https://github.com/SYMM-IO/symmio-core/pull/34). Storage layout and the liquidation function selectors stay the same. The gateway ECDSA check the PoC restored is unchanged.
+
+```diff
+                 address(this),
+-                "verifyPrices",
++                "verifyLiquidationSig",
+                 partyA,
++                AccountStorage.layout().partyANonces[partyA],
+                 liquidationSig.upnl,
+```
+
+**Why it stops the exploit.** The exploit signs the old payload (`verifyPrices`, no nonce) while partyA is liquidatable at `upnl = -100`, then advances `partyANonces[partyA]` to 1. Verification rebuilds the hash with nonce 1, so `ecrecover` does not return the trusted gateway. `liquidatePartyA` reverts with `LibMuon: Gateway is not valid`. PartyA stays solvent and the allocated balance stays `109e18`.
+
+**Provenance.** [SYMM-IO/symmio-core#34](https://github.com/SYMM-IO/symmio-core/pull/34) (commit `c24e13e`). The Sherlock recommendation was to include partyA and partyB nonces. The shipped patch binds `partyANonces[partyA]` and renames the signed method from `verifyPrices` to `verifyLiquidationSig`. A partyA liquidation signature has no single partyB, and the PR does not add a partyB nonce. The patched `LibMuon.sol` lives under `patch/src`, so its imports are rewritten to the original tree; that relocation is not part of the fix. `LiquidationFacet` and `LiquidationFacetImpl` are copied so the diamond calls this library. The original sources stay in place for the control test.
+
+**Verified with Foundry.** Patched library [patch/src/symm/contracts/libraries/LibMuon.sol](patch/src/symm/contracts/libraries/LibMuon.sol), facet [patch/src/symm/contracts/facets/liquidation/LiquidationFacetImpl.sol](patch/src/symm/contracts/facets/liquidation/LiquidationFacetImpl.sol), and [test/26346-h-1-liquidatepartya-requires-signature-which-doesnt-have-non_patch.sol](test/26346-h-1-liquidatepartya-requires-signature-which-doesnt-have-non_patch.sol):
+
+```bash
+cd 26346-h-1-liquidatepartya-requires-signature-which-doesnt-have-non_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `testExploit` (control, original code) | PASS: partyA allocated `109e18` → `0` |
+| `testSchemaOmitsNonce` (control, original code) | PASS: liquidation hash is identical at nonce 0 and nonce 1 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `LibMuon: Gateway is not valid`; allocated stays `109000000000000000000` |
+| `test_patched_honestLiquidationStillSeizesInsolventParty` | PASS: a nonce-0 signature of `upnl = -100` liquidates; allocated `109e18` → `0` |
+| `test_patched_nonceBumpAndSolventPartyAreRejected` | PASS: that signature fails after the nonce advances; `upnl = -5` reverts `LiquidationFacet: PartyA is solvent`; allocated stays `109e18` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed hash. "Go to the fix" lands on `partyANonces[partyA]` inside `verifyLiquidationSig`, where the stale signature stops verifying.
+
 ## Reproduction
 
 ```bash

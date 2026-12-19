@@ -1,0 +1,32 @@
+--- a/test/26973-h-05-it-is-possible-to-dos-all-the-functions-related-to-some.sol
++++ b/test/26973-h-05-it-is-possible-to-dos-all-the-functions-related-to-some.sol
+@@ -124,7 +124,12 @@
+             if (pt.bias > d_bias) {
+                 pt.bias -= d_bias;
+                 uint256 d_slope = changes_sum[t];
+-                pt.slope -= d_slope;
++                // Same floor as _get_weight: a weight override can desync this slope too.
++                if (pt.slope >= d_slope) {
++                    pt.slope -= d_slope;
++                } else {
++                    pt.slope = 0;
++                }
+             } else {
+                 pt.bias = 0;
+                 pt.slope = 0;
+@@ -148,9 +153,12 @@
+                 if (pt.bias > d_bias) {
+                     pt.bias -= d_bias;
+                     uint256 d_slope = changes_weight[_gauge_addr][t];
+-                    pt.slope -= d_slope; // @> VULN: underflows when a governance weight-zero-then-raise
+-                    //          left slope == 0 while a pending vote-exit's changes_weight[t] > 0.
+-                    //          FIX: `pt.slope = d_slope > pt.slope ? 0 : pt.slope - d_slope;`
++                    // Floor: a weight override can leave slope below a still-pending changes_weight entry.
++                    if (pt.slope >= d_slope) {
++                        pt.slope -= d_slope;
++                    } else {
++                        pt.slope = 0;
++                    }
+                 } else {
+                     pt.bias = 0;
+                     pt.slope = 0;

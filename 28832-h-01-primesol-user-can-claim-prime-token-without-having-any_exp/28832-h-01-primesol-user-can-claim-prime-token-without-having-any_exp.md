@@ -85,6 +85,40 @@ _mint(true, users[i]);
 
 Also test every transition that removes stake or changes token type before relying on a historic timestamp for a new privilege.
 
+## Fix
+
+**Clear stakedAt when a Prime holder withdraws all XVS.** `withdrawAll` now sets `stakedAt` to 0 when the caller still holds a Prime token. Storage layout and the external interface are unchanged. `issue(true)` still does not write `stakedAt`, and `claim` still reads that timestamp. This is the fix Venus shipped ([commit 9d31816](https://github.com/VenusProtocol/venus-protocol/commit/9d318165333b5ae4d2350a4b674d7d7237066642)), applied to this reduction's full-exit function because the model has no `xvsUpdated` callback.
+
+```diff
+-    function withdrawAll() external { stake[msg.sender] = 0; }
++    function withdrawAll() external { stake[msg.sender] = 0; if (tokens[msg.sender].exists) stakedAt[msg.sender] = 0; }
+```
+
+```diff
+-                    // FIX: delete stakedAt[users[i]];
++                    // stakedAt stays set; withdrawAll clears it while the token exists
+```
+
+**Why it stops the exploit.** The attack deposits 10,000 ether, takes an irrevocable Prime token, withdraws the whole stake, burns that token, waits 100 days, and calls `claim`. On the patched contract the withdrawal happens while the irrevocable token still exists, so `stakedAt` becomes 0. `claim` then reverts with `IneligibleToClaim` and mints nothing. `run()` reverts with that reason, so the reverted call leaves stake 0, `stakedAt` 0, and no Prime token.
+
+**Provenance.** Code4rena's recommendation, which the Remediation section above repeats, was `delete stakedAt` inside the irrevocable `issue` branch. Venus did not ship that. Commit 9d31816 sets `stakedAt[user] = 0` in `xvsUpdated` when a token holder is no longer eligible, and the new test "stake, issue and unstake" expects the timestamp to survive `issue(true)` and to become 0 only after the full XVS withdrawal, after which `claim` reverts `IneligibleToClaim`. The patch copies that assignment into `withdrawAll`. It does not add the older no-token branch of `xvsUpdated` (that branch already cleared `stakedAt` before this commit, and this attack still holds a token at withdrawal). Revocable `issue` and `claim` are left as they were.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/28832-h-01-primesol-user-can-claim-prime-token-without-having-any.sol](patch/src/test/28832-h-01-primesol-user-can-claim-prime-token-without-having-any.sol). [test/28832-h-01-primesol-user-can-claim-prime-token-without-having-any_patch.sol](test/28832-h-01-primesol-user-can-claim-prime-token-without-having-any_patch.sol) runs the same `Exploit` against it. From this folder:
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_claimsPrimeWithNoXVSStaked` (control, original code) | PASS: `stakeWhenClaimed` is 0 and a revocable Prime token exists |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `IneligibleToClaim`; stake 0, `stakedAt` 0, no token |
+| `test_patched_claimAfterStakingPeriod` (honest claim) | PASS: after 90 days, revocable token minted, 10,000 ether still staked, `stakedAt` cleared by `claim` |
+| `test_patched_keptStakeClaimsAfterBurn` (issue does not wipe the clock) | PASS: `stakedAt` stays 1 across `issue(true)`; after 100 days and `burn`, `claim` mints a revocable token and the 10,000 ether stake remains |
+| `test_patched_fullExitClearsClockAndRestakeCanClaim` (exit, then a fresh stake) | PASS: `withdrawAll` sets `stakedAt` to 0 and the irrevocable token remains; `claim` reverts `IneligibleToClaim`; a new 10,000 ether deposit starts a new clock and a claim 90 days later succeeds |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed Prime contract. "Go to the fix" stops on `withdrawAll`, where a token holder's full exit sets `stakedAt` to 0.
+
 ## How to reproduce
 
 ```bash

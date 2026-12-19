@@ -1,0 +1,18 @@
+--- a/test/28662-it-is-possible-to-carry-out-attacks-to-manipulate-pools-with.sol
++++ b/test/28662-it-is-possible-to-carry-out-attacks-to-manipulate-pools-with.sol
+@@ -98,13 +98,9 @@
+     }
+ 
+     function buyAtSpot(uint256 bAmount) external returns (uint256 paid) {
+-        uint256 reserveA = pool.reserveA();
+-        uint256 reserveB = pool.reserveB();
+-        // @> VULN: pays the spot reserve ratio inside the same tx as a flash-loan swap; no TWAP and no same-tx origin guard
+-        // FIX: require(block.number > _lastSwapBlock[tx.origin]) or pay twapPrice / the post-loan price
+-        uint256 price = reserveA * 1 ether / reserveB;
+-        paid = bAmount * price / 1 ether;
+         Token(address(pool.b())).transferFrom(msg.sender, address(this), bAmount);
++        // The stored TWAP, not reserveA/reserveB. A flash loan can set the spot ratio in this transaction.
++        paid = bAmount * twapPrice / 1 ether;
+         a.transfer(msg.sender, paid);
+     }
+ 

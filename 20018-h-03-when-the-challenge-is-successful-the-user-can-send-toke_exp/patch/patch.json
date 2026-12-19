@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restrict minting for 3 days after every successful challenge",
+  "summary": "`notifyChallengeSucceeded` calls `_restrictMinting(3 days)` before withdrawing collateral, the helper Frankencoin ships in `PositionV1`. A front-run deposit that leaves the balance at `minimumCollateral` no longer keeps `cooldown` in the past, so the owner's immediate mint reverts. Withdrawing below `minimumCollateral` still sets `cooldown` to `expiration`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Frankencoin-ZCHF/Frankencoin/blob/cdb416aca79a5b04b574d9b6872942fbab664a99/contracts/minting/v1/PositionV1.sol#L452-L454",
+    "note": "On Code4rena issue 691 luziusmeisser wrote that Frankencoin would implement a 1 day cooldown on successful challenges (https://github.com/code-423n4/2023-04-frankencoin-findings/issues/691#issuecomment-1528913130). PositionV1 instead calls _restrictMinting(3 days) immediately before the collateral payout, with the comment that the owner might have added collateral seconds before the challenge ended (PositionV1.sol L452-L454; helper L315-L320). This reduction had no such helper, so the patch copies that function and that call. The below-minimum branch in internalWithdrawCollateral is unchanged and still sets cooldown to expiration, which is later than 3 days, so a full withdrawal stays the longer freeze."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20018-h-03-when-the-challenge-is-successful-the-user-can-send-toke.sol",
+      "patched": "patch/src/test/20018-h-03-when-the-challenge-is-successful-the-user-can-send-toke.sol"
+    }
+  ],
+  "test": "test/20018-h-03-when-the-challenge-is-successful-the-user-can-send-toke_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "still cooling",
+    "label": "Reverts with still cooling: cooldown is now plus 3 days, so the owner does not mint 1000 ZCHF and the run rolls back"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 184,
+    "title": "Fix: cooldown moves to now + 3 days",
+    "text": "_restrictMinting stores block.timestamp + 3 days in cooldown. The front-run left 1 WETH, which is not below minimumCollateral, so the old branch does not run. Minting is closed until that horizon."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 275,
+      "title": "Challenge the full position collateral",
+      "text": "run() starts as before. launchChallenge covers the 1 WETH minimum. The challenge period is already over, so end() can be called in this transaction."
+    },
+    {
+      "contract": "exploit",
+      "line": 280,
+      "title": "Owner front-runs end() with a collateral top-up",
+      "text": "The owner donates another 1 WETH into the position. The balance is 2 WETH, so a 1 WETH withdrawal will leave the minimum in place."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 239,
+      "title": "Challenge settles via end()",
+      "text": "end() calls notifyChallengeSucceeded for the 1 WETH challenge. That is the call that now restricts minting before it pays the collateral out."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 184,
+      "title": "Fix: cooldown moves to now + 3 days",
+      "text": "cooldown is set to block.timestamp + 3 days. The following withdrawal leaves 1 WETH, so the branch that would set cooldown to expiration is not taken. The 3 day horizon stays."
+    },
+    {
+      "contract": "exploit",
+      "line": 290,
+      "title": "The immediate mint is refused",
+      "text": "require(block.timestamp >= cooldown) fails with still cooling. position.mint is never called, so the 1000 ZCHF is not created. The revert rolls the top-up and the settlement back."
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Allow a mint that lands exactly on MAX_SUPPLY",
+  "summary": "`mint` rejects only when `nextId + amount` is greater than `MAX_SUPPLY`. A mint that fills the collection (the sum equal to `MAX_SUPPLY`) is allowed, so tokenId `MAX_SUPPLY - 1` can be minted. One token past the supply still reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x0374Eb69D9DdEcbcc542a40bDDD7511AC6509EFA#code",
+    "note": "Pashov H-01 (Sep 2023) recommends replacing `>=` with `>` in mint and mintPhysical. The deployed MuseumOfMahomes (0x0374Eb69D9DdEcbcc542a40bDDD7511AC6509EFA, verified, solc 0.8.21) ships that comparison in both functions (mint at line 71, mintPhysical at line 94). This reduction only contains mint(), so only that guard changes. Storage layout and the mint interface are unchanged. MAX_SUPPLY stays 5 here (3090 on chain)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26477-h-01-last-nft-from-the-supply-cant-be-minted-pashov-none-mus.sol",
+      "patched": "patch/src/test/26477-h-01-last-nft-from-the-supply-cant-be-minted-pashov-none-mus.sol"
+    }
+  ],
+  "test": "test/26477-h-01-last-nft-from-the-supply-cant-be-minted-pashov-none-mus_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "last NFT was mintable - bug absent",
+    "label": "Reverts with last NFT was mintable - bug absent: the final mint succeeds, the run rolls back, and totalSupply stays 0"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 80,
+    "occurrence": 4,
+    "title": "Fix: `>` allows the mint that fills the supply",
+    "text": "nextId is 4 and amount is 1, so the sum is 5, equal to MAX_SUPPLY. 5 > 5 is false, so ExceedsMaxSupply does not fire. The old `>=` reverted on this comparison."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Mint every NFT except the last",
+      "text": "run() mints 4 NFTs, tokenIds 0..3. MAX_SUPPLY in this run is 5."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 80,
+      "occurrence": 2,
+      "title": "The supply guard passes for the first four",
+      "text": "nextId is 0 and amount is 4. 4 > 5 is false, so the guard lets this mint through. The old `>=` would have let it through as well."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 87,
+      "occurrence": 1,
+      "title": "TokenIds 0..3 are minted",
+      "text": "The loop mints tokenIds 0 through 3. totalSupply and nextId become 4, leaving tokenId 4 open."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "The final mint is attempted",
+      "text": "mint of amount 1 with nextId 4 makes nextId + amount equal 5, which is exactly MAX_SUPPLY."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 80,
+      "occurrence": 4,
+      "title": "Fix: `>` allows the mint that fills the supply",
+      "text": "The sum is 5. 5 > 5 is false, so ExceedsMaxSupply does not fire. The old `>=` reverted on this comparison, and the mint continues."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 91,
+      "occurrence": 2,
+      "title": "totalSupply reaches 5",
+      "text": "TokenId 4 is minted to the buyer and totalSupply becomes 5. The old guard never reached this write."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "The run requires the last mint to have failed",
+      "text": "The mint succeeded, so lastNftUnmintable stays false. require(lastNftUnmintable) reverts with last NFT was mintable - bug absent. The whole run rolls back: totalSupply stays 0 and tokenId 4 is not left minted."
+    }
+  ]
+}

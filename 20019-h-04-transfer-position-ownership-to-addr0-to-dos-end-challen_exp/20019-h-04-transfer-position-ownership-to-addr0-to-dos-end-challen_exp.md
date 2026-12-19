@@ -93,3 +93,34 @@ flowchart TD
 - [AuditVault finding #20019](https://github.com/Auditware/AuditVault/blob/main/findings/20019-h-04-transfer-position-ownership-to-addr0-to-dos-end-challen.md)
 - [Code4rena report 2023-04-frankencoin](https://code4rena.com/reports/2023-04-frankencoin)
 - Reduced from [code-423n4/2023-04-frankencoin](https://github.com/code-423n4/2023-04-frankencoin) `MintingHub.end` + `ERC20._transfer` + position ownership transfer
+
+## Fix
+
+**Reject position ownership transfers to the zero address.** `transferOwnership` now requires `newOwner != address(0x0)` before it writes `owner`. Nothing else changes: the storage layout and the external interface stay the same. This is the check Frankencoin shipped in `Ownable.setOwner` ([commit 4ee5e07](https://github.com/Frankencoin-ZCHF/Frankencoin/commit/4ee5e07ded87ebdd6ecbf9952d94f7614058191b)).
+
+```diff
+     function transferOwnership(address newOwner) external onlyOwner {
+         // @> VULN (enabler): ownership may be set to address(0) — nothing forbids it.
+         // FIX: require(newOwner != address(0)).
++        require(newOwner != address(0x0));
+         owner = newOwner;
+     }
+```
+
+**Why it stops the exploit.** After the 1060e18 ZCHF bid and the 1e18 of challenger collateral are escrowed, `run()` calls `transferOwnership(address(0))`. The new `require` fails with empty revert data, so the whole call rolls back. The bidder still holds 1060e18 ZCHF, the hub holds 0 ZCHF and 0 collateral, and `owner` is unchanged. `end()` never runs.
+
+**Provenance.** Code4rena H-04 (finding 670) recommends disallowing a transfer of position ownership to `addr(0)`. Frankencoin confirmed and, on 2023-05-03, added `require(newOwner != address(0x0))` with no revert string inside `Ownable.setOwner`; `transferOwnership` calls `setOwner`. This synthetic `Position` does not inherit `Ownable`, so the same check is inlined into `transferOwnership`. The write-up's optional skip-or-burn of excess when the owner is zero was not what shipped. Ownership can no longer be zero, so `end()`'s refund path is unchanged.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/20019-h-04-transfer-position-ownership-to-addr0-to-dos-end-challen.sol](patch/src/test/20019-h-04-transfer-position-ownership-to-addr0-to-dos-end-challen.sol). [test/20019-h-04-transfer-position-ownership-to-addr0-to-dos-end-challen_patch.sol](test/20019-h-04-transfer-position-ownership-to-addr0-to-dos-end-challen_patch.sol) runs the same `Exploit` against it. The control is the original PoC test.
+
+```bash
+cd 20019-h-04-transfer-position-ownership-to-addr0-to-dos-end-challen_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_transferToZero_dos_end_locks_funds` (control, original code) | PASS: `end()` reverts; hub keeps the 1060e18 ZCHF bid and 1e18 challenger collateral |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; bidder keeps 1060e18 ZCHF; hub ZCHF 0; hub collateral 0; owner unchanged |
+| `test_patched_nonzeroTransferAndEndStillSettle` (functionality) | PASS: transfer to `address(0)` reverts; transfer to `0xBEEF` succeeds; `end()` refunds 7e18 excess, hub keeps 1053e18 ZCHF, bidder receives 1e18 collateral |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on `require(newOwner != address(0x0))`, which reverts the transfer.

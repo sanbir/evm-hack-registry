@@ -87,6 +87,41 @@ The margin caller is paid 0.000993598 ETH out of the TAPP for a liquidation that
 
 Reject `shortHintArray` above a small bound, on the order of one starting-id probe. Reimburse at most the gas of a capped walk. Do not treat `basefee` pricing as a substitute for that bound.
 
+## Fix
+
+**Reject a shortHintArray longer than ten hints.** `liquidate` reverts with `TooManyHints` when `shortHintArray.length` is above 10, before the hint walk and before the gas clock. Arrays of ten hints or fewer still run, and the TAPP still reimburses only the gas of that walk. Storage layout and the `liquidate` signature are unchanged. This is the check Ditto shipped in `PrimaryLiquidationFacet` ([PrimaryLiquidationFacet.sol lines 54-56](https://github.com/code-423n4/2024-03-dittoeth/blob/main/contracts/facets/PrimaryLiquidationFacet.sol#L54-L56)).
+
+```diff
+     error CannotLiquidateSelf();
++    error TooManyHints();
+     error ValidHintNotReached();
+
+         if (msg.sender == shorter) revert CannotLiquidateSelf();
++        // @dev TAPP partially reimburses gas fees, capped at 10 to limit arbitrary high cost
++        if (shortHintArray.length > 10) revert TooManyHints();
+
+         uint256 startGas = gasleft();
+```
+
+**Why it stops the exploit.** The attack calls `liquidate` with 401 hints, 400 of them distinct uninitialized ids. That length fails the new check, so `run()` reverts with `TooManyHints()` before `_updateOracleAndStartingShort` and before `token.transfer`. The TAPP stays at 0.01 ETH, the caller's escrow balance stays 0, `startingShortId` stays 0, and `lastGasFee` stays 0. On the original code the same call is paid 995,598,000,000,000 wei (forge: 995,598 gas at 1 gwei). A one-hint liquidation on the patched contract still pays 24,798,000,000,000 wei (0.000024798 ETH) and records short id 1. Ten hints pay 46,641,000,000,000 wei. Eleven hints revert and leave that pool at 0.01 ETH.
+
+**Provenance.** Codehawks 2023-09 recommended checking `shortHintArray.length`. Ditto's `liquidate` reverts `Errors.TooManyHints()` above 10, with the comment that the TAPP gas reimbursement is capped to limit an arbitrary high cost. That check is in the March 2024 contest code and is still in the [July 2024 snapshot](https://github.com/code-423n4/2024-07-dittoeth/blob/main/contracts/facets/PrimaryLiquidationFacet.sol). The synthetic `MarginCallPrimary` has no `Errors` library, so the same parameterless error is declared on the contract. The cap of 4 and `HintArrayTooLong` in the walkthrough above are the PoC's control subclass `MarginCallCapped`, not the bound Ditto shipped. This patch uses 10.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/27473-margin-callers-can-drain-the-tapp-during-liquidation-by-will.sol](patch/src/test/27473-margin-callers-can-drain-the-tapp-during-liquidation-by-will.sol). [test/27473-margin-callers-can-drain-the-tapp-during-liquidation-by-will_patch.sol](test/27473-margin-callers-can-drain-the-tapp-during-liquidation-by-will_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 27473-margin-callers-can-drain-the-tapp-during-liquidation-by-will_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_long_hint_array_is_paid_by_the_tapp` (control, original code) | PASS: basefee 1 gwei, gasUsed 995,598, caller paid 995,598,000,000,000 wei from the 0.01 ETH TAPP |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `TooManyHints()`; TAPP stays 0.01 ETH; caller balance 0; `startingShortId` 0; `lastGasFee` 0 |
+| `test_patched_boundedHintsStillLiquidate` (one hint, ten hints, eleven hints) | PASS: one hint pays 24,798,000,000,000 wei and records short 1; ten hints pay 46,641,000,000,000 wei; eleven hints revert `TooManyHints()` and that pool stays 0.01 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same 401-hint liquidation against the fixed code. "Go to the fix" stops on the `TooManyHints` revert, before the hint walk.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,18 @@
+--- a/test/41319-c-01-dos-attack-on-aegis-vault-when-staking-is-enabled-pasho.sol
++++ b/test/41319-c-01-dos-attack-on-aegis-vault-when-staking-is-enabled-pasho.sol
+@@ -92,13 +92,13 @@
+             uint256 balance = _accountInfo[account].balance;
+             uint256 delegateTotalStaked = _delegateStake[account].delegateTotalStaked;
+             uint256 selfStaked = balance - delegateTotalStaked;
+-            // @> VULN: exit asks for the full balance, so any delegated stake makes selfStaked < amount and the vault's tokens stay locked
++            // Reject a request larger than the account's own stake (balance minus delegated stake).
+             if (selfStaked < amount) revert InsufficientSelfStake();
+         }
+     }
+ 
+     function exit() external virtual {
+-        uint256 amount = _accountInfo[msg.sender].balance;
++        uint256 amount = _accountInfo[msg.sender].balance - _delegateStake[msg.sender].delegateTotalStaked;
+         _checkSelfStakedBalance(msg.sender, amount);
+         _withdraw(msg.sender, amount);
+     }

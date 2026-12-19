@@ -1,0 +1,15 @@
+--- a/test/19587-miscalculation-of-the-returnable-amount-of-tokens-sigmaprime.sol
++++ b/test/19587-miscalculation-of-the-returnable-amount-of-tokens-sigmaprime.sol
+@@ -70,9 +70,9 @@
+ 
+     function stopVesting() external {
+         Vest memory v = vest;
+-        uint256 canClaim = _balanceOf(v) - v.claimed;
+-        // @> VULN: canClaim is 0 after a full claim, so returnAmount is the whole schedule again
+-        uint256 returnAmount = (v.cliffAmount + (v.steps * v.stepAmount)) - canClaim;
++        uint256 amountVested = _balanceOf(v);
++        // FIX: subtract the vested amount, not the still-claimable remainder
++        uint256 returnAmount = (v.cliffAmount + (v.steps * v.stepAmount)) - amountVested;
+         token.transfer(v.owner, returnAmount);
+         returnAmountPaid = returnAmount;
+     }

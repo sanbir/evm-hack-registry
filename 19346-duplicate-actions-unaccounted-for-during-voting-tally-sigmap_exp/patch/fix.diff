@@ -1,0 +1,21 @@
+--- a/test/19346-duplicate-actions-unaccounted-for-during-voting-tally-sigmap.sol
++++ b/test/19346-duplicate-actions-unaccounted-for-during-voting-tally-sigmap.sol
+@@ -79,7 +79,7 @@
+         for (uint256 i = 1; i < p.totalVotes.length; i++) {
+             if (p.totalVotes[i] > p.totalVotes[best]) best = i; // STORY: argmax
+         }
+-        require(best != 0 && best != p.totalVotes.length - 1, "rejected");
++        require(best != 0, "rejected");
+         (bool ok,) = p.to.call(p.data); // STORY: execute
+         require(ok, "call");
+         p.executed = true;
+@@ -97,8 +97,7 @@
+ 
+     function createProposal(address to, bytes memory data) external returns (uint256) {
+         uint256 totalActions = data.length > 0 ? 1 : 0;
+-        totalActions = totalActions.add(1); // @> VULN: child adds a no-action the parent already adds
+-        return base.createProposal(to, data, totalActions);
++        return base.createProposal(to, data, totalActions); // index 0 is the only no-action
+     }
+ 
+     function createProposalFixed(address to, bytes memory data) external returns (uint256) {

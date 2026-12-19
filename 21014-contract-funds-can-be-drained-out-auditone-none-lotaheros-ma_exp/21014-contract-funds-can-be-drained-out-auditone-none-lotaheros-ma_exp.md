@@ -75,6 +75,58 @@ Every other seller's ETH in the post can be pulled by cancelling one order. Here
 
 Set `orders[id].open = false` before the refund, and add `nonReentrant` on `cancelTradeOer`.
 
+## Fix
+
+**Close the order before the refund and reject a re-entered cancel.** `cancelTradeOer` sets `orders[id].open = false` before it pays `o.price`, and a `nonReentrant` lock rejects a second entry. Storage gains one `uint256` after `orders`. The function selector is unchanged.
+
+```diff
+     mapping(uint256 => Order) public orders;
++    uint256 private locked;
++
++    modifier nonReentrant() {
++        require(locked == 0, "reentrant");
++        locked = 1;
++        _;
++        locked = 0;
++    }
+ 
+     function seed(uint256 id, address seller, uint256 price) external {
+         orders[id] = Order(seller, price, true);
+     }
+ 
+     function fund() external payable {}
+ 
+-    function cancelTradeOer(uint256 id) external virtual {
++    function cancelTradeOer(uint256 id) external virtual nonReentrant {
+         Order memory o = orders[id];
+         require(o.open && o.seller == msg.sender, "order");
+-        // @> VULN: refund call happens before orders[id] is closed
++        orders[id].open = false;
+         (bool ok,) = msg.sender.call{value: o.price}("");
+         require(ok, "refund");
+-        orders[id].open = false;
+     }
+```
+
+**Why it stops the exploit.** The seller's `receive` calls `cancelTradeOer` again while the 1 ETH refund is in flight. That second entry reverts with `reentrant` and is caught. The order is already closed, so the price is paid once. `Exploit.run` then hits `require(address(attacker).balance == 6 ether)` and reverts with `drained`. The recorded run rolls back: the seller holds 0 and the post holds 0, instead of 6 ETH and an empty post.
+
+**Provenance.** This is the mitigation in AuditOne's "Contract funds can be drained out" ([report](https://github.com/solodit/solodit_content/blob/main/reports/AuditOne/2023-04-13-Lotaheros.md)): a non-reentrancy guard, and the state change before the external call. `TradingPost.sol` at commit `3e345747` is unpublished, and commit `9ef930a` (AuditOne marks the high findings resolved) is not public, so the patch applies that recommendation to this reduction. The report says the real file already imports OpenZeppelin's `ReentrancyGuard`; this file has no OpenZeppelin dependency, so the lock is local and checks the same thing. No unpublished bytecode was reconstructed.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/21014-contract-funds-can-be-drained-out-auditone-none-lotaheros-ma.sol](patch/src/test/21014-contract-funds-can-be-drained-out-auditone-none-lotaheros-ma.sol). [test/21014-contract-funds-can-be-drained-out-auditone-none-lotaheros-ma_patch.sol](test/21014-contract-funds-can-be-drained-out-auditone-none-lotaheros-ma_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 21014-contract-funds-can-be-drained-out-auditone-none-lotaheros-ma_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_cancel_reenters_until_the_post_is_empty` (control, original code) | PASS: seller receives 6 ETH, post ends at 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `drained`; seller and post stay at 0. A later cancel on the same post pays 1 ETH and leaves 5 ETH |
+| `test_patched_cancelRefundsTheOrderOnce` (honest cancel, lock released) | PASS: seller receives 1 ETH then 1 ETH for a second order, post left at 4 ETH; a repeat cancel reverts with `order`. A re-entering seller is paid 1 ETH, the post keeps 5 ETH, and the caught revert is `reentrant` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed post. "Go to the fix" stops on `orders[id].open = false`, the write that now happens before the refund.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,25 @@
+--- a/test/26268-bids-can-be-blocked-by-sending-option-to-liquidator-sigmapri.sol
++++ b/test/26268-bids-can-be-blocked-by-sending-option-to-liquidator-sigmapri.sol
+@@ -30,12 +30,22 @@
+     string public symbol = "OPT";
+     uint8 public decimals = 18;
+     mapping(address => uint256) public balanceOf;
++    // recipient => sender => option the recipient allows that sender to push
++    mapping(address => mapping(address => uint256)) public allowance;
+ 
+     function mint(address to, uint256 amount) external {
+         balanceOf[to] += amount;
+     }
+ 
++    function approve(address spender, uint256 amount) external returns (bool) {
++        allowance[msg.sender][spender] = amount;
++        return true;
++    }
++
+     function transfer(address to, uint256 amount) external returns (bool) {
++        // FIX: a positive option cannot be forced onto an account (Lyra PR #263).
++        require(allowance[to][msg.sender] >= amount, "UNAPPROVED");
++        allowance[to][msg.sender] -= amount;
+         balanceOf[msg.sender] -= amount;
+         balanceOf[to] += amount;
+         return true;

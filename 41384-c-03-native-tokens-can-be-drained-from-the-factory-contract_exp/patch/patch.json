@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the deposit already paid before funding the cross-chain message",
+  "summary": "`crossChainBuy` forwards `msg.value - fees - DEPOSIT` to `sendMsg`. The 0.8 ETH deposit is no longer paid again out of the factory balance, so a 1 ETH call funds the message with 0.1 ETH and the caller's profit subtraction underflows.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/StationX-security-review.md",
+    "note": "Pashov C-03 says the LayerZero value must account for a native deposit, the owner share, deposit fees, and KYC fees. StationX-Network/smartcontract is private and the report records no fix commit (finding status not_stated). This model has one native amount already sent (DEPOSIT) and one retained fee (FEES); owner share and KYC are not separate terms, so the patch subtracts DEPOSIT as well as FEES. The write-up's reproduce note says the control test checks the recommended fix; that test only runs the vulnerable path."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41384-c-03-native-tokens-can-be-drained-from-the-factory-contract.sol",
+      "patched": "patch/src/test/41384-c-03-native-tokens-can-be-drained-from-the-factory-contract.sol"
+    }
+  ],
+  "test": "test/41384-c-03-native-tokens-can-be-drained-from-the-factory-contract_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the profit subtraction: the caller gets 0.85 ETH back of the 1 ETH sent, so balance minus msg.value underflows, loot stays at 0, and the factory keeps its 5 ETH"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/41384-c-03-native-tokens-can-be-drained-from-the-factory-contract.sol",
+    "line": 35,
+    "title": "Fix: the message is funded with msg.value minus fees minus the deposit",
+    "text": "sendMsg is called with msg.value - fees - DEPOSIT. This 1 ETH call forwards 1 - 0.1 - 0.8 = 0.1 ETH, paid from the caller's value. The factory's 5 ETH of protocol fees is not used."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41384-c-03-native-tokens-can-be-drained-from-the-factory-contract.sol",
+      "line": 60,
+      "title": "Same attack: crossChainBuy is called with 1 ETH",
+      "text": "run() starts as before. The factory already holds 5 ETH of fees. The caller sends 1 ETH and names itself as both the DAO and the refund address."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/41384-c-03-native-tokens-can-be-drained-from-the-factory-contract.sol",
+      "line": 32,
+      "title": "0.8 ETH is sent to the caller as the deposit",
+      "text": "The deposit transfer is unchanged. The factory balance, which holds the caller's 1 ETH plus the old fees, pays out 0.8 ETH."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/41384-c-03-native-tokens-can-be-drained-from-the-factory-contract.sol",
+      "line": 35,
+      "title": "Fix: sendMsg is funded with 0.1 ETH",
+      "text": "The value is msg.value - fees - DEPOSIT = 1 - 0.1 - 0.8 = 0.1 ETH. The deposit that already left is not forwarded again, so the 5 ETH fee balance is not spent."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/41384-c-03-native-tokens-can-be-drained-from-the-factory-contract.sol",
+      "line": 16,
+      "title": "The comm layer keeps 0.05 ETH and refunds 0.05 ETH",
+      "text": "Of the 0.1 ETH, 0.05 ETH is the message cost and 0.05 ETH is refunded to the caller. Together with the 0.8 ETH deposit the caller holds 0.85 ETH."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41384-c-03-native-tokens-can-be-drained-from-the-factory-contract.sol",
+      "line": 61,
+      "title": "The profit subtraction underflows",
+      "text": "profit is balance minus the 1 ETH capital. 0.85 ETH is less than 1 ETH, so the subtraction reverts. The run rolls back: loot stays at 0 and the factory still holds 5 ETH."
+    }
+  ]
+}

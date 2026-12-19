@@ -1,0 +1,42 @@
+--- a/test/27530-h-40-balancerstrategysol-withdraw-withdraws-insufficient-to.sol
++++ b/test/27530-h-40-balancerstrategysol-withdraw-withdraws-insufficient-to.sol
+@@ -14,7 +14,7 @@
+     amounts in minAmountsOut — so the strategy only receives the BPT-scaled
+     (much smaller) WETH amount, then require(amount <= balance) reverts.
+ 
+-    Blamed scaling + exit encoding preserved with @> VULN.
++    The patched _withdraw passes that WETH deficit without dividing by pricePerShare.
+ //////////////////////////////////////////////////////////////////////////*/
+ 
+ contract MockERC20 {
+@@ -103,16 +103,11 @@
+         }
+     }
+ 
+-    /// @dev Verbatim reduction of the blamed _withdraw scaling + vault exit.
++    /// @dev Type-2 exit is sized in WETH. The deficit is not scaled into BPT.
+     function _withdraw(uint256 amount) internal {
+         if (amount > queued) {
+-            uint256 pricePerShare = pool.getRate();
+-            uint256 decimals = pool.decimals();
+-            // @> VULN: scales WETH amount DOWN by pricePerShare, then treats
+-            // the result as exact minAmountsOut of WETH (type-2 exit).
+-            // FIX: pass (amount - queued) without scaling (or convert properly
+-            // to BPT for a type-1 exact-BPT-in exit).
+-            uint256 toWithdraw = (((amount - queued) * (10 ** decimals)) / pricePerShare);
++            // FIX: pass the unscaled WETH deficit. pricePerShare would turn it into BPT.
++            uint256 toWithdraw = amount - queued;
+ 
+             _vaultWithdraw(toWithdraw);
+         }
+@@ -162,8 +157,8 @@
+     }
+ 
+     function run() external {
+-        // User requests WANT WETH. Scaling by rate=2 yields only WANT/2 WETH
+-        // from the vault → require fails.
++        // User requests WANT WETH. The exit pays the full amount, so the
++        // call succeeds and the check below fails.
+         (bool ok, ) = address(strategy).call(
+             abi.encodeWithSelector(BalancerStrategy.withdraw.selector, WANT)
+         );

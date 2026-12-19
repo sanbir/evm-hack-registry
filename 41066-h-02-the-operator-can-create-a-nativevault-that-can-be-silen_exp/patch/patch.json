@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Burn the slash in the vault instead of reverting on slashStore",
+  "summary": "`slashAssets` no longer reverts when `slashingHandler` differs from the operator-chosen `slashStore`. The vault burns `totalAssetsToSlash` itself, so a vault created with `slashStore = address(666)` is still slashed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-09-karak-mitigation/blob/main/README.md",
+    "note": "Karak's H-02 mitigation (karak-arena-mitigations commit fdef9d25e2b7c0a528d5a6dfcce64a3a518165af, linked from that README) removes SlashStore and has NativeVault burn the slashed ETH. The mitigation review left H-02 unmitigated because an operator can still set manager and nodeImplementation; this PoC only models the unslashable-vault path, which that commit removes. The patch keeps the slashStore storage variable (layout is unchanged) and drops only the NotSlashStore comparison, the part of the mitigation that stops this bug. The warden's require(slashStore == assetSlashingHandlers[asset]) was not what shipped; the write-up Remediation section quotes that check."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41066-h-02-the-operator-can-create-a-nativevault-that-can-be-silen.sol",
+      "patched": "patch/src/test/41066-h-02-the-operator-can-create-a-nativevault-that-can-be-silen.sol"
+    }
+  ],
+  "test": "test/41066-h-02-the-operator-can-create-a-nativevault-that-can-be-silen_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "slash unexpectedly succeeded",
+    "label": "Reverts with slash unexpectedly succeeded: the 10 ETH slash is burned, so the run never mints 100 SHIELD"
+  },
+  "fix": {
+    "contract": "0xf54b75978cbbec8e5c9ce02289ee05fcc54abd0e",
+    "file": "test/41066-h-02-the-operator-can-create-a-nativevault-that-can-be-silen.sol",
+    "line": 80,
+    "occurrence": 2,
+    "title": "Fix: the vault burns the 10 ETH slash",
+    "text": "slashAssets no longer compares the protocol's handler to the operator-chosen slashStore. On this call the handler is 0x1111 and slashStore is address(666); totalAssets is reduced by the 10 ETH the protocol asked to slash, from 100 ETH to 90 ETH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41066-h-02-the-operator-can-create-a-nativevault-that-can-be-silen.sol",
+      "line": 183,
+      "title": "The canonical ETH handler is still registered",
+      "text": "run() starts as before. allowlistAsset records address(0x1111) as the handler Core will pass into slashAssets for the ETH asset."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41066-h-02-the-operator-can-create-a-nativevault-that-can-be-silen.sol",
+      "line": 186,
+      "title": "The honest vault is deployed and staked",
+      "text": "A vault whose slashStore equals 0x1111 is created and staked with 100 ETH. That configuration still deploys."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41066-h-02-the-operator-can-create-a-nativevault-that-can-be-silen.sol",
+      "line": 191,
+      "title": "The honest vault is slashed 10 ETH",
+      "text": "finalizeSlashing passes the whitelisted handler. The vault burns 10 ETH, so its totalAssets goes from 100 ETH to 90 ETH."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41066-h-02-the-operator-can-create-a-nativevault-that-can-be-silen.sol",
+      "line": 194,
+      "title": "The operator still deploys a vault with slashStore = address(666)",
+      "text": "initialize stores address(666) with no check against the whitelist. The stored field is no longer what slashAssets consults."
+    },
+    {
+      "contract": "0xf54b75978cbbec8e5c9ce02289ee05fcc54abd0e",
+      "file": "test/41066-h-02-the-operator-can-create-a-nativevault-that-can-be-silen.sol",
+      "line": 80,
+      "occurrence": 2,
+      "title": "Fix: the poisoned vault is burned from 100 ETH to 90 ETH",
+      "text": "The second slashAssets call is the vault whose slashStore is address(666). The handler Core passes is 0x1111. The old NotSlashStore revert is gone, so totalAssets drops by 10 ETH."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41066-h-02-the-operator-can-create-a-nativevault-that-can-be-silen.sol",
+      "line": 208,
+      "title": "The run reverts and no SHIELD is minted",
+      "text": "The slash did not revert, so require(slashReverted) fails with slash unexpectedly succeeded. The mint of 100 SHIELD never runs, and the whole call is rolled back."
+    }
+  ]
+}

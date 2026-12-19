@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap the fill at the listed amount and charge price times the fill",
+  "summary": "`fillAskOrder` now fills `min(order.amount, orderAmount)` and requires `msg.value == price * fill` before the swap. A calldata amount of 5 against a listing of 2, paid with 1 ETH, reverts, and the pool keeps its 10 NFTs.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Sofamon-security-review-August.md",
+    "note": "H-03 says fillAskOrder and fillBidOrder send order.price while fulfillMultipleOrders sends order.price * order.amount, and recommends accounting for order.amount. The report names fixes-review commit 355d37a537290225d81f6c11ff28a77e685f19a5, but Sofamon/sofamon-v2-contracts returns GitHub 404, so the shipped diff was not copied. This reduction also stores a listed orderAmount the calldata can exceed, and the pool transfers whatever amounts[0] the router passes. Scaling by the calldata amount alone would still let a filler take 5 NFTs from a listing of 2 by paying 5 ETH. The control contract ExchangeFixed in the same file caps the fill at orderAmount and requires msg.value == price * fill. The patch applies that accounting to Exchange. Storage layout and the fillAskOrder signature are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41367-h-03-orderamount-not-accounted-when-filling-pashov-audit-gro.sol",
+      "patched": "patch/src/test/41367-h-03-orderamount-not-accounted-when-filling-pashov-audit-gro.sol"
+    }
+  ],
+  "test": "test/41367-h-03-orderamount-not-accounted-when-filling-pashov-audit-gro_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "payment",
+    "label": "Reverts with payment: a request for 5 against a listing of 2 needs 2 ETH, and 1 ETH was sent. The pool keeps all 10 NFTs."
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/41367-h-03-orderamount-not-accounted-when-filling-pashov-audit-gro.sol",
+    "line": 67,
+    "title": "Fix: the payment must equal price times the capped fill",
+    "text": "fill is min(order.amount, orderAmount): 5 against a listing of 2 becomes 2. require(msg.value == order.price * fill) then demands 2 ETH. The call attached 1 ETH, so it reverts with payment before the swap. The pool still holds 10 NFTs and 0 ETH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41367-h-03-orderamount-not-accounted-when-filling-pashov-audit-gro.sol",
+      "line": 115,
+      "title": "The listed order is still 2",
+      "text": "run() starts as before. orderAmount on the pool is 2. The calldata will ask for 5."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41367-h-03-orderamount-not-accounted-when-filling-pashov-audit-gro.sol",
+      "line": 124,
+      "title": "The filler calls fillAskOrder with amount 5 and 1 ETH",
+      "text": "The same FulfillOrder is sent: amount 5, price 1 ETH, and only order.price is attached."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/41367-h-03-orderamount-not-accounted-when-filling-pashov-audit-gro.sol",
+      "line": 65,
+      "title": "The router reads the listed size",
+      "text": "orderAmount() returns 2. That value was not an input to the vulnerable fill."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/41367-h-03-orderamount-not-accounted-when-filling-pashov-audit-gro.sol",
+      "line": 66,
+      "title": "The fill is capped at 2",
+      "text": "order.amount is 5, which is above the cap, so fill is 2. The swap will not be asked for 5."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/41367-h-03-orderamount-not-accounted-when-filling-pashov-audit-gro.sol",
+      "line": 67,
+      "title": "Fix: 1 ETH is not the price of the capped fill",
+      "text": "price * fill is 2 ETH. msg.value is 1 ETH, so require reverts with payment. The swap never runs, the filler receives 0 NFTs, and the pool keeps 10."
+    }
+  ]
+}

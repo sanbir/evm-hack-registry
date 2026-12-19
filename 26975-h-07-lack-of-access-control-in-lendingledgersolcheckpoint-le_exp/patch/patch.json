@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Advance a checkpoint epoch only when the fill moves it forward",
+  "summary": "`_checkpoint_lender` and `_checkpoint_market` write the epoch tracker only when `updateUntilEpoch` is ahead of the last checkpoint (a first deposit still records the current epoch). `checkpoint_lender(market, lender, 0)` no longer snaps the tracker to 0, so `claim` fills the real balance and pays the reward.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2023-08-verwa/blob/a693b4db05b9e202816346a6f9cada94f28a2698/src/LendingLedger.sol",
+    "note": "OpenCoreCH confirmed the finding and rejected an access-control denylist: anyone may call the checkpoint functions, but the epoch must never decrease (https://github.com/code-423n4/2023-08-verwa-findings/issues/142#issuecomment-1680549736). The contest snapshot already contains that fix. The patch copies those two function bodies. The comment's sketch omitted the first-deposit assignment; the shipped code sets the epoch to currEpoch when the last epoch is 0, which sync_ledger needs, and the patch does the same. No caller check was added."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26975-h-07-lack-of-access-control-in-lendingledgersolcheckpoint-le.sol",
+      "patched": "patch/src/test/26975-h-07-lack-of-access-control-in-lendingledgersolcheckpoint-le.sol"
+    }
+  ],
+  "test": "test/26975-h-07-lack-of-access-control-in-lendingledgersolcheckpoint-le_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected griefed claim to be 0",
+    "label": "Reverts with expected griefed claim to be 0: M2's reward is 3 ETH, not 0, so the run rolls back and the ledger keeps its 20 ETH"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 108,
+    "occurrence": 1,
+    "title": "Fix: the lender epoch is not moved backward",
+    "text": "checkpoint_lender(M2, victim, 0) reaches the guard with updateUntilEpoch 0 and lastUserUpdateEpoch at the deposit epoch, two weeks back. 0 is not ahead of that epoch, so lendingMarketBalancesEpoch[M2][victim] stays put and the balance history is not skipped."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 297,
+      "title": "Anyone still calls checkpoint_lender(M2, victim, 0)",
+      "text": "Griefer, with no role, calls checkpoint_lender on the attacked market with _forwardTimestampLimit 0, the same call as before."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 108,
+      "occurrence": 1,
+      "title": "Fix: the epoch is not moved backward",
+      "text": "updateUntilEpoch is 0 and the last checkpoint is the deposit epoch, two weeks back. updateUntilEpoch > lastUserUpdateEpoch is false, so lendingMarketBalancesEpoch[M2][victim] is not written."
+    },
+    {
+      "contract": "exploit",
+      "line": 300,
+      "occurrence": 1,
+      "title": "Victim claims the attacked market",
+      "text": "claimFrom(M2) runs the same claim as before. The epoch tracker still points at the deposit, so the checkpoint inside claim can fill the gap."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 106,
+      "occurrence": 1,
+      "title": "The claim copies the 10 ETH balance forward",
+      "text": "The fill loop writes the victim's 10 ETH balance from the deposit epoch forward, including the reward epoch. That balance stayed 0 in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 187,
+      "occurrence": 1,
+      "title": "M2's reward for the epoch is 3 ETH",
+      "text": "The victim holds 10 of M2's 20, and the epoch reward is 6 ETH, so the payout formula adds 3 ETH. It is not 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 303,
+      "occurrence": 1,
+      "title": "The control market pays the full 6 ETH",
+      "text": "M1 was never passed to checkpoint_lender. The victim is its only depositor, so claimFrom(M1) pays the full 6 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 305,
+      "occurrence": 1,
+      "title": "The run required a zero reward, so it reverts",
+      "text": "griefedReward is 3 ETH, not 0. require(griefedReward == 0) reverts with expected griefed claim to be 0. Both payouts roll back: the victim receives nothing and the ledger keeps its 20 ETH."
+    }
+  ]
+}

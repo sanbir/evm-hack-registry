@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require post-settle bad debt to cover a debt auction",
+  "summary": "auctionDebt settles only the surplus, then reverts with AccEng_InsufficientDebt unless the remaining unqueued debt is still at least debtAuctionBidSize. It no longer mints protocol tokens for debt that settle just erased.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/open-dollar/od-contracts/pull/253",
+    "note": "Open Dollar PR 253 moves the AccEng_InsufficientDebt check to after _settleDebt (commit 397c11b drops the pre-settle copy). The shipped call settles the coin balance, and _settleDebt reverts if that rad exceeds unqueued debt. This reduction had settled the entire unqueued balance, which equals the surplus only in the exploit setup; checking after that settle would reject every auction, including one still backed by residual bad debt. The patch settles min(coinBalance, unqueued debt) — the amount the shipped _settleDebt burns when it does not revert — then applies the same post-settle check. The dev branch's second _settleDebt call settles 0 after the first consumed the surplus, so it is not part of the fix."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/29348-h-02-missing-debt-check-lets-users-start-a-debt-auction-of-n.sol",
+      "patched": "patch/src/test/29348-h-02-missing-debt-check-lets-users-start-a-debt-auction-of-n.sol"
+    }
+  ],
+  "test": "test/29348-h-02-missing-debt-check-lets-users-start-a-debt-auction-of-n_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AccEng_InsufficientDebt",
+    "label": "Reverts with AccEng_InsufficientDebt: the 100 rad surplus nets the 100 rad of debt, so no auction starts and no ODG is minted"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 135,
+    "title": "Fix: the bid-size check uses the post-settle debt",
+    "text": "auctionDebt settles the 100 rad of surplus first, which nets the AccountingEngine's debt to 0. debtAuctionBidSize (100) is then compared with the post-settle unqueued debt (0) and the call reverts with AccEng_InsufficientDebt. totalOnAuctionDebt stays 0 and no ODG is minted. The revert rolls the settle back, so the engine still holds its 100 rad of debt and 100 rad of surplus."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "Same attack: the engine holds exactly 100 rad of debt",
+      "text": "run() starts as before. The AccountingEngine still has exactly debtAuctionBidSize (100 rad) of bad debt and the same amount of surplus."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "Attacker calls auctionDebt() directly",
+      "text": "No external settleDebt call first. This is the finding's direct-call path."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 131,
+      "title": "Surplus is settled before the auction is sized",
+      "text": "The call nets off min(coin, unqueued debt), here 100 rad. That is the whole debt balance, so nothing is left to auction."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 135,
+      "title": "Fix: post-settle debt does not cover a bid",
+      "text": "debtAuctionBidSize (100) is greater than the post-settle unqueued debt (0), so auctionDebt reverts with AccEng_InsufficientDebt. No auction is recorded and no ODG is minted."
+    }
+  ]
+}

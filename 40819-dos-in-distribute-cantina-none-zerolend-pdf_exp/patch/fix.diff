@@ -1,0 +1,16 @@
+--- a/test/40819-dos-in-distribute-cantina-none-zerolend-pdf.sol
++++ b/test/40819-dos-in-distribute-cantina-none-zerolend-pdf.sol
+@@ -51,9 +51,10 @@
+                 _checkpointToken(block.timestamp);
+             }
+         } else {
+-            // @> VULN: a checkpoint already taken today makes this revert, so distribute cannot pay.
+-            require(block.timestamp > lastTokenTime + TOKEN_CHECKPOINT_DEADLINE, "cant checkpoint now");
+-            _checkpointToken(block.timestamp);
++            // FIX: a checkpoint already taken today is skipped, so distribute can still pay.
++            if (block.timestamp > lastTokenTime + TOKEN_CHECKPOINT_DEADLINE) {
++                _checkpointToken(block.timestamp);
++            }
+         }
+     }
+ 

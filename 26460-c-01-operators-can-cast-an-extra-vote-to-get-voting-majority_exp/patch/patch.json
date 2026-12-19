@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count a vote only after the previous vote is removed",
+  "summary": "`proposeEpoch` now decrements the caller's previous `voteCounter` entry before incrementing the new one, and the threshold uses that later count. A repeat of the same choice stays at 1, so one operator of three no longer reaches 66 percent.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Smoothly-Protocol/contracts/commit/028ba5e7eda683f60efd7867d18d1a32f6f16376",
+    "note": "Pashov C-01 is marked Fixed in Smoothly's fixes review (commit 028ba5e). proposeEpoch removes the previous vote before ++voteCounter. The same commit also reverts when operators.length == 1 (L-01) and changes reward withdrawal; those are other findings. This patch applies only the vote-count reorder to the PoC's PoolGovernance. PoolGovernanceFixed already had that order and is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26460-c-01-operators-can-cast-an-extra-vote-to-get-voting-majority.sol",
+      "patched": "patch/src/test/26460-c-01-operators-can-cast-an-extra-vote-to-get-voting-majority.sol"
+    }
+  ],
+  "test": "test/26460-c-01-operators-can-cast-an-extra-vote-to-get-voting-majority_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "one higher than the stake",
+    "label": "Reverts with one higher than the stake: the second vote counts as 1, the proposal stays unexecuted, and the treasury keeps 1000 POOL"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 58,
+    "occurrence": 2,
+    "title": "Fix: the repeat is counted only after the old vote is removed",
+    "text": "On the second proposeEpoch the previous vote has already been decremented, so this increment reads 0 and stores 1. 1 * 100 / 3 is 33, under 66, so the 1000 POOL stays in the treasury. The exploit then requires lastCount == 2 and reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Register three operators",
+      "text": "The caller is one operator. Two other operators hold the other seats. Passing needs 66 percent."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Cast the first vote",
+      "text": "The choice is recorded once. One of three is 33 percent, under 66, so the proposal does not execute."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 58,
+      "occurrence": 1,
+      "title": "The first vote is counted after an empty previous vote",
+      "text": "There is no previous vote to remove. The increment stores 1. lastCount becomes 1 and executed stays false."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "Cast the same vote again",
+      "text": "The operator has not gained a seat. The second proposeEpoch still runs."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 56,
+      "occurrence": 2,
+      "title": "The previous vote is removed first",
+      "text": "prevVote is the same choice, so voteCounter for that choice goes from 1 to 0 before the new count is taken."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 58,
+      "occurrence": 2,
+      "title": "Fix: the second count is 1",
+      "text": "The increment runs on a counter that was just cleared, so the count is 1, not 2. 100 / 3 is 33, under 66, and the treasury does not transfer 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "The run still expects a count of 2",
+      "text": "require(lastCount == 2) fails with one higher than the stake. The call reverts, the sink holds 0 POOL, and the treasury keeps 1000."
+    }
+  ]
+}

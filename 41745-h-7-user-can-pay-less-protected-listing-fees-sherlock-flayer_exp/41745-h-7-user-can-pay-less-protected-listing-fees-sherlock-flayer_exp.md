@@ -83,6 +83,40 @@ The collection's fee sink is underpaid by 0.001 token for every extra protected 
 
 Write the utilization checkpoint, then decrement `listingCount`. That is the order in `ProtectedListingsFixed`, and it makes both unlocks cost 0.402.
 
+## Fix
+
+**Checkpoint the live listing count before decrementing it.** `dropAndCheckpoint` no longer stores `checkpointCount = count - 1`. It leaves `checkpointCount` equal to the live count it was given, then returns `count - 1` as the new `listingCount`. Storage layout and the external interface are unchanged. `ProtectedListingsFixed` is unchanged.
+
+```diff
+     function dropAndCheckpoint(uint256 count) external returns (uint256 next) {
+-        // @> VULN: checkpointCount is stored as count - 1, the listing count after this unlock
++        // Checkpoint the live count, then return the count after this unlock.
+         require(msg.sender == address(this), "self");
++        if (checkpointCount != count) checkpointCount = count;
+         next = count - 1;
+-        checkpointCount = next;
+     }
+```
+
+**Why it stops the exploit.** The first unlock still burns 0.402 from the seeded checkpoint of 2. That call is given count 2, which already matches `checkpointCount`, so the branch does not replace it with 1. The second unlock therefore also burns 0.402. `run()` requires the second fee to be 0.401 and reverts with `second fee`. The revert rolls the run back: `feesTaken` stays 0 and the caller keeps none of the 0.804. An honest owner unlocking both listings pays 0.402 twice, and `feesTaken` is 0.804.
+
+**Provenance.** This is the reorder in Sherlock issue 243 ([judging](https://github.com/sherlock-audit/2024-08-flayer-judging/issues/243)): checkpoint, then decrement `listingCount`. The issue is labeled Sponsor Confirmed and Will Fix. The contest snapshot of `ProtectedListings.sol` still decrements first, and the FloorDAO/flayer repository is not public, so there is no shipped patch to copy. This model does both steps inside `dropAndCheckpoint`. The write is `if (checkpointCount != count) checkpointCount = count` because via-IR gives a plain assignment no source-map entry. A checkpoint that already equals the live count is left as it is, which stores the same value as assigning `count`. The model's price does not read `totalSupply`, so issue 317's burn-before-checkpoint point is outside this reduction.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41745-h-7-user-can-pay-less-protected-listing-fees-sherlock-flayer.sol](patch/src/test/41745-h-7-user-can-pay-less-protected-listing-fees-sherlock-flayer.sol). [test/41745-h-7-user-can-pay-less-protected-listing-fees-sherlock-flayer_patch.sol](test/41745-h-7-user-can-pay-less-protected-listing-fees-sherlock-flayer_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 41745-h-7-user-can-pay-less-protected-listing-fees-sherlock-flayer_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_second_unlock_pays_less_fee` (control, original code) | PASS: first fee 0.402, second fee 0.401, caller keeps 0.001 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `second fee`; `feesTaken` is 0 and the caller keeps 0 |
+| `test_patched_bothUnlocksChargeFullFee` (functionality) | PASS: both fees 0.402, `feesTaken` 0.804, a stranger cannot unlock |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed listings. "Go to the fix" stops on the branch that leaves `checkpointCount` on the live count instead of storing `count - 1`.
+
 ## How to reproduce
 
 ```bash

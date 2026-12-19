@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a ShortRecord transfer below the primary liquidation ratio",
+  "summary": "`transferShortRecord` now reverts with `InsufficientCollateral` when `collateral` is below `debt * 4`, the primary liquidation ratio of 4. Alice's 500/1000 short can no longer be moved onto a new id, so `flagShort` and `liquidateSecondary` still see the original Active record.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/27454-owner-of-a-bad-shortrecord-can-front-run-flagshort-calls-and.md",
+    "note": "The finding's mitigation adds a collateral-ratio check in LibShortRecord.transferShortRecord and reverts Errors.InsufficientCollateral when the ratio is below primaryLiquidationCR. The March 2024 LibSRUtil.transferShortRecord (code-423n4/2024-03-dittoeth) still only rejects a Closed or zero-debt short, and the July 2024 changelog's extra transfer check is a tokenId match, not this guard. This reduction has no oracle, so the ratio is collateral/debt. primaryLiquidationCR is 4 ether in that deployment and secondaryLiquidationCR is 1.5 ether, so the guard is collateral >= debt * 4. Equality at 4 passes, matching the recommendation's strict `<`. The require string stands in for Errors.InsufficientCollateral because this file has no Errors library."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27454-owner-of-a-bad-shortrecord-can-front-run-flagshort-calls-and.sol",
+      "patched": "patch/src/test/27454-owner-of-a-bad-shortrecord-can-front-run-flagshort-calls-and.sol"
+    }
+  ],
+  "test": "test/27454-owner-of-a-bad-shortrecord-can-front-run-flagshort-calls-and_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InsufficientCollateral",
+    "label": "Reverts with InsufficientCollateral: the 500/1000 short stays Active under Alice and is never replaced"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 92,
+    "title": "Fix: the undercollateralized transfer reverts",
+    "text": "transferShortRecord requires collateral >= debt * 4 before it cancels the old id. Alice's short is 500/1000, so the require fails with InsufficientCollateral. shortId1 stays Active under Alice, and no replacement short is created."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "Alice opens a 500/1000 short",
+      "text": "run() starts as before. Alice opens a short with 500 collateral and 1000 debt, and the position is Active."
+    },
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "Alice mints the short's NFT",
+      "text": "She mints the NFT for shortId1, the same step that makes the position transferable."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "Alice tries to transfer the NFT first",
+      "text": "She calls transferFrom to her second address, the move that used to cancel shortId1 before Bob's flagShort."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 92,
+      "title": "Fix: the collateral-ratio check reverts",
+      "text": "500 is less than 1000 * 4, so the new require reverts with InsufficientCollateral. The old id is not cancelled, and run() reverts before Bob's flag or liquidation."
+    }
+  ]
+}

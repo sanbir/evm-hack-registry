@@ -1,0 +1,26 @@
+--- a/test/20224-h-01-exchange-liquidate-function-can-cause-liquidator-to-bur.sol
++++ b/test/20224-h-01-exchange-liquidate-function-can-cause-liquidator-to-bur.sol
+@@ -227,10 +227,19 @@
+         shortToken.adjustPosition(positionId, user, position.collateral, finalPosition, finalCollateralAmount);
+ 
+         pool.liquidate(debtRepaying);
+-        // @> VULN: burns full debtRepaying even when totalCollateralReturned was capped
+-        // below the collateral-equivalent of debtRepaying (underwater position).
+-        // FIX: burn only the powerPerp amount equivalent to collateral actually received.
+-        powerPerp.burn(msg.sender, debtRepaying);
++        // Burn the powerPerp value of the collateral actually transferred.
++        // A solvent return is claim + bonus, so the burn stays debtRepaying.
++        // The underwater cap returns less: burn that smaller value, never more than the debt.
++        uint256 markPrice = shortCollateral.markPrice();
++        uint256 collateralPrice = shortCollateral.collateralPrice();
++        uint256 fullClaim = (debtRepaying * markPrice) / collateralPrice;
++        uint256 fullReturn = fullClaim + (fullClaim * shortCollateral.LIQ_BONUS_WAD()) / 1e18;
++        uint256 toBurn = debtRepaying;
++        if (totalCollateralReturned < fullReturn) {
++            toBurn = (totalCollateralReturned * collateralPrice) / markPrice;
++            if (toBurn > debtRepaying) toBurn = debtRepaying;
++        }
++        powerPerp.burn(msg.sender, toBurn);
+     }
+ }
+ 

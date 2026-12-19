@@ -1,0 +1,65 @@
+--- a/src/reserve/target/p1/StRSR.sol
++++ b/src/reserve/target/p1/StRSR.sol
+@@ -109,13 +109,13 @@
+ 
+     // ==== Invariants ====
+     // [total-stakes]: totalStakes == sum(bal[acct] for acct in bal)
+-    // [max-stake-rate]: 0 < stakeRate <= MAX_STAKE_RATE
++    // [max-stake-rate]: stakeRate > 0. A seizure may leave stakeRate above MAX_STAKE_RATE.
+     // [stake-rate]: if totalStakes == 0, then stakeRSR == 0 and stakeRate == FIX_ONE
+     //               else, stakeRSR * stakeRate >= totalStakes * 1e18
+     //               (ie, stakeRSR covers totalStakes at stakeRate)
+     //
+     // [total-drafts]: totalDrafts == sum(draftSum(draft[acct]) for acct in draft)
+-    // [max-draft-rate]: 0 < draftRate <= MAX_DRAFT_RATE
++    // [max-draft-rate]: draftRate > 0. A seizure may leave draftRate above MAX_DRAFT_RATE.
+     // [draft-rate]: if totalDrafts == 0, then draftRSR == 0 and draftRate == FIX_ONE
+     //               else, draftRSR * draftRate >= totalDrafts * 1e18
+     //               (ie, draftRSR covers totalDrafts at draftRate)
+@@ -402,10 +402,10 @@
+     //   let fromRewards = floor(rsrRewards() * (1 - keepRatio))
+     //
+     // effects phase 2: (from x' to x'')
+-    //   draftRSR'' = (draftRSR' <= MAX_DRAFT_RATE) ? draftRSR' : 0
+-    //   if draftRSR'' = 0, then totalDrafts'' = 0 and draftRate'' = FIX_ONE
+-    //   stakeRSR'' = (stakeRSR' <= MAX_STAKE_RATE) ? stakeRSR' : 0
+-    //   if stakeRSR'' = 0, then totalStakes'' = 0 and stakeRate'' = FIX_ONE
++    //   draftRSR'' = draftRSR'   (high draftRate does not zero drafts)
++    //   if draftRSR' = 0, then totalDrafts'' = 0 and draftRate'' = FIX_ONE
++    //   stakeRSR'' = stakeRSR'   (high stakeRate does not zero stakes)
++    //   if stakeRSR' = 0, then totalStakes'' = 0 and stakeRate'' = FIX_ONE
+     //
+     // actions:
+     //   as (this), rsr.transfer(backingManager, seized)
+@@ -438,7 +438,9 @@
+             // Downcast is safe: totalStakes is 1e38 at most so expression maximum value is 1e56
+             stakeRate = uint192((FIX_ONE_256 * totalStakes + (stakeRSR - 1)) / stakeRSR);
+         }
+-        if (stakeRSR == 0 || stakeRate > MAX_STAKE_RATE) {
++        // Only an empty stake pool starts a new era. Crossing MAX_STAKE_RATE while
++        // RSR remains must not confiscate the rest or zero stRSR balances.
++        if (stakeRSR == 0) {
+             seizedRSR += stakeRSR;
+             beginEra();
+         }
+@@ -454,7 +456,8 @@
+             draftRate = uint192((FIX_ONE_256 * totalDrafts + (draftRSR - 1)) / draftRSR);
+         }
+ 
+-        if (draftRSR == 0 || draftRate > MAX_DRAFT_RATE) {
++        // Same rule for drafts: a high draftRate is not an empty withdrawal queue.
++        if (draftRSR == 0) {
+             seizedRSR += draftRSR;
+             beginDraftEra();
+         }
+--- a/test/27332-h-02-a-new-era-might-be-triggered-despite-a-significant-valu.sol
++++ b/test/27332-h-02-a-new-era-might-be-triggered-despite-a-significant-valu.sol
+@@ -6,7 +6,7 @@
+ // StRSRP1Votes and plays the backingManager (the only role allowed to seize RSR). A genuine
+ // third-party Staker (the victim) stakes RSR; a mere 10% follow-on seizure pushes the stake
+ // rate over MAX_STAKE_RATE, triggering beginEra() which wipes the victim's large position.
+-import "../src/reserve/target/p1/StRSRVotes.sol";
++import "../src/reserve/target/p1/StRSRVotes.sol"; // patched StRSRP1, resolved inside patch/src
+ import "../src/reserve/target/interfaces/IMain.sol";
+ import "../src/reserve/target/poc/PoCEnv.sol";
+ import "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";

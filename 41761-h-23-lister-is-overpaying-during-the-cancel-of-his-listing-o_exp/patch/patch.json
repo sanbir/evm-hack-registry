@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the used listing tax from the cancel charge",
+  "summary": "`cancelListings` subtracts both the unused `refund` and the used `fees` from the 1 COL the lister must return. Halfway through a 14-day term the charge is 0.8 COL, the amount paid out at create, so the 0.1 COL already withheld is not collected again and is not burned.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-08-flayer-judging/issues/705",
+    "note": "Sherlock 2024-08 Flayer issue 705 (H-23, Sponsor Confirmed, Will Fix) subtracts fees as well as refund from requiredAmount. The contest snapshot and the public copies of Listings.cancelListings still compute 1 COL minus refund only; the issue links no fix commit or redeployed source. burn(requiredAmount + refund) is left as written, so the burn becomes 1 COL minus the used fee and that fee is still deposited to the sink."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41761-h-23-lister-is-overpaying-during-the-cancel-of-his-listing-o.sol",
+      "patched": "patch/src/test/41761-h-23-lister-is-overpaying-during-the-cancel-of-his-listing-o.sol"
+    }
+  ],
+  "test": "test/41761-h-23-lister-is-overpaying-during-the-cancel-of-his-listing-o_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "required",
+    "label": "Reverts with required: cancel pulls 0.8 COL, so the run's check for a 0.9 COL pull fails and the 1 COL burn is rolled back"
+  },
+  "fix": {
+    "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+    "file": "test/41761-h-23-lister-is-overpaying-during-the-cancel-of-his-listing-o.sol",
+    "line": 178,
+    "occurrence": 17,
+    "title": "Fix: required amount also subtracts the used tax",
+    "text": "After 1 COL minus the 0.1 refund leaves 0.9 COL, the used fee is subtracted too. requiredAmount is 0.8 COL, the amount the lister was paid at create."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41761-h-23-lister-is-overpaying-during-the-cancel-of-his-listing-o.sol",
+      "line": 254,
+      "title": "A 14-day liquid listing is already 7 days old",
+      "text": "created is block.timestamp minus 7 days. Half the prepaid tax is used and half is still refundable. The listing is still LIQUID, so cancel is allowed."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41761-h-23-lister-is-overpaying-during-the-cancel-of-his-listing-o.sol",
+      "line": 256,
+      "title": "The withheld 0.2 COL tax sits on Listings",
+      "text": "At create the lister was minted 1 COL and then not given the 0.2 COL tax. That 0.2 COL is already in the listings contract."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41761-h-23-lister-is-overpaying-during-the-cancel-of-his-listing-o.sol",
+      "line": 257,
+      "title": "The lister holds 0.8 proceeds plus a 0.1 pocket",
+      "text": "0.9 COL is everything they have. A correct cancel takes the 0.8 and leaves the 0.1 pocket."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "file": "test/41761-h-23-lister-is-overpaying-during-the-cancel-of-his-listing-o.sol",
+      "line": 214,
+      "title": "Half the prepaid tax is still unused",
+      "text": "refund is (14 days minus 7 days) times 0.2 COL over 14 days, which is 0.1 COL. fees, the used tax, is the other 0.1 COL."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "file": "test/41761-h-23-lister-is-overpaying-during-the-cancel-of-his-listing-o.sol",
+      "line": 178,
+      "occurrence": 17,
+      "title": "Fix: required amount also subtracts the used tax",
+      "text": "1 COL minus the 0.1 refund is 0.9 COL. Subtracting the 0.1 used fee leaves 0.8 COL, which is what the lister received. The used fee is not added back onto the bill."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "file": "test/41761-h-23-lister-is-overpaying-during-the-cancel-of-his-listing-o.sol",
+      "line": 203,
+      "title": "0.8 COL is pulled from the lister",
+      "text": "payTaxWithEscrow transfers the 0.8 COL. The 0.1 pocket stays with the lister for this call. The burn is then 0.9 COL, and the used 0.1 COL goes to the fee sink."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41761-h-23-lister-is-overpaying-during-the-cancel-of-his-listing-o.sol",
+      "line": 261,
+      "title": "The run's check for a 0.9 COL pull reverts",
+      "text": "run() requires lastRequired to be 0.9 COL. It is 0.8 COL, so require reverts with required. The pull, the 0.9 COL burn and the fee deposit are rolled back."
+    }
+  ]
+}

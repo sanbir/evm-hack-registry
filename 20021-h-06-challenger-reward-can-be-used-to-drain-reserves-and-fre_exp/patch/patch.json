@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the challenger 2% of the bid instead of the self-reported price",
+  "summary": "MintingHub.end() now sets the challenger reward to `(effectiveBid * CHALLENGER_REWARD) / 1000_000`, 2% of the amount actually bid, instead of 2% of `price * size`. This challenge bids 0, so the reward is 0, `notifyLoss` is not called, and the 5,000 ZCHF reserve is not minted against.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Frankencoin-ZCHF/Frankencoin/commit/37bc6656c4386b7256e071456f1f968a8404a90c",
+    "note": "Frankencoin's audit response (audits/V1/code4rena-audit.md, H-06) says the fix makes the challenger reward depend on the highest bid instead of the price. Commit 37bc6656c4 does that in MintingHub.end and stops returning volume from notifyChallengeSucceeded; volume stays an internal repayment ceiling. The warden recommendation (block challenges before start, and cap each price step) is not what shipped. This reduction still returns volume because the hub's existing unpack expects it; end() ignores that value and sizes the reward from effectiveBid only. The reduced hub has no bid(), and this attack bids 0."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20021-h-06-challenger-reward-can-be-used-to-drain-reserves-and-fre.sol",
+      "patched": "patch/src/test/20021-h-06-challenger-reward-can-be-used-to-drain-reserves-and-fre.sol"
+    }
+  ],
+  "test": "test/20021-h-06-challenger-reward-can-be-used-to-drain-reserves-and-fre_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reward not received",
+    "label": "Reverts with reward not received: the 5,000 ZCHF reserve stays put and nothing is minted"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/20021-h-06-challenger-reward-can-be-used-to-drain-reserves-and-fre.sol",
+    "line": 193,
+    "title": "Fix: the reward is 2% of a zero bid",
+    "text": "end() sets reward = (effectiveBid * CHALLENGER_REWARD) / 1000_000. This challenge recorded no bid, so effectiveBid is 0 and the reward is 0. fundsNeeded stays 0, notifyLoss is not called, and the 5,000 ZCHF reserve is not transferred."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/20021-h-06-challenger-reward-can-be-used-to-drain-reserves-and-fre.sol",
+      "line": 242,
+      "title": "Same call: the owner sets the price to 1e24",
+      "text": "run() starts as before. adjustPrice(1e24) is still allowed; the fix does not cap the stored price."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/20021-h-06-challenger-reward-can-be-used-to-drain-reserves-and-fre.sol",
+      "line": 124,
+      "title": "The position stores that price",
+      "text": "adjustPrice still assigns price = newPrice. Nothing here bounds it. The reward no longer reads this value."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/20021-h-06-challenger-reward-can-be-used-to-drain-reserves-and-fre.sol",
+      "line": 245,
+      "title": "The owner challenges its own position",
+      "text": "launchChallenge records the caller as challenger, size 1e18, and a bid of 0. The challenge period is 0, so end() can run in the same call."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/20021-h-06-challenger-reward-can-be-used-to-drain-reserves-and-fre.sol",
+      "line": 140,
+      "title": "Volume is still computed, only for repayment",
+      "text": "notifyChallengeSucceeded still sets volumeZCHF = price * size / 1e18 = 1e24. minted is 0, so repayment is 0. end() no longer multiplies this volume into the reward."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/20021-h-06-challenger-reward-can-be-used-to-drain-reserves-and-fre.sol",
+      "line": 193,
+      "title": "Fix: the reward is 2% of a zero bid",
+      "text": "reward = (effectiveBid * 20000) / 1000_000 = 0. fundsNeeded is 0, so notifyLoss is skipped and the 5,000 ZCHF reserve stays where it is."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/20021-h-06-challenger-reward-can-be-used-to-drain-reserves-and-fre.sol",
+      "line": 255,
+      "title": "The attack's own check reverts",
+      "text": "run() requires the attacker balance to equal 20,000 ZCHF. The balance is still 0, so the call reverts with reward not received and every earlier write is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mint the token to _to instead of the caller",
+  "summary": "`mint` now calls `fantiumNFTContract.mintTo(_to, thisTokenId)`. Collection 1's token 1000000 goes to the address passed as `_to`. The caller no longer keeps it. The storage layout and the external interface are unchanged.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/metaxu-art/fantium-smart-contracts/commit/fdb089fa02c36560645f5ae7a3ab06d63f37ee1f",
+    "note": "MixBytes finding 2 (Undefined behavior for mint) recommends fantiumNFTContract.mintTo(_to, thisTokenId) and records that change as fixed in commit fdb089fa. The metaxu-art repository now returns 404, so the commit diff itself is not reachable; the patch is that one-line recipient change on this synthetic minter. Other fixes in the same re-audit commit (allowlist, collection existence) are different findings and are not applied. mintFixed is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/28050-undefined-behavior-for-mint-mixbytes-none-fantium-markdown.sol",
+      "patched": "patch/src/test/28050-undefined-behavior-for-mint-mixbytes-none-fantium-markdown.sol"
+    }
+  ],
+  "test": "test/28050-undefined-behavior-for-mint-mixbytes-none-fantium-markdown_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fan owns it",
+    "label": "Reverts with fan owns it: token 1000000 is minted to the athlete, so the fan's owner check fails and the run rolls back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 36,
+    "title": "Fix: mintTo is called with _to",
+    "text": "mint pays the 100000000000000 wei price and then calls fantiumNFTContract.mintTo(_to, thisTokenId). For collection 1 that token is 1000000, and the owner is the athlete passed as _to, not the fan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 66,
+      "title": "The fan pays the mint price",
+      "text": "run() starts as before. The call carries 100000000000000 wei, the audited mint price, for collection 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "mint is called with the athlete as _to",
+      "text": "The fan passes the athlete, 0x90F79bf6EB2c4f870365E785982E1f101E93b906, and collection 1. The token id is 1000000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 36,
+      "title": "Fix: mintTo is called with _to",
+      "text": "The recipient is _to, the athlete, not msg.sender. ownerOf(1000000) is the athlete. The fan's balance stays 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 37,
+      "title": "The price is forwarded",
+      "text": "The 100000000000000 wei is sent to the proceeds address, as before. Only the owner changed."
+    },
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "The fan's owner check reverts",
+      "text": "run() requires ownerOf(1000000) to be the fan. It is the athlete, so the check reverts with fan owns it. The mint and the payment roll back: both balances are 0 and proceeds holds nothing from this run."
+    }
+  ]
+}

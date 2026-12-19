@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Read the ERC721 owner in exists",
+  "summary": "FantiumNFTV1 no longer declares its own _owners mapping, and exists() returns ownerOf(tokenId) != address(0). Mint writes the ERC721 mapping, so token 1000000 exists and its owner can transfer it and claim. The exploit still requires exists to be false, so that run reverts and rolls back.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/Fantium/Fantium/README.md#4-fantiumnftv1_owners-shadows-erc721upgradeable_owners",
+    "note": "MixBytes marks finding 4 fixed in metaxu-art/fantium-smart-contracts commit fdb089fa02c36560645f5ae7a3ab06d63f37ee1f. That repository now returns 404. The verified Polygon FantiumNFT at 0x3fd236481d02C90C093f90792539318DE2b0007D (compiler 0.8.13) has no shadowed _owners and checks a token with ERC721 _exists, which is owner != address(0). This model has no _exists, so exists() uses ownerOf(tokenId) != address(0), the same check MixBytes recommended. The removed mapping was the last variable of FantiumNFTV1, so token and proceeds stay in their slots. FantiumOneOwner is the control and is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/28052-fantiumnftv1-owners-shadows-erc721upgradeable-owners-mixbyte.sol",
+      "patched": "patch/src/test/28052-fantiumnftv1-owners-shadows-erc721upgradeable-owners-mixbyte.sol"
+    }
+  ],
+  "test": "test/28052-fantiumnftv1-owners-shadows-erc721upgradeable-owners-mixbyte_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "exists",
+    "label": "Reverts with exists: exists(1000000) is true because ownerOf is Alice, so the run rolls back and 0 proceeds stay in the contract"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 61,
+    "title": "Fix: exists reads the ERC721 owner",
+    "text": "exists(1000000) returns ownerOf(1000000) != address(0). That owner is Alice, so the call returns true. The child mapping mint never wrote is gone."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "Pay 1000000 proceeds into the NFT",
+      "text": "run() starts as before. The sale mints 1000000 proceeds onto FantiumNFTV1 during this transaction."
+    },
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "Mint token 1000000 to Alice",
+      "text": "Mint still goes through ERC721 _mint, which writes the parent owner mapping."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 36,
+      "title": "ERC721 _mint stores Alice",
+      "text": "_mint runs for token 1000000 and writes Alice into ERC721Upgradeable._owners. FantiumNFTV1 no longer declares a second mapping with that name."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "title": "Fix: exists reads the ERC721 owner",
+      "text": "exists(1000000) returns ownerOf(1000000) != address(0). The owner is Alice, so the flag stored by the exploit is true."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "Alice's transfer passes exists",
+      "text": "tryTransfer calls transferFrom. require(exists(1000000)) now passes, so the token can move. That write is still inside run()."
+    },
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "The run reverts because exists is true",
+      "text": "realOwner is Alice, so this owner require passes. The next require, existsFlag == false, then fails with exists. That revert rolls back the mint, the transfer and the claim. The contract keeps 0 proceeds and token 1000000 is not left minted."
+    }
+  ]
+}

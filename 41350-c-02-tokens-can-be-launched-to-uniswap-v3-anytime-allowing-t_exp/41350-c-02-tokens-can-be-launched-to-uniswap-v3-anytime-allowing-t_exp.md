@@ -85,6 +85,44 @@ The caller takes 2 ETH that the factory was holding for other tokens' Uniswap v3
 
 Revert when `commitLaunch[tokenId]` is 0, in addition to the existing `block.number <= commitLaunch[tokenId]` check. That is the diff in the report. A token that was never enabled cannot launch.
 
+## Fix
+
+**Revert the Uniswap v3 launch when commitLaunch is still zero.** `launchGroupCoinToUniswapV3` now reverts with `CantLaunchPoolYet` when `commitLaunch[tokenId]` is 0, as well as when the commit is the current block. That is the only change: the storage layout and the external interface stay as they are.
+
+```diff
+     function launchGroupCoinToUniswapV3(uint256 tokenId) external {
+-        if (block.number <= commitLaunch[tokenId]) { // @> VULN: unset commitLaunch[tokenId] is 0, so this passes once block.number > 0
++        if (block.number <= commitLaunch[tokenId] || commitLaunch[tokenId] == 0) { // FIX: unset commitLaunch[tokenId] is 0, so a token that was never enabled cannot launch
+             revert CantLaunchPoolYet();
+         }
+-        // FIX: if (block.number <= commitLaunch[tokenId] || commitLaunch[tokenId] == 0) revert CantLaunchPoolYet();
+         uint256 amount = eth.balanceOf(address(this));
+         eth.transfer(msg.sender, amount);
+         drained = amount;
+```
+
+**Why it stops the exploit.** The attack calls `launchGroupCoinToUniswapV3` without `enableUniswapV3Launch`, so `commitLaunch` is 0. On the patched factory the new clause is true and the call reverts with `CantLaunchPoolYet` before `eth.transfer`. The run rolls back: `drained` stays 0, the caller holds 0, and the factory keeps its 2 ETH. After `enableUniswapV3Launch`, the same block still reverts, and the next block transfers the 2 ETH (`drained` is 2e18). A commit that is still 0 keeps reverting ten blocks later and the 2 ETH stays on the factory.
+
+**Provenance.** This is the check in Pashov Audit Group's recommendation for C-02 ([Groupcoin security review](https://github.com/pashov/audits/blob/master/team/md/Groupcoin-security-review.md)). The report lists a fixes-review tree (`ControlCplusControlV/groupcoin` at `5b2a6cc9198f3af50fffa082e64225d5ce91db0d`), but that repository is not public, so the shipped source could not be compared. The patch uses the recommendation as written. The one-line comment that restated the same check was dropped because the condition now contains it.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/41350-c-02-tokens-can-be-launched-to-uniswap-v3-anytime-allowing-t.sol](patch/src/test/41350-c-02-tokens-can-be-launched-to-uniswap-v3-anytime-allowing-t.sol);
+[test/41350-c-02-tokens-can-be-launched-to-uniswap-v3-anytime-allowing-t_patch.sol](test/41350-c-02-tokens-can-be-launched-to-uniswap-v3-anytime-allowing-t_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_launch_without_enable_takes_2_eth` (control, original code) | PASS: `commitLaunch` is 0, `drained` is 2 ETH, the caller holds 2 ETH, the factory is empty |
+| `test_control_enabled_launch_reverts_in_the_same_block` (control, original code) | PASS: `CantLaunchPoolYet`, the factory still holds 2 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `CantLaunchPoolYet`; `drained` is 0, the factory keeps 2 ETH, the caller holds 0 |
+| `test_patched_enabledLaunchSucceedsNextBlock` (functionality) | PASS: an unset commit still reverts 10 blocks later and keeps the 2 ETH; after `enable`, the same block reverts and the next block (commit stored at block 11) transfers 2 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed factory. "Go to the fix" stops on the `CantLaunchPoolYet` revert that now fires when `commitLaunch` is 0.
+
 ## How to reproduce
 
 ```bash

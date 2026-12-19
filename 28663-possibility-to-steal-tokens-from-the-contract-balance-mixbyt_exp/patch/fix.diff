@@ -1,0 +1,22 @@
+--- a/test/28663-possibility-to-steal-tokens-from-the-contract-balance-mixbyt.sol
++++ b/test/28663-possibility-to-steal-tokens-from-the-contract-balance-mixbyt.sol
+@@ -59,14 +59,15 @@
+ 
+     function _addCover(address _protocol, uint256 _amount) internal {
+         _forceApprove(token, _protocol, _amount);
+-        IProtocol(_protocol).addCover(_amount);
++        require(IProtocol(_protocol).addCover(_amount), "addCover");
++        uint256 left = token.balanceOf(address(this));
++        if (left != 0) token.transfer(msg.sender, left);
+     }
+ 
+-    /// Audited helper. No check that _spender is a real protocol.
++    /// Approve only this call's amount. A failed addCover must not leave collateral here.
+     function _forceApprove(Collateral _token, address _spender, uint256 _amount) internal {
+         if (_token.allowance(address(this), _spender) < _amount) {
+-            // @> VULN: audited `approve(_spender, uint256(-1))` grants the caller-chosen protocol the whole balance
+-            _token.approve(_spender, type(uint256).max);
++            _token.approve(_spender, _amount);
+         }
+     }
+ }

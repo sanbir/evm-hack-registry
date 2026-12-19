@@ -1,0 +1,20 @@
+--- a/test/19347-zero-totallocked-allows-everyone-to-create-proposals-sigmapr.sol
++++ b/test/19347-zero-totallocked-allows-everyone-to-create-proposals-sigmapr.sol
+@@ -29,6 +29,8 @@
+     Asset public asset;
+     uint256 public totalLocked;
+     mapping(address => uint256) public locked;
++    // DXdao PR #182. This model has no setConfig, so the floor is the control's 1 ether.
++    uint256 public constant minimumTokensLockedForProposalCreation = 1 ether;
+ 
+     constructor(Asset _asset) {
+         asset = _asset;
+@@ -39,6 +41,8 @@
+     }
+ 
+     function createProposal(address to, uint256 amount) external virtual {
++        // FIX: a zero locked base must not pass creation. Same check as DXdao PR #182.
++        require(totalLocked >= minimumTokensLockedForProposalCreation, "ERC20Guild: Not enough tokens locked to create a proposal");
+         require(locked[msg.sender] >= getVotingPowerForProposalCreation(), "create");
+         _pay(to, amount);
+     }

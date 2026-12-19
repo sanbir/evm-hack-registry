@@ -1,0 +1,31 @@
+--- a/test/27535-h-45-sglliquidation-computeassetamounttosolvency-market-isso.sol
++++ b/test/27535-h-45-sglliquidation-computeassetamounttosolvency-market-isso.sol
+@@ -55,23 +55,13 @@
+     /// @dev Verbatim reduction of Market._isSolvent collateral valuation.
+     function _isSolvent(address user, uint256 _exchangeRate) internal view returns (bool) {
+         if (userBorrowPart[user] == 0) return true;
+-        // Collateral side (BUGGY): scale share before toAmount.
+-        uint256 collateralValue = yieldBox.toAmount(
+-            collateralId,
+-            // @> VULN: multiplies share by rate factors BEFORE toAmount,
+-            // inflating dust shares into a non-zero amount (false solvency).
+-            // FIX: toAmount(share) first, then apply exchange/collat rates
+-            // (as BigBang._updateBorrowAndCollateralShare does).
+-            userCollateralShare[user] *
+-                (EXCHANGE_RATE_PRECISION / FEE_PRECISION) *
+-                collateralizationRate,
+-            false
+-        );
++        // Amount first, then the rate factors (as BigBang does). Dust shares stay 0.
++        uint256 collateralAmount = yieldBox.toAmount(collateralId, userCollateralShare[user], false);
++        uint256 collateralValue =
++            collateralAmount * (EXCHANGE_RATE_PRECISION / FEE_PRECISION) * collateralizationRate;
+         // Borrow side simplified: treat borrowPart as amount (elastic==base).
+         uint256 borrowValue = (userBorrowPart[user] * _exchangeRate);
+-        // Compare in consistent units: collateralValue already amount-scaled;
+-        // report uses collateralAmountInAsset >= borrow elastic conversion.
+-        // Simplified: solvent if inflated collateralValue / exchangeRate >= borrow.
++        // Solvent when collateralValue / exchangeRate covers the borrow.
+         return (collateralValue / _exchangeRate) >= userBorrowPart[user];
+     }
+ 

@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Skip the token checkpoint when one already happened today",
+  "summary": "`checkpointToken` calls `_checkpointToken` only when `block.timestamp > lastTokenTime + 1 days`, and returns otherwise. A checkpoint earlier in the same block no longer reverts, so `distribute` still transfers the 1000e18 epoch.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_competition_zerolend_jan2024.pdf",
+    "note": "Cantina competition report, finding 3.1.4 (ZeroLend incentive-contracts, January 2024). The recommendation replaces the require in checkpointToken with an if that calls _checkpointToken only after TOKEN_CHECKPOINT_DEADLINE. The report has no sponsor fix commit, and zerolend/incentive-contracts is not public. The PoC already implements that recommendation behind FeeDistributor's corrected flag; this patch applies it to the else branch the exploit constructs (corrected == false) and leaves the corrected branch unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40819-dos-in-distribute-cantina-none-zerolend-pdf.sol",
+      "patched": "patch/src/test/40819-dos-in-distribute-cantina-none-zerolend-pdf.sol"
+    }
+  ],
+  "test": "test/40819-dos-in-distribute-cantina-none-zerolend-pdf_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "distributed",
+    "label": "Reverts with distributed: the second checkpoint is skipped, so distribute pays and run() rejects the stuck-funds result"
+  },
+  "fix": {
+    "contract": "0xf54b75978cbbec8e5c9ce02289ee05fcc54abd0e",
+    "file": "test/40819-dos-in-distribute-cantina-none-zerolend-pdf.sol",
+    "line": 55,
+    "occurrence": 2,
+    "title": "Fix: the same-day checkpoint is skipped",
+    "text": "block.timestamp is not past lastTokenTime + 1 days, so this call does not enter _checkpointToken and does not revert. distribute continues and transfers 1000e18. The claim pays the user, and run() then reverts because it required the transfer to have failed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/40819-dos-in-distribute-cantina-none-zerolend-pdf.sol",
+      "line": 129,
+      "title": "Start the epoch distribution",
+      "text": "run() calls stack.go() at timestamp 1700000000. The epoch is 1000e18. A checkpoint already taken in this block used to make the later distribute revert."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/40819-dos-in-distribute-cantina-none-zerolend-pdf.sol",
+      "line": 107,
+      "title": "Mint 1000e18 into staking",
+      "text": "The rewards sit on StakingEmissions until distribute transfers them to the fee distributor."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/40819-dos-in-distribute-cantina-none-zerolend-pdf.sol",
+      "line": 108,
+      "title": "Checkpoint the token once",
+      "text": "This is the earlier checkpoint. lastTokenTime is still 0, and the block timestamp is past the one-day deadline."
+    },
+    {
+      "contract": "0xf54b75978cbbec8e5c9ce02289ee05fcc54abd0e",
+      "file": "test/40819-dos-in-distribute-cantina-none-zerolend-pdf.sol",
+      "line": 55,
+      "occurrence": 1,
+      "title": "The first checkpoint records this timestamp",
+      "text": "The deadline check passes, so _checkpointToken stores 1700000000. This call returns. lastTokenTime is now the current block."
+    },
+    {
+      "contract": "0x5c7e4deaa3668511b562af77bf5be1b7f8b48f90",
+      "file": "test/40819-dos-in-distribute-cantina-none-zerolend-pdf.sol",
+      "line": 86,
+      "title": "distribute calls checkpointToken again",
+      "text": "StakingEmissions.distribute calls checkpointToken a second time in the same block, before transferring amtPerEpoch."
+    },
+    {
+      "contract": "0xf54b75978cbbec8e5c9ce02289ee05fcc54abd0e",
+      "file": "test/40819-dos-in-distribute-cantina-none-zerolend-pdf.sol",
+      "line": 55,
+      "occurrence": 2,
+      "title": "Fix: the same-day checkpoint is skipped",
+      "text": "The timestamp is not past lastTokenTime + 1 days, so _checkpointToken is not called and the call does not revert. distribute transfers 1000e18 to the fee distributor, and the claim pays the user 1000e18."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/40819-dos-in-distribute-cantina-none-zerolend-pdf.sol",
+      "line": 131,
+      "title": "The stuck-funds check reverts",
+      "text": "run() requires distributed to be false. It is true, so the require reverts with distributed. The mint, the transfer and the claim roll back: staking holds 0 and the user holds 0."
+    }
+  ]
+}

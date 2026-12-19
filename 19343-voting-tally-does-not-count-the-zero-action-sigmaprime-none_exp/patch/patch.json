@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count action 0 and require a majority of locked votes",
+  "summary": "endProposal adds every totalVotes entry, including action 0, and a non-zero action wins only when its votes are at least half of totalLocked. Action 1's 30 votes miss that 50-vote bar, so the winner stays 0 and the guild does not pay 1000 GUILD.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sigp/public-audits/blob/master/reports/dxdao/erc20-guild/review.pdf",
+    "note": "Sigma Prime DXD-06 recommends tallying from i = 0, or require(_votingPowerForProposalExecution >= 50) in setConfig. DXdao PR 192 (https://github.com/DXgovernance/dxdao-contracts/pull/192) instead made option 0 a real No vote and started the loop at 0; current main still elects a later option when it meets getVotingPowerForProposalExecution() and strictly beats option 0. That shipped loop does not reject this reduction's 30-vs-29 split at a 30% bar. ERC20Guild has no setConfig and executionPercent is already 30, so the patch floors the bar inside endProposal at half of totalLocked (the control's 50) and counts action 0 in the scan. ERC20GuildFixed is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19343-voting-tally-does-not-count-the-zero-action-sigmaprime-none.sol",
+      "patched": "patch/src/test/19343-voting-tally-does-not-count-the-zero-action-sigmaprime-none.sol"
+    }
+  ],
+  "test": "test/19343-voting-tally-does-not-count-the-zero-action-sigmaprime-none_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "full total",
+    "label": "Reverts with full total: the scan is 59, not 30, and 30 votes miss the 50-vote majority so the guild pays 0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/19343-voting-tally-does-not-count-the-zero-action-sigmaprime-none.sol",
+    "line": 91,
+    "occurrence": 5,
+    "title": "Fix: 30 votes do not clear the 50-vote majority",
+    "text": "needed is floored at half of totalLocked, 50. Action 1 has 30, so the >= needed check fails and winning stays 0. endProposal does not transfer. The same loop already added action 0's 29 votes, so the scanned total is 59."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/19343-voting-tally-does-not-count-the-zero-action-sigmaprime-none.sol",
+      "line": 178,
+      "title": "Same attack: seed 29 votes on action 0 and 30 on action 1",
+      "text": "run() starts as before. Total locked voting power is 100 and the stored execution percent is still 30, so the unfloored bar would be 30 votes."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/19343-voting-tally-does-not-count-the-zero-action-sigmaprime-none.sol",
+      "line": 74,
+      "title": "Action 0 stores the 29 reject votes",
+      "text": "seed pushes 29 onto index 0 and 30 onto index 1. The proposal end time is already in the past."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/19343-voting-tally-does-not-count-the-zero-action-sigmaprime-none.sol",
+      "line": 179,
+      "title": "Close the proposal",
+      "text": "endProposal runs in the same call. The stored percent is still 30; the floor is applied inside the tally."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/19343-voting-tally-does-not-count-the-zero-action-sigmaprime-none.sol",
+      "line": 89,
+      "occurrence": 1,
+      "title": "The 29 zero-action votes enter the scan",
+      "text": "The loop starts at index 0. The first addition is 29, which the old loop skipped."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/19343-voting-tally-does-not-count-the-zero-action-sigmaprime-none.sol",
+      "line": 91,
+      "occurrence": 5,
+      "title": "Fix: 30 votes do not clear the 50-vote majority",
+      "text": "needed is 50. Action 1's 30 fails >= needed, so winning stays 0 and the 1000 GUILD is not transferred. The scanned total is 59."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/19343-voting-tally-does-not-count-the-zero-action-sigmaprime-none.sol",
+      "line": 184,
+      "title": "The omitted-total check reverts",
+      "text": "run() requires scanned + omitted == 59. Scanned is 59 and omitted is still 29, so 88 != 59 and the call reverts with full total. The guild keeps its 1000 GUILD."
+    }
+  ]
+}

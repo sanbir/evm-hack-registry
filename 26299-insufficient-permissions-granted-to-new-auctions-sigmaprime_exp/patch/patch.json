@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Grant AUCTION_LOCKER when a new auction is linked",
+  "summary": "`reopenToNewAuction` now sets `hasRole[AUCTION_LOCKER][auction]` for the auction it stores. `complete` and `refund` can call `auctionLockCollateral` and `auctionUnlockCollateral`, so the 4,000 collateral is no longer stuck behind `missing role`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/term-finance/term-finance-contracts/blob/main/contracts/TermRepoCollateralManager.sol",
+    "note": "Sigma Prime TRM-10 (April 2023 report) recommends _grantRole(AUCTION_LOCKER, address(termAuctionGroup.auction)) inside reopenToNewAuction and records the resolution as PR 759. The shipped TermRepoCollateralManager.reopenToNewAuction grants AUCTION_LOCKER to termAuctionGroup.auction (and also to the bid locker) and emits a reopening event. This synthetic has no TermAuctionGroup, AccessControl, or bid locker, so the grant is the mapping write hasRole[AUCTION_LOCKER][auction] = true, the same write CollateralManagerFixed already uses. onlyRole(DEFAULT_ADMIN_ROLE) stays: that is the audited gate, and this model has no INITIALIZER_ROLE (production later uses that role for the factory). With via-IR the SSTORE's source span is the whole contract, so the grant shares the currentAuction assignment's line, which the trace enters once."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26299-insufficient-permissions-granted-to-new-auctions-sigmaprime.sol",
+      "patched": "patch/src/test/26299-insufficient-permissions-granted-to-new-auctions-sigmaprime.sol"
+    }
+  ],
+  "test": "test/26299-insufficient-permissions-granted-to-new-auctions-sigmaprime_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "complete succeeded",
+    "label": "Reverts with complete succeeded: the new auction holds AUCTION_LOCKER, so the 4,000 bid settles and the run's check that it stayed stuck fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 70,
+    "title": "Fix: the new auction receives AUCTION_LOCKER",
+    "text": "reopenToNewAuction stores the auction and sets hasRole[AUCTION_LOCKER][auction]. auctionLockCollateral and auctionUnlockCollateral are onlyRole(AUCTION_LOCKER), so this auction can now lock and unlock the bid."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "Admin reopens the term onto the new auction",
+      "text": "run() calls reopenToNewAuction with the new auction, the same call as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 70,
+      "title": "Fix: AUCTION_LOCKER is granted",
+      "text": "currentAuction is set and hasRole[AUCTION_LOCKER][auction] is set with it. The new auction is now allowed to lock and unlock collateral."
+    },
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "A bidder escrows 4,000 collateral",
+      "text": "lockBid pulls 4,000 COLL into the auction, the same bid the vulnerable run left stuck."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 121,
+      "title": "complete() locks the bid",
+      "text": "auctionLockCollateral now passes the role check. Settlement is no longer rejected with missing role."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 122,
+      "title": "The 4,000 moves to the collateral manager",
+      "text": "The auction transfers the escrowed COLL to the manager and clears the escrow. completed becomes true."
+    },
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "The stuck-funds check then reverts",
+      "text": "stuck reads the auction balance, which is 0. complete() did not revert, so require(completeReverted) fails with complete succeeded and the whole run rolls back."
+    }
+  ]
+}

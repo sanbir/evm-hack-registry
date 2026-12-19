@@ -132,6 +132,57 @@ Only re-add gauges **after** rewards are queued in a cycle, or write the re-adde
 against the previous cycle so `_getStoredWeight` returns the correct current total. Maia
 confirmed and addressed the finding.
 
+## Fix
+
+**Reject gauge add and remove until this cycle's rewards are queued.** `addGauge` and `removeGauge` revert with `RewardsNotQueued` when the floor of the current cycle is newer than `FlywheelGaugeRewards.gaugeCycle`. The weight write inside `_addGauge` is unchanged. One `rewards` reference is appended after `mockNow`; the function arguments are unchanged. This is the gate Maia shipped on `BaseV2GaugeManager` ([commit 15ba5ab](https://github.com/Maia-DAO/eco-c4-contest/commit/15ba5ab586e5778e5aaa1e851ff9471213b034ad)).
+
+```diff
+     error InvalidGaugeError();
++    error RewardsNotQueued();
+
++    FlywheelGaugeRewards public rewards;
+
++    function bindRewards(FlywheelGaugeRewards fw) external {
++        require(address(rewards) == address(0) && address(fw) != address(0));
++        rewards = fw;
++    }
++
++    modifier rewardsAreQueuedForThisCycle() {
++        uint32 queuedCycle = rewards.gaugeCycle();
++        uint256 currentCycle = (uint256(_now()) / gaugeCycleLength) * gaugeCycleLength;
++        if (currentCycle > queuedCycle) revert RewardsNotQueued();
++        _;
++    }
+-    function addGauge(address gauge) external returns (uint112) {
++    function addGauge(address gauge) external rewardsAreQueuedForThisCycle returns (uint112) {
+-    function removeGauge(address gauge) external {
++    function removeGauge(address gauge) external rewardsAreQueuedForThisCycle {
+-        gaugeCycle = 0; // seed
++        gaugeCycle = (_gaugeToken.mockNow().toUint32() / gaugeCycleLength) * gaugeCycleLength;
++        _gaugeToken.bindRewards(FlywheelGaugeRewards(address(this)));
+```
+
+**Why it stops the exploit.** `run()` re-adds the deprecated 25% gauge in a new cycle before `queueRewardsForCycle`. That cycle's floor is newer than `gaugeCycle` (still the previous cycle), so `addGauge` reverts with `RewardsNotQueued` before `_writeGaugeWeight` updates `_totalWeight`. The stale 3e18 total is never read. The call rolls back: total weight stays 4e18, the reward token balance of the flywheel stays 0, and the whale is not booked 100e18 against a short pool. On the original code the same sequence books the small gauge `33333333333333333333` and the whale `100000000000000000000` out of a 100e18 pool; after the small gauge collects, `66666666666666666667` remains and the whale's claim reverts.
+
+**Provenance.** Code4rena H-13 (issue 639) recommended re-adding gauges only after rewards are queued for the cycle. Maia shipped `rewardsAreQueuedForThisCycle` on `BaseV2GaugeManager.addGauge` and `removeGauge` (PR 7, commit 15ba5ab). [hermes-v2](https://github.com/Maia-DAO/hermes-v2/blob/main/src/gauges/factories/BaseV2GaugeManager.sol) still has that modifier, later hardcoded to a 1-week cycle. This reduction has no gauge manager and calls `ERC20Gauges` directly, so the same check is on those two functions. The flywheel is deployed after the gauge token, so `rewards` is bound once from the flywheel constructor instead of an immutable on the manager. The clock is `mockNow` and the cycle length is 1000 seconds, so the comparison uses `_now() / gaugeCycleLength` (the contest formula) rather than `1 weeks`. `gaugeCycle` is seeded from `mockNow` at construction, matching `FlywheelGaugeRewards`; `setNow(CYCLE)` is moved before that deploy so the seed is the cycle of the initial `addGauge`. CREATE order is unchanged. The Remediation note about writing the re-added weight against the previous cycle is not what Maia shipped; the weight write is left as it was.
+
+**Verified with Foundry.** The patched copy is
+[patch/src/test/26047-h-13-re-adding-a-deprecated-gauge-in-a-new-epoch-before-call.sol](patch/src/test/26047-h-13-re-adding-a-deprecated-gauge-in-a-new-epoch-before-call.sol);
+[test/26047-h-13-re-adding-a-deprecated-gauge-in-a-new-epoch-before-call_patch.sol](test/26047-h-13-re-adding-a-deprecated-gauge-in-a-new-epoch-before-call_patch.sol)
+runs the same `Exploit` against it. From the registry folder:
+
+```bash
+cd 26047-h-13-re-adding-a-deprecated-gauge-in-a-new-epoch-before-call_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_readdedGauge_bricks_whale_rewards` (control, original code) | PASS: small allocation `33333333333333333333`, whale allocation `100000000000000000000`, `66666666666666666667` left after the small gauge, whale claim bricked |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `RewardsNotQueued`; total weight stays `4e18`; flywheel and whale reward balances stay 0; `whaleBricked` is false |
+| `test_patched_readdAfterQueuePaysBothGauges` (re-add after queue) | PASS: cycle 1 pays 25e18 and 75e18; cycle 2 pays the whale 100e18; add-before-queue reverts `RewardsNotQueued`; after queue the whale is paid 100e18 and the re-add gets 0 that cycle; cycle 4 pays 25e18 and 75e18 and the flywheel balance is 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed gauges. "Go to the fix" stops on the `RewardsNotQueued` check that rejects the re-add.
+
 ## How to reproduce
 
 ```bash

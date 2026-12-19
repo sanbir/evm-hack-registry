@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record the restore digest and reject a second use",
+  "summary": "`restore` records the signed digest and reverts with `replay` if that digest was already used. The same signature still pays 100 once; submitting it again does not transfer a second 100.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/40983-malicious-restoration-servers-can-replay-restoredata-message.md",
+    "note": "Spearbit's recommendation is to add a nonce to RestoreData, root the signature to one RestorationTX, or allow only one RestorationTX per account. The cited PDF path on spearbit/portfolio now 404s. The public kairos ethanos branch (core/types/restore_data.go at 20f5871e52 and EVM.Restore) still has no nonce and does not record the message, so this is the recommendation applied to the synthetic desk, not a shipped commit. A nonce inside the digest would reject the precomputed signature this model uses. The patch records that digest after the signer check. The PoC's control contract instead sets used[account], which also blocks a later different request; this patch does not."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40983-malicious-restoration-servers-can-replay-restoredata-message.sol",
+      "patched": "patch/src/test/40983-malicious-restoration-servers-can-replay-restoredata-message.sol"
+    }
+  ],
+  "test": "test/40983-malicious-restoration-servers-can-replay-restoredata-message_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "replay",
+    "label": "Reverts with replay: the second restore is rejected, so the server is not paid 200"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/40983-malicious-restoration-servers-can-replay-restoredata-message.sol",
+    "line": 39,
+    "occurrence": 5,
+    "title": "Fix: this digest was already used",
+    "text": "if (used[hash]) revert(\"replay\") reverts the second restore. The digest keccak256(abi.encode(account, 100)) was stored on the first call, so this call does not debit or transfer again."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/40983-malicious-restoration-servers-can-replay-restoredata-message.sol",
+      "line": 78,
+      "title": "The desk is given 200",
+      "text": "run() starts as before. The desk receives 200 of the token."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/40983-malicious-restoration-servers-can-replay-restoredata-message.sol",
+      "line": 79,
+      "title": "The signer is credited 200",
+      "text": "creditAccount sets the account's credit to 200. One signature authorizes a move of 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/40983-malicious-restoration-servers-can-replay-restoredata-message.sol",
+      "line": 80,
+      "title": "The same signature is packed",
+      "text": "The bytes are the precomputed signature over keccak256(abi.encode(account, 100)). Both restores use these bytes."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/40983-malicious-restoration-servers-can-replay-restoredata-message.sol",
+      "line": 81,
+      "title": "The first restore is submitted",
+      "text": "The signer matches the account and the digest is not yet recorded, so this call is the one allowed payment."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/40983-malicious-restoration-servers-can-replay-restoredata-message.sol",
+      "line": 42,
+      "title": "The first 100 is transferred",
+      "text": "used[hash] is set, credit drops by 100, and the desk transfers 100 to the server."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/40983-malicious-restoration-servers-can-replay-restoredata-message.sol",
+      "line": 84,
+      "title": "The same signature is submitted again",
+      "text": "The second restore uses the same account, amount, and signature."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/40983-malicious-restoration-servers-can-replay-restoredata-message.sol",
+      "line": 39,
+      "occurrence": 5,
+      "title": "Fix: the second use reverts",
+      "text": "used[hash] is already true, so the call reverts with replay. The revert rolls the whole run back: the server holds 0 and the credit write does not remain."
+    }
+  ]
+}

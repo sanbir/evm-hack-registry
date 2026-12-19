@@ -1,0 +1,17 @@
+--- a/test/27587-h-2-winning-agent-id-may-be-uninitialized-when-game-is-over.sol
++++ b/test/27587-h-2-winning-agent-id-may-be-uninitialized-when-game-is-over.sol
+@@ -50,8 +50,12 @@
+ 
+     function claimGrandPrize(address caller) external returns (uint256 paid) {
+         uint256 agentId = agents[1].agentId;
+-        // @> VULN: rank 1 was never swapped, so agentId is still 0. There is no owner for id 0 and the prize claim reverts.
+-        require(agentId != 0 && ownerOf[agentId] == caller, "not winner");
++        // FIX: an unswapped rank 1 keeps id 0. That slot is agent 1.
++        if (agentId == 0) agentId = 1;
++        address owner = ownerOf[agentId];
++        // No agent NFT here: the unswapped winner is stored on the rank.
++        if (owner == address(0)) owner = agents[1].owner;
++        require(owner != address(0) && owner == caller, "not winner");
+         paid = prize.balanceOf(address(this));
+         prize.transfer(caller, paid);
+     }

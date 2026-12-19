@@ -73,6 +73,47 @@ The buyer cannot purchase id 7. The sale collects 0 of the 1 ETH price. With min
 
 Use only `mint` or only `mintWithId` on a given `VibeERC721`, which is the MixBytes recommendation. The sale should be the only account allowed to mint ids inside its range.
 
+## Fix
+
+**Reserve `mintWithId` for the sale that is offering the id.** `NFTMintSaleMultiple` claims `VibeERC721`'s `minter` slot in its constructor, and that slot can be claimed only once. `buyNFT` still calls `mintWithId`. Storage layout and the external functions stay the same.
+
+```diff
+     function setMinter(address minter_) external {
++        require(minter == address(0), "minter set");
++        require(minter_ != address(0), "zero minter");
+         minter = minter_;
+     }
+
+         price = price_;
++        nft.setMinter(address(this));
+     }
+
+         uint256 tokenId = id;
+-        // @> VULN: mintWithId reverts when another minter already took this id.
++        // This sale is the only minter, so tokenId is still free.
+         nft.mintWithId(recipient, tokenId);
+```
+
+**Why it stops the exploit.** `run()` still sends 1 ETH and calls `mintWithId` for id 7. The sale already holds the minter slot, so that call reverts with `minter` before `buyNFT`. Id 7 stays unminted, `sold` stays 0, and `collected` stays 0. A later `buyNFT` of 1 ETH still mints id 7 to the buyer and the sale collects 1 ETH.
+
+**Provenance.** MixBytes recommended that one `VibeERC721` allow only `mint` or only `mintWithId` ([Vibe audit, finding 2](https://github.com/mixbytes/audits_public/blob/master/Vibe/README.md#2-nftmintsalemultiple-wont-work-if-other-minter-mints-tokens-with-an-id-intersected-with-the-id-range-on-sale)). The client acknowledged it as expected behavior for the UI to check, and the re-audit commit `985a4265` did not change either mint function. This reduction has no sequential `mint`, and the occupying caller uses `mintWithId`, so a mode flag would not stop the call the PoC makes. The control already shows the reservation that does: the sale is the only minter. `setMinter` is permissionless here and the exploit deploys the NFT, so `onlyOwner` would leave the attacker in charge; the claim is one-shot instead. There is no caller denylist.
+
+**Verified with Foundry.** Patched contracts: [patch/src/test/27820-nftmintsalemultiple-wont-work-if-other-minter-mints-tokens-w.sol](patch/src/test/27820-nftmintsalemultiple-wont-work-if-other-minter-mints-tokens-w.sol). Tests: [test/27820-nftmintsalemultiple-wont-work-if-other-minter-mints-tokens-w_patch.sol](test/27820-nftmintsalemultiple-wont-work-if-other-minter-mints-tokens-w_patch.sol).
+
+```bash
+cd 27820-nftmintsalemultiple-wont-work-if-other-minter-mints-tokens-w_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_intersecting_id_blocks_the_sale` (control, original code) | PASS: unsold 1 ETH, `collected` 0, the attacker owns id 7 |
+| `test_control_exclusive_minter_sells_the_id` (control, original code) | PASS: `sold` 1, `collected` 1 ETH, the buyer owns id 7 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `minter`; id 7 stays unminted; a later buy collects 1 ETH and the buyer owns id 7 |
+| `test_patched_exclusiveMinterStillSells` (functionality) | PASS: an intruder cannot replace the minter or mint id 7; the buyer owns id 7 and the sale collects 1 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. **Go to the fix** marks `require(msg.sender == minter, "minter")`, the check that reverts the occupying mint.
+
 ## How to reproduce
 
 ```bash

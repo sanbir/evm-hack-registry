@@ -125,6 +125,39 @@ Re-add only the granted principal, e.g. `treasury += (fundsAvailable * 9/10 -
 totalTokensRequested)`, or explicitly subtract the delegate rewards that were paid.
 Ajna confirmed the finding (dup #263); the judge raised it to High.
 
+## Fix
+
+**Leave paid delegate rewards out of the treasury surplus.** `_updateTreasury` now subtracts `fundsAvailable / 10` when `fundingVotePowerCast` is non-zero, then re-adds only what remains after `totalTokensRequested`. Nothing else changes: no new state, and the external interface is the same. This is the fix Ajna shipped ([ajna-grants PR 90](https://github.com/ajna-finance/ajna-grants/pull/90)).
+
+```diff
+-        // readd non distributed tokens to the treasury
+-        treasury += (fundsAvailable - totalTokensRequested); // @> VULN: re-adds the ~10% delegate-reward slice that was already paid out
++        uint256 totalDelegateRewards;
++        // Increment totalDelegateRewards by delegate rewards if anyone has voted during funding voting
++        if (_distributions[distributionId_].fundingVotePowerCast != 0) totalDelegateRewards = (fundsAvailable / 10);
++
++        // re-add non distributed tokens to the treasury
++        treasury += (fundsAvailable - totalTokensRequested - totalDelegateRewards);
+```
+
+**Why it stops the exploit.** The run grants 13.5M of a 15M GBC and pays 1.5M in delegate rewards, then requires the booked total to exceed the AJNA held. With the subtraction the re-add is `15M - 13.5M - 1.5M = 0`, so booked and held stay equal and `run()` reverts with `treasury must be over-accounted`. The revert rolls the period back: the contract still books and holds the 500M seed. Unused proposal tokens still return, and if nobody voted the unpaid 10% returns too, because that slice was never transferred.
+
+**Provenance.** Ajna's PR 90 subtracts `fundsAvailable / 10` only when `fundingVotePowerCast != 0`. The Code4rena recommendation always used `fundsAvailable * 9/10`, which would also drop the 10% when nobody voted and those tokens were never paid out. The patch keeps the reduced `GrantFund` and the name `totalTokensRequested`; the PR also renamed that accumulator to `totalTokenDistributed`. The PR comment says it increments `totalTokenDistributed`; the code sets `totalDelegateRewards`, and the comment here names that variable.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/20072-h-04-delegation-rewards-are-not-counted-toward-granting-fund.sol](patch/src/test/20072-h-04-delegation-rewards-are-not-counted-toward-granting-fund.sol). [test/20072-h-04-delegation-rewards-are-not-counted-toward-granting-fund_patch.sol](test/20072-h-04-delegation-rewards-are-not-counted-toward-granting-fund_patch.sol) runs the same `Exploit` against it. The original tests are the control.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_treasury_overAccounts_by_delegateRewards` (control, original code) | PASS: booked 486.5M, held 485M, gap 1.5M. `test_multiPeriod_drift_compounds` also PASS |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `treasury must be over-accounted`; book and held stay 500M |
+| `test_patched_surplusMatchesHeldAjna` (honest periods) | PASS: full grant booked = held = 485M (next GBC 14.55M); partial grant booked = 488.5M; no funding votes booked = 486.5M |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the surplus line that subtracts the delegate-reward slice.
+
 ## How to reproduce
 
 ```bash

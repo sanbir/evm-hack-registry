@@ -1,0 +1,94 @@
+--- a/test/26974-h-06-users-may-be-forced-into-long-lock-times-to-be-able-to.sol
++++ b/test/26974-h-06-users-may-be-forced-into-long-lock-times-to-be-able-to.sol
+@@ -249,64 +249,10 @@
+         (bool success,) = msg.sender.call{value: amountToSend}("");
+         require(success, "Failed to send CANTO");
+         emit Withdraw(msg.sender, amountToSend, LockAction.WITHDRAW, block.timestamp);
+-    }
+-
+-    /// @notice Delegate voting power / lock ownership to another address (or
+-    ///         back to `msg.sender` to undelegate).
+-    /// @dev @> VULN: the "only delegate to a longer (or equal) lock" check
+-    ///      below is meant to stop a lock's voting power from outliving its
+-    ///      backing CANTO, but it also blocks UNDELEGATING back to yourself
+-    ///      whenever your own lock happens to be even ONE SECOND shorter than
+-    ///      the delegatee's — which is the normal case whenever two locks were
+-    ///      created at different times, since VotingEscrow always resets the
+-    ///      lock duration to a fixed 5 years. The only way around it is to
+-    ///      extend your own lock (via increaseAmount/createLock semantics) by
+-    ///      up to the full 5-year LOCKTIME, just to get your own `end` back in
+-    ///      line — even if you only wanted your voting power back.
+-    ///      FIX (per the finding): `require(toLocked.end >= locked_.end, ...)`
+-    ///      — compare against the CALLER's own current lock, not the lock the
+-    ///      caller is moving power FROM.
+-    function delegate(address _addr) external nonReentrant {
+-        LockedBalance memory locked_ = locked[msg.sender];
+-        require(locked_.amount > 0, "No lock");
+-        require(locked_.delegatee != _addr, "Already delegated");
+-        int128 value = locked_.amount;
+-        address delegatee = locked_.delegatee;
+-        LockedBalance memory fromLocked;
+-        LockedBalance memory toLocked;
+-        locked_.delegatee = _addr;
+-        if (delegatee == msg.sender) {
+-            fromLocked = locked_;
+-            toLocked = locked[_addr];
+-        } else if (_addr == msg.sender) {
+-            fromLocked = locked[delegatee];
+-            toLocked = locked_;
+-        } else {
+-            fromLocked = locked[delegatee];
+-            toLocked = locked[_addr];
+-            locked[msg.sender] = locked_;
+-        }
+-        require(toLocked.amount > 0, "Delegatee has no lock");
+-        require(toLocked.end > block.timestamp, "Delegatee lock expired");
+-        require(toLocked.end >= fromLocked.end, "Only delegate to longer lock"); // @> VULN
+-        _delegate(delegatee, fromLocked, value, LockAction.UNDELEGATE);
+-        _delegate(_addr, toLocked, value, LockAction.DELEGATE);
+     }
+ 
+-    function _delegate(address addr, LockedBalance memory _locked, int128 value, LockAction action) internal {
+-        LockedBalance memory newLocked = _copyLock(_locked);
+-        if (action == LockAction.DELEGATE) {
+-            newLocked.delegated += value;
+-            emit Deposit(addr, uint256(int256(value)), newLocked.end, action, block.timestamp);
+-        } else {
+-            newLocked.delegated -= value;
+-            emit Withdraw(addr, uint256(int256(value)), action, block.timestamp);
+-        }
+-        locked[addr] = newLocked;
+-        if (newLocked.amount > 0) {
+-            _checkpoint(addr, _locked, newLocked);
+-        }
+-    }
++    // FIX: `delegate` and `_delegate` are removed (veRWA PR #5). Locks stay
++    // self-delegated from createLock; voting power cannot be moved.
+ 
+     function _copyLock(LockedBalance memory _locked) internal pure returns (LockedBalance memory) {
+         return LockedBalance({
+@@ -405,12 +351,12 @@
+     }
+ 
+     function delegateTo(VotingEscrow ve, address to) external {
+-        ve.delegate(to);
++        IVotingEscrowV1(address(ve)).delegate(to);
+     }
+ 
+     /// @return true if `delegate(self)` succeeded, false if it reverted.
+     function tryUndelegate(VotingEscrow ve) external returns (bool) {
+-        (bool ok,) = address(ve).call(abi.encodeWithSelector(VotingEscrow.delegate.selector, address(this)));
++        (bool ok,) = address(ve).call(abi.encodeWithSelector(IVotingEscrowV1.delegate.selector, address(this)));
+         return ok;
+     }
+ }
+@@ -422,3 +368,9 @@
+         ve.createLock{value: amount}(amount);
+     }
+ }
++
++/// @dev The pre-fix external entry point. Bob still sends `delegate(address)`
++///      (same selector and argument). The patched VotingEscrow no longer has it.
++interface IVotingEscrowV1 {
++    function delegate(address _addr) external;
++}

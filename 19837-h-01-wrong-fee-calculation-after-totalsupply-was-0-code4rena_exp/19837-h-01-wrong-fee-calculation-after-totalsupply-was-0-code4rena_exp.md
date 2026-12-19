@@ -93,6 +93,45 @@ Users who resupply after an empty period are charged fees for time during which 
 
 Set `lastFee = block.timestamp` before returning when `startSupply == 0`, or otherwise checkpoint the first resumed supply before fee calculation. Add a regression test covering burn-to-zero, first mint, and second mint.
 
+## Fix
+
+**Set lastFee when the basket supply is zero.** On the `totalSupply == 0` branch, `handleFees` now writes `lastFee = block.timestamp` and then returns. It still mints nothing for that call. The fee formula, storage layout, and external interface are unchanged.
+
+```diff
+     function handleFees() public {
+         uint256 startSupply = totalSupply;
+         if (startSupply == 0) {
+-            return; // @> VULN: lastFee is not updated while the basket is empty
+-            // FIX: set lastFee = block.timestamp before returning.
++            lastFee = block.timestamp; // FIX: checkpoint the empty interval, mint nothing
++            return;
+         }
+ 
+         uint256 timeDiff = (block.timestamp - lastFee);
+```
+
+**Why it stops the exploit.** The attack burns the whole supply, mints 100 ether, then mints 100 ether again in the same block. The first mint now sets `lastFee` to this block, so the second mint's `timeDiff` is 0 and the fee recipient's balance stays 0. `run()` then fails `require(mintedFees > 80_000, "stale fee was not minted")` and reverts. On the original code, Foundry's default timestamp makes that second mint add exactly 100,000 fee tokens and leaves `totalSupply` at 200 ether + 100,000. The patched sequence leaves the fee balance at 0 and `totalSupply` at exactly 200 ether.
+
+**Provenance.** This is the mitigation in Code4rena H-01 ([2021-12 defiProtocol report](https://code4rena.com/reports/2021-12-defiProtocol)): set `lastFee = block.timestamp` when `startSupply == 0`. Sponsor frank-beard confirmed the finding. The report records no fix commit, and the contest `Basket.sol` still returns on that branch without updating `lastFee`. The synthetic charges `timeDiff * feeRate` rather than the production supply-weighted formula; only the missing checkpoint is changed.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/19837-h-01-wrong-fee-calculation-after-totalsupply-was-0-code4rena.sol](patch/src/test/19837-h-01-wrong-fee-calculation-after-totalsupply-was-0-code4rena.sol);
+[test/19837-h-01-wrong-fee-calculation-after-totalsupply-was-0-code4rena_patch.sol](test/19837-h-01-wrong-fee-calculation-after-totalsupply-was-0-code4rena_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd audits/evm-hack-registry/19837-h-01-wrong-fee-calculation-after-totalsupply-was-0-code4rena_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: fee recipient receives 100,000 tokens; `totalSupply` is 200 ether + 100,000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `stale fee was not minted`; the same burn and two mints leave the fee balance at 0 and `totalSupply` at 200 ether |
+| `test_patched_emptyIntervalIsNotBilled` (functionality) | PASS: 6 seconds of live supply mint 600,000 fee tokens; a 1-day empty gap mints 0; the next 10 seconds mint 1,000,000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed basket. "Go to the fix" stops on the `lastFee = block.timestamp` write in the zero-supply branch.
+
 ## How to reproduce
 
 ```text

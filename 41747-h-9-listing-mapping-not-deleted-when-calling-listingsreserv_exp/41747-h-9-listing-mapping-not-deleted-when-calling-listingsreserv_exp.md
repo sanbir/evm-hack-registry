@@ -81,6 +81,44 @@ The reserver pays 1.2 collection tokens and does not receive the NFT. The filler
 
 Delete `_listings[collection][tokenId]` inside `reserve` when the old listing has an owner, in the same place `_fillListing` and `cancelListing` already delete it.
 
+## Fix
+
+**Clear the listing inside reserve.** After the seller is paid, `reserve` writes a zero `Listing` over `_listings[tokenId]` and then decrements `listingCount`. `owner`, `created`, `duration` and `floorMultiple` all become zero. The storage layout and the external interface stay the same. `ListingsFixed` is unchanged.
+
+```diff
+         collection.transferFrom(msg.sender, address(this), FLOOR);
+         protected[address(nft)][tokenId] = true;
+         reserver[address(nft)][tokenId] = msg.sender;
++        _listings[address(nft)][tokenId] = Listing(address(0), 0, 0, 0);
+         unchecked {
+-            // @> VULN: _listings[tokenId] is not deleted, so the listing is still fillable after the protected one is lifted
+             listingCount[address(nft)] -= 1;
+         }
+```
+
+**Why it stops the exploit.** `fillListings` requires `listing.owner != address(0)`. The cleared entry fails that check with `list`, so token 1199 is not transferred and `listingCount` is not decremented again. `run()` reverts with `list` and rolls the call back: the seller's balance stays 0, the reserver's balance stays 0, and the filler does not own the NFT. The same run on the original code pays the seller 0.4 collection tokens and leaves `listingCount` at `type(uint256).max`.
+
+**Provenance.** Sherlock H-9 ([issue 252](https://github.com/sherlock-audit/2024-08-flayer-judging/issues/252)) is labeled Sponsor Confirmed and Will Fix. The recommendation is `delete _listings[_collection][_tokenId]` inside `reserve`, where `_fillListing` and `cancelListings` already delete the entry. The contest snapshot of `Listings.sol` still omits that delete, and the issue has no fix commit. The sample in the issue is also missing a semicolon. Under this PoC's solc 0.8.27 via-IR, a `delete` of the storage struct emits the clearing stores with no source location, so the Playground cannot land on that line. Writing `Listing(address(0), 0, 0, 0)` zeroes the same four fields.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/41747-h-9-listing-mapping-not-deleted-when-calling-listingsreserv.sol](patch/src/test/41747-h-9-listing-mapping-not-deleted-when-calling-listingsreserv.sol);
+[test/41747-h-9-listing-mapping-not-deleted-when-calling-listingsreserv_patch.sol](test/41747-h-9-listing-mapping-not-deleted-when-calling-listingsreserv_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 41747-h-9-listing-mapping-not-deleted-when-calling-listingsreserv_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_stale_listing_pays_seller_twice` (control, original code) | PASS: seller holds 0.4 ether, reserver holds 8.8 ether, filler owns token 1199, `listingCount` is `type(uint256).max` |
+| `test_control_deleted_listing_cannot_be_filled` (original code, `ListingsFixed`) | PASS: the fill reverts with `list`, seller holds 0.2 ether, the NFT stays in the locker |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `list`; seller 0, reserver 0, `listingCount` 0, NFT owner is the zero address |
+| `test_patched_fillAndReserveWithdrawStillWork` (functionality) | PASS: a direct fill pays 0.2 ether and delivers the NFT; `reserve` pays 0.2 ether once and clears every listing field; `unlock` with `withdraw = true` gives the NFT to the reserver, who holds 8.8 ether; a later fill reverts with `list` and `listingCount` stays 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `Listings`. "Go to the fix" stops on the zero `Listing` write in `reserve`.
+
 ## How to reproduce
 
 ```bash

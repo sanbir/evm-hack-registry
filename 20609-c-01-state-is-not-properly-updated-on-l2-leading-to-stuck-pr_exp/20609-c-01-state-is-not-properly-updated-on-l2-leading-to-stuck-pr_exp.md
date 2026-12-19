@@ -90,6 +90,70 @@ The three late sleepers cannot be claimed. **300 PRIZE** and the three NFTs rema
 
 `addToParty` must send the cross-chain message that pushes the same ids into `party.sleepoors` on L2 before anyone relies on that length.
 
+## Fix
+
+**Message the new sleeper ids onto the L2 party.** `addToParty` still pushes the ids on L1, then calls `syncSleepers` so the same ids are appended to `party.sleepoors` on L2. `wakeSleeper`'s length check is unchanged. `L1Den` gains `l2` and `bundleId` after `sleepoors`; `L2Den`'s storage layout is unchanged, and `addToParty`'s arguments are unchanged. `L2DenFixed.mirror` is left as it was.
+
+```diff
+ contract L1Den {
+     uint256[] public sleepoors;
++    L2Den public l2;
++    uint256 public bundleId;
+
+-    /// Audited addToParty pushes on L1 and does not message L2.
++    /// One-time portal destination. This model has no second chain.
++    function bindL2(L2Den l2_, uint256 bundleId_) external {
++        require(address(l2) == address(0) && address(l2_) != address(0), "bind");
++        l2 = l2_;
++        bundleId = bundleId_;
++    }
++
++    /// addToParty pushes on L1 and messages the same ids onto L2.
+     function addToParty(uint256[] calldata ids) external {
++        require(address(l2) != address(0), "l2");
+         uint256 n = ids.length;
+         for (uint256 i = 0; i < n; i++) {
+             sleepoors.push(ids[i]);
+         }
++        l2.syncSleepers(bundleId, ids);
+     }
+ }
+
++    /// L2 side of the addToParty message: append the same sleeper ids.
++    function syncSleepers(uint256 bundleId, uint256[] calldata ids) external {
++        Party storage party = parties[bundleId];
++        uint256 n = ids.length;
++        for (uint256 i = 0; i < n; i++) {
++            party.sleepoors.push(ids[i]);
++        }
++    }
+
+         l2 = new L2Den(prize, nft);
++        l1.bindL2(l2, BUNDLE);
+```
+
+**Why it stops the exploit.** `Exploit.run` still calls `addToParty` with ids 8, 9 and 10. That call now appends them on L2, so `sleeperCount` is 10 rather than 7. The run then requires the length to still be 7 and reverts with `l2 stale`. The revert rolls the run back: the den's PRIZE balance is 0 and the claimer is paid 0, so the 300 PRIZE is not left stuck. Called directly, the same 7 seeded sleepers plus the 3 messaged ids all wake: `numUsed` is 10, the den's balance is 0, and the caller receives 1,000 PRIZE. Ids 8, 9 and 10 leave the den.
+
+**Provenance.** This is the message [Pashov C-01](https://github.com/solodit/solodit_content/blob/main/reports/Pashov/2023-06-01-BearCave.md) asks for: send the new sleepers to `party.sleepoors` on L2. The published `HibernationDen.addToParty` in [0xHoneyJar/honeyjar-contracts-v2](https://github.com/0xHoneyJar/honeyjar-contracts-v2/blob/9c20a8ddb651b7a9f55b592a48ab7e8732df1db5/src/HibernationDen.sol) (commit `9c20a8dd`, PR 12, 17 July 2023) still only pushes on the chain it is called on. Its comment says a cross-chain add must also add an empty sleeper on the other chain, and `script/06_AddToParty.s.sol` broadcasts that manual zero-sleeper call. That is an operator step, not a message from `addToParty`. This PoC is one chain and has no portal, so `bindL2` stands in for `setPortal`. The patched `Exploit` constructor calls it once, after the same four creates, and `addToParty` then calls `syncSleepers`. `addToParty` reverts with `l2` until that destination is set, so the L1 push cannot commit alone. `syncSleepers` is not restricted to a caller; this model has no portal role, and the patch adds no caller denylist.
+
+**Verified with Foundry.** The patched copy is
+[patch/src/test/20609-c-01-state-is-not-properly-updated-on-l2-leading-to-stuck-pr.sol](patch/src/test/20609-c-01-state-is-not-properly-updated-on-l2-leading-to-stuck-pr.sol);
+[test/20609-c-01-state-is-not-properly-updated-on-l2-leading-to-stuck-pr_patch.sol](test/20609-c-01-state-is-not-properly-updated-on-l2-leading-to-stuck-pr_patch.sol)
+runs the same `Exploit.run` against it.
+
+```bash
+cd 20609-c-01-state-is-not-properly-updated-on-l2-leading-to-stuck-pr_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_three_prizes_stay_stuck_on_l2` (control, original code) | PASS: L1 length 3, L2 length 7, 7 wakes pay 700 PRIZE, the 8th reverts, 3 NFTs and 300 PRIZE stay in the den |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `l2 stale`; den PRIZE is 0 and the claimer is paid 0 |
+| `test_patched_addedSleepersWake` (functionality) | PASS: L2 length 10, `numUsed` 10, den balance 0, caller receives 1000 PRIZE, ids 8–10 leave the den |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed dens. "Go to the fix" stops on the `party.sleepoors.push` inside `syncSleepers`.
+
 ## Sources
 
 - [AuditVault finding 20609](https://github.com/Auditware/AuditVault/blob/main/findings/20609-c-01-state-is-not-properly-updated-on-l2-leading-to-stuck-pr.md)

@@ -159,6 +159,49 @@ guaranteed to belong to the agent that is actually still active (as suggested
 in the report), or have `claimGrandPrize` directly identify the last active
 agent instead of trusting a fixed slot.
 
+## Fix
+
+**Pay the grand prize to the sole agent that is still active.** `claimGrandPrize` no longer reads `agents[1].agentId`. It asks `_soleActiveAgentId` for the id of the agent whose `active` flag is still set, then runs the same ownership check on that id. Storage layout and the external interface are unchanged, and the `activeAgents == 1` end condition in `startNewRound` is unchanged.
+
+```diff
+     function claimGrandPrize() external {
+         require(!prizeClaimed, "already claimed");
+         require(gameInfo.activeAgents == 1, "game not over");
+-        uint256 agentId = agents[1].agentId; // @> VULN: winner determined by fixed slot 1, not by who is actually still active
++        uint256 agentId = _soleActiveAgentId(); // the agent that is still active, not agents[1]
+         _assertAgentOwnership(agentId);
+         prizeClaimed = true;
+         prizeToken.mint(msg.sender, GRAND_PRIZE);
+     }
++
++    function _soleActiveAgentId() internal view returns (uint256) {
++        for (uint256 id = 1; id <= agentCount; ++id) {
++            if (!agents[id].active) continue;
++            return agents[id].agentId;
++        }
++        revert("no active agent");
++    }
+```
+
+**Why it stops the exploit.** The attack still escapes agents 1–5 and 7–11, leaving agent 6 active, and the honest player still calls `claimGrandPrize`. That call now returns agent 6, so the claim succeeds. `run()` then hits `require(!honestClaimSucceeded, "harm not demonstrated: honest player could claim")` and reverts. The mint rolls back: the attacker and the honest player both hold 0 LOOKS, and `activeAgents` is back to 11. Called on its own, the same end state pays the honest player 1000e18 LOOKS and rejects the owner of escaped slot 1 with `NotAgentOwner`.
+
+**Provenance.** Sherlock's recommendation on [issue 98](https://github.com/sherlock-audit/2023-10-looksrare-judging/issues/98) is to start one more round before the real end so wounded agents are cleared and ids are reordered. The sponsor linked [PR 154](https://github.com/LooksRare/contracts-infiltration/pull/154); that repository returns 404, so the shipped diff is not copied here. This reduction has no rounds and no rank array separate from mint id, and `_assertAgentOwnership` looks the owner up at `agents[agentId]`, so swapping slots would check the wrong record. Duplicate [issue 96](https://github.com/sherlock-audit/2023-10-looksrare-judging/issues/96) asks to update indexes one last time so the prize follows the last living agent. Selecting that agent inside `claimGrandPrize` is that outcome for this model.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/27588-h-3-attacker-can-steal-reward-of-actual-winner-by-force-endi.sol](patch/src/test/27588-h-3-attacker-can-steal-reward-of-actual-winner-by-force-endi.sol). [test/27588-h-3-attacker-can-steal-reward-of-actual-winner-by-force-endi_patch.sol](test/27588-h-3-attacker-can-steal-reward-of-actual-winner-by-force-endi_patch.sol) runs the same `Exploit` against it. From this folder:
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: attacker holds 1000e18 LOOKS, honest player holds 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `harm not demonstrated: honest player could claim`; attacker LOOKS 0, honest LOOKS 0, `activeAgents` 11 |
+| `test_patched_lastActiveAgentReceivesGrandPrize` (functionality) | PASS: honest player receives 1000e18 LOOKS; slot-1 owner reverts `NotAgentOwner` and holds 0 |
+| `test_patched_slotOneSurvivorStillPaid` (functionality) | PASS: sole survivor at slot 1 receives 1000e18 LOOKS |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. **Go to the fix** highlights the `return` in `_soleActiveAgentId` that yields the still-active agent's id.
+
 ## How to reproduce
 
 ```bash

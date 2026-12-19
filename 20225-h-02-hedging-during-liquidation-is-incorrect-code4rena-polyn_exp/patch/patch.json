@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Do not hedge the pool during liquidation",
+  "summary": "`LiquidityPool.liquidate` returns without calling `_hedge` or adding hedge fees to `usedFunds`. Exchange still reduces the short and burns the same amount of powerPerp, which already leaves pool skew unchanged, so the pool does not open an extra perp or pay `HEDGE_FEE`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2023-03-polynomial",
+    "note": "Code4rena H-02 (KIntern_NA, issue 214) says not to hedge the LiquidityPool during liquidation. Sponsor mubaris confirmed; the issue comment and the report contain no fix diff. The contest repo code-423n4/2023-03-polynomial is no longer public (404). The patch removes the _hedge call and the usedFunds fee booking from this synthetic LiquidityPool.liquidate. Exchange._liquidate is unchanged. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20225-h-02-hedging-during-liquidation-is-incorrect-code4rena-polyn.sol",
+      "patched": "patch/src/test/20225-h-02-hedging-during-liquidation-is-incorrect-code4rena-polyn.sol"
+    }
+  ],
+  "test": "test/20225-h-02-hedging-during-liquidation-is-incorrect-code4rena-polyn_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "over-hedged",
+    "label": "Reverts with over-hedged: hedgePosition stays 0 and the pool keeps its 1000e18 FEE"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 111,
+    "title": "Fix: liquidate returns without hedging",
+    "text": "LiquidityPool.liquidate checks the caller is Exchange and returns. It does not call _hedge and it does not add HEDGE_FEE to usedFunds, so hedgePosition stays 0 and the 1000e18 FEE treasury is not touched."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 207,
+      "title": "Same attack: the short is liquidated",
+      "text": "run() calls Exchange.liquidate(1, 400e18), the same debtRepaying as before. The short is reduced and powerPerp is burned by that amount."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 159,
+      "title": "Exchange still notifies the pool",
+      "text": "After the short is reduced, _liquidate still calls pool.liquidate(debtRepaying). The pool hook runs; what it does with that amount is what changed."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 111,
+      "title": "Fix: liquidate returns without hedging",
+      "text": "The pool checks the caller and returns. _hedge is not called, hedgePosition stays 0, and no HEDGE_FEE leaves the treasury."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 160,
+      "title": "powerPerp is still burned",
+      "text": "Exchange burns 400e18 powerPerp from the liquidator. Short inventory and powerPerp moved together, so the pool's skew did not change."
+    },
+    {
+      "contract": "exploit",
+      "line": 210,
+      "title": "The short did shrink",
+      "text": "totalShorts dropped by 400e18. That check passes. The hedge book did not move with it."
+    },
+    {
+      "contract": "exploit",
+      "line": 214,
+      "title": "The over-hedge check reverts",
+      "text": "run() requires hedgePosition to have increased by 400e18. It is still 0, so the require reverts with over-hedged. The fee sink receives nothing and the pool keeps its 1000e18 FEE."
+    }
+  ]
+}

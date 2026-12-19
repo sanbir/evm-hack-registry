@@ -1,0 +1,23 @@
+--- a/test/19588-reentrancy-vulnerabilities-may-drain-tokens-sigmaprime-none.sol
++++ b/test/19588-reentrancy-vulnerabilities-may-drain-tokens-sigmaprime-none.sol
+@@ -96,18 +96,15 @@
+         ownerOf[vestId] = recipient;
+     }
+ 
+-    // Verbatim pre-fix body (sushiswap/furo b422ac07). delete is after both transfers.
++    // sushiswap/furo#17: delete the vest before either transfer.
+     function stopVesting(uint256 vestId, bool toBentoBox) external virtual {
+         Vest memory vest = vests[vestId];
+         if (vest.owner != msg.sender) revert NotOwner();
+         uint256 canClaim = _balanceOf(vest) - vest.claimed;
+         uint256 returnAmount = (vest.cliffAmount + (vest.steps * vest.stepAmount)) - canClaim;
+-        // @> VULN: both _transferToken calls run before delete vests[vestId]
++        delete vests[vestId]; // FIX: clear the row before either external transfer
+         _transferToken(address(vest.token), address(this), ownerOf[vestId], canClaim, toBentoBox);
+-
+         _transferToken(address(vest.token), address(this), msg.sender, returnAmount, toBentoBox);
+-
+-        delete vests[vestId];
+     }
+ 
+     function _balanceOf(Vest memory vest) internal view returns (uint256 claimable) {

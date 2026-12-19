@@ -87,6 +87,43 @@ The router's treasury pays 320 TKA for 20 TKB. The fair TWAP payment is 20 TKA. 
 
 Do not pay a spot reserve ratio that a flash loan can set in the same transaction. Use a TWAP or the post-loan price, or the report's `_preventSameTxOrigin` guard so one origin cannot manipulate and trade in one transaction.
 
+## Fix
+
+**Pay the stored TWAP instead of the spot reserve ratio.** `buyAtSpot` takes the token B in, then sets `paid` to `bAmount * twapPrice / 1 ether`. `twapPrice` is the value already stored on the router, 1 TKA per TKB. The reserve reads are gone. No state variable is added, removed, or retyped, and the external interface is unchanged.
+
+```diff
+     function buyAtSpot(uint256 bAmount) external returns (uint256 paid) {
+-        uint256 reserveA = pool.reserveA();
+-        uint256 reserveB = pool.reserveB();
+-        // @> VULN: pays the spot reserve ratio inside the same tx as a flash-loan swap; no TWAP and no same-tx origin guard
+-        // FIX: require(block.number > _lastSwapBlock[tx.origin]) or pay twapPrice / the post-loan price
+-        uint256 price = reserveA * 1 ether / reserveB;
+-        paid = bAmount * price / 1 ether;
+         Token(address(pool.b())).transferFrom(msg.sender, address(this), bAmount);
++        // The stored TWAP, not reserveA/reserveB. A flash loan can set the spot ratio in this transaction.
++        paid = bAmount * twapPrice / 1 ether;
+         a.transfer(msg.sender, paid);
+     }
+```
+
+**Why it stops the exploit.** The same `run()` still borrows 3,000 TKA, moves the pool to 4,000/250, and sells 20 TKB. The treasury pays 20 TKA, not 320. Swapping the remaining 730 TKB back leaves the caller with `2999591836734693877552` wei, which is `408163265306122448` wei short of the 3,000 TKA repayment. The lender's `transferFrom` underflows, `run()` reverts, and the revert rolls the call back: the treasury still holds 1,000 TKA, the attacker holds 0, and the lender still holds 3,000 TKA.
+
+**Provenance.** MixBytes' sample for this finding is a same-block `tx.origin` lock, `_preventSameTxOrigin`, and the report marks the finding fixed in [cover-peripheral@492741bc](https://github.com/CoverProtocol/cover-peripheral/commit/492741bc6a4179231f389505b13624535126ba20). That repository returns 404, so the shipped diff was not copied. The sample is a caller restriction, and this patch does not add one. On this reduction the pool is a separate contract and `buyAtSpot` runs once, so that lock would not reject the call. The amount the router pays is the cause, so `buyAtSpot` uses the stored `twapPrice`, the price the PoC's own control path already pays.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/28662-it-is-possible-to-carry-out-attacks-to-manipulate-pools-with.sol](patch/src/test/28662-it-is-possible-to-carry-out-attacks-to-manipulate-pools-with.sol). [test/28662-it-is-possible-to-carry-out-attacks-to-manipulate-pools-with_patch.sol](test/28662-it-is-possible-to-carry-out-attacks-to-manipulate-pools-with_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_flash_loan_spot_price_pays_attacker` (control, original code) | PASS: spot payment 320 TKA, profit `299591836734693877552` wei |
+| `test_patched_exploitBlocked` (same `run()`, patched code) | PASS: `run()` reverts with an arithmetic underflow; treasury stays at 1,000 TKA, attacker balance stays 0, lender keeps 3,000 TKA |
+| `test_patched_buyAtSpotPaysTwap` (functionality) | PASS: a fair sale pays 20 TKA, a second sale in the same block pays 20 TKA, and after reserves move to 4,000/250 the sale still pays 20 TKA. The round trip then holds `2999591836734693877552` wei, short `408163265306122448` wei of 3,000 TKA |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed router. "Go to the fix" stops on `paid = bAmount * twapPrice / 1 ether`.
+
 ## How to reproduce
 
 ```bash

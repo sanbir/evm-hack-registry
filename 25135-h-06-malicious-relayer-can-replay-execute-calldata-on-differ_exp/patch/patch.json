@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject execute unless this facet is the destination domain",
+  "summary": "`execute` now requires `CallParams.destinationDomain` to equal this facet's `domain` before the transfer is marked spent or liquidity is sent, the check Connext shipped in bc241f8. A signature for domain 10 still pays the Optimism facet and reverts on Polygon.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/connext/nxtp/commit/bc241f8d9ca5ca7d9598c7b40affa9a416580cc6",
+    "note": "Sponsor Layne Haber confirmed the missing s.domain check and rejected the sequencer-signature recommendation. Commit bc241f8 adds `if (_args.params.destinationDomain != s.domain) revert BridgeFacet__execute_wrongDomain();` in `_executeSanityChecks`, before the transfer is spent. This model has no custom errors, so the same comparison is `require(..., \"domain\")` at the start of `execute`. `BridgeFacetFixed` is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/25135-h-06-malicious-relayer-can-replay-execute-calldata-on-differ.sol",
+      "patched": "patch/src/test/25135-h-06-malicious-relayer-can-replay-execute-calldata-on-differ.sol"
+    }
+  ],
+  "test": "test/25135-h-06-malicious-relayer-can-replay-execute-calldata-on-differ_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "domain",
+    "label": "Reverts with domain: Polygon pays nothing, and the Optimism payout rolls back with the call"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 106,
+    "title": "Fix: Polygon is not the destination domain",
+    "text": "`require(destinationDomain == domain)` fails: this facet's domain is 137 and the signed destination is 10. `execute` reverts with `domain` before the transfer id is marked spent and before any USDC moves. The revert unwinds `run()`, so the Optimism payout rolls back and both facets keep their 1000 USDC."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 200,
+      "title": "Same call: the signed transfer is submitted to Optimism",
+      "text": "`run()` still builds a transfer id for destination domain 10 and calls `optimism.execute` with the Optimism local asset."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 106,
+      "title": "Optimism's domain matches, so the check passes",
+      "text": "This facet's `domain` is 10, equal to `CallParams.destinationDomain`. The new require passes and execution continues."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 113,
+      "title": "Optimism pays its 1000 USDC",
+      "text": "The signature matches and this domain has not spent the id, so 1000 USDC is transferred. That payout is still inside `run()`."
+    },
+    {
+      "contract": "exploit",
+      "line": 205,
+      "title": "The same signature is submitted on Polygon",
+      "text": "`local` is switched to the Polygon representation. `previewTransferId` is unchanged, and `polygon.execute` is called with destination domain still 10."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 106,
+      "title": "Fix: Polygon reverts because it is not the destination",
+      "text": "Polygon's `domain` is 137. The require reverts with `domain` before `executed` is set and before USDC moves. `run()` reverts, the Optimism payout rolls back, and each facet still holds 1000 USDC."
+    }
+  ]
+}

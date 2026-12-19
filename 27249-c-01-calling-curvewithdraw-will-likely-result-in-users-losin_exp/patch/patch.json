@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Wrap the ETH that Curve.withdraw receives from remove_liquidity",
+  "summary": "Curve.withdraw now wraps any native ETH that remove_liquidity sends back into WETH, the same way withdrawOneCoinI and withdrawOneCoinU already do, so the user can unwrapWETH9 it instead of leaving it for the owner.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/matinkaboli/pino-contract-v1/commit/976b1df4c76b9951d67215159cec1289e2188921",
+    "note": "Pashov C-01 recommended wrapping ETH in withdraw the same way as withdrawOneCoinI/U. Pino shipped that function body in commit 976b1df4 (\"fix: c 01 calling curve withdraw can result in users losing ETH\"). The patch copies it verbatim. nitolabs/pino-contract is private; the audited tree and this fix commit are in matinkaboli/pino-contract-v1."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27249-c-01-calling-curvewithdraw-will-likely-result-in-users-losin.sol",
+      "patched": "patch/src/test/27249-c-01-calling-curvewithdraw-will-likely-result-in-users-losin.sol"
+    }
+  ],
+  "test": "test/27249-c-01-calling-curvewithdraw-will-likely-result-in-users-losin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "victim unexpectedly recovered ETH",
+    "label": "Reverts with victim unexpectedly recovered ETH: withdraw wraps the 1 ETH to WETH, unwrapWETH9 pays the victim, and the owner never reaches withdrawAdmin"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/27249-c-01-calling-curvewithdraw-will-likely-result-in-users-losin.sol",
+    "line": 1302,
+    "occurrence": 1,
+    "title": "Fix: the ETH from remove_liquidity is wrapped to WETH",
+    "text": "remove_liquidity has just sent 1 ETH natively to the router. balanceAfter is 1 ETH above balanceBefore, so withdraw deposits that 1 ETH into WETH. unwrapWETH9 then pays the victim, and the attack's require that the victim recovered nothing reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/27249-c-01-calling-curvewithdraw-will-likely-result-in-users-losin.sol",
+      "line": 1603,
+      "title": "User supplies ETH liquidity via Pino",
+      "text": "The victim, pre-funded with 1 ETH, deposits it through the router. The pool mints 1 LP to the router, the same way as the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27249-c-01-calling-curvewithdraw-will-likely-result-in-users-losin.sol",
+      "line": 1608,
+      "title": "Victim withdraws the LP",
+      "text": "tryExit calls Curve.withdraw for the full 1 LP. remove_liquidity returns the 1 ETH as native ETH to the router."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/27249-c-01-calling-curvewithdraw-will-likely-result-in-users-losin.sol",
+      "line": 1302,
+      "title": "Fix: the returned ETH is wrapped to WETH",
+      "text": "withdraw measures the ETH balance around remove_liquidity and deposits the 1 ETH increase into WETH. The router holds 1 WETH and 0 native ETH."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/27249-c-01-calling-curvewithdraw-will-likely-result-in-users-losin.sol",
+      "line": 1609,
+      "title": "The attack reverts because the user was paid",
+      "text": "unwrapWETH9 sends that 1 ETH to the victim. run() then requires the victim's balance to be 0 and reverts with victim unexpectedly recovered ETH. withdrawAdmin never runs, so the owner captures nothing."
+    }
+  ]
+}

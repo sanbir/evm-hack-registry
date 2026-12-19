@@ -79,6 +79,66 @@ The protocol's 250 TOK fee is locked in `MarketFactory`. The treasury is not pai
 
 Add a withdraw on `MarketFactory` that pushes the token balance to the treasury, or pay the treasury directly inside `claimFee` instead of paying the factory. The audited fix added an owner claim path for these funds.
 
+## Fix
+
+**Pay the protocol fee to the factory owner.** `claimFee` pays `factory().owner()` instead of the factory, and `MarketFactory.fund` is removed. This is the fix Perennial shipped ([perennial-v2#79](https://github.com/equilibria-xyz/perennial-v2/pull/79)). Storage gains one `owner` variable after the existing fields. `claimFee`'s oracle, risk, and donation branches are unchanged. The synthetic factory did not inherit the real `Factory` owner, so `owner` is set to the deployer in the constructor.
+
+```diff
+ interface IMarketFactory {
+     function oracleFactory() external view returns (address);
++    function owner() external view returns (address);
+ }
+
+-        if (_claimFee(address(factory()), newGlobal.protocolFee)) newGlobal.protocolFee = UFixed6Lib.ZERO;
++        if (_claimFee(IMarketFactory(address(factory())).owner(), newGlobal.protocolFee)) newGlobal.protocolFee = UFixed6Lib.ZERO;
+
+     mapping(address => bool) private _instances;
++    address public owner;
+
+     constructor(address oracleFactory_) {
+         oracleFactory = oracleFactory_;
++        owner = msg.sender;
+     }
+
+     function register(address market) external {
+         _instances[market] = true;
+     }
+-
+-    function fund(IMarket market) external {
+-        if (!instances(IInstance(address(market)))) revert FactoryNotInstanceError();
+-        market.claimFee();
+-    }
+```
+
+The patched `Exploit` still sends `fund(IMarket)`. It goes through a one-function interface, because the patched factory no longer declares that function:
+
+```diff
+-        factory.fund(market);
++        IMarketFactoryV1(address(factory)).fund(market);
+```
+
+**Why it stops the exploit.** `run()` calls `fund(market)` with the same selector as before. The patched factory has no `fund` and no fallback, so the call reverts with empty data and `run()` reverts with it. `claimFee` never runs. The market still holds 250000000000000000000 TOK, `protocolFee` stays 250000000000000000000, and the factory balance stays 0. The owner later calls `claimFee` directly and receives that 250000000000000000000 TOK. The factory balance stays 0 on that claim as well.
+
+**Provenance.** Sherlock recommended a `withdraw` that sends the factory balance to the treasury. Perennial instead changed the protocol-fee receiver to `factory().owner()` and deleted `fund` (PR 79, merge `663fab9`). The Remediation note above calls this an owner claim path; it is not a new withdraw. The PoC's `TREASURY` constant is only the destination of the unpatched control's `withdraw`. The shipped recipient is the factory owner. The synthetic `MarketFactory` had no owner, so the patch adds one and sets it to the deployer, which is how the real factory's ownable base initializes.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/24301-h-3-protocol-fee-from-marketsol-is-locked-sherlock-none-pere.sol](patch/src/test/24301-h-3-protocol-fee-from-marketsol-is-locked-sherlock-none-pere.sol);
+[test/24301-h-3-protocol-fee-from-marketsol-is-locked-sherlock-none-pere_patch.sol](test/24301-h-3-protocol-fee-from-marketsol-is-locked-sherlock-none-pere_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 24301-h-3-protocol-fee-from-marketsol-is-locked-sherlock-none-pere_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_protocol_fee_locks_in_the_factory` (control, original code) | PASS: factory holds 250000000000000000000 TOK, treasury 0, market 0, `protocolFee` 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; market holds 250000000000000000000 TOK, factory 0, `protocolFee` 250000000000000000000 |
+| `test_patched_ownerClaimsProtocolFee` (functionality) | PASS: a stranger's `claimFee` and a call to `fund` leave the 250 TOK escrowed; the owner then receives 250000000000000000000 TOK and the factory balance stays 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed factory. "Go to the fix" stops on the `fund` call, which now reverts.
+
 ## How to reproduce
 
 ```bash

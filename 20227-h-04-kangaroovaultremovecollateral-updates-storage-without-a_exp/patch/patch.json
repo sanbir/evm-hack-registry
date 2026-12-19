@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pull the removed collateral back from the Exchange",
+  "summary": "`removeCollateral` now calls `EXCHANGE.removeCollateral` after it decrements `usedFunds` and `positionData.totalCollateral`. The 1e18 is transferred back to the vault, so the books match the Exchange and close no longer strands that slice.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2023-03-polynomial",
+    "note": "Code4rena H-04 (finding 20227, primary issue 189) recommends calling EXCHANGE.removeCollateral(positionData.positionId, collateralToRemove) after the accounting updates and before the event. The published sample omits the semicolon; the patch includes it. Polynomial (mubaris) confirmed the finding via duplicate issue 111 and the judge raised it to High. The contest repo code-423n4/2023-03-polynomial has been taken down, and no public Polynomial repository still contains KangarooVault, so there is no shipped fix commit to copy. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20227-h-04-kangaroovaultremovecollateral-updates-storage-without-a.sol",
+      "patched": "patch/src/test/20227-h-04-kangaroovaultremovecollateral-updates-storage-without-a.sol"
+    }
+  ],
+  "test": "test/20227-h-04-kangaroovaultremovecollateral-updates-storage-without-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "vault wrongly received removed collateral",
+    "label": "Reverts with vault wrongly received removed collateral: the 1e18 comes back, so the PoC's require that the vault received nothing fails and the run rolls back"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 197,
+    "title": "Fix: the Exchange sends the collateral back",
+    "text": "After usedFunds and positionData.totalCollateral drop by 1e18, removeCollateral calls EXCHANGE.removeCollateral(positionId, 1e18). The Exchange transfers that 1e18 sUSD to the vault. The books and the custody balance move together."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 245,
+      "title": "Same run: the vault posts 3e18",
+      "text": "run() starts as before. addCollateral transfers all 3e18 of the vault's sUSD to the Exchange and records totalCollateral = 3e18, usedFunds = 3e18."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 181,
+      "title": "Accounting: totalCollateral increased",
+      "text": "addCollateral increments positionData.totalCollateral by 3e18. The Exchange now custodies that 3e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 251,
+      "title": "Admin removes 1e18",
+      "text": "The admin calls removeCollateral(1e18) on the healthy position, the same call as the vulnerable run."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 193,
+      "title": "Health check passes",
+      "text": "require(totalCollateral >= minColl + collateralToRemove): 3e18 >= 1.2e18 + 1e18, so the removal is allowed."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 197,
+      "title": "Fix: 1e18 is pulled back from the Exchange",
+      "text": "EXCHANGE.removeCollateral(positionId, 1e18) transfers 1e18 sUSD to the vault. usedFunds and totalCollateral are already 2e18, so the books match the 2e18 still in the Exchange."
+    },
+    {
+      "contract": "exploit",
+      "line": 254,
+      "title": "The PoC's 'nothing came back' check reverts",
+      "text": "run() requires the vault balance to still be 0. It is 1e18, so the require reverts with vault wrongly received removed collateral. The whole run rolls back: the vault keeps its 3e18 and the Exchange holds 0."
+    }
+  ]
+}

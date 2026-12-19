@@ -71,6 +71,43 @@ function request(address) external {
 
 Fixed in [equilibria-xyz/perennial-v2#57](https://github.com/equilibria-xyz/perennial-v2/pull/57).
 
+## Fix
+
+**Stamp oracle requests with `current()` instead of `block.timestamp`.** `PythOracle.request` reads `current()` into `currentTimestamp` and pushes that value, keeping the original `!=` duplicate check. That is the only change: the storage layout and the external interface stay as they are. This is the fix Perennial shipped ([perennial-v2#57](https://github.com/equilibria-xyz/perennial-v2/pull/57), commit `dbf04a0`).
+
+```diff
+     function request(address) external {
+-        if (versionList.length == 0 || versionList[versionList.length - 1] != block.timestamp) {
+-            // @> VULN: request key is block.timestamp, not current(), so the price misses the position
+-            versionList.push(block.timestamp);
++        uint256 currentTimestamp = current();
++        if (versionList.length == 0 || versionList[versionList.length - 1] != currentTimestamp) {
++            versionList.push(currentTimestamp);
+         }
+     }
+```
+
+**Why it stops the exploit.** With granularity 100 and `block.timestamp` 1, the pending position is stamped 100. The request now stores 100 as well. `commitRequested` writes the price at 100, `oracle.at(100)` is valid, and the close is applied: the long goes to 0 and the trader receives the 1,000 collateral back. `run()` then fails `require(market.closeIgnored(), "close was applied")`. The whole run reverts, so no market is left holding the 1,000 collateral.
+
+**Provenance.** Perennial's [PR 57](https://github.com/equilibria-xyz/perennial-v2/pull/57) (commit `dbf04a0`, "use correct current") substitutes `current()` for `block.timestamp` and keeps `!=`. The Sherlock recommendation, quoted in Remediation above, also changes the comparison to `<`. This patch follows the shipped `!=` body. `onlyAuthorized` stays omitted, as in the synthetic oracle: the market is the only caller, and a caller check would not fix the timestamp mismatch. `PythOracleFixed` in the original file is the control and is unchanged; it still uses the recommendation's `<` comparison. With this oracle's fixed granularity the two comparisons accept the same close.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/24299-h-1-oracle-request-timestamp-and-pending-position-timestamp.sol](patch/src/test/24299-h-1-oracle-request-timestamp-and-pending-position-timestamp.sol);
+[test/24299-h-1-oracle-request-timestamp-and-pending-position-timestamp_patch.sol](test/24299-h-1-oracle-request-timestamp-and-pending-position-timestamp_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_close_ignored_collateral_locked` (control, original code) | PASS: long still 1,000,000, close ignored, market holds 1,000 ether, trader holds 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `close was applied`; the same open, commit, close and settle returns 1,000 ether to the trader, market holds 0, request key 100 |
+| `test_patched_closeReturnsCollateral` (functionality) | PASS: same-block close returns 1,000 ether; at timestamp 101 the next request key is 200 and that close returns the second 1,000, trader holds 2,000 ether |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed oracle. "Go to the fix" stops on `currentTimestamp = current()`.
+
 ## References
 
 - AuditVault: https://github.com/Auditware/AuditVault/blob/main/findings/24299-h-1-oracle-request-timestamp-and-pending-position-timestamp.md

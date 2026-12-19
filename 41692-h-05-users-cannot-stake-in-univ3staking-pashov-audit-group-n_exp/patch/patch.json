@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Implement onERC721Received so stake can receive the LP NFT",
+  "summary": "`UniswapV3Staking` implements `onERC721Received` and returns `msg.sig`. The position manager accepts that selector, so `stake` custodies token 7 and records liquidity 1,000,000 instead of reverting `UNSAFE_RECIPIENT`. `Exploit.run` then reverts on its own check that the stake failed.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Dyad-security-review.md",
+    "note": "Pashov H-05 recommends onERC721Received returning msg.sig. The fixes-review tree fe10994 does not add it: 0e11e2cd only moves the unstake transfer after delete stakes, and fe10994 caches tokenId. UniswapV3Staking.sol is absent on main. The patch copies the recommended function onto UniswapV3Staking. UniswapV3StakingFixed, which the control test already uses, is left unchanged. No caller check."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41692-h-05-users-cannot-stake-in-univ3staking-pashov-audit-group-n.sol",
+      "patched": "patch/src/test/41692-h-05-users-cannot-stake-in-univ3staking-pashov-audit-group-n.sol"
+    }
+  ],
+  "test": "test/41692-h-05-users-cannot-stake-in-univ3staking-pashov-audit-group-n_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stake did not revert",
+    "label": "Reverts with stake did not revert: stake accepts token 7 and records liquidity 1,000,000, so the exploit's check that the transfer failed does not hold"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 129,
+    "title": "Fix: onERC721Received returns the receiver selector",
+    "text": "onERC721Received returns msg.sig, the selector PositionManager.safeTransferFrom requires. The owner write for token 7 is kept, and stake stores liquidity 1,000,000 with isStaked true. run() then fails require(!ok) with stake did not revert."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "The user is credited 1,000,000 LP",
+      "text": "run() starts as before. Mint sends the position size to the user before stake is attempted."
+    },
+    {
+      "contract": "exploit",
+      "line": 186,
+      "title": "The user approves the staking contract for token 7",
+      "text": "The caller owns token 7, so UniswapV3Staking becomes the approved operator for the safe transfer."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 107,
+      "title": "stake checks the note owner",
+      "text": "dnft.ownerOf(noteId) is the user, so the call is allowed to continue."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 113,
+      "title": "The position liquidity is 1,000,000",
+      "text": "positions() is non-zero, so the empty-position require does not revert."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 116,
+      "title": "safeTransferFrom calls onERC721Received",
+      "text": "The staking contract is the recipient. The new receiver is what the position manager calls next."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 129,
+      "title": "Fix: the receiver returns its selector",
+      "text": "return msg.sig matches the selector the position manager checks. The transfer of token 7 stays, and stake records liquidity 1,000,000 with isStaked true."
+    },
+    {
+      "contract": "exploit",
+      "line": 194,
+      "title": "run() reverts because the stake succeeded",
+      "text": "ok is true, so require(!ok, \"stake did not revert\") fails. The whole run reverts, including the 1,000,000 LP mint."
+    }
+  ]
+}

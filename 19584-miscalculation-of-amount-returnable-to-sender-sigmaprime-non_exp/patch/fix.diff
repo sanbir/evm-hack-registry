@@ -1,0 +1,17 @@
+--- a/test/19584-miscalculation-of-amount-returnable-to-sender-sigmaprime-non.sol
++++ b/test/19584-miscalculation-of-amount-returnable-to-sender-sigmaprime-non.sol
+@@ -63,10 +63,10 @@
+     function cancelStream() external {
+         Stream memory s = stream;
+         uint256 timeDelta = block.timestamp - s.startTime;
+-        uint256 recipientBalance =
+-            ((s.depositedShares * timeDelta) / (s.endTime - s.startTime)) - uint256(s.withdrawnShares);
+-        // @> VULN: recipientBalance already subtracted withdrawnShares, so the sender is paid those shares again
+-        uint256 senderBalance = uint256(s.depositedShares) - recipientBalance;
++        uint256 streamed = (s.depositedShares * timeDelta) / (s.endTime - s.startTime);
++        uint256 recipientBalance = streamed - uint256(s.withdrawnShares);
++        // FIX: sender keeps only the shares that have not streamed
++        uint256 senderBalance = uint256(s.depositedShares) - streamed;
+         token.transfer(s.sender, senderBalance);
+         token.transfer(s.recipient, recipientBalance);
+         senderBalancePaid = senderBalance;

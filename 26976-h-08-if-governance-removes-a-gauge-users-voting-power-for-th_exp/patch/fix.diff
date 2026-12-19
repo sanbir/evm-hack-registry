@@ -1,0 +1,11 @@
+--- a/test/26976-h-08-if-governance-removes-a-gauge-users-voting-power-for-th.sol
++++ b/test/26976-h-08-if-governance-removes-a-gauge-users-voting-power-for-th.sol
+@@ -225,7 +225,7 @@
+     ///      a zero-weight (i.e. "give my power back") vote is possible for it.
+     function vote_for_gauge_weights(address _gauge_addr, uint256 _user_weight) external {
+         require(_user_weight >= 0 && _user_weight <= 10_000, "Invalid user weight");
+-        require(isValidGauge[_gauge_addr], "Invalid gauge address"); // @> VULN: blocks even a 0-weight "give my power back" vote once the gauge is removed
++        require(_user_weight == 0 || isValidGauge[_gauge_addr], "Can only vote 0 on non-gauges"); // We allow withdrawing voting power from invalid (removed) gauges
+         MockVotingEscrow ve = votingEscrow;
+         (, int128 slope_,) = ve.getLastUserPoint(msg.sender);
+         require(slope_ >= 0, "Invalid slope");

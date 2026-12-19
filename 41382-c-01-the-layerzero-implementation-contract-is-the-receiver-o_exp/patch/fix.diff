@@ -1,0 +1,15 @@
+--- a/test/41382-c-01-the-layerzero-implementation-contract-is-the-receiver-o.sol
++++ b/test/41382-c-01-the-layerzero-implementation-contract-is-the-receiver-o.sol
+@@ -48,9 +48,9 @@
+     function createCrossChainERC20DAO(address _daoAddress, address intendedOwner) external {
+         require(msg.sender == commLayer, "Caller not LZ Deployer");
+         realOwner = intendedOwner;
+-        address lzOwner = msg.sender; // @> VULN: ownerAddress is the LayerZero deployer, not the DAO creator
+-        // FIX: address lzOwner = intendedOwner;
+-        ccDetails[_daoAddress] = CrossChainDetails(1, false, lzOwner, false);
++        // ownerAddress is intendedOwner, the DAO creator passed in.
++        // The LayerZero deployer stays the only allowed caller.
++        ccDetails[_daoAddress] = CrossChainDetails(1, false, intendedOwner, false);
+     }
+ 
+     function buy(address _daoAddress) external payable {

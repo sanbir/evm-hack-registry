@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Treat a zero repurchase obligation as inside the exposure cap",
+  "summary": "`_withinNetExposureCapOnLiquidation` returns true when the repurchase obligation is 0, before dividing excess equity by the USD value of that obligation. A complete liquidation, which zeros the obligation, now finishes and the locker pays the 1000 collateral to the liquidator.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sigp/public-audits/blob/master/reports/term-finance/term1/review.pdf",
+    "note": "Sigma Prime TRM-04 recommends returning true at the start of _withinNetExposureCapOnLiquidation when getBorrowerRepurchaseObligation is 0, and reports the issue resolved on a retest of term-finance commit e883f0e. That repository is not public (the commit URL 404s), so the patch follows the recommendation, which is also what this PoC's BatchLiquidationFixed already does. The later public TermRepoCollateralManager (term-finance-contracts main) returns false on a zero obligation and skips the cap check when allowFullLiquidation was decided before the cover. This synthetic always runs the cap check after a full cover, so returning false would still fail require(..., \"cap\") and leave the 1000 stuck. BatchLiquidationFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26294-liquidations-fail-with-division-by-zero-errors-sigmaprime-no.sol",
+      "patched": "patch/src/test/26294-liquidations-fail-with-division-by-zero-errors-sigmaprime-no.sol"
+    }
+  ],
+  "test": "test/26294-liquidations-fail-with-division-by-zero-errors-sigmaprime-no_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "liquidation reverts",
+    "label": "Reverts with liquidation reverts: the cap check returns, the seize completes, and the run's require that the liquidation failed rolls the 1000 back"
+  },
+  "fix": {
+    "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+    "line": 84,
+    "title": "Fix: a zero repurchase obligation is inside the cap",
+    "text": "The obligation read is 0 because liquidatorCoverExposure just cleared it. The new check returns true before excess equity is divided by that 0, so require(cap) passes and the seize of 1000 collateral stands."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Lock 1000 collateral",
+      "text": "run() starts as before. The locker receives 1000 collateral and the borrower still has a 500 repurchase obligation."
+    },
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "Attempt the complete liquidation",
+      "text": "batchLiquidation is called. It covers the exposure and then checks the net-exposure cap."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 93,
+      "title": "Covering the exposure zeros the debt",
+      "text": "liquidatorCoverExposure sets the repurchase obligation to 0. That is what a complete liquidation always does."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 94,
+      "title": "The 1000 is seized",
+      "text": "The locker sends its 1000 collateral to the liquidator. The transaction has not finished."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 82,
+      "title": "The repurchase obligation is read back as 0",
+      "text": "The cap check reads the obligation liquidatorCoverExposure just cleared."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 84,
+      "title": "Fix: zero obligation returns true",
+      "text": "The obligation is 0, so the function returns true and never divides excess equity by usdValueOfTokens(0)."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 95,
+      "occurrence": 3,
+      "title": "The cap require passes",
+      "text": "require(cap) sees true and does not revert. The liquidation finished, so run() then reverts on require(!ok, \"liquidation reverts\") and rolls the mint and the seize back. The locker holds 0."
+    }
+  ]
+}

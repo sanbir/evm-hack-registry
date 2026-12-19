@@ -1,0 +1,13 @@
+--- a/test/26295-rollover-bids-are-set-to-maximum-price-causing-reverts-sigma.sol
++++ b/test/26295-rollover-bids-are-set-to-maximum-price-causing-reverts-sigma.sol
+@@ -46,8 +46,8 @@
+ 
+     function _fillRevealedBidsForAuctionClearing(Bid memory bid) public pure returns (Bid memory) {
+         if (bid.isRollover) {
+-            // @> VULN: the submitted rollover price is replaced with the maximum uint256
+-            bid.bidPriceRevealed = type(uint256).max;
++            // FIX: keep the submitted price. uint256 max overflows the clearing average.
++            require(bid.bidPriceRevealed != type(uint256).max, "rollover price");
+         }
+         return bid;
+     }

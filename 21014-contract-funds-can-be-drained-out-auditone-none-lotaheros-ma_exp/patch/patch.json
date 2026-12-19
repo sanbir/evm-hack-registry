@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Close the order before the refund and reject a re-entered cancel",
+  "summary": "`cancelTradeOer` now sets `orders[id].open = false` before paying `o.price`, and a `nonReentrant` lock rejects a second entry. The re-entered cancel is caught, the seller is paid once, and `Exploit.run` reverts on its 6 ETH check.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/AuditOne/2023-04-13-Lotaheros.md",
+    "note": "AuditOne finding \"Contract funds can be drained out\" recommends a non-reentrancy guard and making the state change before the external call. TradingPost.sol at commit 3e345747 is unpublished, and the later commit 9ef930a (AuditOne marks the high findings resolved) is not public, so this is that recommendation applied to the synthetic reduction. The real file is described as already importing OpenZeppelin's ReentrancyGuard; this reduction has no OpenZeppelin dependency, so the guard is a local lock with the same effect. No unpublished bytecode was reconstructed."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/21014-contract-funds-can-be-drained-out-auditone-none-lotaheros-ma.sol",
+      "patched": "patch/src/test/21014-contract-funds-can-be-drained-out-auditone-none-lotaheros-ma.sol"
+    }
+  ],
+  "test": "test/21014-contract-funds-can-be-drained-out-auditone-none-lotaheros-ma_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "drained",
+    "label": "Reverts with drained: the 1 ETH order is paid once, so the seller never holds 6 ETH and the post is not emptied"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/21014-contract-funds-can-be-drained-out-auditone-none-lotaheros-ma.sol",
+    "line": 38,
+    "title": "Fix: the order is closed before the refund",
+    "text": "orders[id].open is set false before msg.sender is paid o.price. The nonReentrant lock is already held, so the seller's receive cannot cancel this order again. One payment of 1 ETH is all that leaves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/21014-contract-funds-can-be-drained-out-auditone-none-lotaheros-ma.sol",
+      "line": 75,
+      "title": "Seed a 1 ETH order",
+      "text": "run() starts as before. Order 7 is open for the seller contract at a price of 1 ETH."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/21014-contract-funds-can-be-drained-out-auditone-none-lotaheros-ma.sol",
+      "line": 76,
+      "title": "Post holds 6 ETH",
+      "text": "1 ETH is this order. 5 ETH is other sellers' escrow."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/21014-contract-funds-can-be-drained-out-auditone-none-lotaheros-ma.sol",
+      "line": 77,
+      "title": "Seller calls cancelTradeOer",
+      "text": "attacker.go(7) enters cancelTradeOer. The lock is taken and the order is still open on this first entry."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/21014-contract-funds-can-be-drained-out-auditone-none-lotaheros-ma.sol",
+      "line": 38,
+      "title": "Fix: the order is closed before the refund",
+      "text": "orders[7].open is set false while the 1 ETH is still in the post. The cancel lock stays held until the refund returns."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/21014-contract-funds-can-be-drained-out-auditone-none-lotaheros-ma.sol",
+      "line": 39,
+      "title": "The 1 ETH refund is sent",
+      "text": "msg.sender is paid o.price, 1 ETH. The post still holds the other 5 ETH."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/21014-contract-funds-can-be-drained-out-auditone-none-lotaheros-ma.sol",
+      "line": 59,
+      "title": "Receive tries to cancel again",
+      "text": "The seller's receive calls cancelTradeOer on the same order. That second entry reverts with reentrant while the first call still holds the lock, and the try/catch swallows it. The order is already closed, so the 1 ETH price is not paid again."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/21014-contract-funds-can-be-drained-out-auditone-none-lotaheros-ma.sol",
+      "line": 78,
+      "title": "The 6 ETH check reverts",
+      "text": "The seller holds 1 ETH, not 6. require(address(attacker).balance == 6 ether) reverts with drained, so the run is rolled back and the post is not emptied."
+    }
+  ]
+}

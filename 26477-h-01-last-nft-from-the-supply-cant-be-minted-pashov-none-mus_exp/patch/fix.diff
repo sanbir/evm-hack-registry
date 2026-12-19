@@ -1,0 +1,18 @@
+--- a/test/26477-h-01-last-nft-from-the-supply-cant-be-minted-pashov-none-mus.sol
++++ b/test/26477-h-01-last-nft-from-the-supply-cant-be-minted-pashov-none-mus.sol
+@@ -72,12 +72,12 @@
+         balanceOf[to] += 1;
+     }
+ 
+-    /// @notice mint() copied VERBATIM from the audited MuseumOfMahomes; the
+-    ///         supply guard uses the vulnerable `>=`.
++    /// @notice mint() follows the deployed MuseumOfMahomes supply guard: `>`
++    ///         allows a mint that lands exactly on MAX_SUPPLY.
+     function mint(address to, uint256 amount, bool mintBoxSet) external payable {
+         if (msg.value != amount * price && !treasury[msg.sender]) revert WrongEthAmount();
+         if (amount == 0) revert MintZero();
+-        if (nextId + amount >= MAX_SUPPLY) revert ExceedsMaxSupply(); // @> VULN: `>=` blocks the final NFT (nextId+amount == MAX_SUPPLY should be allowed)
++        if (nextId + amount > MAX_SUPPLY) revert ExceedsMaxSupply(); // FIX: `>` allows nextId + amount == MAX_SUPPLY
+         if (mintBoxSet) {
+             if (amount % BOXSET_SIZE != 0) revert WrongBoxSetMultiple();
+             emit MintBoxSet(nextId, nextId + amount - 1);

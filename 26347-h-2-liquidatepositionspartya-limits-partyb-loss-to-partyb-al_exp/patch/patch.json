@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Settle partyB's positions as one net before capping the loss",
+  "summary": "`liquidate` adds each position's signed upnl to one settlement sum instead of capping that position's loss at the allocated balance. `withdraw` applies the net once, so a -960 and a +1000 credit 40, and a net loss is still capped by the allocated balance.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/SYMM-IO/symmio-core/pull/36",
+    "note": "Sherlock issue 6 (H-2) is fixed in SYMM-IO/symmio-core#36. liquidatePositionsPartyA accumulates each position's signed PnL in settlementStates[partyA][partyB].amount, and settlePartyALiquidation applies that one net, capping a net loss at partyB's allocated balance (commit 0e99564 fixes the profit/loss sign). This reduction has no quote batch or CVA, so liquidate() adds the signed upnl to settlement and withdraw() applies the net with the same cap. The rest of the PR (dispute flow, liquidation types, CVA) is not part of this bug. The audit recommendation was the same netting; the patch follows the shipped settlement rather than deleting the cap."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26347-h-2-liquidatepositionspartya-limits-partyb-loss-to-partyb-al.sol",
+      "patched": "patch/src/test/26347-h-2-liquidatepositionspartya-limits-partyb-loss-to-partyb-al.sol"
+    }
+  ],
+  "test": "test/26347-h-2-liquidatepositionspartya-limits-partyb-loss-to-partyb-al_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "deducted",
+    "label": "Reverts with deducted: the 960 loss is booked, so the run's check that it deducted 0 fails and the 1000 withdrawal is rolled back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 41,
+    "title": "Fix: the 960 loss is booked in full",
+    "text": "settlement decreases by the whole 960. allocated stays 0 and lastDeducted becomes 960, so the loss is not dropped. The following +1000 is added to the same sum, and withdraw credits the net 40 rather than 1000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "Other users' 1000 sits in the book",
+      "text": "run() starts as before. PartyB has deposited nothing. The 1000 cash belongs to other users, and the allocated balance is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "Liquidate the losing position first",
+      "text": "upnl is -960. This is the call that used to read the allocated balance of 0 and deduct nothing."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 41,
+      "title": "Fix: the 960 loss is booked in full",
+      "text": "The loss is subtracted from the settlement sum, not capped by the allocated balance. lastDeducted becomes 960 and allocated stays 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "The booked loss is 960",
+      "text": "lastDeducted() is 960, not 0. The run stores that in deducted. The later require(deducted == 0) is what reverts the call."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "The profit joins the same settlement",
+      "text": "upnl is +1000. It is added to the settlement, which goes from -960 to +40. allocated is still 0, so the balance read on the next line is not 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "960 is still in the book, then the run reverts",
+      "text": "withdraw transferred the net 40, so 960 remains. require(deducted == 0) then fails. The revert rolls the 40 transfer back, and partyB keeps none of the other users' cash."
+    }
+  ]
+}

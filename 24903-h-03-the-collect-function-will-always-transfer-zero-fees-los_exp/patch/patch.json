@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Compute fee amounts before transferFees",
+  "summary": "`collect` now reads `long0Fees`, `long1Fees` and `shortFees` from the position before `pool.transferFees`, then burns those same amounts. The pool pays 100, 50 and 25 ether, so the run's check for a zero payout reverts and the burn is rolled back.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2023-01-timeswap-findings/issues/121#issuecomment-1422586075",
+    "note": "vhawk19 (Timeswap) confirmed H-03 and linked Timeswap-V2-Monorepo PR 256, which now 404s (the monorepo is gone). The warden's mitigation, which that confirmation adopts, moves transferFees to after getFees and before burn. Current Timeswap-V2-Contracts collect() (v2-token/contracts/TimeswapV2LiquidityToken.sol) still computes getFeesAndShortReturned before any transfer; the later code sends the amounts with option.transferPosition and also tracks shortReturned. This reduction has no callback and still calls pool.transferFees, so the patch only reorders that call. Storage layout and the interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/24903-h-03-the-collect-function-will-always-transfer-zero-fees-los.sol",
+      "patched": "patch/src/test/24903-h-03-the-collect-function-will-always-transfer-zero-fees-los.sol"
+    }
+  ],
+  "test": "test/24903-h-03-the-collect-function-will-always-transfer-zero-fees-los_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm: expected zero long0 transfer",
+    "label": "Reverts with harm: expected zero long0 transfer: collect pays 100, 50 and 25 ether, so the run's zero-payout check fails and the burn rolls back"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 119,
+    "title": "Fix: transferFees sends the computed amounts",
+    "text": "transferFees now runs after getFees. long0Fees, long1Fees and shortFees are 100, 50 and 25 ether, and the pool credits the recipient with those amounts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "Same run: collect the full fee position",
+      "text": "run() still seeds a 100, 50 and 25 ether fee position and calls collect with max desired amounts."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 113,
+      "title": "Fee amounts are computed first",
+      "text": "long0Fees is min(position, desired) = 100 ether. long1Fees and shortFees are set to 50 and 25 ether on the next lines, before any transfer."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 119,
+      "title": "Fix: the pool transfers those amounts",
+      "text": "transferFees is called with the computed 100, 50 and 25 ether, so the recipient is credited instead of receiving zeros."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 122,
+      "title": "The position is burned by the same amounts",
+      "text": "The fee position is decreased by the amounts just transferred. Payout and burn now match."
+    },
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "collect returned the real fees",
+      "text": "The returned amounts are 100, 50 and 25 ether, so the require that getFees produced the real amounts passes."
+    },
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "The zero-payout check reverts",
+      "text": "The recipient's long0 balance is 100 ether, so require(long0Bal == 0) reverts with harm: expected zero long0 transfer. The run rolls back: the recipient keeps 0 and the fee position is restored."
+    }
+  ]
+}

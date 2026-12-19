@@ -1,0 +1,70 @@
+--- a/test/41366-h-02-use-of-msgvalue-inside-a-loop-pashov-audit-group-none-s.sol
++++ b/test/41366-h-02-use-of-msgvalue-inside-a-loop-pashov-audit-group-none-s.sol
+@@ -8,7 +8,7 @@
+     transfers msg.value on every iteration, and an internal call still sees the
+     original batch payment. One 1 ETH batch is forwarded twice, so the caller
+     is credited two tickets and the next user's escrowed ETH is swept with it.
+-    Vulnerable line preserved verbatim below (@> VULN). */
++    Patched: a row is paid spins * 1 ether from the attached value, once. */
+ 
+ contract FeeSink {
+     receive() external payable {}
+@@ -45,16 +45,22 @@
+         escrowOf[user] = updated;
+     }
+ 
++    uint256 private constant UNIT = 1 ether;
++
+     /// @dev Note, this function should only be called by the commitController, otherwise it will fail with no signature
+     /// @param mintData An array of all the spins to spin for
+     /// @return ticketNonces The nonces for each spin so that the user can claim their rewards
+     function batchCommitToMint(MintData[] calldata mintData) public payable returns (uint256[] memory ticketNonces) {
+         ticketNonces = new uint256[](mintData.length);
++        uint256 budget = msg.value;
+ 
+         for (uint256 i; i < mintData.length;) {
+             MintData memory data = mintData[i];
+ 
+-            uint256 nonce = commitToMint(data.collectionId, data.spins, data.minter, "");
++            uint256 cost = data.spins * UNIT;
++            if (budget < cost) break;
++            budget -= cost;
++            uint256 nonce = _commitToMint(data.collectionId, data.spins, data.minter, "", cost);
+             ticketNonces[i] = nonce;
+ 
+             unchecked {
+@@ -73,20 +79,29 @@
+         payable
+         returns (uint256 ticketNonce)
+     {
++        return _commitToMint(_collectionId, spins, minter, signature, msg.value);
++    }
++
++    function _commitToMint(
++        uint256 _collectionId,
++        uint256 spins,
++        address minter,
++        bytes memory signature,
++        uint256 paid
++    ) internal returns (uint256 ticketNonce) {
+         if (msg.sender != commitController) {
+             if (signature.length == 0 || _collectionId == type(uint256).max) revert NotApproved();
+         }
+ 
+-        if (msg.value != 0) {
+-            // @> VULN: msg.value is the whole batch payment and is transferred again on every iteration
+-            payable(protocolFeeTo).transfer(msg.value);
+-            accounted += msg.value;
++        if (paid != 0) {
++            payable(protocolFeeTo).transfer(paid);
++            accounted += paid;
+         }
+ 
+         ticketNonce = ++nextTicket;
+         credits[minter] += spins;
+ 
+-        emit MintCommited(msg.sender, minter, spins, msg.value, ticketNonce);
++        emit MintCommited(msg.sender, minter, spins, paid, ticketNonce);
+     }
+ }
+ 

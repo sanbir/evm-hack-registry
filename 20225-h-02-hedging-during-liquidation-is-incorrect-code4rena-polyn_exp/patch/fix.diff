@@ -1,0 +1,26 @@
+--- a/test/20225-h-02-hedging-during-liquidation-is-incorrect-code4rena-polyn.sol
++++ b/test/20225-h-02-hedging-during-liquidation-is-incorrect-code4rena-polyn.sol
+@@ -106,16 +106,16 @@
+         exchange = e;
+     }
+ 
+-    /// @dev Faithful reduction of LiquidityPool.liquidate — always hedges.
+-    function liquidate(uint256 amount) external {
++    /// @dev Does not hedge. Short inventory and powerPerp already moved by the same amount.
++    function liquidate(uint256) external {
+         require(msg.sender == exchange, "ONLY_EX");
+         // (markPrice validity omitted)
+-        uint256 hedgingFees = _hedge(int256(amount), true);
+-        // @> VULN: liquidation already reduced short inventory by `amount` and
+-        // burned the same amount of powerPerp, so pool skew did not change —
+-        // hedging again over-hedges and burns pool funds as fees.
+         // FIX: do not hedge the LiquidityPool during liquidation.
+-        usedFunds += int256(hedgingFees);
++        // Short inventory was reduced by this amount and the same amount of
++        // powerPerp was burned, so pool skew did not change. A hedge here
++        // would open extra perp exposure and pay HEDGE_FEE from the treasury.
++        // Exchange still calls this hook; the book and the treasury stay put.
++        return;
+     }
+ 
+     function _hedge(int256 amount, bool /*isLiquidation*/ ) internal returns (uint256 fees) {

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Only the caller can cast their own extraordinary vote",
+  "summary": "`voteExtraordinary` now requires `account` to be `msg.sender` before it records a vote. A caller can no longer submit the three holders' 400, 350 and 250 power, so the proposal stays at 0 votes and the 1000 AJNA transfer never runs.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ajna-finance/ajna-grants/commit/d4749c548c3f2fc64a3a3613fcc8db33a36cbb02",
+    "note": "Trail of Bits TOB-AJNA-6 (issue #55) said to replace the account argument with msg.sender. Ajna shipped that in PR #57: voteExtraordinary(uint256) votes only as msg.sender, and the added test asserts an attacker cannot vote on behalf of other addresses. This reduction keeps the two-argument call the exploit already makes and rejects any account other than the caller, which is the same rule. The parameter is not deleted, so the call still enters the function. Layout and the rest of the interface are unchanged. Extraordinary funding was removed later (07b4ae3); that removal is not this fix."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/21301-extraordinary-proposal-steal-ajna.sol",
+      "patched": "patch/src/test/21301-extraordinary-proposal-steal-ajna.sol"
+    }
+  ],
+  "test": "test/21301-extraordinary-proposal-steal-ajna_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "voter must be caller",
+    "label": "Reverts with voter must be caller: the first forged holder vote is rejected, no votes are recorded, and the 1000 AJNA is not transferred"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 80,
+    "title": "Fix: the vote for another account reverts",
+    "text": "run() calls voteExtraordinary(HOLDER_A, proposalId) exactly as before. HOLDER_A is not the caller, so the new require(account == msg.sender) fails with voter must be caller. The 400 voting power is not recorded, and the later votes and the treasury transfer never run."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Same attack: the treasury is funded",
+      "text": "run() starts as before and mints 1000 AJNA to the grant fund."
+    },
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "Holder A is assigned 400 power",
+      "text": "setPower(HOLDER_A, 400) still succeeds. That account's power is recorded; what changes is who is allowed to cast it."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "Holder B is assigned 350 power",
+      "text": "setPower(HOLDER_B, 350) succeeds as well. The attack is still only writing power, not voting."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "Holder C is assigned 250 power",
+      "text": "setPower(HOLDER_C, 250) brings the three accounts to 400 + 350 + 250, the full 1000 the attack wants to fabricate."
+    },
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "The extraordinary proposal is created",
+      "text": "proposeExtraordinary returns proposal id 0. The proposal has 0 votes and has not been executed."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "Fix: the vote for holder A reverts",
+      "text": "voteExtraordinary(HOLDER_A, 0) reverts with voter must be caller. No vote is stored, the threshold of 1000 is not met, and executeExtraordinary is never reached. The 1000 AJNA is not transferred."
+    }
+  ]
+}

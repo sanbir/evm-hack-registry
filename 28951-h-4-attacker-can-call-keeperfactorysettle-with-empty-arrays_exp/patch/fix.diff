@@ -1,0 +1,13 @@
+--- a/test/28951-h-4-attacker-can-call-keeperfactorysettle-with-empty-arrays.sol
++++ b/test/28951-h-4-attacker-can-call-keeperfactorysettle-with-empty-arrays.sol
+@@ -177,8 +177,9 @@
+         virtual
+         keep(settleKeepConfig(), msg.data, 0, "")
+     {
+-        // @> VULN: ids.length == 0 is not rejected, so keep pays for no settlement
++        // FIX: empty ids do no settlement, so keep must not pay (perennial-v2#167)
+         if (
++            ids.length == 0 ||
+             ids.length != markets.length ||
+             ids.length != versions.length ||
+             ids.length != maxCounts.length ||

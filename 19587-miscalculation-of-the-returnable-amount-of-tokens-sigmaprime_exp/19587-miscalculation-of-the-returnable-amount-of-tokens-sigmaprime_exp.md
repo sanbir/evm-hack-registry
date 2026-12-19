@@ -63,6 +63,46 @@ The owner receives 1000e18 that the recipient already claimed. The next vest can
 
 Subtract `amountVested` (`_balanceOf`) rather than `canClaim`. Sigma Prime records the fix in PR 17.
 
+## Fix
+
+**Subtract the vested amount when computing the owner's return.** `stopVesting` sets `returnAmount` to the schedule total minus `_balanceOf` (`amountVested`). Storage layout and the external interface stay the same. This is the return formula Sushi shipped in [Furo PR 17](https://github.com/sushiswap/furo/pull/17) ([commit 306f09f](https://github.com/sushiswap/furo/commit/306f09ffb81fba322f5c8dc1269033289586f5db)).
+
+```diff
+     function stopVesting() external {
+         Vest memory v = vest;
+-        uint256 canClaim = _balanceOf(v) - v.claimed;
+-        // @> VULN: canClaim is 0 after a full claim, so returnAmount is the whole schedule again
+-        uint256 returnAmount = (v.cliffAmount + (v.steps * v.stepAmount)) - canClaim;
++        uint256 amountVested = _balanceOf(v);
++        // FIX: subtract the vested amount, not the still-claimable remainder
++        uint256 returnAmount = (v.cliffAmount + (v.steps * v.stepAmount)) - amountVested;
+         token.transfer(v.owner, returnAmount);
+         returnAmountPaid = returnAmount;
+     }
+```
+
+**Why it stops the exploit.** The vest is 4 steps of 250, fully vested, and `claimed` is already 1000. `amountVested` is 1000, so `returnAmount` is 0 and the owner transfer moves nothing. `run()` still requires `returnAmountPaid` to be 1000, so it reverts with `returned the claimed 1000`. The mint of the next vest's 1000 rolls back and the sink stays at 0.
+
+**Provenance.** Sigma Prime SSAF-04 recommends `amountVested = _balanceOf(vest)`, `canClaim = amountVested - vest.claimed`, and `returnAmount = (cliffAmount + steps * stepAmount) - amountVested`. Sushi shipped that formula in PR 17, commit `306f09f`, in the same commit as the SSAF-03 rename of the amount fields to BentoBox shares. The shipped `stopVesting` still pays `canClaim` to the recipient and pays `returnShares` to the owner. This PoC is amount-denominated and stores `claimed` on the vest with no separate recipient, so the patch keeps the amount field names and changes only the `returnAmount` formula. `VestingFixed`, the file's control, is unchanged.
+
+**Verified with Foundry.** The patched copy is
+[patch/src/test/19587-miscalculation-of-the-returnable-amount-of-tokens-sigmaprime.sol](patch/src/test/19587-miscalculation-of-the-returnable-amount-of-tokens-sigmaprime.sol).
+[test/19587-miscalculation-of-the-returnable-amount-of-tokens-sigmaprime_patch.sol](test/19587-miscalculation-of-the-returnable-amount-of-tokens-sigmaprime_patch.sol)
+runs the same `Exploit` against it. The control is the original
+[test/19587-miscalculation-of-the-returnable-amount-of-tokens-sigmaprime_exp.sol](test/19587-miscalculation-of-the-returnable-amount-of-tokens-sigmaprime_exp.sol).
+
+```bash
+cd ~/RustroverProjects/audits/evm-hack-registry/19587-miscalculation-of-the-returnable-amount-of-tokens-sigmaprime_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_stopVesting_pays_claimed_amount_again` (control, original code) | PASS: `returnAmountPaid` is 1000e18, the sink receives 1000e18, the vesting contract is left empty |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `returned the claimed 1000`; sink, owner, and vesting balances stay 0. A finished vest opened after that returns 0 and keeps the next 1000e18 |
+| `test_patched_stopVestingReturnsOnlyUnvested` (honest `stopVesting`) | PASS: an unvested schedule returns 1000e18 to the owner; a finished schedule returns 0 when `claimed` is 1000e18 and when `claimed` is 250e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `stopVesting`. "Go to the fix" stops on the line that sets `returnAmount` to the schedule total minus `amountVested`.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/19587-miscalculation-of-the-returnable-amount-of-tokens-sigmaprime.md

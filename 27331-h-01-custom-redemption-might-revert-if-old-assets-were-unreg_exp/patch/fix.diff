@@ -1,0 +1,111 @@
+--- a/src/reserve/target/p1/BasketHandler.sol
++++ b/src/reserve/target/p1/BasketHandler.sol
+@@ -5,13 +5,13 @@
+ import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+ import "@openzeppelin/contracts/utils/structs/EnumerableMap.sol";
+ import "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
+-import "../interfaces/IAssetRegistry.sol";
+-import "../interfaces/IBasketHandler.sol";
+-import "../interfaces/IMain.sol";
+-import "../libraries/Array.sol";
+-import "../libraries/Fixed.sol";
+-import "./mixins/BasketLib.sol";
+-import "./mixins/Component.sol";
++import "../../../../../../src/reserve/target/interfaces/IAssetRegistry.sol";
++import "../../../../../../src/reserve/target/interfaces/IBasketHandler.sol";
++import "../../../../../../src/reserve/target/interfaces/IMain.sol";
++import "../../../../../../src/reserve/target/libraries/Array.sol";
++import "../../../../../../src/reserve/target/libraries/Fixed.sol";
++import "../../../../../../src/reserve/target/p1/mixins/BasketLib.sol";
++import "../../../../../../src/reserve/target/p1/mixins/Component.sol";
+ 
+ /**
+  * @title BasketHandler
+@@ -389,6 +389,7 @@
+         require(basketNonces.length == portions.length, "portions does not mirror basketNonces");
+ 
+         IERC20[] memory erc20sAll = new IERC20[](assetRegistry.size());
++        ICollateral[] memory collsAll = new ICollateral[](erc20sAll.length);
+         uint192[] memory refAmtsAll = new uint192[](erc20sAll.length);
+ 
+         uint256 len; // length of return arrays
+@@ -415,11 +416,23 @@
+                 // Add new ERC20 entry if not found
+                 uint192 amt = portions[i].mul(b.refAmts[erc20], FLOOR);
+                 if (erc20Index == type(uint256).max) {
+-                    erc20sAll[len] = erc20;
++                    // Only registered collateral is appended, so len cannot pass assetRegistry.size().
++                    try assetRegistry.toAsset(erc20) returns (IAsset asset) {
++                        if (!asset.isCollateral()) continue; // skip token if not collateral
+ 
+-                    // {ref} = {1} * {ref}
+-                    refAmtsAll[len] = amt;
+-                    ++len;
++                        erc20sAll[len] = erc20;
++                        collsAll[len] = ICollateral(address(asset));
++
++                        // {ref} = {1} * {ref}
++                        refAmtsAll[len] = amt;
++                        ++len;
++                    } catch (bytes memory errData) {
++                        // untested:
++                        //     OOG pattern tested in other contracts, cost to test here is high
++                        // see: docs/solidity-style.md#Catching-Empty-Data
++                        if (errData.length == 0) revert(); // solhint-disable-line reason-string
++                        // skip token if no longer registered or other non-gas issue
++                    }
+                 } else {
+                     // {ref} = {1} * {ref}
+                     refAmtsAll[erc20Index] += amt;
+@@ -434,23 +447,13 @@
+         for (uint256 i = 0; i < len; ++i) {
+             erc20s[i] = address(erc20sAll[i]);
+ 
+-            try assetRegistry.toAsset(IERC20(erc20s[i])) returns (IAsset asset) {
+-                if (!asset.isCollateral()) continue; // skip token if no longer registered
+-
+-                // {tok} = {BU} * {ref/BU} / {ref/tok}
+-                quantities[i] = safeMulDivFloor(
+-                    amount,
+-                    refAmtsAll[i],
+-                    ICollateral(address(asset)).refPerTok()
+-                ).shiftl_toUint(int8(asset.erc20Decimals()), FLOOR);
+-                // marginally more penalizing than its sibling calculation that uses _quantity()
+-                // because does not intermediately CEIL as part of the division
+-            } catch (bytes memory errData) {
+-                // untested:
+-                //     OOG pattern tested in other contracts, cost to test here is high
+-                // see: docs/solidity-style.md#Catching-Empty-Data
+-                if (errData.length == 0) revert(); // solhint-disable-line reason-string
+-            }
++            // {tok} = {BU} * {ref/BU} / {ref/tok}
++            quantities[i] = safeMulDivFloor(amount, refAmtsAll[i], collsAll[i].refPerTok()).shiftl_toUint(
++                int8(collsAll[i].erc20Decimals()),
++                FLOOR
++            );
++            // marginally more penalizing than its sibling calculation that uses _quantity()
++            // because does not intermediately CEIL as part of the division
+         }
+     }
+ 
+--- a/test/27331-h-01-custom-redemption-might-revert-if-old-assets-were-unreg.sol
++++ b/test/27331-h-01-custom-redemption-might-revert-if-old-assets-were-unreg.sol
+@@ -6,12 +6,12 @@
+ // AssetRegistryP1 and the REAL (vulnerable) BasketHandlerP1, drives the real governance
+ // path, then shows that custom redemption of a historical basket is permanently bricked
+ // once one of its assets is unregistered.
+-import "../src/reserve/target/p1/AssetRegistry.sol";
+-import "../src/reserve/target/p1/BasketHandler.sol";
+-import "../src/reserve/target/p1/mixins/BasketLib.sol";
+-import "../src/reserve/target/interfaces/IMain.sol";
+-import "../src/reserve/target/interfaces/IAsset.sol";
+-import "../src/reserve/target/poc/PoCEnv.sol";
++import "../../../src/reserve/target/p1/AssetRegistry.sol";
++import "../src/reserve/target/p1/BasketHandler.sol"; // patched copy
++import "../../../src/reserve/target/p1/mixins/BasketLib.sol";
++import "../../../src/reserve/target/interfaces/IMain.sol";
++import "../../../src/reserve/target/interfaces/IAsset.sol";
++import "../../../src/reserve/target/poc/PoCEnv.sol";
+ import "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+ 
+ contract Exploit {

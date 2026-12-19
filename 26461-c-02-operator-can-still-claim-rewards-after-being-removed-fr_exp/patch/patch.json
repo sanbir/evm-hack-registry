@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Send a removed operator's rewards to the pool",
+  "summary": "`deleteOperators` reads `operatorRewards[op]`, sets it to 0, and transfers that reward-token amount to the pool. `claim` then pays 0, so the removed operator does not receive the 1000 ether.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Smoothly-Protocol/contracts/commit/c2c445d905ae26f8eba0c1dbae963fd1a7ec4048",
+    "note": "Smoothly commit c2c445d (\"fix: [H-01] Operator can still claim rewards after being removed from governance\", the C-02 fix) zeroes operatorRewards and sends that ETH to address(pool) inside deleteOperators. pool is the immutable SmoothlyPool created in the constructor. This reduction's rewards are an ERC20 and it has no SmoothlyPool, so the transfer is rewards.transfer to SMOOTHLY_POOL, the same 0x9999…9999 address Exploit.POOL and deleteOperatorsAndSeize already use. The shipped snippet indexes _operators[x] (the scan index) rather than _operators[i]; the reduction takes one address, so the patch clears operatorRewards[op]. Real withdrawRewards is already onlyOperator, so a removed operator cannot call it; this reduction's claim has no such check, which is why the PoC's claim pays. The patch does not add that check. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26461-c-02-operator-can-still-claim-rewards-after-being-removed-fr.sol",
+      "patched": "patch/src/test/26461-c-02-operator-can-still-claim-rewards-after-being-removed-fr.sol"
+    }
+  ],
+  "test": "test/26461-c-02-operator-can-still-claim-rewards-after-being-removed-fr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "left",
+    "label": "Reverts with left: removal zeroes the 1000 ether and sends it to the pool, so the books are 0 and the run's require that they are still 1000 ether fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/26461-c-02-operator-can-still-claim-rewards-after-being-removed-fr.sol",
+    "line": 51,
+    "occurrence": 1,
+    "title": "Fix: the unclaimed rewards are sent to the pool",
+    "text": "operatorRewards[op] has been copied into seized and set to 0. rewards.transfer now sends that 1000 ether to the pool. claim pays operatorRewards, so the later claim pays 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/26461-c-02-operator-can-still-claim-rewards-after-being-removed-fr.sol",
+      "line": 96,
+      "title": "The governance contract is funded with 1000 ether",
+      "text": "run() starts as before. 1000 ether of reward tokens are minted to PoolGovernance, the balance the operator will be assigned."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/26461-c-02-operator-can-still-claim-rewards-after-being-removed-fr.sol",
+      "line": 97,
+      "title": "The operator is registered with 1000 ether",
+      "text": "addOperator sets the operator flag and writes operatorRewards of 1000 ether. That balance is read into accrued before removal."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/26461-c-02-operator-can-still-claim-rewards-after-being-removed-fr.sol",
+      "line": 100,
+      "title": "Governance removes the operator",
+      "text": "deleteOperators is the slash path. The operator flag is cleared, and the unclaimed 1000 ether is still to be moved."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/26461-c-02-operator-can-still-claim-rewards-after-being-removed-fr.sol",
+      "line": 48,
+      "title": "The 1000 ether is taken off the books",
+      "text": "seized is operatorRewards[op], 1000 ether. The next statement sets that slot to 0, so claim can no longer pay it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/26461-c-02-operator-can-still-claim-rewards-after-being-removed-fr.sol",
+      "line": 51,
+      "occurrence": 1,
+      "title": "Fix: the 1000 ether is sent to the pool",
+      "text": "rewards.transfer sends the 1000 ether to the pool. The governance contract's token balance goes to 0, and the operator is not the recipient."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/26461-c-02-operator-can-still-claim-rewards-after-being-removed-fr.sol",
+      "line": 103,
+      "title": "The removed operator's claim pays 0",
+      "text": "claim reads operatorRewards, which is 0, so it transfers nothing. The operator's reward-token balance stays 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/26461-c-02-operator-can-still-claim-rewards-after-being-removed-fr.sol",
+      "line": 113,
+      "title": "The run reverts because the books are 0",
+      "text": "require(rewardsLeftOnBooks == N, \"left\") fails. Removal left 0, not 1000 ether, so the whole run reverts and the operator keeps nothing."
+    }
+  ]
+}

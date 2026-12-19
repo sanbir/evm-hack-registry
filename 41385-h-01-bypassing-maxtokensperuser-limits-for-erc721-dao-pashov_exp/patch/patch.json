@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock buyGovernanceTokenERC721DAO until the purchase finishes",
+  "summary": "buyGovernanceTokenERC721DAO now sets a lock before mintToken and clears it after the purchase returns. A nested buy from onERC721Received reverts with reentered, so the second purchase of 10 never mints and the buyer cannot hold 20 tokens against a cap of 15.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/StationX-security-review.md",
+    "note": "H-01 recommends a reentrancy guard or checks-effects-interactions. The report has no sponsor fix, and StationX-Network/smartcontract at de6dbb69 is not public. The patch puts that guard on Factory.buyGovernanceTokenERC721DAO, the same lock the PoC's FactoryGuarded control already uses. ERC721DAO, FactoryGuarded, and Exploit are unchanged. The bool is appended after distributionAmount."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41385-h-01-bypassing-maxtokensperuser-limits-for-erc721-dao-pashov.sol",
+      "patched": "patch/src/test/41385-h-01-bypassing-maxtokensperuser-limits-for-erc721-dao-pashov.sol"
+    }
+  ],
+  "test": "test/41385-h-01-bypassing-maxtokensperuser-limits-for-erc721-dao-pashov_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reentered",
+    "label": "Reverts with reentered: the nested buy is rejected, so the buyer holds 0 tokens instead of 20"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 98,
+    "occurrence": 3,
+    "title": "Fix: the nested buy hits the reentrancy lock",
+    "text": "buyGovernanceTokenERC721DAO set entered on the way in. The hook's second call of 10 hits require(!entered) and reverts with reentered. That revert unwinds the hook, the first _safeMint, and the outer buy, so no id is minted and the buyer holds 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "The buyer asks the factory for 10 governance NFTs",
+      "text": "run() starts as before. maxTokensPerUser is 15 and the buyer holds 0, so a purchase of 10 is inside the cap."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 98,
+      "occurrence": 1,
+      "title": "The lock is free, so the first buy enters",
+      "text": "entered is false. The lock is taken for the rest of this purchase, including every receiver hook, and it is cleared only after mintToken returns."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 102,
+      "title": "The factory calls mintToken for the full 10",
+      "text": "The cap check still sees a balance of 0. There is no second purchase yet. mintToken mints one id at a time."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 49,
+      "title": "mintToken accepts the purchase because the balance is still 0",
+      "text": "0 plus 10 is not greater than 15, so MaxTokensMintedForUser does not revert."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 74,
+      "title": "The receiver hook runs after the first id",
+      "text": "Only id 1 has been minted and the balance is 1. The other 9 ids in this purchase do not exist yet. The hook is the buyer's contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "The hook buys another 10 while the balance is 1",
+      "text": "This is the same second purchase as the vulnerable run. 1 plus 10 is still under 15, but the outer buy has not returned."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 98,
+      "occurrence": 3,
+      "title": "Fix: the lock rejects the nested buy",
+      "text": "require(!entered) fails. The revert propagates through the hook and the outer mint, so the buyer holds 0 tokens and the cap of 15 is never crossed."
+    }
+  ]
+}

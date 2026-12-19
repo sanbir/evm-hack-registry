@@ -1,0 +1,18 @@
+--- a/test/20072-h-04-delegation-rewards-are-not-counted-toward-granting-fund.sol
++++ b/test/20072-h-04-delegation-rewards-are-not-counted-toward-granting-fund.sol
+@@ -173,9 +173,13 @@
+             }
+         }
+ 
+-        // readd non distributed tokens to the treasury
+-        treasury += (fundsAvailable - totalTokensRequested); // @> VULN: re-adds the ~10% delegate-reward slice that was already paid out
++        uint256 totalDelegateRewards;
++        // Increment totalDelegateRewards by delegate rewards if anyone has voted during funding voting
++        if (_distributions[distributionId_].fundingVotePowerCast != 0) totalDelegateRewards = (fundsAvailable / 10);
+ 
++        // re-add non distributed tokens to the treasury
++        treasury += (fundsAvailable - totalTokensRequested - totalDelegateRewards);
++
+         _isSurplusFundsUpdated[distributionId_] = true;
+     }
+ 

@@ -84,6 +84,45 @@ Keep more than two digits of utilization, and do not round the rate to an intege
 + fee = (collateral * MAX_FEE * interest * terms) / (reserves * DENOM);
 ```
 
+## Fix
+
+**Pay the borrow fee with one final division.** `FeeEngine.charge` multiplies the collateral held by the engine, `MAX_FEE`, open interest and the year, then divides once by reserves and `DENOM`. `util`, `rate`, `s1`, `s2` and `s3` stay in storage and remain 0 on this path. The external interface is unchanged.
+
+```diff
+     function charge() external returns (uint256 fee) {
+         uint256 reserves = RESERVES;
+         uint256 interest = INTEREST;
+-        util = interest / (reserves / 100); // @> VULN: whole percent only. 10.9999 becomes 10.
+-        s1 = util;
+-        rate = (MAX_FEE * s1) / 100;
+-        s2 = s1 + rate;
+-        fee = (COLLATERAL * rate * YEAR_BLOCKS) / DENOM;
++        fee = (token.balanceOf(address(this)) * MAX_FEE * interest * YEAR_BLOCKS) / (reserves * DENOM); // FIX: one final division
+         paid = fee;
+-        s3 = s2 + paid;
+         token.transfer(lp, fee);
+     }
+```
+
+**Why it stops the exploit.** `Exploit.run` calls `charge` with the engine holding `100_000e18`, open interest `1_099_999e18` and reserves `10_000_000e18`. The fee is `11281831743780000000000`. `require(fee == BUGGY, "buggy")` reverts because `BUGGY` is `9467280000000000000000`. The revert rolls back the LP transfer and the unpaid-fee mint. The sink holds 0 `UNPAID` and the engine still holds `100_000e18`.
+
+**Provenance.** [Sherlock issue 66](https://github.com/sherlock-audit/2024-08-velar-artha-judging/issues/66) recommends `DENOM = 1_000_000_000_000` and scaling percentages by `100_000`. Its `utilization2` / `scale2` sample still divides to an integer utilization and an integer rate before `apply2`. The sponsor pull request named for the fix, [Velar-co/gl-sherlock#3](https://github.com/Velar-co/gl-sherlock/pull/3), returns 404, so that diff could not be copied. This reduction's `FeeEngineFixed` and the Remediation section already use one final division, `collateral * MAX_FEE * interest * blocks / (reserves * DENOM)`. The patch puts that product in `FeeEngine.charge`. The multiplied balance is the seeded collateral, `100_000e18`, and the fee is `11281831743780000000000`, the same value `FeeEngineFixed` pays. `FeeEngineFixed` is left as the control.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41278-h-1-fee-precision-loss-disrupts-liquidations-and-causes-loss.sol](patch/src/test/41278-h-1-fee-precision-loss-disrupts-liquidations-and-causes-loss.sol). [test/41278-h-1-fee-precision-loss-disrupts-liquidations-and-causes-loss_patch.sol](test/41278-h-1-fee-precision-loss-disrupts-liquidations-and-causes-loss_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 41278-h-1-fee-precision-loss-disrupts-liquidations-and-causes-loss_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_borrow_fee_underpays_lps` (control, original code) | PASS: buggy fee `9467280000000000000000`, fair fee `11281831743780000000000`, shortfall `1814551743780000000000` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `buggy`; sink `UNPAID` is 0; the LP transfer is undone; the engine keeps `100_000e18` |
+| `test_patched_chargePaysTheFairFee` (honest charge) | PASS: fee `11281831743780000000000`, matching `FeeEngineFixed`; the engine keeps `88718168256220000000000` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed engine. "Go to the fix" stops on the single division that pays `11281831743780000000000`.
+
 ## How to reproduce
 
 ```bash

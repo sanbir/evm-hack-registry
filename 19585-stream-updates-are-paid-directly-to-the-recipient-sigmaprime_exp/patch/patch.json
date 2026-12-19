@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Deposit the stream top-up to the contract",
+  "summary": "`updateStream` passes `address(this)` to `_depositToken` instead of `recipient`, then still credits `depositedShares`. The 400 top-up is held by the contract, so `withdraw` returns that 400 and the other depositor's 1000 stays. The run's check for a 600 escrow reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sushiswap/furo/pull/14",
+    "note": "Sigma Prime SSAF-02. The recommendation is to pass address(this) as the _depositToken recipient in updateStream. Sushi commit 0282cc2 (PR 14, message: \"fixed the direct deposit to recipient instead of the contract\") changes that argument from recipient to address(this). The report's resolution cites PR 16; its ssaf-02 commit f2b2c903 only adds a trailing space after address(this), which PR 14 had already introduced. PR 16 also rewrites updateStream for SSAF-06 (reset start time and withdrawn shares) and SSAF-10 (payable). This synthetic only models the deposit destination, so the patch takes the one-argument change and leaves the rest of the reduction in place. The payRecipient=false branch was already the control and is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19585-stream-updates-are-paid-directly-to-the-recipient-sigmaprime.sol",
+      "patched": "patch/src/test/19585-stream-updates-are-paid-directly-to-the-recipient-sigmaprime.sol"
+    }
+  ],
+  "test": "test/19585-stream-updates-are-paid-directly-to-the-recipient-sigmaprime_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "victim escrow was not raided",
+    "label": "Reverts with victim escrow was not raided: the top-up is held by the contract, withdraw returns that 400, and the other depositor's 1000 stays"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 62,
+    "title": "Fix: the top-up is deposited to this contract",
+    "text": "updateStream calls _depositToken with address(this). The 400 tokens move into the stream contract, and the returned 400 shares are added to depositedShares. The other depositor's 1000 is still in that balance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "The sender tops the stream up by 400",
+      "text": "run() starts as before. The stream contract is already holding 1000 from another depositor. The caller is the recipient and approves 400."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 62,
+      "title": "Fix: the top-up is deposited to this contract",
+      "text": "_depositToken transfers the 400 from the caller to the stream contract, not to the recipient. depositedShares still increases by those 400 shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "The stream records 400 shares",
+      "text": "depositedShares is 400. The contract balance is 1400: the other depositor's 1000 plus the top-up that just arrived."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "The recipient withdraws the recorded shares",
+      "text": "withdraw transfers the 400 shares from the contract back to the recipient. That is the top-up, so the contract is back to 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "The 400 returned is the caller's own top-up",
+      "text": "The caller's balance rose by 400 because withdraw paid back the deposit. The other depositor's 1000 was not the source of that payment."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "The 600-escrow check fails",
+      "text": "The stream still holds 1000, not 600. require(victimLeft == 600 ether) reverts with victim escrow was not raided, and the whole run rolls back."
+    }
+  ]
+}

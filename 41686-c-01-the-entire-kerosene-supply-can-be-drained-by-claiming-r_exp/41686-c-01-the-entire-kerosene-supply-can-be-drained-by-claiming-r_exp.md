@@ -93,6 +93,43 @@ The rewards inventory is the kerosene allocation for every staker. This claim ta
 
 Divide the product by 1e18, and divide by 1e18 again if XP is still a wad. Cap the transfer at the holder's balance only as a backstop. The scale fix is what stops a 1 wei position from being owed the supply.
 
+## Fix
+
+**Divide the reward product by 1e18.** `_calculateRewards` returns `timeDiff * rewardsRate * stakeInfo.liquidity * xp / 1e18`. The storage layout and the external interface are unchanged.
+
+```diff
+    function _calculateRewards(uint256 noteId, StakeInfo storage stakeInfo) internal view returns (uint256) {
+        uint256 timeDiff = block.timestamp - stakeInfo.lastRewardTime;
+
+        uint256 xp = dyadXP.balanceOfNote(noteId);
+
+-        // @> VULN: no 1e18 scale, so 1 second * rate 1 * 1 wei * note XP pays XP kerosene
+-        return timeDiff * rewardsRate * stakeInfo.liquidity * xp;
+-        // FIX: return timeDiff * rewardsRate * stakeInfo.liquidity * xp / 1e18;
++        // XP is a 1e18 accumulator. Divide it out so the product is kerosene wei.
++        return timeDiff * rewardsRate * stakeInfo.liquidity * xp / 1e18;
+    }
+```
+
+**Why it stops the exploit.** `Exploit.run` stakes 1 wei for 1 second at `rewardsRate` 1 with note XP equal to the 1e27 supply, then requires the preview to equal that supply. The scaled preview is 1e9 wei, so the require reverts with `preview is not the supply` before `claimRewards`. The holder keeps 1e27 kerosene and the exploit balance stays 0.
+
+**Provenance.** The scale is the one in Pashov C-01 ([Dyad security review](https://github.com/pashov/audits/blob/master/team/md/Dyad-security-review.md)): divide by `1e18` so a wad of XP is brought back to kerosene wei. The fixes-review tree [`fe10994`](https://github.com/DyadStablecoin/contracts/tree/fe10994f7ba9477ca464c5ec286f99eaea1dc18c) leaves the product unchanged, as do the later `UniswapV3Staking` revisions checked (`ff05a300`, `67b05484`, `51ffe98b`, `5302ee83`). The report's sample divides after `rewardsRate * liquidity` first. That rounds this reduction's 1 wei of liquidity to 0 before XP is applied. `DyadXPv2._computeXP` divides by `1e18` once and multiplies by an accrual rate that starts at `1e25`, so `balanceOfNote` is still wad-scaled by the kerosene deposit. The patch divides the full product once. On these inputs that pays 1e9 wei, which is what the control test checks.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41686-c-01-the-entire-kerosene-supply-can-be-drained-by-claiming-r.sol](patch/src/test/41686-c-01-the-entire-kerosene-supply-can-be-drained-by-claiming-r.sol). [test/41686-c-01-the-entire-kerosene-supply-can-be-drained-by-claiming-r_patch.sol](test/41686-c-01-the-entire-kerosene-supply-can-be-drained-by-claiming-r_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 41686-c-01-the-entire-kerosene-supply-can-be-drained-by-claiming-r_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_one_wei_stake_takes_the_kerosene_supply` (control, original code) | PASS: claimed 1e27 kerosene, holder left 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `preview is not the supply`; holder keeps 1e27, exploit balance 0 |
+| `test_patched_claimPaysScaledReward` (functionality) | PASS: the same inputs pay 1e9 wei, holder keeps `supply - 1e9`, a second claim in the same second pays 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the scaled formula. "Go to the fix" stops on the return that divides the product by `1e18`.
+
 ## How to reproduce
 
 ```bash

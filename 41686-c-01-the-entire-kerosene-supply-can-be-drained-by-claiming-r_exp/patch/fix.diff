@@ -1,0 +1,14 @@
+--- a/test/41686-c-01-the-entire-kerosene-supply-can-be-drained-by-claiming-r.sol
++++ b/test/41686-c-01-the-entire-kerosene-supply-can-be-drained-by-claiming-r.sol
+@@ -132,9 +132,8 @@
+ 
+         uint256 xp = dyadXP.balanceOfNote(noteId);
+ 
+-        // @> VULN: no 1e18 scale, so 1 second * rate 1 * 1 wei * note XP pays XP kerosene
+-        return timeDiff * rewardsRate * stakeInfo.liquidity * xp;
+-        // FIX: return timeDiff * rewardsRate * stakeInfo.liquidity * xp / 1e18;
++        // XP is a 1e18 accumulator. Divide it out so the product is kerosene wei.
++        return timeDiff * rewardsRate * stakeInfo.liquidity * xp / 1e18;
+     }
+ 
+     function currentRewards(uint256 noteId) external view returns (uint256) {

@@ -1,0 +1,11 @@
+--- a/test/20228-h-05-uneven-deduction-of-performance-fee-causes-some-kangaro.sol
++++ b/test/20228-h-05-uneven-deduction-of-performance-fee-causes-some-kangaro.sol
+@@ -185,7 +185,7 @@
+         require(!isInvalid);
+ 
+         uint256 totalValue = totalFunds + positionData.premiumCollected + totalMargin + positionData.totalCollateral;
+-        totalValue -= (usedFunds + markPrice.mulWadDown(positionData.shortAmount)); // @> VULN: never subtracts premiumCollected.mulWadDown(performanceFee)
++        totalValue -= (usedFunds + markPrice.mulWadDown(positionData.shortAmount) + positionData.premiumCollected.mulWadDown(performanceFee)); // FIX: same fee _resetTrade charges
+ 
+         return totalValue.divWadDown(totalSupply_);
+     }

@@ -73,6 +73,61 @@ A depositor who was not in the pool takes 22222 of the positive rebase caused by
 
 Cap the shares burned in one `processLidoOracleReport`, as LIP-6 does with `maxBurnAmountPerRunBasisPoints`. The initial value discussed there is 4 basis points, so one report cannot move the rate enough to pay for a sandwich.
 
+## Fix
+
+**Cap each oracle report at 4 basis points of total shares.** `processLidoOracleReport` now burns at most `maxBurnAmountPerRunBasisPoints` of `totalShares`, cover requests first, and leaves the unburned remainder requested. The quota is one new state variable appended after the existing counters, defaulting to 4. The constructor and the report's external arguments are unchanged. This is the limit Lido shipped ([commit 3d6a3f5](https://github.com/lidofinance/lido-dao/commit/3d6a3f527e27a87e33c97726cce7de1ae7262d9f)).
+
+```diff
+     uint256 public totalNonCoverSharesBurnt;
++    uint256 public maxBurnAmountPerRunBasisPoints = 4;
+
++        // FIX: LIP-6 quota. Cover is filled first; the unburned request stays.
++        uint256 maxSharesToBurnNow = Lido(LIDO).totalShares() * maxBurnAmountPerRunBasisPoints / 10000;
++        if (burnAmount > maxSharesToBurnNow) burnAmount = maxSharesToBurnNow;
++        if (memCoverSharesBurnRequested > burnAmount) memCoverSharesBurnRequested = burnAmount;
++        memNonCoverSharesBurnRequested = burnAmount - memCoverSharesBurnRequested;
++
+         if (memCoverSharesBurnRequested > 0) {
+             totalCoverSharesBurnt += memCoverSharesBurnRequested;
+             uint256 coverStETHBurnAmountRequested = ILido(LIDO).getPooledEthByShares(memCoverSharesBurnRequested);
+             emit StETHBurnt(true, coverStETHBurnAmountRequested, memCoverSharesBurnRequested);
+-            coverSharesBurnRequested = 0;
++            coverSharesBurnRequested -= memCoverSharesBurnRequested;
+         }
+         if (memNonCoverSharesBurnRequested > 0) {
+             totalNonCoverSharesBurnt += memNonCoverSharesBurnRequested;
+             uint256 nonCoverStETHBurnAmountRequested =
+                 ILido(LIDO).getPooledEthByShares(memNonCoverSharesBurnRequested);
+             emit StETHBurnt(false, nonCoverStETHBurnAmountRequested, memNonCoverSharesBurnRequested);
+-            nonCoverSharesBurnRequested = 0;
++            nonCoverSharesBurnRequested -= memNonCoverSharesBurnRequested;
+         }
+
+-        // @> VULN: the whole requested amount is burned in this report. No per-run cap.
+         ILido(LIDO).burnShares(address(this), burnAmount);
+```
+
+**Why it stops the exploit.** The searcher submits 100000, then the oracle burns the pending 200000 shares. The quota is `1100000 * 4 / 10000 = 440`, so `burnShares` destroys 440 shares and `coverSharesBurnRequested` stays at 199560. The 100000 shares are worth 100040. The exploit requires 122222, so `run()` reverts with `worth 122222`. The deposit and the burn roll back: the searcher holds no stETH, pooled ether stays 1000000, and the 200000 request is unchanged.
+
+**Provenance.** MixBytes recommended a limit on the amount burned. Lido implemented that limit in commit 3d6a3f5 (the commits named in the report are [6bed77d](https://github.com/lidofinance/lido-dao/commit/6bed77d393c79eceb51eee6e69b8f41bd41ae151), [b076c6c](https://github.com/lidofinance/lido-dao/commit/b076c6cf0f43ec44ff08a868560528c2376fb9d5), and [f3d8950](https://github.com/lidofinance/lido-dao/commit/f3d8950a3e52ea994015f7294d69462336c30399)): each report burns at most `maxBurnAmountPerRunBasisPoints` of total shares, cover first, and the shipped default is 4 basis points, the value [LIP-6](https://github.com/lidofinance/lido-improvement-proposals/blob/develop/LIPS/lip-6.md) names. The real setter is voting-only and the real constructor takes the quota. This model has no voting address, and the exploit deploys the burner, so a constructor argument or an open setter would let the attacker set the quota to 10000. The patch keeps the shipped default of 4 and does not add that setter. `totalShares()` is this model's `getTotalShares()`.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/28161-possibility-of-taking-burned-shares-mixbytes-none-lido-markd.sol](patch/src/test/28161-possibility-of-taking-burned-shares-mixbytes-none-lido-markd.sol); [test/28161-possibility-of-taking-burned-shares-mixbytes-none-lido-markd_patch.sol](test/28161-possibility-of-taking-burned-shares-mixbytes-none-lido-markd_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 28161-possibility-of-taking-burned-shares-mixbytes-none-lido-markd_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_uncapped_burn_pays_a_fresh_depositor` (control, original code) | PASS: share value 122222, excess kept 22222 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `worth 122222`; the 200000 request and the searcher's 0 stETH are unchanged |
+| `test_patched_requestUnderTheCapBurnsInFull` (a request under the quota) | PASS: 100 shares on a 1000000 pool burn in full; a second report burns nothing more |
+| `test_patched_overCapLeavesTheRemainder` (the same deposit, patched report) | PASS: first report burns 440, the deposit is worth 100040, 199560 stays requested; the next report burns 439 |
+| `test_patched_coverIsFilledBeforeNonCover` (cover before non-cover) | PASS: of a 400 cap, cover takes 100 and non-cover 300; a non-cover-only request burns 400 and leaves 600 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed burner. "Go to the fix" stops on the line that cuts `burnAmount` from 200000 to 440.
+
 ## How to reproduce
 
 ```bash

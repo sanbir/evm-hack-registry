@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale adjustPosition by the compounded factor before writing tokenTaken",
+  "summary": "adjustPosition converts the nominal collection-token amount into principal with the same factor ratio compound() uses, then adds or subtracts that principal. Repaying 0.4 ether no longer zeroes tokenTaken, so unlockProtectedListing still burns the 2055890410801920 of interest.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-08-flayer-judging/issues/269",
+    "note": "Sherlock 2024-08 Flayer issue 269 (H-11), sponsor-confirmed and marked Will Fix. The recommendation is to divide absAmount by the compounded factor before updating tokenTaken. No public fix commit was found: the contest snapshot still writes the nominal amount, and the protocol repository is not published. The patch is that division, using the same ratio as this file's compound() (currentFactor * 1e18 / initialFactor, or 1e18 when the checkpoint has not moved). Both the repay and the borrow branch are scaled. ProtectedListingsFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41749-h-11-user-can-unlock-protected-listing-without-paying-any-fe.sol",
+      "patched": "patch/src/test/41749-h-11-user-can-unlock-protected-listing-without-paying-any-fe.sol"
+    }
+  ],
+  "test": "test/41749-h-11-user-can-unlock-protected-listing-without-paying-any-fe_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with an arithmetic panic: after 0.4 ether is scaled to principal, unlock still burns 2055890410801920 and the owner has nothing left to burn"
+  },
+  "fix": {
+    "contract": "0x38fe120e9640e3f27682d5ea7d132192bc7e2eef",
+    "file": "test/41749-h-11-user-can-unlock-protected-listing-without-paying-any-fe.sol",
+    "line": 165,
+    "title": "Fix: the 0.4 ether repayment is divided by the compounded factor",
+    "text": "principalDelta is absAmount * 1e18 / compoundedFactor. The stored factor is 1005139726027004800, so 0.4 ether becomes 397954622270350216 of principal instead of wiping tokenTaken."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41749-h-11-user-can-unlock-protected-listing-without-paying-any-fe.sol",
+      "line": 278,
+      "title": "Same attack: the 7-day unlock price is read",
+      "text": "run() starts as before. tokenTaken is 0.4 ether and the stored factor is 1005139726027004800, so unlockPrice is 402055890410801920."
+    },
+    {
+      "contract": "0x38fe120e9640e3f27682d5ea7d132192bc7e2eef",
+      "file": "test/41749-h-11-user-can-unlock-protected-listing-without-paying-any-fe.sol",
+      "line": 135,
+      "title": "The principle is still scaled by the checkpoint factor",
+      "text": "compound multiplies 0.4 ether by the factor ratio. The fee above principal is 2055890410801920. This read is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41749-h-11-user-can-unlock-protected-listing-without-paying-any-fe.sol",
+      "line": 280,
+      "title": "The owner repays the raw 0.4 ether",
+      "text": "adjustPosition is called with -0.4 ether, the same nominal repayment that used to zero the listing."
+    },
+    {
+      "contract": "0x38fe120e9640e3f27682d5ea7d132192bc7e2eef",
+      "file": "test/41749-h-11-user-can-unlock-protected-listing-without-paying-any-fe.sol",
+      "line": 165,
+      "title": "Fix: the repayment is converted to principal",
+      "text": "principalDelta is 397954622270350216. tokenTaken is reduced by that amount, to 2045377729649784, not to 0."
+    },
+    {
+      "contract": "0x38fe120e9640e3f27682d5ea7d132192bc7e2eef",
+      "file": "test/41749-h-11-user-can-unlock-protected-listing-without-paying-any-fe.sol",
+      "line": 171,
+      "title": "tokenTaken keeps the unpaid interest as principal",
+      "text": "The stored principal is 2045377729649784. Compounded again, unlockPrice is 2055890410801920."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41749-h-11-user-can-unlock-protected-listing-without-paying-any-fe.sol",
+      "line": 282,
+      "title": "Unlock is attempted with the interest still due",
+      "text": "unlockProtectedListing is called next. The owner has already transferred their 0.4 ether and holds nothing for the remaining fee."
+    },
+    {
+      "contract": "0x38fe120e9640e3f27682d5ea7d132192bc7e2eef",
+      "file": "test/41749-h-11-user-can-unlock-protected-listing-without-paying-any-fe.sol",
+      "line": 189,
+      "title": "The interest burn reverts",
+      "text": "burnFrom asks the owner for 2055890410801920. Allowance and balance are 0, so the subtraction panics. The whole run reverts: the NFT stays in the locker and the 0.4 ether payment is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove external delegation of lock and voting power",
+  "summary": "`delegate()` and `_delegate()` are deleted, as veRWA did. Bob's `delegate(dave)` call hits no function and reverts, so his 1 ether of voting power stays on his own lock and that lock is not extended.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mkt-market/canto-neofinance-coordinator/pull/5",
+    "note": "Code4rena recommended `require(toLocked.end >= locked_.end, \"Only delegate to self or longer lock\")` so a user can undelegate to themselves. OpenCoreCH instead deleted `delegate()` and `_delegate()` (commit 9cfa63f, 'Remove delegation') and cited https://github.com/mkt-market/canto-verwa-protocol/pull/5 as the fix for finding H-06. The repository was later renamed to canto-neofinance-coordinator; the PR number is unchanged. The patch deletes those two functions from this reduction and leaves storage, createLock, and withdraw unchanged. The PR also deleted the delegation tests; those are not part of this patch. Patched Bob still sends delegate(address) through IVotingEscrowV1 so the calldata matches the vulnerable run."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/26974-h-06-users-may-be-forced-into-long-lock-times-to-be-able-to.sol",
+      "patched": "patch/src/test/26974-h-06-users-may-be-forced-into-long-lock-times-to-be-able-to.sol"
+    }
+  ],
+  "test": "test/26974-h-06-users-may-be-forced-into-long-lock-times-to-be-able-to_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on delegate(dave): Bob's 1 ether stays self-delegated and his unlock time is not extended"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 331,
+    "title": "Fix: delegate() no longer exists",
+    "text": "Bob calls delegate(dave), the same selector as in the vulnerable run. The patched VotingEscrow has no delegate function and no fallback, so the call reverts with empty data. Bob's delegatee stays Bob, his unlock time stays where createLock set it, and Dave's delegated balance stays at his own 1 ether."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 325,
+      "title": "Same attack: run() reads Bob's unlock time",
+      "text": "run() starts as before. Bob and Dave each locked 1 ether, and Dave's unlock time has already been set one week later than Bob's."
+    },
+    {
+      "contract": "exploit",
+      "line": 327,
+      "title": "Dave's lock still unlocks one week later",
+      "text": "The precondition holds: Dave's end is greater than Bob's. On the original contract this is exactly what made delegate(dave) succeed and undelegate-to-self fail."
+    },
+    {
+      "contract": "exploit",
+      "line": 331,
+      "title": "Bob sends delegate(dave)",
+      "text": "Bob calls delegate(dave) through the same path as the vulnerable run, asking to move his 1 ether of voting power onto Dave's lock."
+    },
+    {
+      "contract": "exploit",
+      "line": 331,
+      "title": "Fix: the call reverts",
+      "text": "VotingEscrow no longer has delegate(). Nothing matches the selector, so the call reverts with empty data and run() reverts with it. Bob stays self-delegated and his lock is not extended."
+    }
+  ]
+}

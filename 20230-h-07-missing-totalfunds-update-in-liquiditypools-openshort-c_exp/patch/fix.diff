@@ -1,0 +1,27 @@
+--- a/test/20230-h-07-missing-totalfunds-update-in-liquiditypools-openshort-c.sol
++++ b/test/20230-h-07-missing-totalfunds-update-in-liquiditypools-openshort-c.sol
+@@ -134,10 +134,10 @@
+         totalFunds += amount;
+     }
+ 
+-    /// @notice Open a short. VERBATIM reduction of the vulnerable openShort fee
+-    ///         handling: the trader posts tradeCost, the pool keeps the fee by
+-    ///         paying out net proceeds, forwards the dev cut — but NEVER credits
+-    ///         the net fee it earned to totalFunds.
++    /// @notice Open a short. The trader posts tradeCost, the pool keeps the fee by
++    ///         paying out net proceeds and forwarding the dev cut. The net fee the
++    ///         pool retains (feesCollected - externalFee) is added to totalFunds,
++    ///         which is what getTokenPrice uses for LP token value.
+     function openShort(uint256 amount) external returns (uint256 totalCost) {
+         uint256 tradeCost = amount.mulWadDown(markPrice);
+         uint256 fees = orderFee(amount);
+@@ -156,7 +156,8 @@
+ 
+         // Trader receives the short proceeds net of fees; the fee stays.
+         totalCost = tradeCost - fees;
+-        SUSD.safeTransfer(msg.sender, totalCost); // @> VULN: pool retains (feesCollected - externalFee) here but never runs `totalFunds += feesCollected - externalFee;`
++        SUSD.safeTransfer(msg.sender, totalCost); // pool retains (feesCollected - externalFee)
++        totalFunds += feesCollected - externalFee;
+     }
+ 
+     /// @notice Redeem all of `user`'s LP tokens at the current price.

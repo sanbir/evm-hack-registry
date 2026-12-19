@@ -74,6 +74,57 @@ Each voter loses the collection tokens they escrowed. In this run that is 1 toke
 
 Track voters and, inside `cancel`, transfer each recorded vote back before deleting the shutdown state, as recommended on issue 261.
 
+## Fix
+
+**Return each collection's escrowed votes before cancelling.** `cancel` keeps a list of voters for each collection and transfers that voter's `shutdownVoters` balance back before it deletes `_collectionParams`. `vote` and `cancel` keep their signatures. The new list is appended after `cancelled`. `CollectionShutdownFixed` is unchanged.
+
+```diff
+     bool public cancelled;
++    // Voters who escrowed tokens for a collection, so cancel can return them.
++    mapping(address => address[]) internal votersByCollection;
+
+         params.shutdownVotes += uint96(userVotes);
++        if (shutdownVoters[_collection][msg.sender] == 0) votersByCollection[_collection].push(msg.sender);
+         shutdownVoters[_collection][msg.sender] += userVotes;
+
+-        delete _collectionParams[_collection]; // @> VULN: vote escrow is deleted and never refunded
+-        // FIX: transfer shutdownVoters[_collection][voter] back to each voter before delete
++        address[] memory voters = votersByCollection[_collection];
++        uint256 n = voters.length;
++        for (uint256 i; i < n; ++i) {
++            address voter = voters[i];
++            uint256 owed = shutdownVoters[_collection][voter];
++            if (owed == 0) continue;
++            delete shutdownVoters[_collection][voter];
++            params.collectionToken.transfer(voter, owed); // FIX: return the escrowed vote
++        }
++        delete votersByCollection[_collection];
++        delete _collectionParams[_collection];
+         cancelled = true; // STORY5
+```
+
+**Why it stops the exploit.** The run still escrows 1 token from each of two voters, then calls `cancel` once total supply is 3. The patched `cancel` transfers 1 token back to each voter and leaves the shutdown contract at 0. `run` then requires voter 1's balance to still be 0, so it reverts with `voter1 refunded` and the whole run rolls back: total supply is 0 and the shutdown contract holds nothing. The same votes and `cancel`, without that require, leave each voter at 1 ether, the third holder's 1 ether untouched, and the contract at 0. `cancel` still reverts with `ShutdownNotReachedQuorum` before the second vote, and with `InsufficientTotalSupplyToCancel` while supply is 2 ether; in both cases the escrow stays in the contract.
+
+**Provenance.** This is the refund recommended on Sherlock 2024-08-flayer [issue 261](https://github.com/sherlock-audit/2024-08-flayer-judging/issues/261) (Sponsor Confirmed, Will Fix). No public fix commit was found in [sherlock-audit/2024-08-flayer](https://github.com/sherlock-audit/2024-08-flayer). The sample uses one global `votersList` and leaves `shutdownVoters` in place, so the same address is not recorded on a later vote. The patch stores one list per collection, because `cancel` takes a collection, and deletes that voter's `shutdownVoters` entry before the transfer. The list is the internal `votersByCollection` because `CollectionShutdownFixed` in this file already declares `votersList`; that control contract is left as it was. This model has no `reclaimVote`, so the sample's `reclaimVote` edit is not applied. Who may call `cancel` is unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/41748-h-10-the-users-who-voted-for-collection-shutdown-will-lose-t.sol](patch/src/test/41748-h-10-the-users-who-voted-for-collection-shutdown-will-lose-t.sol);
+[test/41748-h-10-the-users-who-voted-for-collection-shutdown-will-lose-t_patch.sol](test/41748-h-10-the-users-who-voted-for-collection-shutdown-will-lose-t_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 41748-h-10-the-users-who-voted-for-collection-shutdown-will-lose-t_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_cancel_keeps_both_votes` (control, original code) | PASS: both voters at 0, shutdown contract holds 2 ether |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `voter1 refunded`; supply and the shutdown balance stay 0. The same steps without that require refund 1 ether to each voter and leave the contract at 0 |
+| `test_patched_cancelRefundsEscrowedVotes` (functionality) | PASS: cancel before quorum, and at supply 2 ether, reverts with the escrow still held. After the extra token each voter is at 1 ether, the third holder keeps 1 ether, and the contract is at 0. After `init`, a second cancel refunds 1 ether to each voter again |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the transfer that returns `shutdownVoters[collection][voter]`.
+
 ## How to reproduce
 
 ```bash

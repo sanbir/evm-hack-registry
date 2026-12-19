@@ -1,0 +1,14 @@
+--- a/test/26296-borrowers-cannot-withdraw-excess-collateral-after-liquidatio.sol
++++ b/test/26296-borrowers-cannot-withdraw-excess-collateral-after-liquidatio.sol
+@@ -51,10 +51,7 @@
+     }
+ 
+     function externalUnlockCollateral(address borrower, uint256 amount) external {
+-        // @> VULN: a fully repaid borrower still reverts, so leftover collateral cannot move
+-        if (servicer.getBorrowerRepurchaseObligation(borrower) == 0) {
+-            revert ZeroBorrowerRepurchaseObligation();
+-        }
++        // FIX: obligation 0 after liquidation or default is exactly when excess may leave
+         coll.transfer(borrower, amount);
+     }
+ }

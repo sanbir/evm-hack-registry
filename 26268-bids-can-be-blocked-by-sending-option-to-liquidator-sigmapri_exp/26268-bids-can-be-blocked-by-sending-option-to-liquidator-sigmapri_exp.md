@@ -77,6 +77,53 @@ The underwater account is not liquidated. 1,000 insurance cash is paid to the bo
 
 Do not reject a bidder for holding some other asset. Take the cash the bid requires, transfer the position, and risk-check the bidder on the resulting portfolio. That is the change the report recommends, and the later approval gate on option transfers is the patch Lyra shipped.
 
+## Fix
+
+**Require the recipient's allowance before an option can be pushed.** `Option26268.transfer` spends an allowance the recipient set for the sender, then moves the balance. This is the gate Lyra shipped in [v2-core PR 263](https://github.com/derivexyz/v2-core/pull/263). `allowance` is appended after `balanceOf`. `executeBid` still requires an option balance of zero. `Cash26268` is unchanged. `approve` is the new way a recipient allows a sender.
+
+```diff
+     mapping(address => uint256) public balanceOf;
++    // recipient => sender => option the recipient allows that sender to push
++    mapping(address => mapping(address => uint256)) public allowance;
+ 
+     function mint(address to, uint256 amount) external {
+         balanceOf[to] += amount;
+     }
+ 
++    function approve(address spender, uint256 amount) external returns (bool) {
++        allowance[msg.sender][spender] = amount;
++        return true;
++    }
++
+     function transfer(address to, uint256 amount) external returns (bool) {
++        // FIX: a positive option cannot be forced onto an account (Lyra PR #263).
++        require(allowance[to][msg.sender] >= amount, "UNAPPROVED");
++        allowance[to][msg.sender] -= amount;
+         balanceOf[msg.sender] -= amount;
+         balanceOf[to] += amount;
+         return true;
+     }
+```
+
+**Why it stops the exploit.** `run()` mints 1 wei of option to the attacker and transfers it to the liquidator. The liquidator has no allowance for the attacker, so `transfer` reverts with `UNAPPROVED` and the 1 wei stays with the attacker. `executeBid` is not called, and `settle` does not pay the 1,000 out. After the revert, `socialized` is 0 and `insuranceGot` is 0. A bid from an address that holds no option still sends the 1,000 to the insurance vault, and `settle` then reverts with `covered`. A transfer the recipient has approved still lands.
+
+**Provenance.** Lyra's merge [`7e91ee2`](https://github.com/derivexyz/v2-core/commit/7e91ee2e346b1686cd965ba8c81ccbd74dc41abd) changes `Option.handleAdjustment` so it always returns `needAllowance = true`. Before that, only a negative adjustment needed an allowance, and a positive option could be pushed onto any account. The team states the same fix in their [audit-fixes note](https://hackmd.io/@lp3BlAzbRPOR137Do4kisg/HkcJaPJoh): the recipient must set a positive allowance for the sender. Sigma Prime's recommendation was to let the bidder hold other assets and risk-check the resulting portfolio. Lyra kept the cash-only bid check and gated the transfer. This reduction applies that gate to `Option26268.transfer`. `mint` remains a faucet, so the attacker can hold the option before the push. Positive cash stays freely transferable, which is the exception the pull request calls out.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/26268-bids-can-be-blocked-by-sending-option-to-liquidator-sigmapri.sol](patch/src/test/26268-bids-can-be-blocked-by-sending-option-to-liquidator-sigmapri.sol). [test/26268-bids-can-be-blocked-by-sending-option-to-liquidator-sigmapri_patch.sol](test/26268-bids-can-be-blocked-by-sending-option-to-liquidator-sigmapri_patch.sol) runs the same `Exploit` against it. The control is the PoC's own test.
+
+```bash
+cd 26268-bids-can-be-blocked-by-sending-option-to-liquidator-sigmapri_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_block_bid` (control, original code) | PASS: dust 1, shortfall 1000 ether, socialized 1000 ether, insurance got 0, control insurance 1000 ether |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `UNAPPROVED`; `socialized` 0, `insuranceGot` 0 |
+| `test_patched_cleanBidCoversShortfall` (functionality) | PASS: unapproved push reverts and the liquidator holds 0 option; `executeBid` pays 1000 ether to the insurance vault; `settle` reverts with `covered` and the borrower holds 0; an approved transfer of 1 wei lands |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed option token. "Go to the fix" stops on the allowance `require` in `transfer` that reverts with `UNAPPROVED`.
+
 ## How to reproduce
 
 ```bash

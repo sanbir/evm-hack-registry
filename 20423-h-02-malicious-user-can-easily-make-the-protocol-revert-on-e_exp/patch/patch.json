@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Approve the swap size, not the adapter's whole balance",
+  "summary": "`swapExactInputSingle` approves the router for `amountIn` instead of `balanceOf(address(this))`. Donated USDT dust is no longer part of the allowance, so after the router pulls `amountIn` the allowance is 0 and the next USDT approve succeeds.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Mugen-Finance/Products/commit/6deaed349cfff10b1aea44e9f57ac77dcc6af67a",
+    "note": "Mugen Products commit 6deaed349c (first audit changes) replaces safeApprove(..., balanceOf(address(this))) with safeApprove(..., amountIn) in UniswapAdapter.swapExactInputSingle and swapExactInputMultihop. Pashov H-02 recommended the same. A later commit, 9f42cd9e55fa (approval fixes), approves type(uint256).max when the allowance is short and uses balanceOf only when amountIn is 0. This reduction always passes a non-zero amountIn and pulls that amount, so the patch keeps the H-02 change. AdapterFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20423-h-02-malicious-user-can-easily-make-the-protocol-revert-on-e.sol",
+      "patched": "patch/src/test/20423-h-02-malicious-user-can-easily-make-the-protocol-revert-on-e.sol"
+    }
+  ],
+  "test": "test/20423-h-02-malicious-user-can-easily-make-the-protocol-revert-on-e_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "1 wei left",
+    "label": "Reverts with 1 wei left: the router was approved for 1 USDT, the pull leaves allowance 0, and the run's check for a 1 wei leftover fails"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "file": "test/20423-h-02-malicious-user-can-easily-make-the-protocol-revert-on-e.sol",
+    "line": 70,
+    "title": "Fix: the router is approved for amountIn",
+    "text": "swapExactInputSingle approves amountIn, the 1 USDT just pulled in, not balanceOf. The 1 wei donation is excluded. After exactInput the allowance is 0 instead of 1, so USDT will accept the next approve."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/20423-h-02-malicious-user-can-easily-make-the-protocol-revert-on-e.sol",
+      "line": 122,
+      "title": "1 wei of USDT is donated to the adapter",
+      "text": "run() starts as before. The donation is not part of any swap. It sits in the adapter until the approval is written."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/20423-h-02-malicious-user-can-easily-make-the-protocol-revert-on-e.sol",
+      "line": 126,
+      "title": "A 1 USDT swap is sent through the adapter",
+      "text": "The attacker approves 1 USDT and calls swapExactInputSingle. The adapter balance is now 1 USDT plus the donated wei."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/20423-h-02-malicious-user-can-easily-make-the-protocol-revert-on-e.sol",
+      "line": 70,
+      "title": "Fix: the router is approved for amountIn",
+      "text": "The approval is 1e18, the amount just transferred in, not balanceOf (1e18 + 1). The old allowance is 0, so USDT accepts it."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/20423-h-02-malicious-user-can-easily-make-the-protocol-revert-on-e.sol",
+      "line": 55,
+      "title": "The router pulls exactly 1 USDT",
+      "text": "exactInput transferFroms amountIn. The allowance falls from 1e18 to 0. The donated wei stays in the adapter and is not left approved."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/20423-h-02-malicious-user-can-easily-make-the-protocol-revert-on-e.sol",
+      "line": 127,
+      "title": "The run expected 1 wei of allowance left",
+      "text": "require(allowance == 1) fails with 1 wei left. The revert rolls the run back: the router holds nothing, and the victim's 1,000 USDT is never stuck behind a later approve."
+    }
+  ]
+}

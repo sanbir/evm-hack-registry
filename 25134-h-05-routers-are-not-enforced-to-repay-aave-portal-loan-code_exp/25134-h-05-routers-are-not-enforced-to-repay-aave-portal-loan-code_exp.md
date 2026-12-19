@@ -67,6 +67,60 @@ sequenceDiagram
     Note over R,AAVE: router +1,000,000 DAI, Aave unpaid 1,000,000 DAI
 ```
 
+## Fix
+
+**Hold bridged funds until the Aave portal loan is repaid.** When `_reconcile` still sees portal debt after `_reconcileProcessPortal`, it no longer adds that amount to `routerBalances`. The tokens stay in the diamond. `settleAavePortal` sends them to Aave. Storage layout and the existing withdrawal interface are unchanged. This is the escrow Code4rena recommended ([issue 143](https://github.com/code-423n4/2022-06-connext-findings/issues/143)); Connext acknowledged it and did not link a fix commit, so the escrow lives in `BridgeFacet` rather than a new contract.
+
+```diff
+       toDistribute = _reconcileProcessPortal(amount, token, routers[0], transferId);
++      // Bridged funds stay in this contract while the Aave portal loan is unpaid.
++      if (s.portalDebt[transferId] + s.portalFeeDebt[transferId] != 0) {
++        toDistribute = 0;
++      }
+     }
+
+     emit Reconciled(transferId, _origin, routers, token, amount, msg.sender);
+   }
+
++  function settleAavePortal(bytes32 _transferId, address _asset) external {
++    uint256 backing = s.portalDebt[_transferId];
++    uint256 fee = s.portalFeeDebt[_transferId];
++    uint256 total = backing + fee;
++    if (total == 0) revert BridgeFacet__settleAavePortal_repayFailed();
++
++    SafeERC20.safeIncreaseAllowance(IERC20(_asset), s.aavePool, total);
++    (bool success, ) = s.aavePool.call(
++      abi.encodeWithSelector(IAavePool.backUnbacked.selector, _asset, backing, fee)
++    );
++    if (!success) {
++      SafeERC20.safeDecreaseAllowance(IERC20(_asset), s.aavePool, total);
++      revert BridgeFacet__settleAavePortal_repayFailed();
++    }
++
++    s.portalDebt[_transferId] = 0;
++    s.portalFeeDebt[_transferId] = 0;
++  }
+```
+
+**Why it stops the exploit.** The slow message still fails `backUnbacked`, and portal debt stays 1,000,000 DAI. The router balance stays 0, so `removeRouterLiquidityFor(1,000,000 DAI)` reverts with `RoutersFacet__removeRouterLiquidity_insufficientFunds`. The diamond still holds the 1,000,000 DAI. The router receives 0.
+
+**Provenance.** Code4rena's mitigation is to escrow the nomad amount when the swap or `backUnbacked` fails, and to settle that escrow instead of crediting the router immediately. Layne Haber agreed an escrow stops the router profiting from a failed reconcile. No fix commit is linked, and the patch does not add a caller denylist. The patched copies retarget relative imports so they compile from `patch/src`; those lines do not change behavior.
+
+**Verified with Foundry.** [patch/src/connext/core/connext/facets/BridgeFacet.sol](patch/src/connext/core/connext/facets/BridgeFacet.sol) and [test/25134-h-05-routers-are-not-enforced-to-repay-aave-portal-loan-code_patch.sol](test/25134-h-05-routers-are-not-enforced-to-repay-aave-portal-loan-code_patch.sol).
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_router_takes_aave_portal_loan_and_never_repays` (control, original code) | PASS: router receives 1,000,000 DAI, portal debt stays 1,000,000 DAI |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: router balance 0, diamond still holds 1,000,000 DAI, debt stays 1,000,000 DAI, withdrawal reverts |
+| `test_patched_successfulReconcileRepaysAave` (functionality) | PASS: with repayment enabled, Aave's reserve is restored to 1,000,000 DAI and the router is credited 0 |
+| `test_patched_settleRepaysEscrowedPortalDebt` (functionality) | PASS: after a failed reconcile, `settleAavePortal` repays Aave the 1,000,000 DAI escrow and the router balance stays 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. **Go to the fix** highlights the `toDistribute = 0` line in `_reconcile`.
+
 ## Reproduce
 
 ```bash

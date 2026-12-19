@@ -1,0 +1,13 @@
+--- a/test/41742-h-4-in-the-listingssolrelist-function-listingcreated-is-not.sol
++++ b/test/41742-h-4-in-the-listingssolrelist-function-listingcreated-is-not.sol
+@@ -42,9 +42,9 @@
+     function relist(uint256 tokenId, Listing calldata listing) external {
+         Listing memory oldListing = listings[tokenId];
+         if (oldListing.owner == msg.sender) revert("CallerIsAlreadyOwner");
+-        // @> VULN: listing.created is stored from the caller and is not overwritten with block.timestamp
+         if (oldListing.owner == address(0)) revert("ListingNotAvailable");
+         listings[tokenId] = listing;
++        listings[tokenId].created = uint40(block.timestamp);
+     }
+ 
+     function get(uint256 tokenId) external view returns (Listing memory) {

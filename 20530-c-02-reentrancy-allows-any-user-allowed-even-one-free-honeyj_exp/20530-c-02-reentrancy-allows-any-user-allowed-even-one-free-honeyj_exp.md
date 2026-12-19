@@ -59,3 +59,43 @@ forge test -vvv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Record the HoneyJar claim before minting.** `claim` writes `claimed[bundleId_]` and calls `gatekeeper.addClaimed` before `_mintHoneyJarForBear`. Storage layout and the external interface stay as they are. This is the ordering 0xHoneyJar shipped in `HibernationDen.claim` ([bear-cave @ 89186ce](https://github.com/0xHoneyJar/bear-cave/blob/89186ce4a7b83a668a0881de8ad6531195275741/src/HibernationDen.sol#L603-L625)). That function also carries solmate's `nonReentrant`; this patch leaves the guard off.
+
+```diff
+        _canMintHoneyJar(bundleId_, numClaim); // Validating here because numClaims can change
+
+-        // If for some reason this fails, GG no honeyJar for you
+-        _mintHoneyJarForBear(msg.sender, bundleId_, numClaim); // @> VULN: unsafe safeMint external call re-enters `claim` BEFORE the `claimed` / gatekeeper accounting below
+-
+        claimed[bundleId_] += numClaim;
+        // Can be combined with "claim" call above, but keeping separate to separate view + modification on gatekeeper
+        gatekeeper.addClaimed(bundleId_, gateId, numClaim, proof);
+
++        // If for some reason this fails, GG no honeyJar for you
++        _mintHoneyJarForBear(msg.sender, bundleId_, numClaim);
+```
+
+**Why it stops the exploit.** The attacker's gate allows 1 jar. `addClaimed` records that 1 before `batchMint` reaches `onERC721Received`. The callback calls `claim` again, `_getNumClaimable` reads the spent gate and returns 0, and the inner call mints nothing. `run()` then sees 1 HoneyJar, so `require(minted == MAX_HONEYJAR)` reverts with `did not mint full supply`. The revert rolls the run back: balance 0, `totalMinted` 0, `claimed` 0, gate claimed 0.
+
+**Provenance.** Pashov C-02 recommended Checks-Effects-Interactions or a `nonReentrant` modifier ([2023-03-01 BearCave](https://github.com/solodit/solodit_content/blob/main/reports/Pashov/2023-03-01-BearCave.md)). The shipped `HibernationDen.claim` does both: solmate `nonReentrant`, then `claimed +=` and `gatekeeper.addClaimed` before `_mintHoneyJarForBear`. This patch applies that reorder. The synthetic `Gatekeeper` has no consumed-proof map; `_getNumClaimable` reads `claimedForGate`, which `addClaimed` updates, so moving that call above the mint is what makes the re-entry return 0. The guard is left off because this file has no `ReentrancyGuard` base, and a re-entering claim of a fresh gate of max 1 already mints exactly 1 jar. The comment above `claim` now describes that accounting.
+
+**Verified with Foundry.** The patched copy is
+[patch/src/test/20530-c-02-reentrancy-allows-any-user-allowed-even-one-free-honeyj.sol](patch/src/test/20530-c-02-reentrancy-allows-any-user-allowed-even-one-free-honeyj.sol).
+[test/20530-c-02-reentrancy-allows-any-user-allowed-even-one-free-honeyj_patch.sol](test/20530-c-02-reentrancy-allows-any-user-allowed-even-one-free-honeyj_patch.sol)
+runs the same `Exploit` against it. The control is the original test.
+
+```bash
+cd 20530-c-02-reentrancy-allows-any-user-allowed-even-one-free-honeyj_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reentrancy_mintsFullSupplyForFree` (control, original code) | PASS: entitled to 1, minted 10, profit 10 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `did not mint full supply`; balance 0, total minted 0, claimed 0, gate claimed 0 |
+| `test_patched_claimsStayWithinTheGate` (honest claims and one re-entry) | PASS: an EOA's first claim mints 1 and the next returns 0; a gate of 3 mints 3; a contract wallet mints 2; a callback that re-enters until 10 jars exist receives 1; total minted 7 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `claim`. "Go to the fix" stops on `gatekeeper.addClaimed`, which now runs before the mint.

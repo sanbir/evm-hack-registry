@@ -77,6 +77,41 @@ The metapool pays 1,000 for 100 LP. At the price from before the callback, 100 L
 
 `get_virtual_price` has to take the same reentrancy lock as `remove_liquidity`. Do not register a base pool whose view is readable in the middle of an ETH transfer.
 
+## Fix
+
+**Revert get_virtual_price while remove_liquidity holds the lock.** `get_virtual_price` now requires `locked` to be false before it returns `D / supply`. The external interface and the storage layout are unchanged: `guardView` is still stored, and it no longer decides the check.
+
+```diff
+     function get_virtual_price() external view returns (uint256) {
+-        if (guardView) {
+-            require(!locked, "locked");
+-        }
+-        // @> VULN: old ETH base pools do not check the reentrancy lock here. D/supply is read while supply is already reduced.
++        // New base pools revert this view while remove_liquidity holds the lock.
++        require(!locked, "locked");
+         return D * 1e18 / supply;
+     }
+```
+
+**Why it stops the exploit.** `remove_liquidity` of 900 LP drops supply from 1,000 to 100 and raw-calls the sender before it returns. D is still 1,000. The callback's `exchange` of 100 LP reads `get_virtual_price`. That view reverts with `locked`, so the swap pays 0 and the metapool's 1,000 coin is not transferred. The raw call does not bubble the revert. `run()` then fails its check that the price was 10, because `lastPrice` was never set. The whole `run()` reverts and profit is 0.
+
+**Provenance.** MixBytes recommended refusing base pools paired with ETH when they are added to `CurveStableSwapFactoryNG` ([StableSwap-NG report, finding 3](https://github.com/mixbytes/audits_public/blob/master/Curve%20Finance/StableSwapNG/README.md#3-read-only-reentrancy-in-meta_pool-with-an-old-base_pool)). The factory on main rejects native ETH (`coin != 0xEeee…EEeE`). The report's status line cites commit `bff1522`, which only changes the gauge version string. This reduction has no factory and no native-ETH coin; the metapool is constructed with the old pool directly. The patch does not add a caller denylist. It applies the check new base pools already put on `get_virtual_price` (`@nonreentrant('lock')`), which is what the control pool in this file does when `guardView` is true. The reduction never updates `D`, so a read after `remove_liquidity` returns is still `D/supply`. The finding's window, and the one this PoC uses, is the callback while the lock is held.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/27689-read-only-reentrancy-in-meta-pool-with-an-old-base-pool-mixb.sol](patch/src/test/27689-read-only-reentrancy-in-meta-pool-with-an-old-base-pool-mixb.sol). [test/27689-read-only-reentrancy-in-meta-pool-with-an-old-base-pool-mixb_patch.sol](test/27689-read-only-reentrancy-in-meta-pool-with-an-old-base-pool-mixb_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 27689-read-only-reentrancy-in-meta-pool-with-an-old-base-pool-mixb_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_virtual_price` (control, original code) | PASS: price 10, stolen 1,000, pool left 0, control reserve still 1,000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `price`; the callback pays 0; the metapool keeps 1,000 |
+| `test_patched_fairExchangeStillWorks` (honest exchange) | PASS: virtual price 1, 100 LP pays 100, reserve left 900; a removal with no callback burns LP and clears the lock |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed base pool. "Go to the fix" stops on `require(!locked)`, the view read that now reverts.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,35 @@
+--- a/test/24655-h-01-treasury-cannot-claim-comp-tokens-comp-tokens-are-stuck.sol
++++ b/test/24655-h-01-treasury-cannot-claim-comp-tokens-comp-tokens-are-stuck.sol
+@@ -1,12 +1,12 @@
+ // SPDX-License-Identifier: MIT
+ pragma solidity ^0.8.24;
+ 
+-/*  Notional — TreasuryAction.claimCOMPAndTransfer harvests only the COMP
+-    balance delta (Code4rena 2022-01, finding 24655). SYNTHETIC, cheatcode-free.
+-    The delta lines are the audited body (@> VULN).
+-    Root cause: Comptroller.claimComp is permissionless. An attacker claims on
+-    behalf of TreasuryAction first, so the manager's later harvest sees a zero
+-    delta and the COMP sits in TreasuryAction forever. */
++/*  Notional — TreasuryAction.claimCOMPAndTransfer (Code4rena 2022-01, finding
++    24655). SYNTHETIC, cheatcode-free. Patched as Notional V2.1: after claimComp,
++    the harvest transfers COMP.balanceOf(address(this)), not the balance delta.
++    claimComp stays permissionless. Tokens it pays here are swept with the rest.
++    The recipient stays treasuryManager. This model has no onlyManagerContract,
++    so paying msg.sender would pay the caller of the harvest. */
+ 
+ contract MiniToken {
+     string public name;
+@@ -58,11 +58,9 @@
+     }
+ 
+     function claimCOMPAndTransfer(address[] calldata cTokens) external returns (uint256) {
+-        uint256 balanceBefore = COMP.balanceOf(address(this));
+         COMPTROLLER.claimComp(address(this), cTokens);
+-        uint256 balanceAfter = COMP.balanceOf(address(this));
+-        // @> VULN: only the delta is forwarded. A prior permissionless claimComp makes this 0.
+-        uint256 amountClaimed = balanceAfter - balanceBefore;
++        // FIX: forward the whole COMP balance, including tokens a prior claimComp already paid in.
++        uint256 amountClaimed = COMP.balanceOf(address(this));
+         if (amountClaimed != 0) COMP.transfer(treasuryManager, amountClaimed);
+         return amountClaimed;
+     }

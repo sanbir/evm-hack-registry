@@ -1,0 +1,27 @@
+--- a/test/27744-bypassing-payment-fees-through-various-methods-mixbytes-none.sol
++++ b/test/27744-bypassing-payment-fees-through-various-methods-mixbytes-none.sol
+@@ -40,16 +40,17 @@
+ 
+     function execute(address user, bool dustOut) external returns (uint256 fee) {
+         uint256 gross = token.balanceOf(address(this));
+-        if (dustOut) {
+-            token.transfer(user, gross - 2);
+-        }
+-        uint256 amount = token.balanceOf(address(this));
+-        // @> VULN: the fee is a percentage of the tokenToTransfer still on this contract. Leaving 2 wei rounds that fee to 0.
+-        feeBase = amount;
+-        fee = amount * FEE_BPS / BPS;
++        // FIX: the fee is a percentage of the output produced, taken before the path can move it.
++        fee = (feeBase = gross) * FEE_BPS / BPS;
+         if (fee > 0) {
+             token.transfer(feeTo, fee);
+         }
++        if (dustOut) {
++            uint256 left = token.balanceOf(address(this));
++            if (left > 2) {
++                token.transfer(user, left - 2);
++            }
++        }
+         uint256 rest = token.balanceOf(address(this));
+         if (rest > 0) {
+             token.transfer(user, rest);

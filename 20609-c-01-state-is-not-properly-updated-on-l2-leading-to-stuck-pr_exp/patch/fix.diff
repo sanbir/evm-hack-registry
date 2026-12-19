@@ -1,0 +1,85 @@
+--- a/test/20609-c-01-state-is-not-properly-updated-on-l2-leading-to-stuck-pr.sol
++++ b/test/20609-c-01-state-is-not-properly-updated-on-l2-leading-to-stuck-pr.sol
+@@ -1,13 +1,13 @@
+ // SPDX-License-Identifier: MIT
+ pragma solidity ^0.8.24;
+ 
+-/*  Bearcave HibernationDen — L2 party.sleepoors is never extended (Pashov, 2023-06, C-01).
+-    SYNTHETIC, cheatcode-free. One chain models the L2 den. The L1 add is local and
+-    sends no message. Vulnerable check preserved verbatim (@> VULN).
++/*  Bearcave HibernationDen — addToParty extends the L2 party (Pashov, 2023-06, C-01).
++    SYNTHETIC, cheatcode-free. One chain models the L2 den. addToParty messages L2.
++    wakeSleeper's length check is unchanged.
+ 
+-    L2 was synced with 7 sleepers. addToParty pushes 3 more on L1 only.
+-    wakeSleeper pays the first 7 prizes, then reverts PartyAlreadyWoke.
+-    N = 3 prize NFTs, worth 300 PRIZE, stay in the den. */
++    L2 starts with 7 sleepers. addToParty appends the next 3 ids on L2 too.
++    wakeSleeper can pay all 10. The run still requires the old length of 7.
++    That require reverts, so the 300 PRIZE is not left in the den. */
+ 
+ contract Prize {
+     string public name = "PRIZE";
+@@ -42,17 +42,28 @@
+ 
+ contract L1Den {
+     uint256[] public sleepoors;
++    L2Den public l2;
++    uint256 public bundleId;
+ 
+     function length() external view returns (uint256) {
+         return sleepoors.length;
+     }
+ 
+-    /// Audited addToParty pushes on L1 and does not message L2.
++    /// One-time portal destination. This model has no second chain.
++    function bindL2(L2Den l2_, uint256 bundleId_) external {
++        require(address(l2) == address(0) && address(l2_) != address(0), "bind");
++        l2 = l2_;
++        bundleId = bundleId_;
++    }
++
++    /// addToParty pushes on L1 and messages the same ids onto L2.
+     function addToParty(uint256[] calldata ids) external {
++        require(address(l2) != address(0), "l2");
+         uint256 n = ids.length;
+         for (uint256 i = 0; i < n; i++) {
+             sleepoors.push(ids[i]);
+         }
++        l2.syncSleepers(bundleId, ids);
+     }
+ }
+ 
+@@ -94,7 +105,7 @@
+ 
+     function wakeSleeper(uint256 bundleId_) external {
+         Party storage party = parties[bundleId_];
+-        // @> VULN: L2 length was never updated, so numUsed == length bricks the rest
++        // Unchanged guard: it reverts only once every synced sleeper has been paid.
+         if (party.numUsed == party.sleepoors.length) revert PartyAlreadyWoke(bundleId_);
+         uint256 id = party.sleepoors[party.numUsed];
+         party.numUsed += 1;
+@@ -103,6 +114,15 @@
+         nft.transferFrom(address(this), msg.sender, id);
+         prize.transfer(msg.sender, amt);
+     }
++
++    /// L2 side of the addToParty message: append the same sleeper ids.
++    function syncSleepers(uint256 bundleId, uint256[] calldata ids) external {
++        Party storage party = parties[bundleId];
++        uint256 n = ids.length;
++        for (uint256 i = 0; i < n; i++) {
++            party.sleepoors.push(ids[i]);
++        }
++    }
+ }
+ 
+ contract L2DenFixed is L2Den {
+@@ -140,6 +160,7 @@
+         nft = new SleeperNFT();
+         l1 = new L1Den();
+         l2 = new L2Den(prize, nft);
++        l1.bindL2(l2, BUNDLE);
+     }
+ 
+     function run() external {

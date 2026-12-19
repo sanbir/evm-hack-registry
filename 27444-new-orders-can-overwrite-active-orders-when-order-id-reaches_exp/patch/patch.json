@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a second cancel of an order that is no longer active",
+  "summary": "`cancelOrderFarFromOracle` now reverts unless `orderType` is still `Active`. A cancelled id on the reuse chain also has `nextId == TAIL`, so the old check re-ran `_unlinkAndReuse` and set `prevId` to the id itself; the new check stops that self-loop before the free list is touched.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-07-dittoeth/blob/ca3c5bf8e13d0df6a2c1f8a9c66ad95bbad35bce/contracts/libraries/LibOrders.sol#L901",
+    "note": "By the July 2024 codebase, cancelOrderFarFromOracle goes through LibOrders.cancelBid/cancelAsk (via cancelManyBids/cancelManyAsks), which revert Errors.NotActiveOrder when orderType is Cancelled or Matched, before unlinking. That check is what stops a second cancel of a reuse-chain head from writing prevId = id. The same revision also marks the function onlyAdminOrDAO and refunds escrow inside those helpers. This patch takes only the active-order check. A caller denylist is out of scope for this reduction, which has no admin distinct from the contract's deployer, and the missing refund is finding 27443. The Codehawks recommendation (hash, 2023-09) is the same check and keeps the function callable by anybody: https://github.com/Auditware/AuditVault/blob/main/findings/27444-new-orders-can-overwrite-active-orders-when-order-id-reaches.md"
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27444-new-orders-can-overwrite-active-orders-when-order-id-reaches.sol",
+      "patched": "patch/src/test/27444-new-orders-can-overwrite-active-orders-when-order-id-reaches.sol"
+    }
+  ],
+  "test": "test/27444-new-orders-can-overwrite-active-orders-when-order-id-reaches_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not active",
+    "label": "Reverts with not active: the second cancel never runs, so Bob's 500 is not left stranded on the book"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 153,
+    "title": "Fix: a cancelled order is rejected before the free list is touched",
+    "text": "orders[eveId].orderType is Cancelled, not Active, so the new check reverts with not active. _unlinkAndReuse never runs on this call, prevId is not set to eveId, and run() reverts with it. Bob's 500 is never deposited and the book keeps a zero token balance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 244,
+      "title": "Eve creates an order",
+      "text": "run() starts as before. Eve creates an order with a zero stake; only the id matters."
+    },
+    {
+      "contract": "exploit",
+      "line": 245,
+      "title": "Eve cancels it normally",
+      "text": "cancelOwn recycles that id onto the empty reuse chain. It becomes the chain head, and _reuseOrderIds stamps nextId = TAIL."
+    },
+    {
+      "contract": "exploit",
+      "line": 249,
+      "title": "The market's orderId counter reaches 65000",
+      "text": "The test setter stands in for ordinary trading elsewhere and pushes orderId to 65000, which is what enables cancelOrderFarFromOracle."
+    },
+    {
+      "contract": "exploit",
+      "line": 255,
+      "title": "Eve cancels the same order again",
+      "text": "She calls cancelOrderFarFromOracle on her already-cancelled id, the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 152,
+      "title": "nextId == TAIL still matches a reuse-chain head",
+      "text": "The old last-order check passes: a cancelled id at the head of the reuse chain also has nextId == TAIL."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 153,
+      "title": "Fix: the order is not active, so the call reverts",
+      "text": "orderType is Cancelled. The new check reverts with not active before _unlinkAndReuse, so the free list is not self-looped. run() reverts here; Bob never deposits 500 and Carol never reuses his id."
+    }
+  ]
+}

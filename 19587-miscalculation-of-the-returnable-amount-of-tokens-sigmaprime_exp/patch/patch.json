@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the vested amount when computing the owner's return",
+  "summary": "`stopVesting` sets `returnAmount` to the schedule total minus `_balanceOf` (`amountVested`). After a full claim `canClaim` is 0, so the old formula returned the whole 1000 again; the fixed formula returns 0 and the next vest's tokens stay.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sushiswap/furo/pull/17",
+    "note": "Sigma Prime SSAF-04 (Miscalculation of the Returnable Amount of Tokens) recommends returnAmount = schedule total - _balanceOf(vest). Sushi shipped that formula in PR 17 (commit 306f09f, with the shares rename for SSAF-03 in the same commit). This PoC is amount-denominated and has no separate recipient, so the patch takes only the returnAmount formula and does not rename fields to shares or pay canClaim. VestingFixed, the file's control, is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19587-miscalculation-of-the-returnable-amount-of-tokens-sigmaprime.sol",
+      "patched": "patch/src/test/19587-miscalculation-of-the-returnable-amount-of-tokens-sigmaprime.sol"
+    }
+  ],
+  "test": "test/19587-miscalculation-of-the-returnable-amount-of-tokens-sigmaprime_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "returned the claimed 1000",
+    "label": "Reverts with returned the claimed 1000: returnAmount is 0, so the run does not forward the next vest's 1000"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 75,
+    "occurrence": 5,
+    "title": "Fix: returnAmount subtracts the vested amount",
+    "text": "The schedule total is 1000 and amountVested is 1000, so returnAmount is 0. The old line subtracted canClaim, which is 0 after a full claim, and returned 1000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "Open a fully claimed vest",
+      "text": "run() starts as before. Cliff is 0, four steps of 250 make 1000, and claimed is already 1000. The schedule has ended."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "The contract holds the next vest's 1000",
+      "text": "Those tokens are not this vest's. They are what the old returnAmount would have paid out."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "Stop the vest",
+      "text": "stopVesting computes how much of the schedule has not vested and is still owed to the owner."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 73,
+      "occurrence": 3,
+      "title": "amountVested is the full 1000",
+      "text": "_balanceOf of a finished schedule returns cliffAmount + steps * stepAmount, which is 1000. amountVested is that value, not the still-claimable remainder."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 75,
+      "occurrence": 5,
+      "title": "Fix: returnAmount is 0",
+      "text": "returnAmount is the schedule total minus amountVested: 1000 - 1000 = 0. Subtracting canClaim (0) would have returned the whole 1000 again."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 76,
+      "title": "The owner is paid 0",
+      "text": "The transfer amount is 0. The next vest's 1000 is not moved."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "The run requires the old overpayment",
+      "text": "run() requires returnAmountPaid to be 1000. It is 0, so the require reverts with returned the claimed 1000 and the mint of the next vest's 1000 is rolled back. The sink receives nothing."
+    }
+  ]
+}

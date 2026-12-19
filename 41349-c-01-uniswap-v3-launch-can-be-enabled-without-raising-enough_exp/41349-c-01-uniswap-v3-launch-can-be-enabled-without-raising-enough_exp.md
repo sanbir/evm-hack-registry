@@ -71,6 +71,43 @@ flowchart TD
 
 The other token's buyers lose 15 ETH of backing. This token cannot sell the remaining tokens after the launch commits, so the factory is insolvent relative to the liquidity it promised both tokens. Gating the launch on tokens sold, not on unit price, keeps the launch inside the ETH this token actually raised.
 
+## Fix
+
+**Gate the Uniswap v3 launch on tokens sold.** `enableUniswapV3Launch` requires `sold[tokenId] >= TOKENS_FOR_LIQUIDITY` (835) instead of `unitPrice >= THRESHOLD_PRICE` (820). Storage layout and the external interface are unchanged: `getUnitPrice` still returns tokens sold, and `THRESHOLD_PRICE` is still 820. The shortfall math is unchanged. At 835 sold, raised ETH equals the 835 ETH the pool takes, so the shortfall is 0 and `otherRaised` is not touched.
+
+```diff
+     function enableUniswapV3Launch(uint256 tokenId) external {
+-        uint256 unitPrice = getUnitPrice(tokenId);
+-        require(unitPrice >= THRESHOLD_PRICE, "NotAtThreshold"); // @> VULN: unit price reaches the threshold before token1Amount of ETH has been raised
+-        // FIX: require(sold[tokenId] >= TOKENS_FOR_LIQUIDITY, "not enough sold");
++        require(sold[tokenId] >= TOKENS_FOR_LIQUIDITY, "not enough sold");
+         uint256 need = TOKENS_FOR_LIQUIDITY * 1 ether;
+         uint256 have = raised[tokenId];
+         uint256 shortfall = need - have;
+```
+
+**Why it stops the exploit.** The attack buys 820 tokens, which used to meet the unit-price threshold, then calls `enableUniswapV3Launch`. `sold[1]` is 820 and liquidity needs 835, so the new require reverts with `not enough sold` before any ETH moves. The run rolls back: the pool holds 0 and `otherRaised` stays 0. With the other reserve already credited, the same early launch leaves it at 20 ETH. After 15 more tokens are bought (835 sold, 835 ETH raised), the launch commits, the pool receives 835 ETH, and `otherRaised` is still 20 ETH.
+
+**Provenance.** This is Pashov C-01's recommendation: gate `enableUniswapV3Launch` on the token's `totalSupply` so enough ETH has been paid to cover `token1Amount` ([Groupcoin security review](https://github.com/pashov/audits/blob/master/team/md/Groupcoin-security-review.md)). The reviewed tree is not public and the report has no fix commit. This reduction has no Groupcoin ERC20. `sold[tokenId]` is the tokens purchased, which is what `totalSupply` would count before the liquidity mint. Pricing here is 1 ETH per token, so the sold check is also an ETH-raised check.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/41349-c-01-uniswap-v3-launch-can-be-enabled-without-raising-enough.sol](patch/src/test/41349-c-01-uniswap-v3-launch-can-be-enabled-without-raising-enough.sol);
+[test/41349-c-01-uniswap-v3-launch-can-be-enabled-without-raising-enough_patch.sol](test/41349-c-01-uniswap-v3-launch-can-be-enabled-without-raising-enough_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 41349-c-01-uniswap-v3-launch-can-be-enabled-without-raising-enough_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_launch_takes_15_eth_from_the_other_token` (control, original code) | PASS: pool 835 ETH, other reserve 5 ETH, 820 sold |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `not enough sold`; pool 0, `otherRaised` 0 |
+| `test_patched_fullSaleLaunchesWithoutTheOtherReserve` (functionality) | PASS: launch at 820 reverts and the other reserve stays 20 ETH; after 835 sold the pool receives 835 ETH and the other reserve is still 20 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed factory. "Go to the fix" stops on the sold check that reverts with `not enough sold`.
+
 ## How to reproduce
 
 ```bash

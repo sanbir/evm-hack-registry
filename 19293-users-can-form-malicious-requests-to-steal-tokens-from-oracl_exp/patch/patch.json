@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a callback aimed at the LINK token",
+  "summary": "`request` reverts when the callback address is the LINK token, the `checkCallbackAddress` check Chainlink added on `oracleRequest`. The crafted request never lands, so `fulfill` never calls `LINK.transfer` and the oracle's LINK stays put.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/smartcontractkit/chainlink/blob/contracts-v1.0.0/contracts/src/v0.4/Oracle.sol",
+    "note": "Sigma Prime LNK-01 was resolved by restricting the callback address from being the LINK token (review.pdf, resolved in commit 4d968bf: \"The callback address is now restricted from being the LINK address.\"). Chainlink shipped that as modifier checkCallbackAddress: require(_to != address(LinkToken), \"Cannot callback to LINK\"), applied where the callback is stored. This synthetic has no separate oracleRequest, so the same require is inlined into request(). It checks the callback target, not the caller. OracleFixed is left unchanged; the original control test still uses it."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/19293-users-can-form-malicious-requests-to-steal-tokens-from-oracl.sol",
+      "patched": "patch/src/test/19293-users-can-form-malicious-requests-to-steal-tokens-from-oracl.sol"
+    }
+  ],
+  "test": "test/19293-users-can-form-malicious-requests-to-steal-tokens-from-oracl_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Cannot callback to LINK",
+    "label": "Reverts with Cannot callback to LINK: the request never lands and the oracle's LINK is not transferred"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 39,
+    "title": "Fix: a LINK-token callback is rejected",
+    "text": "request requires the callback address not be the LINK token. The attacker passed the token, so the require reverts with Cannot callback to LINK. callback, functionId and beneficiary are never stored, and fulfill is never called."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "Same attack: the oracle is minted 200e18 LINK",
+      "text": "run() starts as before. link.mint credits the oracle 200e18, the balance the crafted callback is meant to spend."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "The attacker balance is recorded as zero",
+      "text": "beforeBal is the exploit's LINK balance before the request. It is still 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "The request points the callback at LINK.transfer",
+      "text": "The attacker still passes the LINK token, the transfer selector, and themselves as the beneficiary."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 39,
+      "title": "Fix: the LINK callback is rejected",
+      "text": "require(callbackAddr != address(link)) fails. The call reverts with Cannot callback to LINK, the mint is rolled back, and fulfill never runs. The attacker receives no LINK."
+    }
+  ]
+}

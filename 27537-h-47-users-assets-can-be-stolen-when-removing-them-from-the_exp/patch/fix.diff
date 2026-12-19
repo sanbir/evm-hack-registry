@@ -1,0 +1,58 @@
+--- a/test/27537-h-47-users-assets-can-be-stolen-when-removing-them-from-the.sol
++++ b/test/27537-h-47-users-assets-can-be-stolen-when-removing-them-from-the.sol
+@@ -64,16 +64,35 @@
+     }
+ }
+ 
+-/// @notice Reduced Magnetar remove-then-repay path: no whitelist on bigBang.
++/// @dev Protocol market registry. Entries are fixed at construction; there is no setter.
++contract Cluster {
++    mapping(uint32 => mapping(address => bool)) private _whitelisted;
++
++    constructor(address singularity, address bigBang) {
++        if (singularity != address(0)) _whitelisted[0][singularity] = true;
++        if (bigBang != address(0)) _whitelisted[0][bigBang] = true;
++    }
++
++    function isWhitelisted(uint32 lzChainId, address target) external view returns (bool) {
++        return _whitelisted[lzChainId][target];
++    }
++}
++
++/// @notice Reduced Magnetar remove-then-repay path: both markets must be registered.
+ contract Magnetar {
+     MockYieldBox public yieldBox;
++    Cluster public cluster;
++    /// Legitimate markets. Fixed here so a deployment cannot choose them.
++    address public constant REGISTERED_SINGULARITY = 0x5F3Afa681bcca1Ad2F1bE81e10B9e1Cb754DC3C4;
++    address public constant REGISTERED_BIGBANG = 0xBb00000000000000000000000000000000000001;
+ 
+     constructor(MockYieldBox yb) {
+         yieldBox = yb;
++        cluster = new Cluster(REGISTERED_SINGULARITY, REGISTERED_BIGBANG);
+     }
+ 
+     /// @dev Mirrors MagnetarMarketModule remove-assets-from-SGL then repay-on-BB.
+-    ///      Victim has pre-approved Magnetar to act; bigBang is unchecked.
++    ///      Both markets must be Cluster-registered before they are used.
+     function exitPositionAndRemoveCollateral(
+         Singularity singularity,
+         address bigBang,
+@@ -81,12 +100,14 @@
+         uint256 removeShare,
+         uint256 repayPart
+     ) external {
++        require(cluster.isWhitelisted(0, bigBang), "BigBang market is not a valid market supported by the protocol");
++        require(cluster.isWhitelisted(0, address(singularity)), "Singularity market is not a valid market supported by the protocol");
++
+         // 1. Remove assets from Singularity → received by Magnetar
+         singularity.removeAsset(user, address(this), removeShare);
+ 
+-        // 2. Grant YieldBox allowance to the provided BigBang
+-        // FIX: require(cluster.isWhitelisted(0, bigBang));
+-        yieldBox.setApprovalForAll(bigBang, singularity.assetId(), type(uint256).max); // @> VULN: bigBang never whitelisted
++        // 2. Grant YieldBox allowance to the registered BigBang
++        yieldBox.setApprovalForAll(bigBang, singularity.assetId(), type(uint256).max);
+ 
+         // 3. Call BigBang.repay — FakeBigBang drains Magnetar's YB balance
+         IBigBang(bigBang).repay(user, user, false, repayPart);

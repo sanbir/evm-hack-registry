@@ -72,6 +72,39 @@ flowchart TD
 
 While staking is enabled and the reward token is BGT, depositors cannot exit. The 1,000 assets in this position are frozen. The same `_preAction` path is what the review says also breaks deposits, `collectRewards`, and `setStakingStatus`.
 
+## Fix
+
+**Skip the BGT forward when the vault is not an approved sender.** `_transferRewardsToFarmingContract` still reads the vault's BGT balance, and it calls `bgt.transfer` only when `bgt.isWhitelistedSender(address(this))` is true. Storage layout and the external interface are unchanged. `AegisVaultFixed` in the same file is left as it was.
+
+```diff
+     function _transferRewardsToFarmingContract() internal {
+         uint256 rewardBalance = bgt.balanceOf(address(this));
+-        if (rewardBalance > 0) {
+-            bgt.transfer(farming, rewardBalance); // @> VULN: vault forwards BGT without being an approved sender, so withdraw reverts
++        if (rewardBalance > 0 && bgt.isWhitelistedSender(address(this))) {
++            bgt.transfer(farming, rewardBalance);
+         }
+     }
+```
+
+**Why it stops the exploit.** The depositor calls `withdraw` for 1,000 shares. `_preAction` still claims the 50 BGT from the rewards vault. The vault is not an approved sender, so the new condition skips `bgt.transfer` instead of reverting with `Not approved sender`. `withdraw` then pays the 1,000 assets. The exploit requires that the exit failed, so `run()` reverts with `withdraw reverted inside preAction` and the call rolls back. Calling `withdraw` again on that same position pays 1,000 assets (`1000000000000000000000`) and leaves the 50 BGT (`50000000000000000000`) in the vault. The farming address receives 0.
+
+**Provenance.** This is Pashov Audit Group's recommendation for H-01 in the [September 2024 Aegis review](https://github.com/pashov/audits/blob/master/team/md/Aegis-security-review-September.md): skip the reward transfer when the vault itself is not a whitelisted BGT sender. The sample condition is missing a closing parenthesis; the patch uses the same check with valid syntax. The report also suggests `require(isWhitelistedSender)` inside `setFarmingContract`. This model has no such function, and that check is about which address may be stored as the farming contract. It does not stop the vault's own `transfer` from reverting. `labs-solo/aegis-vault` is not public, and the report's fixes-review commit `05830527` returns 404, so there is no shipped diff to copy.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41320-h-01-potential-issues-that-can-arise-from-bgt-being-reward-t.sol](patch/src/test/41320-h-01-potential-issues-that-can-arise-from-bgt-being-reward-t.sol). [test/41320-h-01-potential-issues-that-can-arise-from-bgt-being-reward-t_patch.sol](test/41320-h-01-potential-issues-that-can-arise-from-bgt-being-reward-t_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 41320-h-01-potential-issues-that-can-arise-from-bgt-being-reward-t_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_bgt_transfer_freezes_the_withdrawal` (control, original code) | PASS: shares stay 1,000, the vault keeps 1,000 assets, the depositor receives 0, farming receives 0 BGT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `withdraw reverted inside preAction`; the same position then withdraws 1,000 assets and keeps 50 BGT |
+| `test_patched_unlistedVaultExitsAndListedVaultForwards` (functionality) | PASS: an unlisted vault pays 400 assets, leaves 600 shares, and keeps 50 BGT; a listed vault pays 1,000 assets and forwards 50 BGT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed vault. "Go to the fix" stops on the `isWhitelistedSender` condition that skips the forward.
+
 ## Sources
 
 - [AuditVault 41320](https://github.com/Auditware/AuditVault/blob/main/findings/41320-h-01-potential-issues-that-can-arise-from-bgt-being-reward-t.md)

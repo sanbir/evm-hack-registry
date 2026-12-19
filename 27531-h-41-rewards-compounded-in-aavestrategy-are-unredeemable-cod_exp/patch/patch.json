@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Redeem claimed stkAAVE back to free AAVE",
+  "summary": "`compound()` now calls `stakingRewardToken.redeem` on the strategy's stkAAVE balance after `claimRewards`. The 500 AAVE incentive becomes a free AAVE balance instead of a permanent stkAAVE balance, so the run's check that the reward stayed staked reverts.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2023-07-tapioca-findings/issues/943",
+    "note": "Code4rena H-41 (Ack), confirmed by Tapioca (0xRektora) via duplicate issue 243, says to include a call to redeem in compound(). No shipped redeem commit was located in the audit repo or later Tapioca trees (GitHub API was rate-limited during the search). This reduction's StakingRewardToken.redeem has no cooldown, and the file has no swapper or lending pool, so the patch redeems the full stk balance to the strategy in the same compound() and stops there. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27531-h-41-rewards-compounded-in-aavestrategy-are-unredeemable-cod.sol",
+      "patched": "patch/src/test/27531-h-41-rewards-compounded-in-aavestrategy-are-unredeemable-cod.sol"
+    }
+  ],
+  "test": "test/27531-h-41-rewards-compounded-in-aavestrategy-are-unredeemable-cod_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm: rewards staked as stkAAVE",
+    "label": "Reverts with harm: rewards staked as stkAAVE. compound redeems the 500 stkAAVE, so lockedStk is 0 and the run's check fails"
+  },
+  "fix": {
+    "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+    "line": 120,
+    "title": "Fix: redeem stkAAVE back to AAVE",
+    "text": "compound() redeems the strategy's stkAAVE balance to itself. The 500 AAVE just staked by claimRewards becomes a free AAVE balance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Same run calls compound",
+      "text": "run() calls strategy.compound() with 500 AAVE of incentives pending, as before."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 114,
+      "title": "Claim still stakes the reward",
+      "text": "claimRewards stakes the 500 AAVE incentive into stkAAVE for the strategy. That stake is unchanged."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 120,
+      "title": "Fix: redeem frees the stkAAVE",
+      "text": "stakingRewardToken.redeem(address(this), stkBal) burns the 500 stkAAVE and transfers 500 AAVE to the strategy."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "Staked balance is zero",
+      "text": "stakedBalance() is 0, so lockedStk is 0 rather than the 500 AAVE reward."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "The locked-stk check reverts",
+      "text": "require(lockedStk == REWARD) fails with harm: rewards staked as stkAAVE. The run reverts, so the claim is rolled back and nothing stays locked."
+    }
+  ]
+}

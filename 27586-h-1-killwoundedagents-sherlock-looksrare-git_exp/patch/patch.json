@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Kill a wounded agent only when woundedAt matches the sweep's round",
+  "summary": "killWoundedAgents now requires agents[index].woundedAt == roundId as well as status == Wounded. The sweep for an already-healed wound no longer kills an agent that was wounded again later.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2023-10-looksrare-judging/issues/21",
+    "note": "Sherlock H-1 recommends adding agents[index].woundedAt == roundId to the kill check. The sponsor linked LooksRare/contracts-infiltration#148 and #164 (both 404; the repo is gone) and the judging comment is Fix LGTM, but the PR diff is not available, so this patch is the recommendation applied to the PoC's killWoundedAgents. Heal is unchanged and still does not clear woundedAt; the status check keeps a healed Active agent off the sweep."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27586-h-1-killwoundedagents-sherlock-looksrare-git.sol",
+      "patched": "patch/src/test/27586-h-1-killwoundedagents-sherlock-looksrare-git.sol"
+    }
+  ],
+  "test": "test/27586-h-1-killwoundedagents-sherlock-looksrare-git_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: agent survived",
+    "label": "Reverts with harm not demonstrated: agent survived — the round-1 sweep does not kill the agent, and the game keeps none of the 100 LOOKS"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 97,
+    "title": "Fix: the round-1 sweep does not match a round-4 wound",
+    "text": "killWoundedAgents(roundId: 1) still sees status == Wounded, but woundedAt is 4. The added woundedAt == roundId check fails, so the agent is not set to Dead."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "Agent wounded at round 1",
+      "text": "run() starts as before. woundAgent sets the player's agent to Wounded with woundedAt = 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Player pays 100 LOOKS to heal",
+      "text": "At round 3 the player calls heal and pays HEAL_COST (100 LOOKS). Status returns to Active. heal itself is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Heal confirmed: agent is Active",
+      "text": "The heal check passes: status is Active and the player's LOOKS balance has dropped by 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Agent wounded again at round 4",
+      "text": "The same agent is wounded again. Status is Wounded and woundedAt is now 4, not 1."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 97,
+      "title": "Fix: the round-1 sweep does not match this wound",
+      "text": "killWoundedAgents(1) requires status == Wounded and woundedAt == 1. woundedAt is 4, so the agent is not set to Dead."
+    },
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "The attack's Dead check reverts",
+      "text": "run() requires the agent to be Dead. It is still Wounded from round 4, so the call reverts with harm not demonstrated: agent survived and the 100 LOOKS fee is not kept."
+    }
+  ]
+}

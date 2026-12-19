@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Checkpoint the live listing count before decrementing it",
+  "summary": "`dropAndCheckpoint` keeps `checkpointCount` equal to the live count it is given, then returns that count minus one. The next unlock still prices off the pre-decrement count, so both listings cost 0.402 FL and the caller's check for a 0.401 second fee reverts.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-08-flayer-judging/issues/243",
+    "note": "Sherlock issue 243 (Sponsor Confirmed, Will Fix) says to call _createCheckpoint before --listingCount. The audit snapshot of ProtectedListings.sol still decrements first, and FloorDAO/flayer is not public, so no shipped patch was found. This model fuses both steps into dropAndCheckpoint, which stored checkpointCount = count - 1. The patch leaves checkpointCount equal to the live count and returns count - 1. The write is conditional (if checkpointCount != count) because via-IR gives a plain assignment no source-map entry; a checkpoint that already matches the live count is left unchanged, so the stored result is the same as assigning count. ProtectedListingsFixed is unchanged. The model's price does not read totalSupply, so issue 317's burn-before-checkpoint point is outside this reduction."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41745-h-7-user-can-pay-less-protected-listing-fees-sherlock-flayer.sol",
+      "patched": "patch/src/test/41745-h-7-user-can-pay-less-protected-listing-fees-sherlock-flayer.sol"
+    }
+  ],
+  "test": "test/41745-h-7-user-can-pay-less-protected-listing-fees-sherlock-flayer_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "second fee",
+    "label": "Reverts with second fee: both unlocks cost 0.402 FL, so the run's check for a 0.401 second fee fails and the 0.001 discount is never kept"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 78,
+    "occurrence": 1,
+    "title": "Fix: the checkpoint stays on the live listing count",
+    "text": "The first unlock calls dropAndCheckpoint with count 2. checkpointCount is already 2, so the branch does not replace it with count - 1. listingCount becomes 1. The next unlock still reads 2."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Same attack: two protected listings are opened at count 2",
+      "text": "run() starts as before. Both token ids are owned by the caller. listingCount and checkpointCount are set to 2."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 55,
+      "title": "The checkpoint is seeded with two live listings",
+      "text": "createTwo writes listingCount = 2 and checkpointCount = 2. unlockPrice is 0.4 + 0.002 = 0.402 FL."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "The first listing is unlocked at the full fee",
+      "text": "The caller mints and approves 0.804 FL and unlocks token 0 while the checkpoint still says 2. That fee is 0.402."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 78,
+      "occurrence": 1,
+      "title": "Fix: the checkpoint stays on the live count",
+      "text": "checkpointCount is already 2, the count this unlock was given. The branch does not store count - 1. listingCount becomes 1, and the next unlockPrice still reads 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "The second listing is unlocked at the same fee",
+      "text": "Token 1 is unlocked for the same duration. The checkpoint is still 2, so this fee is 0.402, not 0.401."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "The run requires a 0.401 second fee and reverts",
+      "text": "require(fee1 == 0.401 ether, \"second fee\") fails. The whole run rolls back: feesTaken stays 0 and the caller keeps none of the 0.804."
+    }
+  ]
+}

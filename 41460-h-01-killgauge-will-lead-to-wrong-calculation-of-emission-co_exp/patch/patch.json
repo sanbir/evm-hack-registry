@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear the killed pool's weight in killGauge",
+  "summary": "killGauge saves the pool weight, subtracts that saved value from totalWeightsPerEpoch, and stores 0 back into weightsPerEpoch. The killed pool is no longer priced, so the exploit's check that its weight is still 500 reverts with killed pool weight remains and the mis-payment is rolled back.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2024-09-fenix-finance",
+    "note": "Code4rena H-01 (Ch_301), confirmed by Fenix (b-hrytsak). The report deletes weightsPerEpoch[epochTimestamp][state.pool] after the epoch-total subtraction; duplicate finding 15 writes the same slot to 0. The contest snapshot of VoterUpgradeableV2.killGauge still omits that write, and no later protocol fix commit was found. The report says to also consider how the minter sizes emissions. This model notifies a fixed 80 FNX, so clearing the weight makes the two live gauges share that 80 and prices the killed gauge at 0. The patch saves the weight first and stores 0 only when it was non-zero: that is the same resulting state as delete (a zero slot stays zero), and an unconditional delete on the next line is folded into the subtraction by via-IR so the clear never appears as its own step. Layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41460-h-01-killgauge-will-lead-to-wrong-calculation-of-emission-co.sol",
+      "patched": "patch/src/test/41460-h-01-killgauge-will-lead-to-wrong-calculation-of-emission-co.sol"
+    }
+  ],
+  "test": "test/41460-h-01-killgauge-will-lead-to-wrong-calculation-of-emission-co_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "killed pool weight remains",
+    "label": "Reverts with killed pool weight remains: the killed pool's weight is 0, so the run that paid the first gauge 40 FNX, returned 40 to the minter, and left the last gauge at 0 is rolled back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 121,
+    "title": "Fix: the killed pool's weight is cleared",
+    "text": "The saved 500 weight is written back as 0 after it has been subtracted from the epoch total. _distribute then reads 0 for that pool, so it is not priced and nothing is sent back to the minter."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 209,
+      "title": "Governance kills the middle gauge",
+      "text": "run() starts as before. Three gauges each have weight 500 and the epoch total is 1500. Killing the middle gauge is the same governance call."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 120,
+      "title": "The epoch total drops by the saved 500",
+      "text": "killedWeight is the pool's 500. totalWeightsPerEpoch falls from 1500 to 1000. The subtraction uses the saved value, not the slot it is about to clear."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 121,
+      "title": "Fix: the killed pool's weight is cleared",
+      "text": "The non-zero weight is stored as 0. The next distribution reads 0 for that pool instead of the leftover 500."
+    },
+    {
+      "contract": "exploit",
+      "line": 212,
+      "title": "The minter notifies 80 FNX in the next epoch",
+      "text": "rollEpoch has moved the clock forward. notifyRewardAmount divides the fixed 80 FNX by the previous epoch total, which is now 1000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 129,
+      "title": "Index grows by 80 / 1000",
+      "text": "index increases by 0.08. Each remaining 500-weight pool is owed 40 FNX. The killed pool's weight is 0, so it is not owed a share."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 145,
+      "occurrence": 1,
+      "title": "The first live gauge is credited 40",
+      "text": "amount is (500 * 0.08) = 40 FNX for the first live gauge. The killed gauge's distribute reads weight 0 and skips this line, so nothing is transferred back to the minter."
+    },
+    {
+      "contract": "exploit",
+      "line": 218,
+      "title": "The leftover-weight check reverts",
+      "text": "The run requires the killed pool's weight to still be 500. It is 0, so require reverts with killed pool weight remains. The notify and the 40 FNX payments roll back: the minter still holds 80 FNX and every gauge's paid is 0."
+    }
+  ]
+}

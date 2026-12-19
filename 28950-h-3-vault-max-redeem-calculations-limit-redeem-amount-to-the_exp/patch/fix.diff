@@ -1,0 +1,33 @@
+--- a/test/28950-h-3-vault-max-redeem-calculations-limit-redeem-amount-to-the.sol
++++ b/test/28950-h-3-vault-max-redeem-calculations-limit-redeem-amount-to-the.sol
+@@ -129,8 +129,8 @@
+     }
+ 
+     function maxRedeem() public returns (uint256) {
+-        UFixed6 redemptionAssets = u6(totalAssets);
+         UFixed6 totalWeight = u6(2e18);
++        uint256 cap = totalAssets;
+         for (uint256 i = 0; i < 2; i++) {
+             MarketContext memory marketContext = contexts[i];
+             Registration memory registration = regs[i];
+@@ -139,11 +139,16 @@
+                 .min(marketContext.closable.mul(StrategyLib.LEVERAGE_BUFFER))
+                 .muldiv(marketContext.latestPrice.abs(), registration.leverage)
+                 .muldiv(totalWeight, registration.weight);
+-            // @> VULN: caps redeem by the smallest current position, here $1
+-            stepCap = UFixed6.unwrap(redemptionAssets.min(collateral));
+-            redemptionAssets = u6(stepCap);
++            uint256 current = UFixed6.unwrap(collateral);
++            uint256 target = totalAssets * UFixed6.unwrap(registration.weight) / UFixed6.unwrap(totalWeight);
++            // FIX: below its target, cap by the room before this market must shrink
++            if (current < target) {
++                uint256 room = totalAssets - current * UFixed6.unwrap(totalWeight) / UFixed6.unwrap(registration.weight);
++                if (room < cap) cap = room;
++            }
++            stepCap = cap;
+         }
+-        return UFixed6.unwrap(redemptionAssets);
++        return cap;
+     }
+ 
+     /// Control: a market still below its target does not cap the redeem.

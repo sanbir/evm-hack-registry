@@ -127,6 +127,39 @@ Guard `getTokenPrice` against a zero supply, e.g.:
      }
 ```
 
+## Fix
+
+**Return the initial price when share supply is zero.** `getTokenPrice` returns `1e18` when `totalSupply` is 0, the same price it already returns when `totalFunds` is 0. The guard sits before both divisions. Storage layout and the external interface are unchanged.
+
+```diff
+         uint256 totalSupply_ = getTotalSupply();
++        if (totalSupply_ == 0) {
++            return 1e18;
++        }
+         if (positionData.positionId == 0) {
+             return totalFunds.divWadDown(totalSupply_); // @> VULN: divides by totalSupply_, which is 0 once all holders have withdrawn while funds remain
+         }
+```
+
+**Why it stops the exploit.** After the holder withdraws and `settleResidual` books 168969, `getTokenPrice` used to divide by a zero supply and revert, so later deposits reverted and the residual stayed locked. The patched call returns `1e18`. `run()` requires that revert, so it reverts with `getTokenPrice did not revert` and the 168969 is not left locked. A new deposit at that price mints shares 1:1, and withdrawing them returns the deposit plus the residual (`1000000000000168969`).
+
+**Provenance.** This is the mitigation in Code4rena H-06 ([Polynomial Protocol, 2023-03](https://code4rena.com/reports/2023-03-polynomial), [issue 160](https://github.com/code-423n4/2023-03-polynomial-findings/issues/160)): handle `totalSupply == 0` in `getTokenPrice`. Polynomial confirmed the finding. The report gives no sample and no fix commit; the contest repo is gone and issue 160 is still open. Returning `1e18` matches the existing empty-vault branch, so a new deposit can mint and the unowned residual can be withdrawn. The reduced PoC names the local `totalSupply_`.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/20229-h-06-division-by-zero-error-causes-kangaroovault-to-be-dos-w.sol](patch/src/test/20229-h-06-division-by-zero-error-causes-kangaroovault-to-be-dos-w.sol). [test/20229-h-06-division-by-zero-error-causes-kangaroovault-to-be-dos-w_patch.sol](test/20229-h-06-division-by-zero-error-causes-kangaroovault-to-be-dos-w_patch.sol) runs the same `Exploit` against it. The original test is the control.
+
+```bash
+cd ~/RustroverProjects/audits/evm-hack-registry/20229-h-06-division-by-zero-error-causes-kangaroovault-to-be-dos-w_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_divByZeroBricksVault` (control, original code) | PASS: `getTokenPrice` reverts, deposits revert, residual 168969 stays in the vault (gas 297604) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `getTokenPrice did not revert`; vault sUSD stays 0 and the exploit keeps `1000000000000168969` (gas 3070909) |
+| `test_patched_zeroSupplyDepositUnlocksResidual` (deposit and withdraw) | PASS: price with 168969 residual and zero supply is `1e18`; withdrawing the new `1e18` deposit returns `1000000000000168969` (gas 2330090) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the `return 1e18` that replaces the division by zero.
+
 ## How to reproduce
 
 ```bash

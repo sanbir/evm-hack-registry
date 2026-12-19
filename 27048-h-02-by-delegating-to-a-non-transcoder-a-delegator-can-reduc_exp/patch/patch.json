@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract delegated weight only from a transcoder's tally",
+  "summary": "`_handleVotesOverrides` now subtracts a delegator's weight from the delegate's prior choice only when that delegate is a transcoder. Alice is not, so Bob's 1000 Against no longer cancels For votes that `getVotes` never added.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2023-08-livepeer-findings/issues/96",
+    "note": "Code4rena H-02 (Banditx0x) recommends subtracting only when the delegate has voted and is a transcoder. Livepeer confirmed the issue and shipped a different shape: PR 626 (https://github.com/livepeer/protocol/pull/626) skips the override when the delegate does not self-delegate, and PR 625 (https://github.com/livepeer/protocol/pull/625) gives a delegator zero votes unless the delegate is a registered transcoder. In this reduction demoteTranscoder clears isTranscoder while Alice stays self-delegated, and getVotes still returns a non-transcoder's own stake — the tallies the finding calls correct are For 5100 and Against 1000. A verbatim self-delegation check would still subtract Bob's 1000, and zeroing votes would also drop Alice's 100 and Bob's 1000. The patch applies the finding's condition with this file's isTranscoder flag. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/27048-h-02-by-delegating-to-a-non-transcoder-a-delegator-can-reduc.sol",
+      "patched": "patch/src/test/27048-h-02-by-delegating-to-a-non-transcoder-a-delegator-can-reduc.sol"
+    }
+  ],
+  "test": "test/27048-h-02-by-delegating-to-a-non-transcoder-a-delegator-can-reduc_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "for reduced by ungranted weight",
+    "label": "Reverts with for reduced by ungranted weight: For stays 5100, so the run's require that it fell to 4100 fails and no tally is committed"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 114,
+    "occurrence": 2,
+    "title": "Fix: Bob's 1000 is not taken off For",
+    "text": "Alice has voted For, but she is not a transcoder, so the subtraction is skipped. getVotes never added Bob's 1000 to her tally (she voted with her own 100). For stays 5100."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "Carol votes For with 5000",
+      "text": "run() starts as before. Carol is a transcoder and casts For with her 5000 stake."
+    },
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "Alice (non-transcoder) votes For with 100",
+      "text": "Alice has only her own 100 stake. For becomes 5100, and the run's check of that total passes."
+    },
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "Bob votes Against with 1000",
+      "text": "Bob, delegated to Alice, casts Against. His weight is his own 1000 stake."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 114,
+      "occurrence": 2,
+      "title": "Fix: the override does not touch For",
+      "text": "delegateVoter.hasVoted is true, but isTranscoder[Alice] is false, so _handleVotesOverrides does not subtract 1000 from For. This is the second visit to the check: Alice's own vote took the first, when she had not yet voted."
+    },
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "The run required For to fall to 4100",
+      "text": "For is still 5100 and Against is 1000. require(forAfterBob == forAfterAlice - 1000) fails with for reduced by ungranted weight, and the votes roll back."
+    }
+  ]
+}

@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap royalty at 20% and stop soulbound and URI updates",
+  "summary": "`updateArtSettings` reverts when `royaltyBPS` is above 2000 and no longer writes `soulBounded` or `uri`. The post-mint call with 10000 bps reverts, so that edit cannot take the whole 1000e18 sale.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-08-phi-findings/issues/14#issuecomment-2334534792",
+    "note": "ZaK3939 confirmed H-07 and said Phi would remove soulbound and URI updates and cap royalty at about 20%. No fix commit is on code-423n4/2024-08-phi; main still assigns soulBounded, uri, and an uncapped configuration. 2000 bps is 20%; the comment did not publish an exact constant. The PoC's corrected freeze is left in place. The exploit deploys with corrected = false, which is the path this cap and the dropped writes apply to. A post-mint change from 500 bps to 2000 bps remains possible, which is the bound the sponsor accepted. url_ and soulBounded_ stay in the ABI and are ignored. Storage layout is unchanged. No caller denylist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41093-h-07-unrestricted-changes-to-token-settings-allow-artists-to.sol",
+      "patched": "patch/src/test/41093-h-07-unrestricted-changes-to-token-settings-allow-artists-to.sol"
+    }
+  ],
+  "test": "test/41093-h-07-unrestricted-changes-to-token-settings-allow-artists-to_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "updated",
+    "label": "Reverts with updated: the 10000 bps edit is rejected, royalty stays 500 bps, and the exploit require rolls the sale back"
+  },
+  "fix": {
+    "contract": "0x5c7e4deaa3668511b562af77bf5be1b7f8b48f90",
+    "file": "test/41093-h-07-unrestricted-changes-to-token-settings-allow-artists-to.sol",
+    "line": 143,
+    "title": "Fix: a royalty above 2000 bps reverts",
+    "text": "royaltyBPS 10000 is above the 20% cap. updateArtSettings reverts with cap before it stores a new rate, so the NFT keeps the 500 bps from creation. The try/catch records the failure. The sale that follows still quotes 500 bps, and require(updated) then reverts the whole run."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41093-h-07-unrestricted-changes-to-token-settings-allow-artists-to.sol",
+      "line": 249,
+      "title": "Same attack: the artist edits the minted art, then a sale settles",
+      "text": "One NFT was minted to a holder while the royalty was 500 bps. run() calls stack.go() with a 10000 bps configuration, as before."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/41093-h-07-unrestricted-changes-to-token-settings-allow-artists-to.sol",
+      "line": 222,
+      "title": "Call updateArtSettings with a 10000 bps royalty",
+      "text": "The other arguments stay as they were. soulbound is passed as false. The royalty argument is 10000 bps, paid to the artist."
+    },
+    {
+      "contract": "0x5c7e4deaa3668511b562af77bf5be1b7f8b48f90",
+      "file": "test/41093-h-07-unrestricted-changes-to-token-settings-allow-artists-to.sol",
+      "line": 143,
+      "title": "Fix: 10000 bps is above the 20% cap",
+      "text": "configuration.royaltyBPS > 2000, so the update reverts with cap. The 500 bps rate is not replaced. Soulbound and the URI are not written by this function anymore."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/41093-h-07-unrestricted-changes-to-token-settings-allow-artists-to.sol",
+      "line": 235,
+      "title": "The revert is caught and the hike is not recorded",
+      "text": "go() catches the cap revert and leaves updated false. The NFT still reports 500 bps."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/41093-h-07-unrestricted-changes-to-token-settings-allow-artists-to.sol",
+      "line": 237,
+      "title": "The 1000e18 sale still settles",
+      "text": "The buyer pays 1000e18. The quote uses the royalty stored now, which is still 500 bps."
+    },
+    {
+      "contract": "0xf54b75978cbbec8e5c9ce02289ee05fcc54abd0e",
+      "file": "test/41093-h-07-unrestricted-changes-to-token-settings-allow-artists-to.sol",
+      "line": 74,
+      "title": "500 bps of 1000e18 is 50e18",
+      "text": "royaltyAmount = 500 * 1000e18 / 10000. The artist would receive 50e18 and the seller 950e18. The 10000 bps cut never appears."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41093-h-07-unrestricted-changes-to-token-settings-allow-artists-to.sol",
+      "line": 253,
+      "title": "The exploit require fails and the sale is rolled back",
+      "text": "run() requires updated. The hike was not stored, so the call reverts with updated. The sale is undone: the artist holds 0, the seller holds 0, and the buyer still has 1000e18."
+    }
+  ]
+}

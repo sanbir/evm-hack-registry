@@ -1,0 +1,24 @@
+--- a/test/20069-h-01-positionmanagers-moveliquidity-can-freeze-funds-by-remo.sol
++++ b/test/20069-h-01-positionmanagers-moveliquidity-can-freeze-funds-by-remo.sol
+@@ -225,15 +225,19 @@
+ 
+         // remove bucket index from which liquidity is moved from tracked positions
+         if (!positionIndex.remove(params_.fromIndex)) revert RemovePositionFailed(); // @> VULN: removes fromIndex BEFORE move, even when move will be partial and residual LP remains
+-        // FIX: only remove after move if residual fromPosition.lps is dust/zero.
++        // The removal commits only when the check below passes; a partial redemption reverts the call.
+ 
+         positionIndex.add(params_.toIndex);
+ 
+         (uint256 lpbAmountFrom, uint256 lpbAmountTo) =
+             pool.moveQuoteToken(maxQuote, params_.fromIndex, params_.toIndex, params_.expiry);
++
++        // Ajna ships this check: memorialized LP must be fully redeemed, or the move reverts.
++        // (PositionManager.sol: if (vars.fromLP != vars.lpbAmountFrom) revert RemovePositionFailed();)
++        if (fromPosition.lps != lpbAmountFrom) revert RemovePositionFailed();
+ 
+         // update position LP state
+-        fromPosition.lps -= lpbAmountFrom; // residual can remain > 0 while index already removed — frozen
++        fromPosition.lps -= lpbAmountFrom; // reached only when the amounts match, so no residual remains
+         positions[params_.tokenId][params_.toIndex].lps += lpbAmountTo;
+         positions[params_.tokenId][params_.toIndex].depositTime = depositTime;
+     }

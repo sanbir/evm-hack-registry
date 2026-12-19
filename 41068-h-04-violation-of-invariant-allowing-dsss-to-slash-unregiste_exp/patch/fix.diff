@@ -1,0 +1,15 @@
+--- a/test/41068-h-04-violation-of-invariant-allowing-dsss-to-slash-unregiste.sol
++++ b/test/41068-h-04-violation-of-invariant-allowing-dsss-to-slash-unregiste.sol
+@@ -108,10 +108,10 @@
+         });
+     }
+ 
+-    /// @dev Verbatim reduction of Core.sol's `finalizeSlashing()` — note it
+-    ///      does NOT re-check `isOperatorRegisteredToDSS` at finalize time.
++    /// @dev Re-check registration at finalize time, as Karak's mitigation does.
+     function finalizeSlashing(uint256 slashId) external {
+         SlashRequest storage req = slashRequests[slashId];
++        require(isOperatorRegisteredToDSS[req.operator][req.dss], "not registered");
+         require(!req.finalized, "already finalized");
+         require(block.timestamp >= req.requestTime + SLASHING_VETO_WINDOW, "veto window active");
+         req.finalized = true;

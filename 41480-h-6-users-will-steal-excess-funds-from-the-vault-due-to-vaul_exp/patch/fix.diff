@@ -1,0 +1,25 @@
+--- a/test/41480-h-6-users-will-steal-excess-funds-from-the-vault-due-to-vaul.sol
++++ b/test/41480-h-6-users-will-steal-excess-funds-from-the-vault-due-to-vaul.sol
+@@ -83,16 +83,16 @@
+         paAmt = (amountAttributed * withdrawalPool.paExchangeRate) / 1e18;
+     }
+ 
+-    /// Quoted shape of VaultPoolLib.__tryRedeemExcessFromAmmPool. The inner
+-    /// redeem is the view helper, so the withdrawal-pool balances stay put.
+-    function __tryRedeemExcessFromAmmPool(uint256 amountAttributed, uint256 excessAmount)
++    /// Attributed redemption debits the withdrawal pool. No AMM balance
++    /// backs the excess here, so that leg is not added to the payout.
++    function __tryRedeemExcessFromAmmPool(uint256 amountAttributed, uint256)
+         internal
+-        view
+         returns (uint256 raOut, uint256 paOut, uint256 withdrawnFromAmm)
+     {
+         (raOut, paOut) = __tryRedeemfromWithdrawalPool(amountAttributed);
+-        withdrawnFromAmm = (excessAmount * withdrawalPool.raExchangeRate) / 1e18; // @> VULN: excess RA is paid while raBalance and paBalance are not decreased
+-        raOut += withdrawnFromAmm;
++        withdrawalPool.raBalance -= raOut;
++        withdrawalPool.paBalance -= paOut;
++        withdrawnFromAmm = 0;
+     }
+ 
+     function redeemExpired(uint256 amount) external returns (uint256 paid) {

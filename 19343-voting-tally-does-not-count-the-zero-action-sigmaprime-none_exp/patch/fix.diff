@@ -1,0 +1,23 @@
+--- a/test/19343-voting-tally-does-not-count-the-zero-action-sigmaprime-none.sol
++++ b/test/19343-voting-tally-does-not-count-the-zero-action-sigmaprime-none.sol
+@@ -79,13 +79,16 @@
+     function endProposal(bytes32 proposalId) external {
+         require(proposals[proposalId].endTime < block.timestamp, "open");
+         uint256 winning = 0;
+-        uint256 i = 1;
++        uint256 i = 0;
+         uint256 scanned = 0;
+-        // @> VULN: tally starts at i = 1, so the zero action is never scanned
+-        for (i = 1; i < proposals[proposalId].totalVotes.length; i++) {
++        // FIX: count action 0, and floor the bar at half of totalLocked (DXD-06).
++        uint256 needed = getVotingPowerForProposalExecution();
++        uint256 majority = (totalLocked * 50) / 100;
++        if (needed < majority) needed = majority;
++        for (i = 0; i < proposals[proposalId].totalVotes.length; i++) {
+             scanned += proposals[proposalId].totalVotes[i];
+             if (
+-                proposals[proposalId].totalVotes[i] >= getVotingPowerForProposalExecution() &&
++                proposals[proposalId].totalVotes[i] >= needed &&
+                 proposals[proposalId].totalVotes[i] > proposals[proposalId].totalVotes[winning]
+             ) winning = i;
+         }

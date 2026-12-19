@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the caller to own the jar before the portal pulls it",
+  "summary": "`_debitFrom` now requires `honeyJar.ownerOf(_tokenId) == msg.sender` before `safeTransferFrom`. The attacker's `sendFrom` reverts with `not owner`, so jar #1 stays with the collector and its 1000 USDC backing is not claimed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/0xHoneyJar/honeyjar-contracts-v2/blob/89186ce4a7b83a668a0881de8ad6531195275741/src/HoneyJarPortal.sol#L132-L136",
+    "note": "Pashov C-01 says to check that the owner of the token is msg.sender. The shipped HoneyJarPortal does `if (honeyJar.ownerOf(_tokenId) != _msgSender()) revert OwnerNotCaller()` and then burns. This PoC quotes the audited body, which locks with safeTransferFrom and delivers in the same sendFrom, and it has no Context._msgSender. The patch adds that owner check as require(ownerOf == msg.sender, \"not owner\") — the same predicate, and the string the PoC's control already uses — and leaves the lock-and-deliver transfer in place. Burning would destroy the jar the honest sendFrom still hands to the recipient. Storage layout and the external interface are unchanged. HoneyJarPortalFixed in the file is left as the control wrote it."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/20529-c-01-anyone-can-steal-all-honeyjar-nfts-in-honeyjarportal-an.sol",
+      "patched": "patch/src/test/20529-c-01-anyone-can-steal-all-honeyjar-nfts-in-honeyjarportal-an.sol"
+    }
+  ],
+  "test": "test/20529-c-01-anyone-can-steal-all-honeyjar-nfts-in-honeyjarportal-an_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not owner",
+    "label": "Reverts with not owner: jar #1 stays with the collector and the jar contract keeps its 1000 USDC"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 100,
+    "title": "Fix: the caller is not the owner",
+    "text": "require(honeyJar.ownerOf(_tokenId) == msg.sender, \"not owner\") fails. ownerOf(1) is the collector and msg.sender is the attacker. sendFrom reverts before safeTransferFrom, so the jar is not pulled and claim never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "The collector is minted HoneyJar #1 with 1000 USDC backing",
+      "text": "run() starts as before. The jar contract holds the 1000 USDC. Only the current owner can claim it."
+    },
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "The collector approves the portal as an operator",
+      "text": "That approval is what safeTransferFrom would accept. It is not an approval of the attacker."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 126,
+      "title": "setApprovalForAll grants the portal",
+      "text": "The portal can now move the collector's jars. The owner check is what stops anyone else from asking it to."
+    },
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "The attacker calls sendFrom with the collector as _from",
+      "text": "The destination bytes are the attacker's own address. _debitFrom checks the caller before the transfer."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 100,
+      "title": "Fix: the caller is not the owner",
+      "text": "ownerOf(1) is the collector and msg.sender is the attacker, so the require reverts with not owner. The jar stays with the collector, the 1000 USDC stays in the jar contract, and claim is never reached."
+    }
+  ]
+}

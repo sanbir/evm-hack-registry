@@ -1,0 +1,13 @@
+--- a/test/28050-undefined-behavior-for-mint-mixbytes-none-fantium-markdown.sol
++++ b/test/28050-undefined-behavior-for-mint-mixbytes-none-fantium-markdown.sol
+@@ -32,8 +32,8 @@
+         require(msg.value == PRICE, "price");
+         require(_to != address(0), "to");
+         uint256 thisTokenId = collectionId * 1_000_000;
+-        // @> VULN: the final mint is for msg.sender, not _to.
+-        fantiumNFTContract.mintTo(msg.sender, thisTokenId);
++        // Mint to _to, the address named as the token's owner.
++        fantiumNFTContract.mintTo(_to, thisTokenId);
+         (bool ok,) = PROCEEDS.call{value: msg.value}("");
+         require(ok, "pay");
+     }
