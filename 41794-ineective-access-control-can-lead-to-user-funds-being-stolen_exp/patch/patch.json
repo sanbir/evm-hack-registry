@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pin the module that may release a pledge at deployment",
+  "summary": "`releasePledge` now requires `msg.sender` to be in `authorizedCallers`, which the constructor sets to the module address, before it still checks `allowedModule`. A request the caller created for themselves no longer authorizes the transfer.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://cdn.jsdelivr.net/npm/@defi-wonderland/prophet-modules@0.0.0-7dd25d3a/solidity/contracts/extensions/BondEscalationAccounting.sol",
+    "note": "Trail of Bits' 22 August 2024 fix review marks TOB-WOND-5 resolved in PR 62: authorized callers are set in the constructor and onlyAuthorizedCaller gates the functions (https://github.com/trailofbits/publications/blob/master/reviews/2024-05-wonderland-prophet-securityreview.pdf). The public repo is gone. The first published package that contains that change is @defi-wonderland/prophet-modules 0.0.0-7dd25d3a (commit 7dd25d3a452d80def702949b9309e87ed1622acc, 25 September 2024); releasePledge is onlyAuthorizedCaller and still checks ORACLE.allowedModule. This PoC's constructor does not take a caller list and the attacker is the deployer, so the pin is address(0xBEEF), the module the synthetic already uses for the fixed instance. The openRequests flag is left in place and is no longer read for authorization."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41794-ineective-access-control-can-lead-to-user-funds-being-stolen.sol",
+      "patched": "patch/src/test/41794-ineective-access-control-can-lead-to-user-funds-being-stolen.sol"
+    }
+  ],
+  "test": "test/41794-ineective-access-control-can-lead-to-user-funds-being-stolen_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BondEscalationAccounting_UnauthorizedCaller()",
+    "label": "Reverts with BondEscalationAccounting_UnauthorizedCaller: the 100000 USDC stays in the accounting contract"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/41794-ineective-access-control-can-lead-to-user-funds-being-stolen.sol",
+    "line": 61,
+    "title": "Fix: the caller is not a module pinned at deployment",
+    "text": "releasePledge now reverts unless msg.sender was written into authorizedCallers in the constructor. The attacker listed themselves on a request they created, and allowedModule would return true, but that list is no longer enough. The call reverts with BondEscalationAccounting_UnauthorizedCaller before any tokens move."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41794-ineective-access-control-can-lead-to-user-funds-being-stolen.sol",
+      "line": 96,
+      "title": "Same attack: the caller creates a request listing itself",
+      "text": "run() starts as before. createRequest writes the attacker as an allowed module for this dispute id."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41794-ineective-access-control-can-lead-to-user-funds-being-stolen.sol",
+      "line": 97,
+      "title": "The oracle still reports the attacker as allowed",
+      "text": "allowedModule is true only because the attacker wrote that row. The new check does not use this answer."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41794-ineective-access-control-can-lead-to-user-funds-being-stolen.sol",
+      "line": 98,
+      "title": "releasePledge is called for the full escrow",
+      "text": "The accounting contract holds 100000 USDC. The call is the same as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/41794-ineective-access-control-can-lead-to-user-funds-being-stolen.sol",
+      "line": 61,
+      "title": "Fix: the pinned-module check reverts",
+      "text": "authorizedCallers[msg.sender] is false. The constructor pinned address(0xBEEF), not the attacker. The revert unwinds releasePledge, so pledged stays 100000 and the tokens stay in the accounting contract."
+    }
+  ]
+}

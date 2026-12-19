@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale collected fees by 1e18 instead of 1e12",
+  "summary": "FarmKeeper.SCALE_FACTOR is 1e18, the scale the deployed keeper uses for fees. mulDiv(1_000_000, 1e18, 2e18) is 500_000, so the run's check that the quote rounded to 0 reverts before collectFees moves the USDC. An honest claim of the same fee pays the full 1_000_000 because accrual and the payout divide by that same constant.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x52C1cC79fbBeF91D3952Ae75b1961D08F0172223#code",
+    "note": "Pashov H-01 recommended raising SCALE_FACTOR to 18. The report's fixes review is commit e7d6476452e2aa4b937f292da906c65e427e0962 on dragon-software-devs/TitanX-Farms (the tree now 404s) and https://titanfarms.win/Pashov_Farms_Audit.pdf marks H-01 Resolved. The deployed FarmKeeper at 0x52C1cC79fbBeF91D3952Ae75b1961D08F0172223 accrues and pays fees with Constants.SCALE_FACTOR_1E18 and leaves incentive rewards on SCALE_FACTOR_1E12. This PoC only models the fee path, so its single SCALE_FACTOR becomes 1e18. The write-up's extra skip-the-transfer-when-the-delta-is-0 is not in the recommendation or the deployed keeper; this patch does not add it. A 1-unit fee at liquidity 2e18 still rounds to 0; the reported 1 USDC case pays in full. via-IR attributes the constant to line 63; occurrence 1 is the quote's SCALE_FACTOR() read, before collectFees."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41859-h-01-loss-of-fees-due-to-rounding-down-pashov-audit-group-no.sol",
+      "patched": "patch/src/test/41859-h-01-loss-of-fees-due-to-rounding-down-pashov-audit-group-no.sol"
+    }
+  ],
+  "test": "test/41859-h-01-loss-of-fees-due-to-rounding-down-pashov-audit-group-no_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "quote did not round to 0",
+    "label": "Reverts with quote did not round to 0: the 1 USDC stays in the pool and the keeper holds 0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/41859-h-01-loss-of-fees-due-to-rounding-down-pashov-audit-group-no.sol",
+    "line": 63,
+    "occurrence": 1,
+    "title": "Fix: the fee scale read is 1e18",
+    "text": "SCALE_FACTOR() returns 1e18. The quote is mulDiv(1_000_000, 1e18, 2e18) = 500_000, not 0. collectFees has not run, so the 1 USDC is still in the pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41859-h-01-loss-of-fees-due-to-rounding-down-pashov-audit-group-no.sol",
+      "line": 132,
+      "title": "Same run: the fee token is not a buy-and-burn input",
+      "text": "run() starts as before. setInputToken(false) selects the branch that credits LPs."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41859-h-01-loss-of-fees-due-to-rounding-down-pashov-audit-group-no.sol",
+      "line": 133,
+      "title": "The pool approves the keeper for 1 USDC",
+      "text": "1_000_000 units is 1 USDC. The allowance is set and the fee is still in the pool."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/41859-h-01-loss-of-fees-due-to-rounding-down-pashov-audit-group-no.sol",
+      "line": 63,
+      "occurrence": 1,
+      "title": "Fix: the fee scale read is 1e18",
+      "text": "The quote calls SCALE_FACTOR(). It returns 1e18, the scale the deployed keeper uses for fees. 1_000_000 * 1e18 / 2e18 is 500_000, not 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/41859-h-01-loss-of-fees-due-to-rounding-down-pashov-audit-group-no.sol",
+      "line": 85,
+      "title": "The accrual quote is 500_000",
+      "text": "mulDiv returns (1_000_000 * 1e18) / 2e18 = 500_000. That is the per-share credit a later collectFees would add."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41859-h-01-loss-of-fees-due-to-rounding-down-pashov-audit-group-no.sol",
+      "line": 135,
+      "title": "The run stops because the quote is not 0",
+      "text": "require(quote == 0) reverts with quote did not round to 0. collectFees is never called. The pool keeps the 1_000_000 and the keeper holds 0."
+    }
+  ]
+}

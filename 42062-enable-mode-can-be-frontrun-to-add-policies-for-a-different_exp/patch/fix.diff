@@ -1,0 +1,97 @@
+--- a/src/selected/SmartSession.sol
++++ b/src/selected/SmartSession.sol
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: AGPL-3.0-only
+ pragma solidity ^0.8.25;
+ 
+-import "./DataTypes.sol";
++import "src/selected/DataTypes.sol";
+ 
+ import { IERC7579Account } from "erc7579/interfaces/IERC7579Account.sol";
+ import { IAccountExecute } from "modulekit/external/ERC4337.sol";
+@@ -16,20 +16,20 @@
+     EXECTYPE_DEFAULT
+ } from "erc7579/lib/ModeLib.sol";
+ 
+-import { ISmartSession } from "./ISmartSession.sol";
+-import { SmartSessionBase } from "./core/SmartSessionBase.sol";
+-import { SmartSessionERC7739 } from "./core/SmartSessionERC7739.sol";
++import { ISmartSession } from "src/selected/ISmartSession.sol";
++import { SmartSessionBase } from "src/selected/core/SmartSessionBase.sol";
++import { SmartSessionERC7739 } from "src/selected/core/SmartSessionERC7739.sol";
+ 
+-import { EnumerableSet } from "./utils/EnumerableSet4337.sol";
+-import { ExecutionLib as ExecutionLib } from "./lib/ExecutionLib.sol";
+-import { IUserOpPolicy, IActionPolicy } from "./interfaces/IPolicy.sol";
+-import { PolicyLib } from "./lib/PolicyLib.sol";
+-import { SignerLib } from "./lib/SignerLib.sol";
+-import { ConfigLib } from "./lib/ConfigLib.sol";
+-import { EncodeLib } from "./lib/EncodeLib.sol";
+-import { HashLib } from "./lib/HashLib.sol";
+-import { IdLib } from "./lib/IdLib.sol";
+-import { SmartSessionModeLib } from "./lib/SmartSessionModeLib.sol";
++import { EnumerableSet } from "src/selected/utils/EnumerableSet4337.sol";
++import { ExecutionLib as ExecutionLib } from "src/selected/lib/ExecutionLib.sol";
++import { IUserOpPolicy, IActionPolicy } from "src/selected/interfaces/IPolicy.sol";
++import { PolicyLib } from "src/selected/lib/PolicyLib.sol";
++import { SignerLib } from "src/selected/lib/SignerLib.sol";
++import { ConfigLib } from "src/selected/lib/ConfigLib.sol";
++import { EncodeLib } from "src/selected/lib/EncodeLib.sol";
++import { HashLib } from "src/selected/lib/HashLib.sol";
++import { IdLib } from "src/selected/lib/IdLib.sol";
++import { SmartSessionModeLib } from "src/selected/lib/SmartSessionModeLib.sol";
+ 
+ /**
+  * @title SmartSession
+@@ -161,28 +161,21 @@
+             revert InvalidEnableSignature(account, hash);
+         }
+ 
++        // Verify that the provided permissionId matches the computed one
++        if (permissionId != enableData.sessionToEnable.toPermissionIdMemory()) {
++                revert InvalidPermissionId(permissionId);
++        }
++
+         // Determine if registry should be used based on the mode
+         bool useRegistry = mode.useRegistry();
+-        /**
+-         * Enable mode can involve enabling ISessionValidator (new Permission)
+-         * or just adding policies (existing permission)
+-         * a) ISessionValidator is not set => enable ISessionValidator
+-         * b) ISessionValidator is set => just add policies
+-         * Attention: if the same policy that has already been configured is added again,
+-         * the policy will be overwritten with the new configuration
+-         */
++
++        // Enable mode can involve enabling ISessionValidator (new Permission)
++        // or just adding policies (existing permission)
++        // a) ISessionValidator is not set => enable ISessionValidator
++        // b) ISessionValidator is set => just add policies
++        // Attention: if the same policy that has already been configured is added again,
++        // the policy will be overwritten with the new configuration
+         if (!_isISessionValidatorSet(permissionId, account)) {
+-            // Verify that the provided permissionId matches the computed one
+-            // Only need to verify this if enabling new ISessionValidator
+-            // as the permissionId is calculated from the ISessionValidator address
+-            // and its init data
+-            // If we're just adding policies, do not need to recalculate the permissionId
+-            // as we're not touching ISessionValidator config  => we can provide empty
+-            // ISessionValidator address and init data in the session object
+-            // and thus save on calldata
+-            if (permissionId != enableData.sessionToEnable.toPermissionIdMemory()) {
+-                revert InvalidPermissionId(permissionId);
+-            }
+             $sessionValidators.enable({
+                 permissionId: permissionId,
+                 smartAccount: account,
+--- a/test/42062-enable-mode-can-be-frontrun-to-add-policies-for-a-different.sol
++++ b/test/42062-enable-mode-can-be-frontrun-to-add-policies-for-a-different.sol
+@@ -8,7 +8,7 @@
+ // on-chain hash approval (Safe-style `approvedHashes`), so the exact digest the owner
+ // authorized — which omits the permissionId — is what the attacker replays under a
+ // different permissionId.
+-import { SmartSession } from "contracts/SmartSession.sol";
++import { SmartSession } from "../src/selected/SmartSession.sol"; // patched copy
+ import { EncodeLib } from "contracts/lib/EncodeLib.sol";
+ import { HashLib } from "contracts/lib/HashLib.sol";
+ import {

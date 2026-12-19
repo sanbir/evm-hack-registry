@@ -85,6 +85,55 @@ The spender receives 10 WETH from a wallet whose owner never signed a transfer. 
 
 If the wallet is deployed and the manager is already an owner, verify the signature with ERC-1271 only. Do not execute the ERC-6492 prepare call against an account that is already set up.
 
+## Fix
+
+**Validate the spend signature with ERC-1271 only.** `isValidERC6492SignatureNowAllowSideEffects` no longer unwraps a `0x6492` suffix, decodes `prepareData`, or calls the signer. It returns `_isValidNow` on the bytes that were submitted, and the function is `view`. Storage layout is unchanged: `sideEffectCalled` stays declared and stays false. `approveWithSignature` still reverts with `sig` when the check returns false. This is the fix Coinbase shipped in [spend-permissions PR 6](https://github.com/coinbase/spend-permissions/pull/6).
+
+```diff
+     function isValidERC6492SignatureNowAllowSideEffects(address signer, bytes32 hash, bytes calldata signature)
+-        public
++        public view
+         returns (bool)
+     {
+-        if (signature.length < 32 || bytes32(signature[signature.length - 32:]) != ERC6492_MAGIC) {
+-            return _isValidNow(signer, hash, signature);
+-        }
+-        bytes memory core = signature[:signature.length - 32];
+-        (address prepareTo, bytes memory prepareData, bytes memory inner) = abi.decode(core, (address, bytes, bytes));
+-        if (signer.code.length == 0) {
+-            (bool deployed,) = prepareTo.call(prepareData);
+-            deployed;
+-        }
+-        if (_isValidNow(signer, hash, inner)) return true;
+-        // @> VULN: an invalid ownerIndex falls through to an arbitrary call on the wallet before the signature is checked again
+-        (bool ok,) = signer.call(prepareData);
+-        sideEffectCalled = ok;
+-        return _isValidNow(signer, hash, inner);
++        // FIX: ERC-1271 only. Do not unwrap a 0x6492 suffix or call the signer.
++        return _isValidNow(signer, hash, signature);
+     }
+```
+
+**Why it stops the exploit.** The attack needs the failed owner-index check to fall through to `signer.call(prepareData)`, which runs `executeBatch` while the manager is an owner. That call is gone. The `0x6492` blob is passed to `isValidSignature`, which returns `0xffffffff` because the bytes are not an owner index plus a 65-byte signature. The checker returns false and `approveWithSignature` reverts with `sig`. The wallet still holds 10 WETH, owner index 0 is unchanged, and index 2 stays empty. A plain signature at index 0 still approves, and the 10 WETH does not move.
+
+**Provenance.** Cantina recommended removing `SignatureCheckerLib.isValidERC6492SignatureNowAllowSideEffects`, and as an alternative skipping that path once the wallet is deployed and the manager is already an owner. The Remediation paragraph above is that alternative. Coinbase accepted the finding and shipped the removal: [PR 6](https://github.com/coinbase/spend-permissions/pull/6) (`890dd26`, "[BW-427] Use ERC-1271 only for signature validation") replaces the side-effect call with `IERC1271.isValidSignature`. The patch applies that change to this model's inlined checker. A later commit ([210e13bd](https://github.com/coinbase/spend-permissions/commit/210e13bd4d)) put ERC-6492 back behind a separate `ERC6492Deployer`, later renamed `PublicERC6492Validator`, which is not a wallet owner. That split is not the fix Cantina accepted for this finding, and a side-effect call from this manager would still be an owner call.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41992-erc-6492-implementation-allows-draining-wallet-funds-by-mani.sol](patch/src/test/41992-erc-6492-implementation-allows-draining-wallet-funds-by-mani.sol). [test/41992-erc-6492-implementation-allows-draining-wallet-funds-by-mani_patch.sol](test/41992-erc-6492-implementation-allows-draining-wallet-funds-by-mani_patch.sol) runs the same `Exploit` against it. The original tests are the control.
+
+```bash
+cd 41992-erc-6492-implementation-allows-draining-wallet-funds-by-mani_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_6492_side_effect_drains_10_weth` (control, original code) | PASS: spender holds 10 WETH, wallet holds 0, approval stored |
+| `test_control_valid_owner_index_keeps_the_10_weth` (control, original code) | PASS: wallet keeps 10 WETH, `sideEffectCalled` is false |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `sig`; wallet keeps 10 WETH, owner index 0 unchanged, index 2 empty |
+| `test_patched_plainSignatureApprovesWithoutMovingWeth` (honest approval) | PASS: index-0 ERC-1271 signature sets `approved`, wallet keeps 10 WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed checker. "Go to the fix" stops on the return that checks the submitted bytes with ERC-1271 and does not call the wallet.
+
 ## How to reproduce
 
 ```bash

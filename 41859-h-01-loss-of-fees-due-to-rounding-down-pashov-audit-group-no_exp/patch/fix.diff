@@ -1,0 +1,25 @@
+--- a/test/41859-h-01-loss-of-fees-due-to-rounding-down-pashov-audit-group-no.sol
++++ b/test/41859-h-01-loss-of-fees-due-to-rounding-down-pashov-audit-group-no.sol
+@@ -59,8 +59,8 @@
+ }
+ 
+ contract FarmKeeper {
+-    /// Audited Constants.SCALE_FACTOR.
+-    uint256 public constant SCALE_FACTOR = 1e12;
++    /// Fee per share. The deployed FarmKeeper uses 1e18 for fees.
++    uint256 public constant SCALE_FACTOR = 1e18;
+ 
+     USDCToken public usdc;
+     address public pool;
+@@ -91,9 +91,9 @@
+         if (isInputToken0) {
+             lastAccrual = amount0;
+         } else {
+-            // @> VULN: 1e6 * 1e12 / 2e18 rounds to 0, so the collected fee is not credited to LPs
++            // 1e6 * 1e18 / 2e18 = 500_000, so the collected fee is credited to LPs.
+             accFeePerShareForToken0 += mulDiv(amount0, SCALE_FACTOR, liquidity);
+-            // FIX: SCALE_FACTOR = 1e18. Then 1e6 * 1e18 / 2e18 = 5e5, and the LP claim returns 1e6.
++            // liquidity * acc / SCALE_FACTOR pays that 1_000_000 back to the LP.
+         }
+     }
+ 

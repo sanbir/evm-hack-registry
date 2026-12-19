@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Always bind permissionId to the signed enable session",
+  "summary": "`_enablePolicies` now checks `permissionId == sessionToEnable.toPermissionIdMemory()` on every enable, including when the session validator is already set. A frontrun that rewrites the packed `permissionId` to another session reverts with `InvalidPermissionId` and the signed policy is not installed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/erc7579/smartsessions/pull/80",
+    "note": "Cantina records the finding as Fixed in PR 80, verified. The same-day commit 21af6ae first moved the permissionId == toPermissionIdMemory() check out of the new-validator branch so it always runs. PR 80 (merge 70097ec) then stopped trusting the packed permissionId and computed it from the signed session. This PoC's harness still unpacks permissionId from userOp.signature and calls _enablePolicies, so the patch applies the unconditional check from 21af6ae (the SmartSessionFixed copy already in this folder). PR 80's later encoding change that drops the packed permissionId is not applied: it would change EncodeLib and the exploit's signature layout. The audit also recommended adding permissionId to getAndVerifyDigest(); Rhinestone did not do that. The patched SmartSession copy re-points its relative imports at the unchanged originals so it compiles from patch/src; those lines change no code."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "src/selected/SmartSession.sol",
+      "patched": "patch/src/src/selected/SmartSession.sol",
+      "exploitContractName": "SmartSession"
+    },
+    {
+      "kind": "synthetic",
+      "file": "test/42062-enable-mode-can-be-frontrun-to-add-policies-for-a-different.sol",
+      "patched": "patch/src/test/42062-enable-mode-can-be-frontrun-to-add-policies-for-a-different.sol"
+    }
+  ],
+  "test": "test/42062-enable-mode-can-be-frontrun-to-add-policies-for-a-different_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidPermissionId",
+    "label": "Reverts with InvalidPermissionId: the signed policy is not installed on the attacker's permissionId"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "patch/src/src/selected/SmartSession.sol",
+    "line": 165,
+    "title": "Fix: permissionId must match the signed session",
+    "text": "_enablePolicies now checks permissionId against sessionToEnable.toPermissionIdMemory() even when the session validator is already set. The packed permissionId is Y and the signed session is X, so the check reverts InvalidPermissionId(Y) and the policy is not written."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "Same attack: the owner approves the enable digest",
+      "text": "run() starts as before. The owner approves an ERC-1271 enable digest that still omits the permissionId."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "Same frontrun: the packed permissionId is swapped to Y",
+      "text": "The attacker overwrites the 32-byte permissionId field in the packed userOp.signature, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "patch/src/src/selected/SmartSession.sol",
+      "line": 165,
+      "title": "Fix: the swapped permissionId is rejected",
+      "text": "The signed session hashes to X, but the packed permissionId is Y. The unconditional check reverts InvalidPermissionId(Y) before any policy is written."
+    }
+  ]
+}

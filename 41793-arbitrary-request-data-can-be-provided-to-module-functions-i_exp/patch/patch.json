@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check the request hash against the dispute's request id",
+  "summary": "`pledgeAgainstDispute` now requires `keccak256(abi.encode(request))` to equal `dispute.requestId` before it reads the bond token or the deadline. A request that names another token fails that check and never reaches `transferFrom`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/2024-05-wonderland-prophet-securityreview.pdf",
+    "note": "Trail of Bits marked TOB-WOND-4 Resolved in PR 51 (fix review, 22 August 2024): module functions without access control verify the request and dispute combination. The shipped check is ValidatorLib._validateDispute (prophet-core 0.0.0-5e1cf557): request id is keccak256(abi.encode(request)), and the call reverts ValidatorLib_InvalidDisputeBody unless dispute.requestId equals it, before BondEscalationResolutionModule._pledge decodes the bond token or the deadline (prophet-modules 0.0.0-e52f8cce). The prophet-modules repository is no longer public. This patch applies that comparison to the synthetic module and reverts with the string request mismatch already used by BondEscalationResolutionModuleFixed. It does not port the oracle disputeCreatedAt existence check, which this model has no oracle for. BondEscalationResolutionModuleFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41793-arbitrary-request-data-can-be-provided-to-module-functions-i.sol",
+      "patched": "patch/src/test/41793-arbitrary-request-data-can-be-provided-to-module-functions-i.sol"
+    }
+  ],
+  "test": "test/41793-arbitrary-request-data-can-be-provided-to-module-functions-i_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "request mismatch",
+    "label": "Reverts with request mismatch: the module keeps the 1,000 USDC and no EVIL is pledged"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 84,
+    "title": "Fix: the request hash must equal the dispute's request id",
+    "text": "keccak256(abi.encode(params)) is compared with dispute.requestId. The caller's request names EVIL and a still-open window, so its hash is not the dispute id. pledgeAgainstDispute reverts with request mismatch before transferFrom, and the 1,000 USDC stays in the module."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Same attack: the stored dispute is passed in",
+      "text": "run() builds a dispute argument whose requestId is the one stored on the module. The module already holds 1,000 USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "The request names the attacker token",
+      "text": "bondToken is EVIL, the token the attacker minted. On the unpatched module this replaces the USDC bond."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "The request carries a window that is still open",
+      "text": "timeUntilDeadline is the current timestamp, so a deadline computed from this request would not have passed."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "That request does not hash to the dispute id",
+      "text": "The hash of the caller's request differs from dispute.requestId. The attack continues into the pledge."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "pledgeAgainstDispute is called with that request",
+      "text": "The dispute argument matches the stored dispute. The request argument does not."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 81,
+      "title": "The supplied dispute still matches",
+      "text": "The existing check on the dispute argument passes. The request itself has not been checked yet."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 84,
+      "title": "Fix: the request hash does not match",
+      "text": "require(got == dispute.requestId) fails. The call reverts with request mismatch. No EVIL is pulled, activeToken stays unset, and the module still holds 1,000 USDC."
+    }
+  ]
+}

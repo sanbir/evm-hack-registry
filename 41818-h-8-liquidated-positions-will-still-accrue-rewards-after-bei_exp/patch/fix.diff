@@ -1,0 +1,15 @@
+--- a/test/41818-h-8-liquidated-positions-will-still-accrue-rewards-after-bei.sol
++++ b/test/41818-h-8-liquidated-positions-will-still-accrue-rewards-after-bei.sol
+@@ -60,8 +60,11 @@
+     }
+ 
+     function liquidate(uint256 tokenId, bytes32 assetHash) external {
++        rewards[tokenId][assetHash] = earned(tokenId, assetHash);
++        userRewardPerTokenPaid[tokenId][assetHash] = rewardPerTokenStored[assetHash];
++        totalBalance[assetHash] -= _balances[tokenId][assetHash];
++        _balances[tokenId][assetHash] = 0;
+         collateral[tokenId] = 0;
+-        assetHash;
+     }
+ 
+     function getReward(uint256 tokenId, bytes32 assetHash, address to) external returns (uint256 amt) {

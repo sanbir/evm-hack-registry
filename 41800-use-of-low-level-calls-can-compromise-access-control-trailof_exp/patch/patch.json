@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pass user bytes to prophetCallback instead of executing them",
+  "summary": "`finalizeRequest` still calls the requester's target, but the calldata is `prophetCallback(data)` rather than `data` itself. `Accounting.pay` is never selected, so the 1000 USDC bond stays put and the attacker's balance check reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/2024-05-wonderland-prophet-securityreview.pdf",
+    "note": "Appendix G marks TOB-WOND-11 resolved in PR 56: the arbitrary low-level call was replaced by the prophetCallback interface. The prophet-modules repository is not public. The call copied here is CallbackModule.finalizeRequest in the published package @defi-wonderland/prophet-modules@0.0.0-022dfec8 (already present in 0.0.0-b3fa5d2c): user bytes are the argument to IProphetCallback.prophetCallback and the return is ignored. The code Trail of Bits reviewed (packages through 0.0.0-e18f972e) was the high-level form IProphetCallback(target).prophetCallback(data), which reverts if the target has no such function; the later published line keeps that selector and does not revert finalization when the inner call fails. The short-term recommendation in the finding was the same interface replacement."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41800-use-of-low-level-calls-can-compromise-access-control-trailof.sol",
+      "patched": "patch/src/test/41800-use-of-low-level-calls-can-compromise-access-control-trailof.sol"
+    }
+  ],
+  "test": "test/41800-use-of-low-level-calls-can-compromise-access-control-trailof_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "attacker received the bond",
+    "label": "Reverts with attacker received the bond: prophetCallback is called instead of pay, so the 1000 USDC bond stays in Accounting"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/41800-use-of-low-level-calls-can-compromise-access-control-trailof.sol",
+    "line": 88,
+    "title": "Fix: the call selector is prophetCallback",
+    "text": "The target is still Accounting, but the calldata is prophetCallback(payPayload) rather than the pay payload itself. Accounting has no prophetCallback and no fallback, so the inner call fails and the failure is ignored. bonded[victim] stays 1000 ether and no USDC moves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41800-use-of-low-level-calls-can-compromise-access-control-trailof.sol",
+      "line": 143,
+      "title": "Same attack: the pay payload is built",
+      "text": "run() still encodes pay(victim, attacker, 1000 ether). That payload is what the requester chose as the callback bytes."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41800-use-of-low-level-calls-can-compromise-access-control-trailof.sol",
+      "line": 147,
+      "title": "The oracle finalizes the request",
+      "text": "The payload is wrapped as (Accounting, pay bytes) and passed to oracle.finalize. The oracle is still the only caller allowed into the module."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/41800-use-of-low-level-calls-can-compromise-access-control-trailof.sol",
+      "line": 86,
+      "title": "The module decodes the request",
+      "text": "decodeRequestData still pulls the attacker-chosen target, Accounting, and the pay payload out of the oracle data."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/41800-use-of-low-level-calls-can-compromise-access-control-trailof.sol",
+      "line": 88,
+      "title": "Fix: the call selector is prophetCallback",
+      "text": "target.call now sends prophetCallback(payPayload). Accounting does not implement that function, so the inner call fails and the return is ignored. The victim's bond stays 1000 ether and Accounting still holds the 1000 USDC."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41800-use-of-low-level-calls-can-compromise-access-control-trailof.sol",
+      "line": 148,
+      "title": "The attacker's balance check reverts",
+      "text": "run() requires the attacker to hold 1000 ether. The balance is still 0, so the require reverts with attacker received the bond and the call rolls back."
+    }
+  ]
+}

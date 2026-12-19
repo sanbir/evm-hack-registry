@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count this address's pledges for and against on NoResolution",
+  "summary": "On NoResolution, claimEscalationReward sets _numberOfPledges to pledgesForDispute plus pledgesAgainstDispute for the address passed in. An address that never pledged is owed 0, so the 1,000 BOND pot is not credited out.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://unpkg.com/@defi-wonderland/prophet-modules-contracts@0.0.0-ee716ee0/extensions/BondEscalationAccounting.sol",
+    "note": "Trail of Bits' 22 August 2024 fix review (TOB-WOND-9 in the May 2024 Prophet report) says Wonderland resolved this in prophet-modules PR 47: on NoResolution the pledge count is calculated for the address instead of hardcoded to 1. That repository is no longer public. The same assignment is in the published package @defi-wonderland/prophet-modules-contracts@0.0.0-ee716ee0 (30 July 2024, commit ee716ee0) and still in @0.0.0-1197c328 (6 August 2024). The patch applies that sum in the NoResolution branch and leaves the Won and Lost branches as they were. BondEscalationAccountingFixed in this file, which always sums both sides and drops the status branch, is the PoC's control and is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41798-dispute-pledges-for-a-noresolution-dispute-can-be-stolen-by.sol",
+      "patched": "patch/src/test/41798-dispute-pledges-for-a-noresolution-dispute-can-be-stolen-by.sol"
+    }
+  ],
+  "test": "test/41798-dispute-pledges-for-a-noresolution-dispute-can-be-stolen-by_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stolen",
+    "label": "Reverts with stolen: ten addresses that never pledged are owed 0, so the run's check that they took 1,000 BOND fails and the pot stays 1,000"
+  },
+  "fix": {
+    "contract": "0xbbd124529952cf2ee881c89730f83786fb3f52fa",
+    "file": "test/41798-dispute-pledges-for-a-noresolution-dispute-can-be-stolen-by.sol",
+    "line": 114,
+    "occurrence": 1,
+    "title": "Fix: NoResolution counts this address's real pledges",
+    "text": "pledgesForDispute and pledgesAgainstDispute are both 0 for the sock. _numberOfPledges is 0, so the credit is 0 instead of one 100 BOND pledge."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41798-dispute-pledges-for-a-noresolution-dispute-can-be-stolen-by.sol",
+      "line": 193,
+      "title": "Same run: the pot is 1,000 BOND",
+      "text": "run() starts as before. The dispute is already NoResolution, amountPerPledger is 100 BOND, and the accounting contract holds 1,000 BOND."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41798-dispute-pledges-for-a-noresolution-dispute-can-be-stolen-by.sol",
+      "line": 195,
+      "title": "Each sock claims for itself",
+      "text": "The ten sock contracts still call claimEscalationReward with themselves as the pledger. None of them has a pledge."
+    },
+    {
+      "contract": "0xbbd124529952cf2ee881c89730f83786fb3f52fa",
+      "file": "test/41798-dispute-pledges-for-a-noresolution-dispute-can-be-stolen-by.sol",
+      "line": 110,
+      "title": "The oracle still reports NoResolution",
+      "text": "disputeStatus is NoResolution, so the claim takes the branch that used to force the pledge count to 1."
+    },
+    {
+      "contract": "0xbbd124529952cf2ee881c89730f83786fb3f52fa",
+      "file": "test/41798-dispute-pledges-for-a-noresolution-dispute-can-be-stolen-by.sol",
+      "line": 114,
+      "occurrence": 1,
+      "title": "Fix: the count is the sock's real pledges",
+      "text": "The first sock's pledgesForDispute and pledgesAgainstDispute are both 0. _numberOfPledges is 0, and the credit is 0."
+    },
+    {
+      "contract": "0xbbd124529952cf2ee881c89730f83786fb3f52fa",
+      "file": "test/41798-dispute-pledges-for-a-noresolution-dispute-can-be-stolen-by.sol",
+      "line": 126,
+      "occurrence": 1,
+      "title": "The pot is reduced by 0",
+      "text": "The sock's credit is 100 BOND times 0 pledges. pledges for this dispute is reduced by that 0. The same thing happens for the other nine socks."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41798-dispute-pledges-for-a-noresolution-dispute-can-be-stolen-by.sol",
+      "line": 199,
+      "title": "The run required 1,000 BOND and got 0",
+      "text": "stolen is 0, so require(stolen == 1000 ether) reverts with stolen. The accounting contract still holds 1,000 BOND."
+    }
+  ]
+}

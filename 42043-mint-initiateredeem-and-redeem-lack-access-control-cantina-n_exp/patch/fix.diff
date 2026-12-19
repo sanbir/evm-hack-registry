@@ -1,0 +1,11 @@
+--- a/test/42043-mint-initiateredeem-and-redeem-lack-access-control-cantina-n.sol
++++ b/test/42043-mint-initiateredeem-and-redeem-lack-access-control-cantina-n.sol
+@@ -70,7 +70,7 @@
+ 
+     function initiateRedeem(Order calldata order) external {
+         require(order.order_type == OrderType.REDEEM, "type");
+-        // @> VULN: lvlUSD is taken from order.benefactor, not msg.sender, and collateral is paid to order.beneficiary
++        require(order.benefactor == msg.sender, "benefactor");
+         lvlusd.transferFrom(order.benefactor, address(this), order.lvlusd_amount);
+         collateral.transfer(order.beneficiary, order.collateral_amount);
+     }

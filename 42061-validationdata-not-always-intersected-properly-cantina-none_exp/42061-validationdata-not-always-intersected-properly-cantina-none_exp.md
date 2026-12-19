@@ -94,6 +94,38 @@ forge test -vv
 
 `test_exploit_expired_userop_still_transfers` logs `usdc_moved: 1000000000`, `kept_valid_after: 0`, and the block timestamp. `test_control_intersects_and_blocks_the_transfer` expects `outside window` and asserts the recipient balance stays 0.
 
+## Fix
+
+**Intersect each policy's ValidationData into the accumulator.** `check` keeps the running `vd` and intersects each new policy into it. Storage layout, the external interface, `intersectValidationData`, `blocked`, and `execute` are unchanged. This is the fix Rhinestone shipped ([PR 60](https://github.com/erc7579/smartsessions/pull/60)): `PolicyLib.check` wraps the current policy in `_vd` and does `vd = vd.intersect(_vd)`.
+
+```diff
+             uint256 validationDataFromPolicy = policyData[i];
+-            vd = validationDataFromPolicy;
+-            // @> VULN: previous ValidationData is replaced, then intersected with itself
+-            vd = intersectValidationData(vd, vd);
++            uint256 _vd = validationDataFromPolicy;
++            // Intersect the validation data from this policy with the accumulated result
++            vd = intersectValidationData(vd, _vd);
+```
+
+**Why it stops the exploit.** The attack needs the second policy's open window to replace the first policy's `validAfter` of `uint48` max. With the fix, the second iteration intersects `ACTION` with the accumulator, so `validAfter` stays `uint48` max. `blocked()` is true at timestamp 1, `execute` reverts `outside window`, the recipient balance stays 0, and the session still holds 1,000 USDC.
+
+**Provenance.** Cantina recommended intersecting return data instead of overwriting it. Rhinestone shipped that in PR 60 (Cantina Managed verified). The first commit, `14b2f50`, is the `PolicyLib.check` change this patch applies; the same PR also intersects action-policy results in `_enforcePolicies`. This reduction models both overwrite sites as the `check` loop, so only that loop is patched. `SmartSessionFixed` was left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/42061-validationdata-not-always-intersected-properly-cantina-none.sol](patch/src/test/42061-validationdata-not-always-intersected-properly-cantina-none.sol); [test/42061-validationdata-not-always-intersected-properly-cantina-none_patch.sol](test/42061-validationdata-not-always-intersected-properly-cantina-none_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_expired_userop_still_transfers` (control, original code) | PASS: 1,000 USDC moved, kept `validAfter` 0, timestamp 1 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `outside window`; recipient 0, session still holds 1,000 USDC |
+| `test_patched_openPoliciesStillPassCheck` (functionality) | PASS: two open policies stay unblocked; a later `validUntil` of 100 is kept; `USER_OP` then `ACTION` still yields `validAfter` `uint48` max |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `check`. "Go to the fix" stops on the second intersection, where the open action policy can no longer drop the userOp `validAfter`.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/42061-validationdata-not-always-intersected-properly-cantina-none.md

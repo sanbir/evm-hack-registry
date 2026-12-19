@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Compute ongoing debt in uint256 and downcast only against the balance",
+  "summary": "`_ongoingDebtOf` multiplies elapsed time by `ratePerSecond` in uint256, and `totalDebtOf` returns that uint256. `withdraw` and `refund` downcast only `min(debt, balance)`, so a rate of `type(uint128).max` no longer panics and the deposit can still be withdrawn.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sablier-labs/flow/pull/296",
+    "note": "Cantina recommended keeping scaledOngoingDebt as uint256 until it is compared with the balance, then downcasting. Sablier shipped that in PR 296 (merge 7071368c7382e792a7b6f341c4eb044b60ddbf27): `_ongoingDebtOf` and `totalDebtOf` return uint256, and covered debt stays uint128 via `min(debt, balance)`. This reduction has no snapshot-debt slot and no token-decimal scaling, so the PR's snapshotDebt retype and descaling changes are not applied. Storage layout is unchanged. The exploit's `totalDebtOf` try-return is annotated uint256 so the patched file still compiles; the call and its arguments are the same."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42010-sender-can-brick-stream-by-forcing-overflow-in-debt-calculat.sol",
+      "patched": "patch/src/test/42010-sender-can-brick-stream-by-forcing-overflow-in-debt-calculat.sol"
+    }
+  ],
+  "test": "test/42010-sender-can-brick-stream-by-forcing-overflow-in-debt-calculat_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: totalDebtOf should revert",
+    "label": "Reverts with harm not demonstrated: totalDebtOf returns the uint256 debt, so the run's own check fails and the 1000 USDC deposit is rolled back"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 106,
+    "title": "Fix: the debt product is computed in uint256",
+    "text": "_ongoingDebtOf multiplies elapsedTime 12 by ratePerSecond 2^128-1 in uint256. The product 12*(2^128-1) fits, so totalDebtOf returns it instead of panicking with Panic(0x11)."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "Same attack: the stream is created with ratePerSecond = type(uint128).max",
+      "text": "run() starts as before. The sender deposits 1000 USDC and sets ratePerSecond to type(uint128).max, with 12 seconds already elapsed since the snapshot."
+    },
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "totalDebtOf is called",
+      "text": "The run still asks totalDebtOf for the stream's debt. On the original code this call panics inside _ongoingDebtOf."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 106,
+      "title": "Fix: the uint256 product does not overflow",
+      "text": "elapsedTime 12 times ratePerSecond 2^128-1 is computed as uint256. The product is 4083388403051261561560495289181218537460, which fits in uint256, and totalDebtOf returns it."
+    },
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "The run's own check reverts because the debt read succeeded",
+      "text": "totalDebtOf did not revert, so require(!totalDebtOk) reverts with \"harm not demonstrated: totalDebtOf should revert\". The whole run is rolled back: the Flow contract holds 0 tokens and the 1000 USDC deposit stays with the sender."
+    }
+  ]
+}

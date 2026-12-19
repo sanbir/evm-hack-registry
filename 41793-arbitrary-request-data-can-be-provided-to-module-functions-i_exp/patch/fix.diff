@@ -1,0 +1,13 @@
+--- a/test/41793-arbitrary-request-data-can-be-provided-to-module-functions-i.sol
++++ b/test/41793-arbitrary-request-data-can-be-provided-to-module-functions-i.sol
+@@ -80,7 +80,9 @@
+     function pledgeAgainstDispute(Request calldata request, Dispute calldata supplied, uint256 amount) external {
+         require(supplied.requestId == dispute.requestId, "dispute");
+         Request memory params = request;
+-        uint256 deadline = ESCALATION_START + params.timeUntilDeadline; // @> VULN: deadline and bond token come from a request that was never checked against dispute.requestId
++        bytes32 got = keccak256(abi.encode(params));
++        require(got == dispute.requestId, "request mismatch");
++        uint256 deadline = ESCALATION_START + params.timeUntilDeadline;
+         if (block.timestamp >= deadline) revert("BondEscalationResolutionModule_PledgingPhaseOver");
+         ERC20(params.bondToken).transferFrom(msg.sender, address(this), amount);
+         againstOf[params.bondToken] += amount;

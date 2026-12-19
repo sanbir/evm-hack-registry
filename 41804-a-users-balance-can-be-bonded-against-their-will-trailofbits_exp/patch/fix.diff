@@ -1,0 +1,30 @@
+--- a/test/41804-a-users-balance-can-be-bonded-against-their-will-trailofbits.sol
++++ b/test/41804-a-users-balance-can-be-bonded-against-their-will-trailofbits.sol
+@@ -52,6 +52,7 @@
+     address public module;
+     mapping(address => uint256) public freeBalance;
+     mapping(address => uint256) public bonded;
++    mapping(address => mapping(address => bool)) public approvedToBond;
+ 
+     constructor(Token _token) {
+         token = _token;
+@@ -67,6 +68,8 @@
+ 
+     function bond(address user, address recipient) external returns (uint256 amt) {
+         require(msg.sender == module, "module");
++        // A caller other than the user may bond them only with that user's approval.
++        if (recipient != user) require(approvedToBond[user][recipient], "AccountingExtension_NotAllowed");
+         amt = freeBalance[user];
+         require(amt > 0, "empty");
+         freeBalance[user] = 0;
+@@ -80,6 +83,10 @@
+         freeBalance[user] = 0;
+         require(token.transfer(user, amt), "wd");
+     }
++
++    function approveModule(address caller) external {
++        approvedToBond[msg.sender][caller] = true;
++    }
+ }
+ 
+ contract ResponseModule is IResponseModule {

@@ -59,6 +59,70 @@ sequenceDiagram
 
 Only the account, session validator, action policy, and the hard-coded external Rhinestone registry are minimal ABI-boundary contracts (all genuinely external to the bug). Digest calculation, signature verification, compression/decoding, the nonce increment, the skipped guard, and policy storage are all the unmodified production implementation.
 
+## Fix
+
+**Always bind `permissionId` to the signed enable session.** `_enablePolicies` now checks
+`permissionId == enableData.sessionToEnable.toPermissionIdMemory()` on every enable, including
+when the session validator is already set. Storage layout and the external interface are
+unchanged. This is the check Rhinestone moved in
+[commit `21af6ae`](https://github.com/erc7579/smartsessions/commit/21af6aee19a831d214ef720c35d15d14b2663f78);
+Cantina records the finding as fixed in [PR 80](https://github.com/erc7579/smartsessions/pull/80).
+
+```diff
+         if (IERC1271(account).isValidSignature(hash, enableData.permissionEnableSig) != EIP1271_MAGIC_VALUE) {
+             revert InvalidEnableSignature(account, hash);
+         }
+ 
++        // Verify that the provided permissionId matches the computed one
++        if (permissionId != enableData.sessionToEnable.toPermissionIdMemory()) {
++                revert InvalidPermissionId(permissionId);
++        }
++
+         // Determine if registry should be used based on the mode
+         bool useRegistry = mode.useRegistry();
+         if (!_isISessionValidatorSet(permissionId, account)) {
+-            if (permissionId != enableData.sessionToEnable.toPermissionIdMemory()) {
+-                revert InvalidPermissionId(permissionId);
+-            }
+             $sessionValidators.enable({
+```
+
+**Why it stops the exploit.** The Playground run still approves the enable digest and still
+rewrites the packed `permissionId` from session X to session Y. `_enablePolicies` then reaches
+the check even though Y already has a validator. Y does not equal the `permissionId` computed
+from the signed session X, so the call reverts `InvalidPermissionId(Y)`. The action policy is
+not written, Y's nonce stays 1, and `run()` reverts.
+
+**Provenance.** Cantina's recommendation was to add `permissionId` to `getAndVerifyDigest()`
+and to move the line-183 check out of the `if`. Rhinestone first shipped the moved check in
+`21af6ae`, then in PR 80 stopped trusting the packed `permissionId` and computed it from the
+signed session (Cantina: Fixed in PR 80, verified). This PoC's harness still unpacks
+`permissionId` from `userOp.signature` and calls `_enablePolicies`, so the patch applies the
+unconditional check. PR 80's later encoding change that drops the packed field is not applied,
+because it would change `EncodeLib` and the exploit's signature layout. The patched
+`SmartSession` copy re-points its relative imports at the unchanged originals so it compiles
+from `patch/src`; those lines change no code.
+
+**Verified with Foundry.** The patched copies are
+[patch/src/src/selected/SmartSession.sol](patch/src/src/selected/SmartSession.sol) and
+[patch/src/test/42062-enable-mode-can-be-frontrun-to-add-policies-for-a-different.sol](patch/src/test/42062-enable-mode-can-be-frontrun-to-add-policies-for-a-different.sol);
+[test/42062-enable-mode-can-be-frontrun-to-add-policies-for-a-different_patch.sol](test/42062-enable-mode-can-be-frontrun-to-add-policies-for-a-different_patch.sol)
+runs the same `Exploit` against them. The control is the PoC's own tests.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_frontrun_steals_signed_policies_onto_attacker_permission` (control, original code) | PASS: the signed action policy is enabled on permission Y and Y's nonce advances |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `InvalidPermissionId(Y)`; Y never receives the policy and both nonces stay 1 |
+| `test_patched_honestEnableAddsPolicyToOwnSession` (enable still works) | PASS: an honest add-policy on session X installs, and a second session Y can still be enabled |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_enablePolicies`. "Go to the fix" stops on the `permissionId`
+check that now reverts.
+
 ## Reproduce
 
 ```bash

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Drop a liquidated position out of the reward index",
+  "summary": "`liquidate` checkpoints `earned` into `rewards`, subtracts the position from `totalBalance`, and sets `_balances[tokenId]` to 0. A later distribution no longer counts the wiped position, so `getReward` pays it none of the new rewards.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-06-new-scope-judging/issues/312",
+    "note": "Sherlock issue 312 (H-8) is labeled Will Fix and has no comments or fix commit. The contest snapshot of NFTRewardsDistributor still updates balances only in _handleSupplies and _handleDebt. Duplicate 184 recommends calling that same update on liquidation: _updateReward, then set the balance and adjust _totalSupply. No public protocol commit was found (zerolend org code search, contest repo has only main). This model wipes the whole position, so the new balance is 0. The patch settles earned first, which _updateReward does; the PoC's NFTRewardsFixed zeroes the balance without that checkpoint and would drop rewards already accrued."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41818-h-8-liquidated-positions-will-still-accrue-rewards-after-bei.sol",
+      "patched": "patch/src/test/41818-h-8-liquidated-positions-will-still-accrue-rewards-after-bei.sol"
+    }
+  ],
+  "test": "test/41818-h-8-liquidated-positions-will-still-accrue-rewards-after-bei_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stale",
+    "label": "Reverts with stale: liquidation cleared the reward balance, so the run's check that it is still 100 fails and token id 1 is paid nothing"
+  },
+  "fix": {
+    "contract": "0x186e7083ed073c793d952abdccd5925b373d0a3e",
+    "line": 65,
+    "title": "Fix: the wiped weight leaves totalBalance",
+    "text": "liquidate has checkpointed earned (0, the index has not moved). totalBalance drops by this position's 100, and _balances[1] is set to 0. The position is out of the next index update."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "Token id 1 supplies 100",
+      "text": "run() starts as before. _balances[1] and collateral[1] become 100. totalBalance for the asset is 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Token id 2 supplies another 100",
+      "text": "Two equal positions. totalBalance is 200."
+    },
+    {
+      "contract": "0x186e7083ed073c793d952abdccd5925b373d0a3e",
+      "line": 65,
+      "title": "Fix: the wiped position leaves the index",
+      "text": "liquidate subtracts 100 from totalBalance and sets _balances[1] to 0. collateral[1] is 0. totalBalance is now 100."
+    },
+    {
+      "contract": "0x186e7083ed073c793d952abdccd5925b373d0a3e",
+      "line": 59,
+      "title": "10 ZERO is spread across the remaining 100",
+      "text": "rewardPerToken increases by 10e18 * 1e18 / 100e18. Token id 1 is no longer in the denominator."
+    },
+    {
+      "contract": "0x186e7083ed073c793d952abdccd5925b373d0a3e",
+      "line": 75,
+      "title": "getReward transfers 0",
+      "text": "earned(1) is 0 * the new index / 1e18. The transfer pays 0 ZERO. Token id 2 is owed the full 10."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "The stale-balance check reverts",
+      "text": "The run requires _balances[1] to still be 100. It is 0, so require reverts with stale and the whole run is rolled back. The exploit holds 0 ZERO."
+    }
+  ]
+}

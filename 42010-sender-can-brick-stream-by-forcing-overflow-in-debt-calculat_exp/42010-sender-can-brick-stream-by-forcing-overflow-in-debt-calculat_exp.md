@@ -198,6 +198,62 @@ Use `uint256` for `scaledOngoingDebt` (and every value derived from it) and
 only downcast to `uint128` at the final comparison against the token balance,
 so a sender-controlled rate can never overflow the debt calculation itself.
 
+## Fix
+
+**Compute ongoing debt in uint256 and downcast only against the balance.** `_ongoingDebtOf` widens `elapsedTime` and `ratePerSecond` to `uint256` before multiplying, and `totalDebtOf` returns that `uint256`. `withdraw` and `refund` then take `min(debt, balance)` as a `uint128`. Storage layout and the rest of the interface stay the same; `totalDebtOf` returns `uint256`, matching the protocol. This is the fix Sablier shipped ([Flow PR 296](https://github.com/sablier-labs/flow/pull/296)).
+
+```diff
+     function _ongoingDebtOf(uint256 streamId) internal view returns (uint256) {
+         Stream storage s = streams[streamId];
+         if (s.paused) return 0;
+
+-        uint128 elapsedTime = uint128(block.timestamp) - uint128(s.snapshotTime);
++        uint256 elapsedTime = uint256(block.timestamp) - uint256(s.snapshotTime);
+         if (elapsedTime == 0) return 0;
+
+-        uint128 scaledOngoingDebt = elapsedTime * s.ratePerSecond;
++        uint256 scaledOngoingDebt = elapsedTime * uint256(s.ratePerSecond);
+
+         return scaledOngoingDebt;
+     }
+
+-    function totalDebtOf(uint256 streamId) public view returns (uint128) {
++    function totalDebtOf(uint256 streamId) public view returns (uint256) {
+
+     function withdraw(uint256 streamId, address to, uint128 amount) external returns (uint128) {
+         Stream storage s = streams[streamId];
+-        uint128 debt = _ongoingDebtOf(streamId); // reverts once bricked
+-        require(amount <= debt, "exceeds debt");
++        uint256 debt = _ongoingDebtOf(streamId);
++        require(amount <= (debt < s.balance ? uint128(debt) : s.balance), "exceeds debt");
+
+     function refund(uint256 streamId, uint128 amount) external {
+         Stream storage s = streams[streamId];
+-        uint128 debt = _ongoingDebtOf(streamId); // reverts once bricked
+-        require(amount <= s.balance - debt, "insufficient refundable");
++        uint256 debt = _ongoingDebtOf(streamId);
++        require(amount <= s.balance - (debt < s.balance ? uint128(debt) : s.balance), "insufficient refundable");
+```
+
+**Why it stops the exploit.** With `ratePerSecond = type(uint128).max` and 12 seconds elapsed, `_ongoingDebtOf` used to multiply two `uint128`s and revert with `Panic(0x11)`. The product is now `4083388403051261561560495289181218537460`, which fits in `uint256`, so `totalDebtOf` returns it. The run still expects that read to revert, so `require(!totalDebtOk)` reverts with `harm not demonstrated: totalDebtOf should revert` and the transaction rolls back: the Flow contract holds 0 tokens and the sender keeps the 1000000000 deposit. A sane rate is unchanged: 12 seconds at 100 still owes 1200, a withdraw of 1000 pays the recipient, and a refund of 500 of the surplus returns to the sender. On the extreme rate the recipient can withdraw the full 1000000000 deposit, because covered debt is the balance.
+
+**Provenance.** Cantina's recommendation was a `uint256` `scaledOngoingDebt` carried through until the comparison with the balance, then a downcast to `uint128`. Sablier shipped that in PR 296: `_ongoingDebtOf` and `totalDebtOf` return `uint256`, and covered debt stays `uint128` via `min(debt, balance)`. This reduction has no snapshot-debt slot and no token-decimal scaling, so the PR's `snapshotDebt` retype and descaling changes are not applied. The exploit's `totalDebtOf` try-return is annotated `uint256` so the patched file still compiles; the call and its arguments are the same.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/42010-sender-can-brick-stream-by-forcing-overflow-in-debt-calculat.sol](patch/src/test/42010-sender-can-brick-stream-by-forcing-overflow-in-debt-calculat.sol); [test/42010-sender-can-brick-stream-by-forcing-overflow-in-debt-calculat_patch.sol](test/42010-sender-can-brick-stream-by-forcing-overflow-in-debt-calculat_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_control_normalRate_debtCalculationWorks` (control, original code) | PASS: debt 1200, withdraw 1000 |
+| `test_run_overflowBricksStreamPermanently` (control, original code) | PASS: `totalDebtOf`, `withdraw`, `pause`, and `refund` revert; 1000000000 stays in the Flow contract |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `harm not demonstrated: totalDebtOf should revert`; Flow balance 0, sender balance 1000000000 |
+| `test_patched_debtWithdrawAndRefundStillWork` (functionality) | PASS: normal debt 1200 and refund 500; extreme debt 4083388403051261561560495289181218537460; withdraw 1000000000; pause returns and the paused deposit refunds |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the `uint256` multiply in `_ongoingDebtOf`.
+
 ## How to reproduce
 
 ```bash

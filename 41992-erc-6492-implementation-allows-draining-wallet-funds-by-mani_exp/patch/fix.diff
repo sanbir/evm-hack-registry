@@ -1,0 +1,29 @@
+--- a/test/41992-erc-6492-implementation-allows-draining-wallet-funds-by-mani.sol
++++ b/test/41992-erc-6492-implementation-allows-draining-wallet-funds-by-mani.sol
+@@ -103,23 +103,11 @@
+     }
+ 
+     function isValidERC6492SignatureNowAllowSideEffects(address signer, bytes32 hash, bytes calldata signature)
+-        public
++        public view
+         returns (bool)
+     {
+-        if (signature.length < 32 || bytes32(signature[signature.length - 32:]) != ERC6492_MAGIC) {
+-            return _isValidNow(signer, hash, signature);
+-        }
+-        bytes memory core = signature[:signature.length - 32];
+-        (address prepareTo, bytes memory prepareData, bytes memory inner) = abi.decode(core, (address, bytes, bytes));
+-        if (signer.code.length == 0) {
+-            (bool deployed,) = prepareTo.call(prepareData);
+-            deployed;
+-        }
+-        if (_isValidNow(signer, hash, inner)) return true;
+-        // @> VULN: an invalid ownerIndex falls through to an arbitrary call on the wallet before the signature is checked again
+-        (bool ok,) = signer.call(prepareData);
+-        sideEffectCalled = ok;
+-        return _isValidNow(signer, hash, inner);
++        // FIX: ERC-1271 only. Do not unwrap a 0x6492 suffix or call the signer.
++        return _isValidNow(signer, hash, signature);
+     }
+ 
+     function _isValidNow(address signer, bytes32 hash, bytes memory signature) internal view returns (bool) {

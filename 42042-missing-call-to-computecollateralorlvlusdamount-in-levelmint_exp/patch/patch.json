@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reprice the order in mintDefault before minting",
+  "summary": "`mintDefault` now passes the order through `computeCollateralOrlvlUSDAmount` before `_mint`, the call Level added in commit 532771c9. At this model's 1:1 quote the collateral pulled equals the lvlUSD requested, so an order for 100 lvlUSD against 1 wei asks for 100 USDC and the pull reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Level-Money/contracts/commit/532771c970f4e1bd99c09132a573581d797213bc",
+    "note": "Cantina's recommendation and Level's commit 532771c9 (mitigation review fixes pt.2, 2024-10-01) are the same change: computeCollateralOrlvlUSDAmount(order) then _mint. This model has no route argument, so _mint takes only the order. The file's computeCollateralOrlvlUSDAmount is the existing 1:1 reduction (collateral_amount set to lvlusd_amount), which mintDefaultFixed already calls; the production function derives lvlUSD from collateral at min(oracle, $1) and reverts MinimumlvlUSDAmountNotMet when that is below the requested amount. The patch does not replace that helper. The same commit also checks reserve ratios and adds removeRedeemableAssets; those are unrelated and not included."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42042-missing-call-to-computecollateralorlvlusdamount-in-levelmint.sol",
+      "patched": "patch/src/test/42042-missing-call-to-computecollateralorlvlusdamount-in-levelmint.sol"
+    }
+  ],
+  "test": "test/42042-missing-call-to-computecollateralorlvlusdamount-in-levelmint_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with Panic(0x11): the order is repriced to 100 USDC, the minter holds 1 wei, and the 100 USDC reserve stays"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 85,
+    "title": "Fix: collateral is set to the requested lvlUSD",
+    "text": "mintDefault now calls computeCollateralOrlvlUSDAmount before _mint. The helper sets collateral_amount to 100e18, so the pull is 100 USDC rather than the offered 1 wei. The minter holds 1 wei, the transfer underflows, and run() reverts with Panic(0x11). No lvlUSD is minted and the 100 USDC reserve stays."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "Same attack: order 100 lvlUSD against 1 wei",
+      "text": "run() builds the same order. The caller is the benefactor and a registered minter. The contract already holds 100 USDC from an earlier 1:1 mint."
+    },
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "Call mintDefault",
+      "text": "The order is passed in unchanged. mintDefault now reprices it before anything is minted."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 94,
+      "title": "mintDefault runs",
+      "text": "The patched function is the one called. The caller is a registered minter and the order's benefactor, so the checks that follow succeed."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 85,
+      "title": "Fix: collateral is set to the requested lvlUSD",
+      "text": "computeCollateralOrlvlUSDAmount sets collateral_amount to 100e18. The offered 1 wei is not what gets pulled."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 90,
+      "title": "The pull of 100 USDC reverts",
+      "text": "The minter's balance is 1 wei. Subtracting 100e18 underflows, so the transfer reverts with Panic(0x11) and run() reverts with it. The reserve stays 100 USDC and the minter receives no lvlUSD."
+    }
+  ]
+}

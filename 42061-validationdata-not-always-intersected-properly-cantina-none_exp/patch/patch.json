@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Intersect each policy's ValidationData into the accumulator",
+  "summary": "`check` keeps the running `ValidationData` and intersects each new policy into it, as Rhinestone did in PolicyLib. A userOp `validAfter` of `uint48` max is no longer overwritten by a later open action window, so `execute` reverts `outside window` and the 1,000 USDC stays in the session.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/erc7579/smartsessions/pull/60",
+    "note": "Cantina recommended intersecting return data instead of overwriting it. Rhinestone shipped that in PR 60: PolicyLib.check wraps the current policy in `_vd` and does `vd = vd.intersect(_vd)` (first commit 14b2f50 used `intersectValidationData`). The same PR also intersects action-policy results in `_enforcePolicies`; this reduction models both overwrite sites as the check() loop, so only that loop is patched. SmartSessionFixed was left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42061-validationdata-not-always-intersected-properly-cantina-none.sol",
+      "patched": "patch/src/test/42061-validationdata-not-always-intersected-properly-cantina-none.sol"
+    }
+  ],
+  "test": "test/42061-validationdata-not-always-intersected-properly-cantina-none_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "outside window",
+    "label": "Reverts with outside window: the userOp validAfter is kept, so the 1,000 USDC stays in the session"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/42061-validationdata-not-always-intersected-properly-cantina-none.sol",
+    "line": 72,
+    "occurrence": 4,
+    "title": "Fix: the open action policy is intersected with the userOp window",
+    "text": "On the second iteration, check intersects the open action word with the accumulator instead of replacing it. validAfter stays uint48 max. execute then sees a window that is still in the future and reverts outside window, so the session keeps its 1,000 USDC."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/42061-validationdata-not-always-intersected-properly-cantina-none.sol",
+      "line": 149,
+      "title": "Same attack: the session is asked to pay 1,000 USDC",
+      "text": "run() calls execute with the recipient and 1,000e6, exactly as in the vulnerable run. Two policies will be checked."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42061-validationdata-not-always-intersected-properly-cantina-none.sol",
+      "line": 78,
+      "title": "The userOp policy is still the restrictive window",
+      "text": "policyData[0] is USER_OP. Its validAfter is uint48 max, which is still in the future at timestamp 1."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42061-validationdata-not-always-intersected-properly-cantina-none.sol",
+      "line": 69,
+      "occurrence": 1,
+      "title": "The loop loads the userOp policy word",
+      "text": "validationDataFromPolicy is the first policy's return value. The accumulator starts at 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42061-validationdata-not-always-intersected-properly-cantina-none.sol",
+      "line": 72,
+      "occurrence": 1,
+      "title": "The userOp window is intersected into the accumulator",
+      "text": "vd becomes the intersection of 0 and USER_OP, so validAfter is uint48 max. The previous overwrite is gone."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42061-validationdata-not-always-intersected-properly-cantina-none.sol",
+      "line": 69,
+      "occurrence": 2,
+      "title": "The loop loads the open action policy",
+      "text": "validationDataFromPolicy is ACTION, the zero word. On the original code this value replaced the userOp window."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42061-validationdata-not-always-intersected-properly-cantina-none.sol",
+      "line": 72,
+      "occurrence": 4,
+      "title": "Fix: the action policy cannot drop the userOp bound",
+      "text": "The second iteration intersects the open action word with the accumulator. validAfter stays uint48 max instead of becoming 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42061-validationdata-not-always-intersected-properly-cantina-none.sol",
+      "line": 82,
+      "occurrence": 3,
+      "title": "execute reverts outside window",
+      "text": "blocked() is true because block.timestamp is still below validAfter. The require fails, the transfer never runs, and the session keeps 1,000 USDC."
+    }
+  ]
+}

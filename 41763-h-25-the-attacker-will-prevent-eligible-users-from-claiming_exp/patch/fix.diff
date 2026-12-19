@@ -1,0 +1,25 @@
+--- a/test/41763-h-25-the-attacker-will-prevent-eligible-users-from-claiming.sol
++++ b/test/41763-h-25-the-attacker-will-prevent-eligible-users-from-claiming.sol
+@@ -155,10 +155,11 @@
+         _collectionParams[collection].availableClaim = uint96(amount);
+     }
+ 
+-    /// vote() from CollectionShutdown.sol — no check that the sweeper pool is already set.
++    /// vote() from CollectionShutdown.sol — revert once the sweeper pool is set.
+     function vote(address _collection) public {
+         CollectionShutdownParams memory params = _collectionParams[_collection];
+         if (params.quorumVotes == 0) revert("not started");
++        if (params.sweeperPool != address(0)) revert("ShutdownExecuted");
+         uint256 bal = params.collectionToken.balanceOf(msg.sender);
+         params.collectionToken.transferFrom(msg.sender, address(this), bal);
+         params.shutdownVotes += uint96(bal);
+@@ -173,8 +174,7 @@
+     function cancel(address _collection) public {
+         CollectionShutdownParams memory params = _collectionParams[_collection];
+         if (!params.canExecute) revert("ShutdownNotReachedQuorum");
+-        uint256 denom = locker.collectionToken(_collection).denomination();
+-        // @> VULN: total supply is compared with the live locker denomination, not the token that was voted
++        uint256 denom = params.collectionToken.denomination();
+         if (params.collectionToken.totalSupply() <= MAX_SHUTDOWN_TOKENS * 10 ** denom) {
+             revert("InsufficientTotalSupplyToCancel");
+         }

@@ -86,6 +86,41 @@ The liquidated user receives 5 ZERO that was funded for open positions. The user
 
 On liquidation, subtract `_balances[tokenId]` from `totalBalance`, settle `earned` into `rewards` or zero it, and set the balance to 0 before the next index update.
 
+## Fix
+
+**Drop a liquidated position out of the reward index.** `liquidate` now checkpoints `earned` into `rewards`, subtracts that balance from `totalBalance`, and sets `_balances[tokenId]` to 0. Collateral is still set to 0. The storage layout and the external interface stay the same.
+
+```diff
+    function liquidate(uint256 tokenId, bytes32 assetHash) external {
++        rewards[tokenId][assetHash] = earned(tokenId, assetHash);
++        userRewardPerTokenPaid[tokenId][assetHash] = rewardPerTokenStored[assetHash];
++        totalBalance[assetHash] -= _balances[tokenId][assetHash];
++        _balances[tokenId][assetHash] = 0;
+        collateral[tokenId] = 0;
+-        assetHash;
+    }
+```
+
+**Why it stops the exploit.** The run supplies 100 on token id 1 and 100 on token id 2, liquidates token id 1, then notifies 10 ZERO. On the original code that index update still divides by 200, and `getReward` pays token id 1 5 ZERO. After the fix the update divides by the remaining 100, `earned(1)` is 0, and `getReward` transfers 0. The run then requires `_balances[1]` to still be 100 and reverts with `stale`. The same steps without that check pay token id 1 0 and token id 2 the full 10 ZERO.
+
+**Provenance.** [Sherlock issue 312](https://github.com/sherlock-audit/2024-06-new-scope-judging/issues/312) is labeled Will Fix. The thread has no fix commit, and the contest snapshot of `NFTRewardsDistributor` still updates balances only in `_handleSupplies` and `_handleDebt`. Duplicate [184](https://github.com/sherlock-audit/2024-06-new-scope-judging/issues/184) recommends calling that same update on liquidation: `_updateReward`, then set the balance and adjust total supply. A search of the zerolend org and the contest repo (only `main`) found no public fix commit. This model wipes the whole position, so the new balance is 0. The patch settles `earned` first, which `_updateReward` does. The PoC's `NFTRewardsFixed` zeroes the balance without that checkpoint, which would drop rewards already accrued.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41818-h-8-liquidated-positions-will-still-accrue-rewards-after-bei.sol](patch/src/test/41818-h-8-liquidated-positions-will-still-accrue-rewards-after-bei.sol). [test/41818-h-8-liquidated-positions-will-still-accrue-rewards-after-bei_patch.sol](test/41818-h-8-liquidated-positions-will-still-accrue-rewards-after-bei_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 41818-h-8-liquidated-positions-will-still-accrue-rewards-after-bei_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_liquidated_nft_is_paid_5_rewards` (control, original code) | PASS: claimed 5 ZERO, collateral 0, balance still 100 |
+| `test_control_clearing_balance_pays_liquidated_user_zero` (original `NFTRewardsFixed`) | PASS: liquidated id paid 0, the other id paid 10 ZERO |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `stale`; the same steps pay 0 and 10 ZERO |
+| `test_patched_openPositionsAndSettledRewardsStillClaim` (functionality) | PASS: an open pair splits 10 ZERO into 5 and 5; after a distribution, liquidation keeps the settled 5 and the next 10 goes to the survivor (claims of 5 and 15) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed distributor. "Go to the fix" stops on the `totalBalance` subtraction in `liquidate`.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,15 @@
+--- a/test/42061-validationdata-not-always-intersected-properly-cantina-none.sol
++++ b/test/42061-validationdata-not-always-intersected-properly-cantina-none.sol
+@@ -67,9 +67,9 @@
+         uint256 length = policyData.length;
+         for (uint256 i; i < length; i++) {
+             uint256 validationDataFromPolicy = policyData[i];
+-            vd = validationDataFromPolicy;
+-            // @> VULN: previous ValidationData is replaced, then intersected with itself
+-            vd = intersectValidationData(vd, vd);
++            uint256 _vd = validationDataFromPolicy;
++            // Intersect the validation data from this policy with the accumulated result
++            vd = intersectValidationData(vd, _vd);
+         }
+     }
+ 

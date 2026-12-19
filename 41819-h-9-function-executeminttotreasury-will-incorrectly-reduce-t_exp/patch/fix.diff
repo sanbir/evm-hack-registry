@@ -1,0 +1,31 @@
+--- a/test/41819-h-9-function-executeminttotreasury-will-incorrectly-reduce-t.sol
++++ b/test/41819-h-9-function-executeminttotreasury-will-incorrectly-reduce-t.sol
+@@ -3,9 +3,10 @@
+ 
+ /*  ZeroLend One — executeMintToTreasury burns supply shares nobody holds (Sherlock #375, finding 41819)
+     SYNTHETIC, cheatcode-free reduction for the EVM Playground.
+-    Root cause: accruedToTreasuryShares is subtracted from totalSupply.supplyShares even though
+-    those shares were never minted onto the treasury. The last withdrawer underflows and the
+-    remaining underlying stays in the pool. Blamed line preserved verbatim below (@> VULN). */
++    Root cause: accruedToTreasuryShares was subtracted from totalSupply.supplyShares even though
++    those shares were never minted onto the treasury. This copy debits underlyingBalance instead.
++    That is the mitigation from Sherlock issue 375. supplyShares stays the sum of user balances.
++    The useFix flag is still stored; it no longer selects the old share burn. */
+ 
+ contract Asset {
+     mapping(address => uint256) public balanceOf;
+@@ -75,12 +76,8 @@
+             uint256 normalizedIncome = RAY;
+             uint256 amountToMint = accrued * normalizedIncome / RAY;
+             asset.transfer(treasury, amountToMint);
+-            if (useFix) {
+-                totalSupply.underlyingBalance -= amountToMint;
+-            } else {
+-                totalSupply.supplyShares -= accrued; // @> VULN: burns shares that were never minted to a user
+-                // FIX: totalSupply.underlyingBalance -= amountToMint;
+-            }
++            // Those shares were never minted onto a user, so supplyShares is left alone.
++            totalSupply.underlyingBalance -= amountToMint; // FIX: debit the underlying that left
+         }
+     }
+ 

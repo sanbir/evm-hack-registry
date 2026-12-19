@@ -77,6 +77,43 @@ The owner asked to revoke every signer. The call succeeds, but one signer is sti
 
 Delete from the end of the array, as PR 65 does: `for (uint256 i = 1; i <= len; i++) { _remove(set, account, _at(set, account, len - i)); }`. For `onUninstall`, always read index 0, because each `removeSession` shifts the array down. Do not cache a forward index across a swap-and-pop.
 
+## Fix
+
+**Remove signers from the tail so swap-and-pop cannot skip an entry.** `_removeAll` now walks the set from the last index down to the first. Each `_remove` pops the current tail, so every signer is deleted. Storage layout and the external interface stay the same. This is the fix Rhinestone shipped ([PR 65](https://github.com/erc7579/smartsessions/pull/65)).
+
+```diff
+     function _removeAll(address account) internal {
++        // get length of the array
+         uint256 len = _length(account);
+-        for (uint256 i; i < len; i++) {
+-            // @> VULN: index i moves forward while _remove swap-and-pops, so the signer moved into this slot is never removed
+-            _remove(account, _at(account, i));
++        for (uint256 i = 1; i <= len; i++) {
++            // get last value
++            bytes32 value = _at(account, len - i);
++            _remove(account, value);
+         }
+     }
+```
+
+**Why it stops the exploit.** After three signers are installed, `revokeAllSigners` still runs the loop three times, but each step deletes the current tail. The set length is 0. The session key's `pull` then hits `executeAsSigner`, `contains` is false, and the call reverts with `revoked`. `run()` reverts as a whole, so the 900 USD mint is rolled back with it and the key receives nothing. On the original code the same revoke left one signer and that key moved 900 USD.
+
+**Provenance.** Cantina recommended reverse-order removal. Rhinestone implemented that loop in PR 65. The patch applies that `_removeAll` body to this PoC's `Sessions` contract. PR 65 also added an out-of-bounds revert in `AssociatedArrayLib._get` and changed `onUninstall` to always remove index 0; those are omitted because this model has neither helper nor `onUninstall`, and reverse iteration never reads past the live length.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/42065-arrays-are-not-properly-cleared-due-to-iteration-during-remo.sol](patch/src/test/42065-arrays-are-not-properly-cleared-due-to-iteration-during-remo.sol); [test/42065-arrays-are-not-properly-cleared-due-to-iteration-during-remo_patch.sol](test/42065-arrays-are-not-properly-cleared-due-to-iteration-during-remo_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_revoked_signer_moves_900` (control, original code) | PASS: stolen 900 USD, account 0, one signer left |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `revoked`; key holds 0 USD |
+| `test_patched_revokeClearsEverySigner` (honest revoke still works) | PASS: three signers installed, revoke leaves length 0, pull reverts, 900 USD stays in the account |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `Sessions` contract. "Go to the fix" stops on the `_remove` that deletes the current tail.
+
 ## How to reproduce
 
 ```bash

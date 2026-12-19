@@ -1,0 +1,12 @@
+--- a/test/42042-missing-call-to-computecollateralorlvlusdamount-in-levelmint.sol
++++ b/test/42042-missing-call-to-computecollateralorlvlusdamount-in-levelmint.sol
+@@ -93,7 +93,8 @@
+ 
+     function mintDefault(Order memory order) external onlyMinterWhenEnabled {
+         if (msg.sender != order.benefactor) revert MsgSenderIsNotBenefactor();
+-        _mint(order); // @> VULN: lvlusd_amount is minted without computeCollateralOrlvlUSDAmount
++        Order memory _order = computeCollateralOrlvlUSDAmount(order);
++        _mint(_order);
+     }
+ 
+     function mintDefaultFixed(Order memory order) external onlyMinterWhenEnabled {

@@ -87,6 +87,34 @@ forge test -vv
 
 `test_exploit_signature_for_a_pays_from_b` logs `usdc_from_b: 1000000000` and `left_on_a: 1000000000`, and asserts the assembly digest equals `digestFor(address(session))`. `test_control_binds_verifying_contract_to_the_account` asserts `accept` is false for the account-bound hash, the replay call returns failure, and the fixed account still holds 1,000 USDC.
 
+## Fix
+
+**Bind the ERC-7739 verifyingContract to the calling account.** `_typedDataSignFields` still reads `eip712Domain()`, then sets `verifyingContract` to `msg.sender`. Storage layout and the external interface are unchanged: `accept` still returns a bool, and `Account.execute` still pays when that bool is true. This is the account bind Rhinestone shipped ([PR 77](https://github.com/erc7579/smartsessions/pull/77)): `_typedDataSignFields` reads `EIP712(msg.sender).eip712Domain()`.
+
+```diff
+         ) = eip712Domain();
++        verifyingContract = msg.sender; // FIX: bind the nested hash to the calling account
+         bytes32 word;
+```
+
+**Why it stops the exploit.** The playground signature is over `verifyingContract = SmartSession`. `run()` still calls `accept` for account A, but the nested hash now uses `msg.sender` (`Exploit` on that first call). `ecrecover` does not return the shared signer, `accept` returns false, and `run()` reverts with `account A rejected its signature`. Account B is never asked to pay. The recipient balance stays 0, and both accounts still hold 1,000 USDC. An account that calls `execute` with a signature bound to itself still pays, and those same bytes fail on a second account that shares the signer.
+
+**Provenance.** Cantina recommended ignoring the `verifyingContract` returned by SmartSession's `eip712Domain()` and setting `address verifyingContract = msg.sender` in `_typedDataSignFields`. Rhinestone first overwrote the fallback domain the same way (PR 64, commit `d8897e5`), then shipped PR 77: the nested hash uses the calling account's full EIP-712 domain. Cantina Managed verified the finding as fixed in PR 64 and PR 77. This reduction has no account `eip712Domain()`, so the patch applies the `verifyingContract = msg.sender` bind and leaves name, version, and chain id as SmartSession's. `SmartSessionFixed` is unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/42064-erc-7739-does-not-use-correct-verifyingcontract-address-cant.sol](patch/src/test/42064-erc-7739-does-not-use-correct-verifyingcontract-address-cant.sol); [test/42064-erc-7739-does-not-use-correct-verifyingcontract-address-cant_patch.sol](test/42064-erc-7739-does-not-use-correct-verifyingcontract-address-cant_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_signature_for_a_pays_from_b` (control, original code) | PASS: recipient got 1,000 USDC, A still holds 1,000, B holds 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `account A rejected its signature`; recipient 0, A and B each keep 1,000 USDC |
+| `test_patched_accountBoundSignatureStillPays` (functionality) | PASS: A pays 1,000 with its own signature; the same bytes revert `sig` on B; B then pays 1,000 with a signature bound to B |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed SmartSession. "Go to the fix" stops on the assignment that sets `verifyingContract` to `msg.sender`.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/42064-erc-7739-does-not-use-correct-verifyingcontract-address-cant.md

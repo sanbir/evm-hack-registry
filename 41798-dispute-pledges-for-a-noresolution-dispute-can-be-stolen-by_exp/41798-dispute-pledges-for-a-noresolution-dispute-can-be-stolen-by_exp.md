@@ -91,6 +91,40 @@ Anyone can drain the pledge tokens for a NoResolution dispute. In this run the a
 
 On NoResolution, set the pledge count from `pledgesForDispute` plus `pledgesAgainstDispute` for that address, which is the short-term fix in the Trail of Bits report. An address that never pledged then receives 0.
 
+## Fix
+
+**Count this address's pledges for and against on NoResolution.** In the `NoResolution` branch, `_numberOfPledges` is `pledgesForDispute` plus `pledgesAgainstDispute` for the address passed in. Storage layout and the external interface stay as they are, and the `Won` and `Lost` branches are untouched. This is the change Wonderland published in [`BondEscalationAccounting.sol` at `@defi-wonderland/prophet-modules-contracts@0.0.0-ee716ee0`](https://unpkg.com/@defi-wonderland/prophet-modules-contracts@0.0.0-ee716ee0/extensions/BondEscalationAccounting.sol). Trail of Bits' fix review records it as resolved in prophet-modules PR 47 ([report](https://github.com/trailofbits/publications/blob/master/reviews/2024-05-wonderland-prophet-securityreview.pdf)).
+
+```diff
+         if (_status == IOracle.DisputeStatus.NoResolution) {
+-            // @> VULN: NoResolution credits one pledge to any address, pledged or not
+-            _numberOfPledges = 1;
++            _numberOfPledges = _result.bondEscalationModule.pledgesForDispute(_requestId, _pledger)
++                + _result.bondEscalationModule.pledgesAgainstDispute(_requestId, _pledger);
+         } else {
+             _numberOfPledges = _status == IOracle.DisputeStatus.Won
+                 ? _result.bondEscalationModule.pledgesForDispute(_requestId, _pledger)
+```
+
+**Why it stops the exploit.** Each of the ten socks has 0 pledges for the request and 0 against it, so the credit is `100 ether * 0`. `run()` still requires `stolen == 1000 ether` and reverts with `stolen`. After the revert the attacker holds 0 BOND and the accounting contract still holds 1,000 BOND, with `pledges` still 1,000 BOND.
+
+**Provenance.** The short-term recommendation in the Trail of Bits review is to replace the hardcoded `1` with `pledgesForDispute` and `pledgesAgainstDispute`. The published function does that inside the `NoResolution` branch only. prophet-modules PR 47 is not in a public repository; the same assignment is in the package above (30 July 2024, commit `ee716ee0`) and still in `@0.0.0-1197c328` (6 August 2024). The PoC's `BondEscalationAccountingFixed` sums both sides for every status and drops the `Won` and `Lost` branches. That contract is left unchanged. The patch keeps those branches, which is what the published function does.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41798-dispute-pledges-for-a-noresolution-dispute-can-be-stolen-by.sol](patch/src/test/41798-dispute-pledges-for-a-noresolution-dispute-can-be-stolen-by.sol). [test/41798-dispute-pledges-for-a-noresolution-dispute-can-be-stolen-by_patch.sol](test/41798-dispute-pledges-for-a-noresolution-dispute-can-be-stolen-by_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 41798-dispute-pledges-for-a-noresolution-dispute-can-be-stolen-by_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_ten_addresses_drain_1000_pledges` (control, original code) | PASS: attacker holds 1,000 BOND, accounting balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `stolen`; attacker holds 0; pot stays 1,000 BOND |
+| `test_patched_realPledgerIsPaid` (functionality) | PASS: 2 for + 1 against pays 300 BOND; a zero-pledge address is paid 0; Won pays 200 BOND for 2 pledges-for; Lost pays 100 BOND for 1 pledge-against |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed accounting contract. "Go to the fix" stops on the `NoResolution` assignment that reads `pledgesForDispute` and `pledgesAgainstDispute`.
+
 ## How to reproduce
 
 ```bash

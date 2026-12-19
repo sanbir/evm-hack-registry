@@ -79,6 +79,43 @@ Bob cannot withdraw. 100 underlying that backs his 100 shares stays in the pool,
 
 Do not subtract `accruedToTreasuryShares` from `supplyShares`. Those shares were never minted. Subtract `amountToMint` from `underlyingBalance`, which is the diff in issue 375.
 
+## Fix
+
+**Debit underlyingBalance for the treasury transfer instead of supplyShares.** `executeMintToTreasury` now subtracts `amountToMint` from `totalSupply.underlyingBalance` and leaves `supplyShares` alone. Storage layout and the external interface are unchanged. `useFix` is still stored and the constructor still takes it, but the flag no longer selects the share burn: both values debit the underlying that was transferred.
+
+```diff
+             uint256 normalizedIncome = RAY;
+             uint256 amountToMint = accrued * normalizedIncome / RAY;
+             asset.transfer(treasury, amountToMint);
+-            if (useFix) {
+-                totalSupply.underlyingBalance -= amountToMint;
+-            } else {
+-                totalSupply.supplyShares -= accrued; // @> VULN: burns shares that were never minted to a user
+-                // FIX: totalSupply.underlyingBalance -= amountToMint;
+-            }
++            // Those shares were never minted onto a user, so supplyShares is left alone.
++            totalSupply.underlyingBalance -= amountToMint; // FIX: debit the underlying that left
+         }
+```
+
+**Why it stops the exploit.** The treasury mint still sends 50 underlying, and `underlyingBalance` falls from 250 to 200. `supplyShares` stays 200. Alice's withdraw leaves 100 shares, which still covers Bob's 100, so his withdraw pays him 100 and the pool's token balance goes to 0. The run then hits `require(bobReverted, "bob withdraw reverted")` and reverts, because Bob's withdraw succeeded. The revert rolls the call back: the pool still holds its 250, both suppliers still hold 100 shares, and the treasury holds 0. On that same seeded pool, calling the patched mint and both withdraws pays Alice 100 and Bob 100 and leaves the pool empty.
+
+**Provenance.** This is the mitigation in [Sherlock issue 375](https://github.com/sherlock-audit/2024-06-new-scope-judging/issues/375): replace `totalSupply.supplyShares -= accruedToTreasuryShares` with `totalSupply.underlyingBalance -= amountToMint`. The sponsor marked the issue Will Fix on 2024-11-22. The contest snapshot of `PoolLogic.sol` still subtracts `supplyShares`, and no public fix commit was found. Duplicate reports that only delete the `supplyShares` line were not used: the lead issue also debits `underlyingBalance`, because the premium was counted there. The synthetic file already applied that debit on the `useFix == true` branch used by the control test. The patched copy applies it on every call.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/41819-h-9-function-executeminttotreasury-will-incorrectly-reduce-t.sol](patch/src/test/41819-h-9-function-executeminttotreasury-will-incorrectly-reduce-t.sol). [test/41819-h-9-function-executeminttotreasury-will-incorrectly-reduce-t_patch.sol](test/41819-h-9-function-executeminttotreasury-will-incorrectly-reduce-t_patch.sol) runs the same `Exploit` against it. The control is the PoC's own test.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_last_withdrawer_is_locked` (control, original code) | PASS: Bob's withdraw reverts, he still holds 100 shares, the pool holds 100, `supplyShares` is 50 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `bob withdraw reverted`; after the rollback the pool still holds 250 and both suppliers still hold 100; the same pool then pays Alice 100 and Bob 100 and ends with 0 |
+| `test_patched_suppliersWithdrawAfterMint` (functionality) | PASS: with `useFix` false and with `useFix` true, the mint leaves 200 shares and debits underlying from 250 to 200; a second mint is a no-op; a partial withdraw of 40 leaves 60 shares; both suppliers exit and the pool is empty. With no accrual the mint leaves 200 underlying and both suppliers still exit |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed pool. "Go to the fix" stops on the line that subtracts the 50 from `underlyingBalance`.
+
 ## How to reproduce
 
 ```bash

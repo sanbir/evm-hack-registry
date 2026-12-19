@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the user's approval before someone else bonds their balance",
+  "summary": "Accounting.bond reverts with AccountingExtension_NotAllowed when the caller is not the user and that user has not approved the caller. A dispute module can no longer bond a proposer who never approved it. A user bonding their own balance is unchanged.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/2024-05-wonderland-prophet-securityreview.pdf",
+    "note": "The August 22, 2024 fix review marks TOB-WOND-15 resolved in PR 54: AccountingExtension.bond checks that the sender and the module are approved to bond the user's tokens. The published contract (@defi-wonderland/prophet-modules-contracts 0.0.0-1197c328, git 1197c328881ed048e2f1d74e9fe47bdb1fb4238b) changed the five-argument bond from an OR of those two approvals to an AND and reverts with AccountingExtension_NotAllowed. BondedResponseModule.propose uses that overload only when the caller is not the proposer. The report's short-term recommendation was an allowlist of modules on the Oracle; that is not what shipped, and the fix review says the Oracle can still serve arbitrary modules. This model's bond() already requires msg.sender to be its single module, which is the module half. The patch adds the sender half, plus approveModule so a user can grant it. The pull request itself is not public."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41804-a-users-balance-can-be-bonded-against-their-will-trailofbits.sol",
+      "patched": "patch/src/test/41804-a-users-balance-can-be-bonded-against-their-will-trailofbits.sol"
+    }
+  ],
+  "test": "test/41804-a-users-balance-can-be-bonded-against-their-will-trailofbits_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AccountingExtension_NotAllowed",
+    "label": "Reverts with AccountingExtension_NotAllowed: Alice's 1,000 BOND stays free in accounting and the caller receives nothing"
+  },
+  "fix": {
+    "contract": "0x0d7fe37b7039396b0dc5532724fd98305845973c",
+    "file": "test/41804-a-users-balance-can-be-bonded-against-their-will-trailofbits.sol",
+    "line": 72,
+    "title": "Fix: bonding Alice for another caller reverts",
+    "text": "bond() requires approvedToBond[Alice][caller] when the caller is not Alice. Eve has no such approval, so the require reverts with AccountingExtension_NotAllowed. Alice's free balance stays 1,000 and the tokens stay in accounting."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41804-a-users-balance-can-be-bonded-against-their-will-trailofbits.sol",
+      "line": 182,
+      "title": "Eve builds a request whose dispute module is herself",
+      "text": "The response module is the module accounting will accept as bond's caller. The accounting address is the contract that holds Alice's 1,000 BOND."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41804-a-users-balance-can-be-bonded-against-their-will-trailofbits.sol",
+      "line": 189,
+      "title": "Alice's free balance is still 1,000",
+      "text": "Nothing is bonded yet. approvedToBond[Alice][Eve] is false."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41804-a-users-balance-can-be-bonded-against-their-will-trailofbits.sol",
+      "line": 188,
+      "title": "The response names Alice as the proposer",
+      "text": "Alice deposited 1,000 BOND. She does not call this function. The proposer field is her address."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41804-a-users-balance-can-be-bonded-against-their-will-trailofbits.sol",
+      "line": 190,
+      "title": "Eve calls proposeResponse",
+      "text": "msg.sender is Eve. The proposer field is Alice. The dispute module field is also Eve."
+    },
+    {
+      "contract": "0x912fe04b3969620a7c7cc3f749598d386207890f",
+      "file": "test/41804-a-users-balance-can-be-bonded-against-their-will-trailofbits.sol",
+      "line": 118,
+      "title": "The dispute-module check still passes",
+      "text": "Eve set the dispute module to herself, so proposeResponse does not revert here. The caller check is unchanged."
+    },
+    {
+      "contract": "0x912fe04b3969620a7c7cc3f749598d386207890f",
+      "file": "test/41804-a-users-balance-can-be-bonded-against-their-will-trailofbits.sol",
+      "line": 128,
+      "title": "The response module is told to bond Alice",
+      "text": "propose is called with the response whose proposer is Alice and with msg.sender equal to Eve."
+    },
+    {
+      "contract": "0x0d7fe37b7039396b0dc5532724fd98305845973c",
+      "file": "test/41804-a-users-balance-can-be-bonded-against-their-will-trailofbits.sol",
+      "line": 72,
+      "title": "Fix: the unapproved caller cannot bond Alice",
+      "text": "recipient is Eve and user is Alice, so bond requires approvedToBond[Alice][Eve]. That flag is false. The call reverts with AccountingExtension_NotAllowed, Alice's free balance stays 1,000, and the accounting contract keeps the tokens."
+    }
+  ]
+}

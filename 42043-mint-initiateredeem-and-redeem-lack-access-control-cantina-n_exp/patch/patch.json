@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the redeem caller to be the order benefactor",
+  "summary": "initiateRedeem now reverts unless order.benefactor is msg.sender, the check Level shipped for this finding. Bob's order names the victim as benefactor, so the 50 lvlUSD pull and the 50 stETH payout never run. A holder redeeming their own lvlUSD still works, and collateral is still paid to order.beneficiary.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Level-Money/contracts/commit/5afc185172dc5fa75c6adad809ced5084d52c25a",
+    "note": "Cantina records this finding as fixed in commit 5afc1851: mint, initiateRedeem, and redeem revert with MsgSenderIsNotBenefactor when msg.sender != order.benefactor. The same commit also adds net collateral accounting, changes the cooldown, and removes delegated signers. This model only has initiateRedeem and has no deposit ledger, so the patch is only that caller check. It is written as require(order.benefactor == msg.sender, \"benefactor\") to match this file's require style and the existing LevelMintingFixed control. The recommendation's allowance alternative was not what shipped. LevelMintingFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42043-mint-initiateredeem-and-redeem-lack-access-control-cantina-n.sol",
+      "patched": "patch/src/test/42043-mint-initiateredeem-and-redeem-lack-access-control-cantina-n.sol"
+    }
+  ],
+  "test": "test/42043-mint-initiateredeem-and-redeem-lack-access-control-cantina-n_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "benefactor",
+    "label": "Reverts with benefactor: the victim keeps 50 lvlUSD and the minter keeps 50 stETH"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/42043-mint-initiateredeem-and-redeem-lack-access-control-cantina-n.sol",
+    "line": 73,
+    "title": "Fix: the caller must be the benefactor",
+    "text": "initiateRedeem requires order.benefactor == msg.sender. Bob is the caller and the victim is the benefactor, so the call reverts with benefactor. No lvlUSD is pulled and no stETH is sent."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/42043-mint-initiateredeem-and-redeem-lack-access-control-cantina-n.sol",
+      "line": 130,
+      "title": "Bob submits a redeem whose benefactor is the victim",
+      "text": "run() sends the same REDEEM order as before: nonce 3, benefactor is the victim who approved the minter, beneficiary is Bob, and both amounts are 50."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/42043-mint-initiateredeem-and-redeem-lack-access-control-cantina-n.sol",
+      "line": 72,
+      "title": "The order type check still passes",
+      "text": "initiateRedeem requires REDEEM. The order is a redeem, so this check passes and execution reaches the new caller check."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/42043-mint-initiateredeem-and-redeem-lack-access-control-cantina-n.sol",
+      "line": 73,
+      "title": "Fix: the caller is not the benefactor",
+      "text": "order.benefactor is the victim and msg.sender is Bob, so require(order.benefactor == msg.sender) reverts with benefactor. The victim still holds 50 lvlUSD and the minter still holds 50 stETH."
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+--- a/test/42010-sender-can-brick-stream-by-forcing-overflow-in-debt-calculat.sol
++++ b/test/42010-sender-can-brick-stream-by-forcing-overflow-in-debt-calculat.sol
+@@ -88,35 +88,35 @@
+         });
+     }
+ 
+-    /// @dev Verbatim reduction of SablierFlow.sol's `_ongoingDebtOf()` (L474).
+-    ///      Both `elapsedTime` and `ratePerSecond` are uint128; Solidity 0.8's
+-    ///      checked multiplication reverts (Panic 0x11) once the product
+-    ///      exceeds uint128's range.
+-    function _ongoingDebtOf(uint256 streamId) internal view returns (uint128) {
++    /// @dev Sablier Flow PR 296. Ongoing debt is uint256: elapsedTime and
++    ///      ratePerSecond are widened before they are multiplied, so a
++    ///      sender-chosen rate cannot overflow the product. The uint256 is
++    ///      kept until it is compared with the balance, and only then downcast.
++    function _ongoingDebtOf(uint256 streamId) internal view returns (uint256) {
+         Stream storage s = streams[streamId];
+         if (s.paused) return 0;
+ 
+-        uint128 elapsedTime = uint128(block.timestamp) - uint128(s.snapshotTime);
++        uint256 elapsedTime = uint256(block.timestamp) - uint256(s.snapshotTime);
+         if (elapsedTime == 0) return 0;
+ 
+-        // @> VULN: uint128 * uint128 with sender-fully-controlled ratePerSecond;
+-        //    a large enough rate makes ANY nonzero elapsedTime overflow and revert.
+-        //    FIX: use uint256 for scaledOngoingDebt and every value derived from it
+-        //    until the final comparison against balance, only downcasting there.
+-        uint128 scaledOngoingDebt = elapsedTime * s.ratePerSecond;
++        // Ongoing debt is uint256 (Sablier Flow PR 296). elapsedTime and
++        // ratePerSecond are widened before the multiply, so a sender-chosen
++        // rate cannot overflow it. The product stays uint256 until withdraw
++        // and refund compare it with the balance and downcast only that part.
++        uint256 scaledOngoingDebt = elapsedTime * uint256(s.ratePerSecond);
+ 
+         return scaledOngoingDebt;
+     }
+ 
+-    function totalDebtOf(uint256 streamId) public view returns (uint128) {
++    function totalDebtOf(uint256 streamId) public view returns (uint256) {
+         Stream storage s = streams[streamId];
+         return s.balance > 0 ? _ongoingDebtOf(streamId) : 0;
+     }
+ 
+     function withdraw(uint256 streamId, address to, uint128 amount) external returns (uint128) {
+         Stream storage s = streams[streamId];
+-        uint128 debt = _ongoingDebtOf(streamId); // reverts once bricked
+-        require(amount <= debt, "exceeds debt");
++        uint256 debt = _ongoingDebtOf(streamId);
++        require(amount <= (debt < s.balance ? uint128(debt) : s.balance), "exceeds debt");
+         s.balance -= amount;
+         s.token.transfer(to, amount);
+         return amount;
+@@ -124,15 +124,15 @@
+ 
+     function refund(uint256 streamId, uint128 amount) external {
+         Stream storage s = streams[streamId];
+-        uint128 debt = _ongoingDebtOf(streamId); // reverts once bricked
+-        require(amount <= s.balance - debt, "insufficient refundable");
++        uint256 debt = _ongoingDebtOf(streamId);
++        require(amount <= s.balance - (debt < s.balance ? uint128(debt) : s.balance), "insufficient refundable");
+         s.balance -= amount;
+         s.token.transfer(s.sender, amount);
+     }
+ 
+     function pause(uint256 streamId) external {
+         Stream storage s = streams[streamId];
+-        _ongoingDebtOf(streamId); // reverts once bricked — pause() can't even save the stream
++        _ongoingDebtOf(streamId); // uint256; a large rate no longer reverts pause
+         s.paused = true;
+     }
+ }
+@@ -179,7 +179,7 @@
+     }
+ 
+     function _tryTotalDebtOf() internal returns (bool ok) {
+-        try flow.totalDebtOf(streamId) returns (uint128) {
++        try flow.totalDebtOf(streamId) returns (uint256) {
+             ok = true;
+         } catch {
+             ok = false;

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Validate the spend signature with ERC-1271 only",
+  "summary": "The checker no longer unwraps a 0x6492 suffix or calls the wallet. approveWithSignature passes the submitted bytes to isValidSignature, so a rewritten owner index cannot run executeBatch before the check, and the approval reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/coinbase/spend-permissions/pull/6",
+    "note": "Cantina recommended removing SignatureCheckerLib.isValidERC6492SignatureNowAllowSideEffects, or skipping it once the wallet is deployed and the manager is already an owner. Coinbase accepted the finding and shipped the removal: PR 6 ([BW-427] Use ERC-1271 only for signature validation, commit 890dd26) replaces the side-effect call with IERC1271.isValidSignature. This model inlines that checker on the manager, so the patch makes it return _isValidNow on the submitted bytes and deletes the prepare call and the fallback signer.call. A later commit (210e13bd, 2024-10-29) put ERC-6492 back behind a separate ERC6492Deployer, later renamed PublicERC6492Validator, which is not a wallet owner. That split is not the fix Cantina accepted for this finding, and a side-effect call from this manager would still be an owner call."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41992-erc-6492-implementation-allows-draining-wallet-funds-by-mani.sol",
+      "patched": "patch/src/test/41992-erc-6492-implementation-allows-draining-wallet-funds-by-mani.sol"
+    }
+  ],
+  "test": "test/41992-erc-6492-implementation-allows-draining-wallet-funds-by-mani_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "sig",
+    "label": "Reverts with sig: the wallet is never called, so it keeps its 10 WETH and owner index 0"
+  },
+  "fix": {
+    "contract": "0xce60b98359bde0ec1c3ddaa9404c083cd59c488e",
+    "line": 110,
+    "title": "Fix: the checker validates the raw bytes and does not call the wallet",
+    "text": "isValidERC6492SignatureNowAllowSideEffects now returns the ERC-1271 result for the submitted signature. The 0x6492 suffix is not stripped, prepareData is not decoded, and signer.call never runs. The wrapper does not decode as an owner-index signature, so the check returns false and approveWithSignature reverts with sig."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "Same attack: the wrapper uses owner index 2",
+      "text": "run() starts as before. The ECDSA payload is the owner's signature over the spend hash, and the caller sets the index to 2, which is empty."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "The batch still encodes a 10 WETH transfer",
+      "text": "The three calls are packed into the signature: transfer 10 WETH to the caller, delete owner 0, and add the owner at index 2. Nothing is sent to the wallet yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "approveWithSignature is called with the 0x6492 blob",
+      "text": "The spender submits the same hash and the same wrapped signature as in the vulnerable run."
+    },
+    {
+      "contract": "0xce60b98359bde0ec1c3ddaa9404c083cd59c488e",
+      "line": 110,
+      "title": "Fix: ERC-1271 on the raw bytes, no wallet call",
+      "text": "The checker does not strip the 0x6492 suffix and does not call the wallet. It staticcalls isValidSignature with the submitted bytes."
+    },
+    {
+      "contract": "0x343d1bde116772b2adbe2e60b872366259cc8311",
+      "line": 75,
+      "title": "The wallet rejects the blob as a signature",
+      "text": "The bytes are not an owner index plus a 65-byte signature, so isValidSignature returns 0xffffffff. executeBatch is never entered."
+    },
+    {
+      "contract": "0xce60b98359bde0ec1c3ddaa9404c083cd59c488e",
+      "line": 121,
+      "title": "The check returns false and the approval reverts",
+      "text": "0xffffffff is not the ERC-1271 magic, so the checker returns false. approveWithSignature reverts with sig. The wallet still holds 10 WETH and owner index 0 is unchanged."
+    }
+  ]
+}

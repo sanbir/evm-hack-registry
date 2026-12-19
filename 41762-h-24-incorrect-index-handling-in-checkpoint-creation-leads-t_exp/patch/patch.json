@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return the existing checkpoint index on a same-timestamp update",
+  "summary": "On the same-timestamp branch, `_createCheckpoint` returns `index_ - 1` instead of the array length. The second listing in the batch stores checkpoint 0, which exists, so both 1 CT deposits can be unlocked.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-08-flayer-judging/issues/732",
+    "note": "Sherlock August 2024 Flayer contest, issue 732 (H-24), labeled Sponsor Confirmed and Will Fix. The judging diff returns index_ - 1 when the checkpoint timestamp is unchanged. Duplicate issues 166, 184, 231, 256, 469 and 499 recommend the same change. No public post-contest commit was found: flayerlabs does not publish ProtectedListings, and the contest snapshot at sherlock-audit/2024-08-flayer still returns index_. The patch is that return, written as return index_ - 1, the same expression as the PoC's ProtectedListingsFixed control, which is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41762-h-24-incorrect-index-handling-in-checkpoint-creation-leads-t.sol",
+      "patched": "patch/src/test/41762-h-24-incorrect-index-handling-in-checkpoint-creation-leads-t.sol"
+    }
+  ],
+  "test": "test/41762-h-24-incorrect-index-handling-in-checkpoint-creation-leads-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "second",
+    "label": "Reverts with second: both listings store checkpoint 0, so the run's check that the second index is 1 fails and no CT stays in the contract"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 88,
+    "title": "Fix: the same-timestamp branch returns the existing index",
+    "text": "The second call finds the checkpoint just pushed at index 0 and the same timestamp. Nothing is pushed. The return is index_ - 1, which is 0, so the second listing stores a slot that exists."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 221,
+      "title": "Two listings are created in one call",
+      "text": "run() creates token 1 and token 2 for the same collection, each depositing 1 CT, in one createListings call."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 82,
+      "title": "The first call pushes checkpoint 0",
+      "text": "The array is empty, so the length-zero branch pushes one checkpoint and returns 0. Transient storage then holds 0, which the next iteration reads as unset."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 88,
+      "title": "Fix: the second call returns the existing index",
+      "text": "The timestamp matches, the existing factor is written in place, and no element is pushed. The returned index is index_ - 1, which is 0, not the length 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 223,
+      "title": "The second listing's stored index is 0",
+      "text": "storedCheckpoint(2) is 0 and checkpointLength is 1. Index 0 is in range. The run still expects the second index to be 1."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 119,
+      "title": "The first listing's unlock pays its 1 CT",
+      "text": "unlock of token 1 reads checkpoint 0. tokenTaken times the 1e18 factor pays the 1 CT deposit back."
+    },
+    {
+      "contract": "exploit",
+      "line": 227,
+      "title": "Unlock of token 2 also returns its 1 CT",
+      "text": "unlock of token 2 reads the same checkpoint 0 and returns 1 CT. The catch does not run. The contract's CT balance is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 233,
+      "title": "The run still requires the bad index",
+      "text": "require(secondIndex == 1, \"second\") fails because the stored index is 0. The revert rolls the call back, so the 1 CT is not left in the contract."
+    }
+  ]
+}

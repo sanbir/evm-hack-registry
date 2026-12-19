@@ -1,0 +1,18 @@
+--- a/test/42065-arrays-are-not-properly-cleared-due-to-iteration-during-remo.sol
++++ b/test/42065-arrays-are-not-properly-cleared-due-to-iteration-during-remo.sol
+@@ -91,10 +91,12 @@
+     }
+ 
+     function _removeAll(address account) internal {
++        // get length of the array
+         uint256 len = _length(account);
+-        for (uint256 i; i < len; i++) {
+-            // @> VULN: index i moves forward while _remove swap-and-pops, so the signer moved into this slot is never removed
+-            _remove(account, _at(account, i));
++        for (uint256 i = 1; i <= len; i++) {
++            // get last value
++            bytes32 value = _at(account, len - i);
++            _remove(account, value);
+         }
+     }
+ }

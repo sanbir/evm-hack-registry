@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject post-execution votes and scale cancel by the voted token",
+  "summary": "vote() reverts with ShutdownExecuted once sweeperPool is set, so a 1 wei vote can no longer turn canExecute back on. cancel() scales MAX_SHUTDOWN_TOKENS by params.collectionToken.denomination() instead of the live locker token.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-08-flayer-judging/issues/742",
+    "note": "Sherlock 742 is labeled Sponsor Confirmed and Will Fix. The issue's mitigation adds `if (params.sweeperPool != address(0)) revert ShutdownExecuted();` in vote and reads `params.collectionToken.denomination()` in cancel. No public post-contest CollectionShutdown with that change was found (flayerlabs' public repos moved on to Flaunch / NFTX v4; the contest snapshot is still the vulnerable source). This reduction uses string reverts, so the guard is revert(\"ShutdownExecuted\") rather than the report's custom error. CollectionShutdownFixed in the same file already encodes that mitigation for the control test and is left unchanged. In this reduction Locker.createCollection mutates the same CollectionToken the shutdown stored, so the two denomination reads are equal after the rewrite; the vote guard is what stops this run."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41763-h-25-the-attacker-will-prevent-eligible-users-from-claiming.sol",
+      "patched": "patch/src/test/41763-h-25-the-attacker-will-prevent-eligible-users-from-claiming.sol"
+    }
+  ],
+  "test": "test/41763-h-25-the-attacker-will-prevent-eligible-users-from-claiming_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ShutdownExecuted",
+    "maxProfitWei": "0",
+    "label": "Reverts with ShutdownExecuted: the 2 ETH transfer rolls back and the shutdown params stay in place"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/41763-h-25-the-attacker-will-prevent-eligible-users-from-claiming.sol",
+    "line": 162,
+    "title": "Fix: vote reverts once the sweeper pool is set",
+    "text": "sweeperPool is 0x5555, the stand-in for an executed shutdown. The new check reverts ShutdownExecuted before the 1 wei is added to shutdownVotes, so canExecute stays false. createCollection and cancel never run, and the 2 ETH creditProceeds transfer rolls back with the call."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41763-h-25-the-attacker-will-prevent-eligible-users-from-claiming.sol",
+      "line": 301,
+      "title": "Same attack: 2 ETH of proceeds are delivered",
+      "text": "run() still starts with creditProceeds. That pulls 2 ETH into CollectionShutdown and sets availableClaim. The new vote check has not run yet."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/41763-h-25-the-attacker-will-prevent-eligible-users-from-claiming.sol",
+      "line": 155,
+      "title": "availableClaim is set to 2 ETH",
+      "text": "Lewis's 2e22 votes are still the shutdown total from before execution. This is the balance a successful cancel would delete."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41763-h-25-the-attacker-will-prevent-eligible-users-from-claiming.sol",
+      "line": 304,
+      "title": "Max votes 1 wei after execution",
+      "text": "The attack approves 1 wei and calls vote, the same call that used to set canExecute again because shutdownVotes was already at quorum."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/41763-h-25-the-attacker-will-prevent-eligible-users-from-claiming.sol",
+      "line": 162,
+      "title": "Fix: the post-execution vote reverts",
+      "text": "sweeperPool is already set, so vote reverts ShutdownExecuted. The 1 wei is not counted, canExecute stays false, and the 2 ETH transfer rolls back. Lewis's recorded votes are unchanged."
+    }
+  ]
+}

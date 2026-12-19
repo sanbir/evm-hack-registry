@@ -1,0 +1,13 @@
+--- a/test/41798-dispute-pledges-for-a-noresolution-dispute-can-be-stolen-by.sol
++++ b/test/41798-dispute-pledges-for-a-noresolution-dispute-can-be-stolen-by.sol
+@@ -111,8 +111,8 @@
+         uint256 _amountPerPledger = _result.amountPerPledger;
+         uint256 _numberOfPledges;
+         if (_status == IOracle.DisputeStatus.NoResolution) {
+-            // @> VULN: NoResolution credits one pledge to any address, pledged or not
+-            _numberOfPledges = 1;
++            _numberOfPledges = _result.bondEscalationModule.pledgesForDispute(_requestId, _pledger)
++                + _result.bondEscalationModule.pledgesAgainstDispute(_requestId, _pledger);
+         } else {
+             _numberOfPledges = _status == IOracle.DisputeStatus.Won
+                 ? _result.bondEscalationModule.pledgesForDispute(_requestId, _pledger)

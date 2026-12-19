@@ -81,6 +81,50 @@ Every collection that lands in this range deletes that fee for LPs. One call her
 
 Raise `SCALE_FACTOR` to `1e18`, which is the report's recommendation. With that scale the same 1 USDC and the same 2e18 liquidity accrue 500_000 per share and the full position claims 1_000_000. Skip the transfer when the per-share delta would be 0, so a dust fee stays in the position until it is large enough to count.
 
+## Fix
+
+**Scale collected fees by 1e18 instead of 1e12.** `FarmKeeper.SCALE_FACTOR` changes from `1e12` to `1e18`. Accrual and the LP claim already divide by that constant, so both sides move together. Storage layout and the external interface stay as they are. This is the fee scale TitanX shipped on [FarmKeeper](https://etherscan.io/address/0x52C1cC79fbBeF91D3952Ae75b1961D08F0172223#code): fees use `Constants.SCALE_FACTOR_1E18`, and incentive rewards stay on `SCALE_FACTOR_1E12`. This file only models the fee path.
+
+```diff
+ contract FarmKeeper {
+-    /// Audited Constants.SCALE_FACTOR.
+-    uint256 public constant SCALE_FACTOR = 1e12;
++    /// Fee per share. The deployed FarmKeeper uses 1e18 for fees.
++    uint256 public constant SCALE_FACTOR = 1e18;
+```
+
+```diff
+         } else {
+-            // @> VULN: 1e6 * 1e12 / 2e18 rounds to 0, so the collected fee is not credited to LPs
++            // 1e6 * 1e18 / 2e18 = 500_000, so the collected fee is credited to LPs.
+             accFeePerShareForToken0 += mulDiv(amount0, SCALE_FACTOR, liquidity);
+-            // FIX: SCALE_FACTOR = 1e18. Then 1e6 * 1e18 / 2e18 = 5e5, and the LP claim returns 1e6.
++            // liquidity * acc / SCALE_FACTOR pays that 1_000_000 back to the LP.
+         }
+```
+
+**Why it stops the exploit.** The run quotes `mulDiv(1_000_000, SCALE_FACTOR, 2e18)` before it collects. That quote is 500_000, so `require(quote == 0)` reverts with `quote did not round to 0`. `collectFees` never runs. The pool still holds 1_000_000 and the keeper holds 0. On the patched keeper, one collection of 1_000_000 credits `accFeePerShareForToken0` by 500_000. A second credits another 500_000 (accumulator 1_000_000) and the claim pays 2_000_000.
+
+**Provenance.** Pashov H-01 recommended raising `SCALE_FACTOR` to 18 ([TitanX security review](https://github.com/pashov/audits/blob/master/team/md/TitanX-security-review.md)). The report names fixes-review commit `e7d6476452e2aa4b937f292da906c65e427e0962`, and the [PDF](https://titanfarms.win/Pashov_Farms_Audit.pdf) marks H-01 Resolved. That GitHub tree is no longer public. The deployed FarmKeeper accrues and pays fees with `Constants.SCALE_FACTOR_1E18`. The Remediation section also suggests skipping the transfer when the per-share delta would be 0. The recommendation and the deployed keeper change the scale only, and so does this patch. A 1-unit fee at liquidity 2e18 still rounds to 0 (`1 * 1e18 / 2e18`). The reported 1 USDC case pays in full.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/41859-h-01-loss-of-fees-due-to-rounding-down-pashov-audit-group-no.sol](patch/src/test/41859-h-01-loss-of-fees-due-to-rounding-down-pashov-audit-group-no.sol);
+[test/41859-h-01-loss-of-fees-due-to-rounding-down-pashov-audit-group-no_patch.sol](test/41859-h-01-loss-of-fees-due-to-rounding-down-pashov-audit-group-no_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 41859-h-01-loss-of-fees-due-to-rounding-down-pashov-audit-group-no_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_one_usdc_fee_accrues_as_zero` (control, original code) | PASS: 1_000_000 collected, acc delta 0, LP claim 0, shortfall 1_000_000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `quote did not round to 0`; pool still holds 1_000_000, keeper holds 0, acc stays 0 |
+| `test_patched_feePerSharePaysTheCollectedUsdc` (functionality) | PASS: quote 500_000; two 1 USDC fees accrue to 1_000_000 and pay 2_000_000; the input-token branch records 1_000_000 and pays 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed keeper. "Go to the fix" stops on the `SCALE_FACTOR` read that now returns 1e18.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,10 @@
+--- a/test/42064-erc-7739-does-not-use-correct-verifyingcontract-address-cant.sol
++++ b/test/42064-erc-7739-does-not-use-correct-verifyingcontract-address-cant.sol
+@@ -83,6 +83,7 @@
+             bytes32 salt,
+             uint256[] memory extensions
+         ) = eip712Domain();
++        verifyingContract = msg.sender; // FIX: bind the nested hash to the calling account
+         bytes32 word;
+         assembly {
+             let m := mload(0x40)

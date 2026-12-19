@@ -78,6 +78,56 @@ The second listing's 1 CT cannot be unlocked. `checkpointLength` is 1 and the st
 
 On the same-timestamp branch, return `index_ - 1`. The judging diff is that one change.
 
+## Fix
+
+**Return the existing checkpoint index on a same-timestamp update.** On that branch
+`_createCheckpoint` returns `index_ - 1` instead of the array length. Storage layout and the
+external interface are unchanged. `ProtectedListingsFixed`, the control contract already in the
+PoC file, is left as it was.
+
+```diff
+         if (checkpoint.timestamp == collectionCheckpoints[_collection][index_ - 1].timestamp) {
+             collectionCheckpoints[_collection][index_ - 1].compoundedFactor = checkpoint.compoundedFactor;
+-            // @> VULN: returns the length even though no new checkpoint was pushed
+-            return index_;
++            // Same timestamp updates the existing slot, so the index is length minus one.
++            return index_ - 1;
+         }
+```
+
+**Why it stops the exploit.** The first listing still pushes checkpoint 0 and returns 0, and
+transient storage of 0 makes the second listing call `_createCheckpoint` again. That call now
+returns 0, the slot that exists, instead of the length 1. Both listings store checkpoint 0.
+`unlock` of token 1 and token 2 each pay 1 CT back, and the contract's CT balance is 0. The
+run still requires the second index to be 1, so `run()` reverts with `second` and the deposits
+are rolled back: ProtectedListings keeps 0 CT and the caller keeps the 2 CT seed.
+
+**Provenance.** This is the judging diff on Sherlock issue 732 (H-24), labeled Sponsor Confirmed
+and Will Fix ([issue 732](https://github.com/sherlock-audit/2024-08-flayer-judging/issues/732)).
+The recommendation is `return (index_ - 1)`; the patch writes `return index_ - 1`, the same
+expression as `ProtectedListingsFixed`. Duplicate issues 166, 184, 231, 256, 469 and 499
+recommend the same change. No public post-contest commit was found: flayerlabs does not publish
+`ProtectedListings`, and the contest snapshot still returns `index_`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/41762-h-24-incorrect-index-handling-in-checkpoint-creation-leads-t.sol](patch/src/test/41762-h-24-incorrect-index-handling-in-checkpoint-creation-leads-t.sol);
+[test/41762-h-24-incorrect-index-handling-in-checkpoint-creation-leads-t_patch.sol](test/41762-h-24-incorrect-index-handling-in-checkpoint-creation-leads-t_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 41762-h-24-incorrect-index-handling-in-checkpoint-creation-leads-t_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_second_listing_checkpoint_locks_one_ct` (control, original code) | PASS: indexes 0 and 1, checkpoint length 1, first unlock 1 CT, second unlock reverts, 1 CT left in the contract |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `second`; ProtectedListings holds 0 CT and the 2 CT seed is rolled back |
+| `test_patched_sameTimestampPairUnlocks` (functionality) | PASS: both same-timestamp listings store index 0 and each unlock returns 1 CT; a later timestamp pushes index 1 and that 1 CT unlocks too |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the return that is now `index_ - 1`.
+
 ## How to reproduce
 
 ```bash

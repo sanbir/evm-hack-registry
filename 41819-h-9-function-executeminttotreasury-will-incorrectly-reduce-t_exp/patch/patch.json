@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Debit underlyingBalance for the treasury transfer instead of supplyShares",
+  "summary": "`executeMintToTreasury` subtracts `amountToMint` from `underlyingBalance` and leaves `supplyShares` unchanged. The 50 premium leaves as underlying, so the 200 user shares still match `supplyShares` and Bob's withdraw no longer underflows.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-06-new-scope-judging/issues/375",
+    "note": "Sherlock issue 375 (H-9) replaces `totalSupply.supplyShares -= accruedToTreasuryShares` with `totalSupply.underlyingBalance -= amountToMint`. The sponsor marked the issue Will Fix on 2024-11-22. The contest snapshot of PoolLogic.sol still subtracts supplyShares, and no public fix commit was found. Duplicate reports only delete the supplyShares line; this patch follows the lead issue, which also debits underlyingBalance because the premium was counted there (FlashLoanLogic). The synthetic file already did that debit on the useFix=true branch. The patched copy always debits underlyingBalance. useFix is still stored and the constructor is unchanged; the flag no longer selects the share burn."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41819-h-9-function-executeminttotreasury-will-incorrectly-reduce-t.sol",
+      "patched": "patch/src/test/41819-h-9-function-executeminttotreasury-will-incorrectly-reduce-t.sol"
+    }
+  ],
+  "test": "test/41819-h-9-function-executeminttotreasury-will-incorrectly-reduce-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bob withdraw reverted",
+    "label": "Reverts with bob withdraw reverted: Bob is paid his 100, so the run's check that his withdraw failed rolls the call back and the pool still holds its 250"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "file": "test/41819-h-9-function-executeminttotreasury-will-incorrectly-reduce-t.sol",
+    "line": 80,
+    "title": "Fix: the premium is taken from underlyingBalance",
+    "text": "The transfer of 50 has just returned. amountToMint is subtracted from underlyingBalance, which falls from 250 to 200. supplyShares stays 200, the sum of Alice's and Bob's balances."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/41819-h-9-function-executeminttotreasury-will-incorrectly-reduce-t.sol",
+      "line": 119,
+      "title": "Same attack: executeMintToTreasury is called",
+      "text": "run() starts as before. The pool holds 250 underlying, 200 supply shares, and 50 accrued treasury shares that were never added to a user's balance."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "file": "test/41819-h-9-function-executeminttotreasury-will-incorrectly-reduce-t.sol",
+      "line": 78,
+      "title": "50 underlying is sent to the treasury",
+      "text": "amountToMint is 50, accrued shares times a normalized income of 1. The transfer still happens. supplyShares is still 200."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "file": "test/41819-h-9-function-executeminttotreasury-will-incorrectly-reduce-t.sol",
+      "line": 80,
+      "title": "Fix: underlyingBalance is reduced, not supplyShares",
+      "text": "The 50 that left is subtracted from underlyingBalance, which falls from 250 to 200. supplyShares stays 200, equal to Alice's 100 plus Bob's 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41819-h-9-function-executeminttotreasury-will-incorrectly-reduce-t.sol",
+      "line": 120,
+      "title": "Alice withdraws her 100 shares",
+      "text": "The call succeeds. supplyShares was not burned by the treasury mint, so her 100 shares still fit."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "file": "test/41819-h-9-function-executeminttotreasury-will-incorrectly-reduce-t.sol",
+      "line": 86,
+      "occurrence": 1,
+      "title": "Alice's shares are burned from the full total",
+      "text": "supplyShares falls from 200 to 100. Bob still holds 100, which now fits under the remaining total."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "file": "test/41819-h-9-function-executeminttotreasury-will-incorrectly-reduce-t.sol",
+      "line": 86,
+      "occurrence": 4,
+      "title": "Bob's 100 shares fit under the remaining 100",
+      "text": "His withdraw runs the same subtraction. It burns 100 from the remaining 100 supply shares instead of underflowing from 50. He is paid 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/41819-h-9-function-executeminttotreasury-will-incorrectly-reduce-t.sol",
+      "line": 127,
+      "title": "The run still requires Bob's withdraw to have reverted",
+      "text": "The pool's token balance is read after Bob was paid. bobReverted is false, so the next require reverts with bob withdraw reverted and the whole run rolls back. The treasury holds 0 and the pool still has its 250."
+    }
+  ]
+}

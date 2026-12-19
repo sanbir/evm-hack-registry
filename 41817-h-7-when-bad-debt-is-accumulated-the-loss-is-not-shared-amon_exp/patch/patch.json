@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Rebase the liquidity index to cash over total shares before quoting a withdrawal",
+  "summary": "withdrawSimple lowers liquidityIndex to cash * RAY / totalShares when that is below the stored index, then quotes and burns at the new index. A 50 TB withdrawal against 64 TB of cash and 100 shares reverts with max, and each 50-share supplier can take 32 TB.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-06-new-scope-judging/issues/275",
+    "note": "Issue 275's mitigation is to socialise the loss among all depositors. The issue is labeled Will Fix; the thread and the contest snapshot do not link a fix commit. Duplicate 424, the same finding, says to clear the unpaid debt and rebase liquidityIndex. This model has no liquidation entry point: the post-debt state is already 64 TB of cash, 100 shares, and an index of 1, so the rebase runs inside withdrawSimple, the call the race uses. totalShares is appended and maintained by setSupply because that is how the model books shares. PoolFixed is unchanged. A later ZeroLend Safety Pool pull request covers shortfalls with staked assets on a different codebase and is not this fix."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41817-h-7-when-bad-debt-is-accumulated-the-loss-is-not-shared-amon.sol",
+      "patched": "patch/src/test/41817-h-7-when-bad-debt-is-accumulated-the-loss-is-not-shared-amon.sol"
+    }
+  ],
+  "test": "test/41817-h-7-when-bad-debt-is-accumulated-the-loss-is-not-shared-amon_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "max",
+    "label": "Reverts with max: 50 TB is above the socialized 32 TB quote, and the pool keeps its 64 TB"
+  },
+  "fix": {
+    "contract": "0xfef25f372b2cb0bb5a96867f569dd13d1146fca0",
+    "line": 70,
+    "title": "Fix: the index is rewritten to cash over total shares",
+    "text": "64 TB of cash over 100 shares is 0.64e27, below the stored 1e27, so liquidityIndex becomes that value before the quote. 50 shares are then worth 32 TB."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Same attack: the early supplier withdraws 50 TB",
+      "text": "run() calls withdrawSimple for 50 TB. Both suppliers still hold 50 shares and the pool still holds 64 TB."
+    },
+    {
+      "contract": "0xfef25f372b2cb0bb5a96867f569dd13d1146fca0",
+      "line": 65,
+      "title": "Total shares are 100",
+      "text": "setSupply booked 50 shares for each supplier. The shortfall did not burn any of them."
+    },
+    {
+      "contract": "0xfef25f372b2cb0bb5a96867f569dd13d1146fca0",
+      "line": 68,
+      "title": "Backed value is cash divided by total shares",
+      "text": "The pool reads its TB balance and divides by the 100 shares. That is the index the cash can support."
+    },
+    {
+      "contract": "0xfef25f372b2cb0bb5a96867f569dd13d1146fca0",
+      "line": 70,
+      "title": "Fix: the index is rewritten to 0.64e27",
+      "text": "0.64e27 is below the stored 1e27, so liquidityIndex is replaced before the quote. The withdrawal amount is checked against that index."
+    },
+    {
+      "contract": "0xfef25f372b2cb0bb5a96867f569dd13d1146fca0",
+      "line": 73,
+      "title": "The 50 TB withdrawal reverts",
+      "text": "50 shares at the new index quote 32 TB. require(amount <= maxAssets) fails with max, the transfer never runs, and the pool keeps 64 TB."
+    }
+  ]
+}

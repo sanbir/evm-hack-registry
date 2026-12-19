@@ -79,6 +79,44 @@ The borrower keeps 1 token that was borrowed against the supplier's liquidity, a
 
 Return `self.debtShares.rayMul(index)` and `self.supplyShares.rayMul(index)`, which is the diff in issue 473.
 
+## Fix
+
+**Return debt shares converted at the current index.** `getDebtBalance` returns `debtShares.rayMul(index)`. That is the only change: the storage layout, the interface, and `PoolFixed` stay as they are.
+
+```diff
+     function getDebtBalance(PositionBalance storage self, uint256 index) internal view returns (uint256 debt) {
+-        uint256 increase = self.debtShares.rayMul(index) - self.debtShares.rayMul(self.lastDebtLiquidtyIndex);
+-        // @> VULN: returns the share amount plus the delta, not the asset debt self.debtShares.rayMul(index)
+-        return self.debtShares + increase;
++        // FIX: convert the shares at the current index, as ReserveSuppliesConfiguration does.
++        // debtShares.rayMul(index) is the asset amount repay(max) pulls.
++        return self.debtShares.rayMul(index);
+     }
+```
+
+**Why it stops the exploit.** `repay(type(uint256).max)` pulls whatever `getDebtBalance` reports and then clears the shares. The patched return for 1 share at index 2e27 is 2 tokens. `Exploit.run` still requires that report to be 1 token, so it reverts with `reported` and the whole run rolls back. The supplier still holds 4 tokens, the borrower holds 0, and the pool holds 0. An honest max repay of the same 2 token borrow pays 2 and leaves the pool holding 4.
+
+**Provenance.** This is the return Sherlock issue 473 recommends ([issue 473](https://github.com/sherlock-audit/2024-06-new-scope-judging/issues/473)), the same formula as [`ReserveSuppliesConfiguration.getDebtBalance`](https://github.com/sherlock-audit/2024-06-new-scope/blob/main/zerolend-one/contracts/core/pool/configuration/ReserveSuppliesConfiguration.sol). The issue is labeled Will Fix. The contest copy and the public ZeroLend trees still return shares plus the delta, so there is no shipped commit to copy. Issue 473 also changes `getSupplyBalance` the same way; that function is not in this model. `PoolFixed` is left as the control.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/41821-h-11-wrong-calculation-of-supplydebt-balance-of-a-position-d.sol](patch/src/test/41821-h-11-wrong-calculation-of-supplydebt-balance-of-a-position-d.sol);
+[test/41821-h-11-wrong-calculation-of-supplydebt-balance-of-a-position-d_patch.sol](test/41821-h-11-wrong-calculation-of-supplydebt-balance-of-a-position-d_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 41821-h-11-wrong-calculation-of-supplydebt-balance-of-a-position-d_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_max_repay_clears_a_2_token_debt_for_1_token` (control, original code) | PASS: true debt 2, reported 1, paid 1, borrower keeps 1, pool holds 3 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `reported`; supplier holds 4e18, borrower 0, pool 0 |
+| `test_patched_maxRepayPullsTheAssetDebt` (functionality) | PASS: max repay pays 2e18 and the pool holds 4e18; paying 1e18 leaves the 1 share; a 4 token borrow repays 4e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed pool. "Go to the fix" stops on the return that is now `debtShares.rayMul(index)`.
+
 ## How to reproduce
 
 ```bash

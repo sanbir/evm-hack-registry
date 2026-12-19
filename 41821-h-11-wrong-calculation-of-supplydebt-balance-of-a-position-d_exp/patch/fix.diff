@@ -1,0 +1,15 @@
+--- a/test/41821-h-11-wrong-calculation-of-supplydebt-balance-of-a-position-d.sol
++++ b/test/41821-h-11-wrong-calculation-of-supplydebt-balance-of-a-position-d.sol
+@@ -34,9 +34,9 @@
+     }
+ 
+     function getDebtBalance(PositionBalance storage self, uint256 index) internal view returns (uint256 debt) {
+-        uint256 increase = self.debtShares.rayMul(index) - self.debtShares.rayMul(self.lastDebtLiquidtyIndex);
+-        // @> VULN: returns the share amount plus the delta, not the asset debt self.debtShares.rayMul(index)
+-        return self.debtShares + increase;
++        // FIX: convert the shares at the current index, as ReserveSuppliesConfiguration does.
++        // debtShares.rayMul(index) is the asset amount repay(max) pulls.
++        return self.debtShares.rayMul(index);
+     }
+ }
+ 

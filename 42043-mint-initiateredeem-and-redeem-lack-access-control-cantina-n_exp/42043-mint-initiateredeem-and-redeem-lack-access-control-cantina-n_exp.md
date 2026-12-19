@@ -69,3 +69,35 @@ flowchart TD
     D --> E["50 stETH collateral is paid to Bob"]
     E --> F["Victim lvlUSD is 0 and the collateral pool is empty"]
 ```
+
+## Fix
+
+**Require the redeem caller to be the order benefactor.** `initiateRedeem` now reverts unless `order.benefactor == msg.sender`. Storage layout and the external interface are unchanged: collateral is still paid to `order.beneficiary`. This is the check Level shipped ([commit 5afc1851](https://github.com/Level-Money/contracts/commit/5afc185172dc5fa75c6adad809ced5084d52c25a)).
+
+```diff
+     function initiateRedeem(Order calldata order) external {
+         require(order.order_type == OrderType.REDEEM, "type");
+-        // @> VULN: lvlUSD is taken from order.benefactor, not msg.sender, and collateral is paid to order.beneficiary
++        require(order.benefactor == msg.sender, "benefactor");
+         lvlusd.transferFrom(order.benefactor, address(this), order.lvlusd_amount);
+         collateral.transfer(order.beneficiary, order.collateral_amount);
+     }
+```
+
+**Why it stops the exploit.** Bob's order sets `benefactor` to the victim and `beneficiary` to Bob. The new require fails because `msg.sender` is Bob, so `run()` reverts with `benefactor` before `transferFrom`. The victim keeps 50 lvlUSD, the minter keeps 50 stETH, and Bob's stETH balance stays 0. A holder whose `benefactor` is their own address still redeems, and the payout still goes to `order.beneficiary`.
+
+**Provenance.** Cantina records the finding as fixed in commit `5afc1851`: `mint`, `initiateRedeem`, and `redeem` revert with `MsgSenderIsNotBenefactor` when `msg.sender != order.benefactor`. The same commit also adds net collateral accounting, changes the cooldown, and removes delegated signers. This model only has `initiateRedeem` and no deposit ledger, so the patch is that caller check, written as `require(order.benefactor == msg.sender, "benefactor")` to match this file's require style and `LevelMintingFixed`. The recommendation also allowed an allowance path; the shipped check requires the caller to be the benefactor. `LevelMintingFixed` is unchanged.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/42043-mint-initiateredeem-and-redeem-lack-access-control-cantina-n.sol](patch/src/test/42043-mint-initiateredeem-and-redeem-lack-access-control-cantina-n.sol). [test/42043-mint-initiateredeem-and-redeem-lack-access-control-cantina-n_patch.sol](test/42043-mint-initiateredeem-and-redeem-lack-access-control-cantina-n_patch.sol) runs the same `Exploit` against it. The control is the original test.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_redeem_pulls_victim_collateral` (control, original code) | PASS: 50 stETH paid to the attacker, victim lvlUSD is 0, pool is empty |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `benefactor`; victim keeps 50 lvlUSD, minter keeps 50 stETH, Bob holds 0 stETH |
+| `test_patched_holderRedeemStillPays` (functionality) | PASS: holder self-redeem pays 50 stETH; a second redeem with the holder as benefactor pays a different beneficiary 50 stETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed minter. "Go to the fix" stops on the benefactor check that now reverts.

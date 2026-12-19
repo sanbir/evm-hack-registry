@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove signers from the tail so swap-and-pop cannot skip an entry",
+  "summary": "`_removeAll` now walks the set from the last index down to the first, as Rhinestone did in PR 65. Each `_remove` pops the current tail, so every signer is deleted and a revoked session key can no longer call `executeAsSigner`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/erc7579/smartsessions/pull/65",
+    "note": "Cantina recommended reverse-order removal. Rhinestone shipped that loop in PR 65 (`for (uint256 i = 1; i <= len; i++)` then `_remove` of `_at(..., len - i)`). The patch applies that `_removeAll` body to this PoC's Sessions contract. PR 65 also added an out-of-bounds revert in AssociatedArrayLib._get and changed onUninstall to always remove index 0; those are omitted because this model has neither helper nor onUninstall, and reverse iteration never reads past the live length."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42065-arrays-are-not-properly-cleared-due-to-iteration-during-remo.sol",
+      "patched": "patch/src/test/42065-arrays-are-not-properly-cleared-due-to-iteration-during-remo.sol"
+    }
+  ],
+  "test": "test/42065-arrays-are-not-properly-cleared-due-to-iteration-during-remo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "revoked",
+    "label": "Reverts with revoked: the session key is gone, the account still holds 900 USD"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/42065-arrays-are-not-properly-cleared-due-to-iteration-during-remo.sol",
+    "line": 99,
+    "title": "Fix: each step removes the current tail",
+    "text": "_removeAll reads the value at len - i and deletes it. Swap-and-pop only moves a later entry into a slot the loop has already passed, so after three iterations the set is empty."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/42065-arrays-are-not-properly-cleared-due-to-iteration-during-remo.sol",
+      "line": 162,
+      "title": "Same attack: the account holds 900 USD",
+      "text": "run() starts as before. Three session signers are about to be installed, and the owner will try to revoke every one of them."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42065-arrays-are-not-properly-cleared-due-to-iteration-during-remo.sol",
+      "line": 165,
+      "title": "The session key is installed last",
+      "text": "Signer A, signer B, and the session key are added in that order. The set length is 3."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42065-arrays-are-not-properly-cleared-due-to-iteration-during-remo.sol",
+      "line": 167,
+      "title": "The owner revokes every signer",
+      "text": "revokeAllSigners calls removeAll. The cached length is 3, so the loop body still runs three times."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42065-arrays-are-not-properly-cleared-due-to-iteration-during-remo.sol",
+      "line": 99,
+      "title": "Fix: removal pops the tail",
+      "text": "The first iteration reads index 2 and deletes the session key. Each later step deletes the new tail. Swap-and-pop cannot skip a signer that is still in the set."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42065-arrays-are-not-properly-cleared-due-to-iteration-during-remo.sol",
+      "line": 168,
+      "title": "No signer is left",
+      "text": "lengthOf is 0. Signer A, signer B, and the session key are all gone."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/42065-arrays-are-not-properly-cleared-due-to-iteration-during-remo.sol",
+      "line": 126,
+      "title": "The revoked key's pull reverts",
+      "text": "The session key still calls pull. executeAsSigner sees that the key is no longer in the set and reverts with revoked. The 900 USD stays in the account."
+    }
+  ]
+}

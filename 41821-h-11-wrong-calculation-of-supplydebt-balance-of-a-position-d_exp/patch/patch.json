@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return debt shares converted at the current index",
+  "summary": "`getDebtBalance` returns `debtShares.rayMul(index)`, the asset amount. `repay(max)` pulls that amount, so a 1 share debt at index 2e27 pays 2 tokens and the run's check for a 1 token report reverts.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-06-new-scope-judging/issues/473",
+    "note": "Sherlock issue 473 (labeled Will Fix) recommends replacing the shares-plus-delta return with debtShares.rayMul(index), the formula ReserveSuppliesConfiguration.getDebtBalance already uses (sherlock-audit/2024-06-new-scope, ReserveSuppliesConfiguration.sol). The same diff is recommended for getSupplyBalance. No public fix commit turned up in the contest repo, zerolend/core-contracts-v1, zerolend/onez-v2, or timkabael/zerolend-one, whose PositionBalanceConfiguration still returns shares plus the delta. This model only has getDebtBalance, so that is the only edit. PoolFixed, the control contract, is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/41821-h-11-wrong-calculation-of-supplydebt-balance-of-a-position-d.sol",
+      "patched": "patch/src/test/41821-h-11-wrong-calculation-of-supplydebt-balance-of-a-position-d.sol"
+    }
+  ],
+  "test": "test/41821-h-11-wrong-calculation-of-supplydebt-balance-of-a-position-d_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reported",
+    "label": "Reverts with reported: the debt is 2 tokens, so the run's check for a 1 token report fails and the supplier keeps 4"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 39,
+    "title": "Fix: getDebtBalance returns the 2 token debt",
+    "text": "The return is debtShares.rayMul(index). One share at index 2e27 is 2 tokens, so repay(max) pulls 2."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "The supplier posts 4 tokens",
+      "text": "run() starts as before. The supplier approves the pool and posts 4 tokens of liquidity."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 90,
+      "title": "4 tokens are pulled into the pool",
+      "text": "supply transfers 4 tokens from the supplier. The pool balance is 4."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 96,
+      "title": "1 debt share is stored for the 2 token borrow",
+      "text": "borrow mints assets.rayDiv(index) = 1 share and sets lastDebtLiquidtyIndex to the same 2e27 index. The 2 tokens are sent to the borrower."
+    },
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "The borrower repays with type(uint256).max",
+      "text": "repay still treats max as pay whatever getDebtBalance reports, then clears the shares when that amount is paid."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 39,
+      "title": "Fix: getDebtBalance returns the 2 token debt",
+      "text": "debtShares.rayMul(2e27) is 2. reportedDebt is 2, the asset debt, so the 1 share is not what gets pulled."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 114,
+      "title": "The pool pulls the 2 token debt and clears the share",
+      "text": "pay is the reported 2. transferFrom pulls 2 and debtShares is set to 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "The run still requires the old 1 token report",
+      "text": "require(reportedDebt == 1 ether) fails with reported. The revert rolls the supply, the borrow and the repay back, so the supplier still holds 4 and the borrower holds 0."
+    }
+  ]
+}

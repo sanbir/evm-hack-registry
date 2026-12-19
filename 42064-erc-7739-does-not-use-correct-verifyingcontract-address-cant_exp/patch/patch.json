@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bind the ERC-7739 verifyingContract to the calling account",
+  "summary": "`_typedDataSignFields` keeps SmartSession's `eip712Domain()` fields, then sets `verifyingContract` to `msg.sender`. A signature recovered against the module no longer matches account A or account B, so B does not pay 1,000 USDC.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/erc7579/smartsessions/pull/77",
+    "note": "Cantina recommended ignoring the verifyingContract from SmartSession.eip712Domain() and setting address verifyingContract = msg.sender in _typedDataSignFields. Rhinestone first overwrote the fallback domain the same way (PR 64, commit d8897e5), then shipped PR 77: _typedDataSignFields reads EIP712(msg.sender).eip712Domain(), so the nested hash uses the account's domain. This reduction has no account EIP-712 domain, and Exploit calls accept directly, so the patch applies the verifyingContract bind as msg.sender and leaves name, version, and chain id as SmartSession's. SmartSessionFixed is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42064-erc-7739-does-not-use-correct-verifyingcontract-address-cant.sol",
+      "patched": "patch/src/test/42064-erc-7739-does-not-use-correct-verifyingcontract-address-cant.sol"
+    }
+  ],
+  "test": "test/42064-erc-7739-does-not-use-correct-verifyingcontract-address-cant_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "account A rejected its signature",
+    "label": "Reverts with account A rejected its signature: the module-bound signature fails, and account B keeps 1,000 USDC"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/42064-erc-7739-does-not-use-correct-verifyingcontract-address-cant.sol",
+    "line": 86,
+    "title": "Fix: verifyingContract is the caller, not SmartSession",
+    "text": "_typedDataSignFields overwrites verifyingContract with msg.sender. Exploit is the caller of accept, so the digest is bound to Exploit rather than the module. The precomputed module signature does not recover SIGNER."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/42064-erc-7739-does-not-use-correct-verifyingcontract-address-cant.sol",
+      "line": 220,
+      "title": "Same attack: account A's signature is checked",
+      "text": "run() still calls accept with account A, the recipient, and 1,000 USDC. The account argument is still unused; the digest now depends on the caller."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42064-erc-7739-does-not-use-correct-verifyingcontract-address-cant.sol",
+      "line": 105,
+      "title": "The digest is built from the typed-data fields",
+      "text": "transferDigest asks _typedDataSignFields for the verifying contract that will go into the domain."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42064-erc-7739-does-not-use-correct-verifyingcontract-address-cant.sol",
+      "line": 86,
+      "title": "Fix: verifyingContract is msg.sender",
+      "text": "eip712Domain still returns the module address, then the new assignment replaces it with msg.sender. The nested hash is no longer the same for every caller."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42064-erc-7739-does-not-use-correct-verifyingcontract-address-cant.sol",
+      "line": 124,
+      "title": "ecrecover does not return the shared signer",
+      "text": "The signature was made over verifyingContract = SmartSession. Recovery against the caller-bound digest does not yield SIGNER, so accept returns false. run() then reverts with account A rejected its signature. Account B is not called, the recipient balance stays 0, and both accounts still hold 1,000 USDC."
+    }
+  ]
+}

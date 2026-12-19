@@ -1,0 +1,41 @@
+--- a/test/41817-h-7-when-bad-debt-is-accumulated-the-loss-is-not-shared-amon.sol
++++ b/test/41817-h-7-when-bad-debt-is-accumulated-the-loss-is-not-shared-amon.sol
+@@ -43,6 +43,8 @@
+     TokenB public immutable token;
+     mapping(address => uint256) public liquidityIndex;
+     mapping(address => mapping(address => uint256)) public aToken;
++    // Appended. The model books shares in setSupply, which is this pool's supply path.
++    mapping(address => uint256) internal totalShares;
+ 
+     constructor(TokenB _token) {
+         token = _token;
+@@ -53,17 +55,26 @@
+     }
+ 
+     function setSupply(address asset, address user, uint256 shares) external {
++        uint256 prev = aToken[asset][user];
++        totalShares[asset] = totalShares[asset] + shares - prev;
+         aToken[asset][user] = shares;
+     }
+ 
+     function withdrawSimple(address asset, address to, uint256 amount) external returns (uint256) {
+         uint256 shares = aToken[asset][to];
+-        // @> VULN: assets are shares * liquidityIndex, which still prices deposits as if the bad debt did not exist
+-        uint256 maxAssets = shares * liquidityIndex[asset] / RAY;
++        uint256 supply = totalShares[asset];
++        uint256 index = liquidityIndex[asset];
++        if (supply != 0) {
++            uint256 backed = token.balanceOf(address(this)) * RAY / supply;
++            // FIX: cash below shares * index is the unpaid borrow. Rebase the index so every supplier is quoted the same fraction.
++            if (backed < index) liquidityIndex[asset] = index = backed;
++        }
++        uint256 maxAssets = shares * index / RAY;
+         require(amount <= maxAssets, "max");
+         require(token.balanceOf(address(this)) >= amount, "cash");
+-        uint256 burned = amount * RAY / liquidityIndex[asset];
++        uint256 burned = amount * RAY / index;
+         aToken[asset][to] = shares - burned;
++        totalShares[asset] = supply - burned;
+         require(token.transfer(to, amount), "pay");
+         return amount;
+     }

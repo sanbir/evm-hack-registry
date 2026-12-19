@@ -1,0 +1,13 @@
+--- a/test/41762-h-24-incorrect-index-handling-in-checkpoint-creation-leads-t.sol
++++ b/test/41762-h-24-incorrect-index-handling-in-checkpoint-creation-leads-t.sol
+@@ -84,8 +84,8 @@
+         }
+         if (checkpoint.timestamp == collectionCheckpoints[_collection][index_ - 1].timestamp) {
+             collectionCheckpoints[_collection][index_ - 1].compoundedFactor = checkpoint.compoundedFactor;
+-            // @> VULN: returns the length even though no new checkpoint was pushed
+-            return index_;
++            // Same timestamp updates the existing slot, so the index is length minus one.
++            return index_ - 1;
+         }
+         collectionCheckpoints[_collection].push(checkpoint);
+         return index_;
