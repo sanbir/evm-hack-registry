@@ -51,6 +51,42 @@ sequenceDiagram
     Note over A,P: Attacker nets +97.46 VADER + 7.68 USDC<br/>Pool native drained 1000 -> 902.5
 ```
 
+## Fix
+
+**Price synth mint and burn from a 30-minute cumulative TWAP.** `mintSynth` and `burnSynth` still call `VaderMath.calculateSwap`, but the reserve inputs now come from a 30-minute average of the pair's `priceCumulative` values. `mintSynth` and `burnSynth` keep their selectors. A `SynthTwapObservation` mapping is appended after `queueActive`.
+
+```diff
++        (uint256 reserveNative, uint256 reserveForeign) = _synthTwapReserves(
++            foreignAsset
++        );
++
+         amountSynth = VaderMath.calculateSwap(
+             nativeDeposit,
+             reserveNative,
+             reserveForeign
+         );
+```
+
+The same TWAP reserve read is used in `burnSynth`. `_synthTwapReserves` rebuilds the current cumulative prices, requires a 30-minute window, and converts the average foreign-per-native price into the `calculateSwap` reserves.
+
+**Why it stops the exploit.** The recorded run seeds the pool and then calls `mintFungible` and `mintSynth` with no 30-minute history. `mintSynth` reverts with `VaderPoolV2: Synth TWAP not ready`. The run rolls back, the attacker extracts 0, and the pool still holds 1000 native. Leaving a moved reserve in place and minting 10 minutes later still reverts for the same reason, so that later spot cannot set the mint amount.
+
+**Provenance.** Finding H-02 recommends preventing synth minting or tying the rate to a manipulation-resistant oracle ([C4 2021-11 Vader](https://code4rena.com/reports/2021-11-vader)). The sponsor asked for a test and shipped no synth-pricing change; the December 2021 contest still priced `mintSynth`/`burnSynth` off spot reserves, and later `vader-protocol-v2` dropped synths from the pool. The patch keeps mint and burn and prices them from a 30-minute TWAP of the existing `priceCumulative` accumulators. After that window, 100 native minted 82.644 synths and, after another window, redeemed 77.560 native.
+
+**Verified with Foundry.** Patched sources: [patch/src/test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain.sol](patch/src/test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain.sol). Test: [test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain_patch.sol](test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain_patch.sol).
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_manipulated_synth_redemption_drains_pool_native` (control, original code) | PASS: attacker +97.46 native and +7.68 foreign; pool native 1000 → 902.54 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `VaderPoolV2: Synth TWAP not ready`; pool native stays 1000; attacker balances unchanged. After a lopsided deposit left in place for 10 minutes, `mintSynth` still reverts and no synths are minted |
+| `test_patched_mintAndBurnSynthStillWork` (honest mint and burn) | PASS: after the 30-minute window, 100 native mints 82.644 synths and redeems 77.560 native |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed pool. "Go to the fix" stops on the TWAP readiness check inside `mintSynth`.
+
 ## Reproduction
 
 ```bash

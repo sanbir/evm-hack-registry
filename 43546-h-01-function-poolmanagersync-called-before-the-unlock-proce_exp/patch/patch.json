@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Unlock first, then sync and transfer inside the callback",
+  "summary": "`rebalanceOrderPostHook` now calls `unlock` first. `sync` and the transfer of the order output run in `unlockCallback` while the lock is open, so the 60 tokens reach the pool instead of sticking on the hook.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Bunniapp/bunni-v2/commit/a8497a93b08533f3577bb19d2b6b1e536ff3b015",
+    "note": "Pashov H-01 recommended moving `poolManager.sync` and the `safeTransfer` into the `REBALANCE_POSTHOOK` callback. Bunni shipped that move in commit a8497a9 (parent 7faae47, the audited tree). The patch applies that same reorder to this reduction: the post-hook only unlocks; the callback syncs and transfers."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43546-h-01-function-poolmanagersync-called-before-the-unlock-proce.sol",
+      "patched": "patch/src/test/43546-h-01-function-poolmanagersync-called-before-the-unlock-proce.sol"
+    }
+  ],
+  "test": "test/43546-h-01-function-poolmanagersync-called-before-the-unlock-proce_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "rebalanced",
+    "label": "Reverts with rebalanced: unlock opens the lock, sync and the transfer run, and run() hits its success-path revert instead of leaving 60 on the hook"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/43546-h-01-function-poolmanagersync-called-before-the-unlock-proce.sol",
+    "line": 97,
+    "title": "Fix: sync runs inside the unlock callback",
+    "text": "unlock has already set unlocked to true, so onlyWhenUnlocked lets sync record the pool's current token balance. The transfer of the 60 output then runs while the lock is still open."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43546-h-01-function-poolmanagersync-called-before-the-unlock-proce.sol",
+      "line": 120,
+      "title": "Same setup: 60 of order output is minted to the hook",
+      "text": "run() still mints 60 ether to the hook. That is the balance the post-hook is supposed to push into the pool manager."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/43546-h-01-function-poolmanagersync-called-before-the-unlock-proce.sol",
+      "line": 87,
+      "title": "The hook records the output amount",
+      "text": "setOutput stores 60 ether as orderOutputAmount, the same as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/43546-h-01-function-poolmanagersync-called-before-the-unlock-proce.sol",
+      "line": 92,
+      "title": "The post-hook unlocks first",
+      "text": "rebalanceOrderPostHook no longer calls sync while the lock is closed. It calls unlock with the recorded output amount."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/43546-h-01-function-poolmanagersync-called-before-the-unlock-proce.sol",
+      "line": 65,
+      "title": "unlock opens the lock and calls the hook",
+      "text": "PoolManager sets unlocked to true and invokes unlockCallback on the hook. sync is now a legal call."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/43546-h-01-function-poolmanagersync-called-before-the-unlock-proce.sol",
+      "line": 97,
+      "title": "Fix: sync runs while the lock is open",
+      "text": "The callback syncs the token, then transfers the 60 output to the pool manager. onlyWhenUnlocked passes because unlock is still in progress."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43546-h-01-function-poolmanagersync-called-before-the-unlock-proce.sol",
+      "line": 123,
+      "title": "The post-hook succeeds, so run() reverts",
+      "text": "rebalanceOrderPostHook returns instead of reverting ManagerLocked. The try branch does revert(\"rebalanced\"), so the PoC's expected-revert path never runs and the 60 is not left stuck."
+    }
+  ]
+}

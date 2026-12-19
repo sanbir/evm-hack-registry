@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Read the receipt owner without reverting after the receipt is burned",
+  "summary": "`getDataByReceipt` now reads `_owner[receiptID]` instead of calling `ownerOf`. A burned receipt has owner 0, so the view still returns `decimals` and the lender claim can pay the 100 AERO.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sherlock-audit/2024-10-debita-judging/issues/156",
+    "note": "Sherlock issue 156 records Debita's fix as DebitaFinance/Debita-V3-Contracts commit 8eb4deaff92b143dfb838f0eda8c5adeca2fac8c. That repository is no longer public, and the live Optimism receipt 0x86a7f66a2b466423cfeacdcdc88ba5e2724ce7d2 is unverified. On that deployment ownerOf(2) reverts with ERC721NonexistentToken(2) while getDataByReceipt(2) returns decimals 18 and OwnerIsManager false. The finding's first mitigation is to handle the missing-token case in getDataByReceipt. The patch does that in this PoC by reading the stored owner, which is 0 after burnReceipt. The PoC control LoanFixed reads decimals from the token; that is the finding's second option and is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44224-h-1-lenders-and-borrowers-can-not-claim-liquidation-token-af.sol",
+      "patched": "patch/src/test/44224-h-1-lenders-and-borrowers-can-not-claim-liquidation-token-af.sol"
+    }
+  ],
+  "test": "test/44224-h-1-lenders-and-borrowers-can-not-claim-liquidation-token-af_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "claim",
+    "label": "Reverts with claim: getDataByReceipt succeeds after the burn, the lender is paid 100 AERO, and the exploit's require(claimReverted) fails"
+  },
+  "fix": {
+    "contract": "0x2483dd55463bc3c6897228afb18ba8403819a142",
+    "file": "test/44224-h-1-lenders-and-borrowers-can-not-claim-liquidation-token-af.sol",
+    "line": 85,
+    "title": "Fix: the burned receipt's owner is read as 0",
+    "text": "getDataByReceipt reads _owner[receiptID] instead of ownerOf. After burnReceipt that slot is 0, so the view returns decimals 18 and OwnerIsManager false instead of reverting."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 195,
+      "title": "Same attack: the buyer pays 100 AERO into the loan",
+      "text": "run() starts as before. buyAuction pulls 100 AERO, the amount the lender is supposed to claim."
+    },
+    {
+      "contract": "0xddc8a5a43ceb2d176ec6b760484287d6ac305311",
+      "file": "test/44224-h-1-lenders-and-borrowers-can-not-claim-liquidation-token-af.sol",
+      "line": 134,
+      "title": "The loan records 100 AERO as claimable",
+      "text": "liquidation is set to 100 ether. Nothing has been paid to the lender yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "The buyer withdraws the veNFT",
+      "text": "withdraw still checks that the buyer owns the receipt, then burns it."
+    },
+    {
+      "contract": "0x2483dd55463bc3c6897228afb18ba8403819a142",
+      "file": "test/44224-h-1-lenders-and-borrowers-can-not-claim-liquidation-token-af.sol",
+      "line": 76,
+      "title": "burnReceipt clears the receipt owner",
+      "text": "onlyVault passes. The stored owner of receipt 1 is written to 0."
+    },
+    {
+      "contract": "0x2483dd55463bc3c6897228afb18ba8403819a142",
+      "file": "test/44224-h-1-lenders-and-borrowers-can-not-claim-liquidation-token-af.sol",
+      "line": 85,
+      "title": "Fix: the owner read no longer reverts",
+      "text": "claimCollateralAsLender asks getDataByReceipt for decimals. The stored owner is 0, so the view returns instead of reverting on ownerOf."
+    },
+    {
+      "contract": "0xddc8a5a43ceb2d176ec6b760484287d6ac305311",
+      "file": "test/44224-h-1-lenders-and-borrowers-can-not-claim-liquidation-token-af.sol",
+      "line": 143,
+      "title": "The lender is paid the 100 AERO",
+      "text": "decimals is 18, so the claim transfers the liquidation balance to the lender and sets claimed."
+    },
+    {
+      "contract": "exploit",
+      "line": 202,
+      "title": "The run reverts because the claim did not revert",
+      "text": "The exploit requires claimReverted. The claim succeeded, so require(claimReverted, \"claim\") reverts and the whole run is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Skip the prepared-burn reset when the transferred amount is zero",
+  "summary": "`_afterTokenTransfer` now resets `poolSharesPreparedToWithdrawForLender` and `poolSharesPreparedTimestamp` only when `amount > 0`, as Teller shipped. A 0-value `transferFrom` still succeeds, but it no longer clears a finished withdrawal, so the victim's burn can pay the 100 underlying.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/teller-protocol/teller-protocol-v2-audit-2024/pull/76",
+    "note": "Sherlock issue 24 recommended skipping the hook when amount is 0. Teller shipped that check in PR #76 (commit 05bc06a): `_afterTokenTransfer` wraps the two resets in `if (amount > 0)`. The patch applies that same guard to this PoC's hook and names the previously unused `amount` parameter. The PoC's own `LenderCommitmentGroupSharesFixed` control rejects `amount == 0` in `transferFrom`; that is not the protocol fix and is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44213-h-1-lender-group-members-can-be-prevented-from-burning-their.sol",
+      "patched": "patch/src/test/44213-h-1-lender-group-members-can-be-prevented-from-burning-their.sol"
+    }
+  ],
+  "test": "test/44213-h-1-lender-group-members-can-be-prevented-from-burning-their_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "prepared amount cleared",
+    "label": "Reverts with prepared amount cleared: the 0-transfer leaves the prepare intact, so 100 underlying is no longer locked"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/44213-h-1-lender-group-members-can-be-prevented-from-burning-their.sol",
+    "line": 78,
+    "title": "Fix: a zero amount skips the prepared-burn reset",
+    "text": "_afterTokenTransfer now enters the reset only when amount > 0. The attack's transferFrom of 0 still runs the hook, but amount is 0, so poolSharesPreparedToWithdrawForLender stays 100 ether and the timestamp stays 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "Same attack: the victim already prepared 100 shares",
+      "text": "run() starts as before. The prepared amount is 100 ether and the timestamp is 0, the stand-in for a delay that already elapsed."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "transferFrom of 0 is sent with no allowance",
+      "text": "The attacker still calls transferFrom(victim, victim, 0). OpenZeppelin-style ERC-20 4.8 still accepts amount 0 when the allowance is 0."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/44213-h-1-lender-group-members-can-be-prevented-from-burning-their.sol",
+      "line": 61,
+      "title": "A zero amount still passes the allowance check",
+      "text": "allowance is 0 and amount is 0, so transferFrom does not revert. The hook still runs."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/44213-h-1-lender-group-members-can-be-prevented-from-burning-their.sol",
+      "line": 78,
+      "title": "Fix: amount > 0 is false, the reset is skipped",
+      "text": "The new check fails for amount 0. The prepared amount stays 100 ether and the timestamp stays 0, so the elapsed delay is still valid."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "The run reverts because the prepare was not cleared",
+      "text": "The exploit requires poolSharesPreparedToWithdrawForLender[victim] == 0. It is still 100 ether, so run() reverts with prepared amount cleared. The victim's burn can still pay the 100 underlying."
+    }
+  ]
+}

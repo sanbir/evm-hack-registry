@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit a failed withdraw payout instead of reverting the cash-out",
+  "summary": "`withdraw` now closes the receipt and decrements `totalDepositsWei` before paying out. A reward or deposit transfer that returns false or reverts is credited in `claimable` instead of reverting the whole call, so one non-receivable depositor can no longer keep `totalDepositsWei` above 0.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/code-423n4/2022-05-factorydao/pull/2",
+    "note": "Code4rena recommended allowing withdrawExcessRewards after a timeout. FactoryDAO's unmerged PR 2 (cited as the resolution of issue 57) added withdrawEmergency and kept the totalDepositsWei == 0 gate; withdraw still reverted when a transfer paid 0. That new function is never called by this PoC's Exploit.run(), and a user who simply refuses to exit still leaves deposits counted. The sponsor's first comment was to wrap transfers in try/catch. This PoC's MockERC20 returns false on blacklist rather than reverting, so the patch checks the return value and credits a pull claim. Layout appends claimable; existing selectors are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42551-h-02-dos-blacklisted-user-may-prevent-withdrawexcessrewards.sol",
+      "patched": "patch/src/test/42551-h-02-dos-blacklisted-user-may-prevent-withdrawexcessrewards.sol"
+    }
+  ],
+  "test": "test/42551-h-02-dos-blacklisted-user-may-prevent-withdrawexcessrewards_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "attacker withdraw must fail",
+    "label": "Reverts with attacker withdraw must fail: the blacklisted cash-out succeeds, totalDepositsWei can reach 0, and excess rewards are no longer locked"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 171,
+    "occurrence": 3,
+    "title": "Fix: the failed reward payout is credited, not reverted",
+    "text": "The reward token returns false because the attacker is blacklisted. _payOrCredit stores that amount in claimable instead of flipping a success flag, so withdraw finishes, the receipt closes, and totalDepositsWei drops by the 1 wei deposit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 255,
+      "title": "Same attack: the attacker is blacklisted",
+      "text": "run() starts as before. The attacker deposited 1 wei and is now unable to receive the reward token."
+    },
+    {
+      "contract": "exploit",
+      "line": 258,
+      "title": "The honest user still withdraws",
+      "text": "The honest cash-out pays rewards and the 50e18 deposit. totalDepositsWei falls to the attacker's 1 wei."
+    },
+    {
+      "contract": "exploit",
+      "line": 263,
+      "title": "The attacker tries to withdraw",
+      "text": "attacker.withdraw still runs. On the original factory the failed reward transfer reverted the whole call."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 166,
+      "occurrence": 11,
+      "title": "The reward transfer still returns false",
+      "text": "The blacklist makes transfer return false. That failure is no longer AND-chained into a revert of withdraw."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 171,
+      "occurrence": 3,
+      "title": "Fix: the unpaid rewards are credited",
+      "text": "claimable records the failed payout. The receipt is already closed and totalDepositsWei is 0, so withdrawExcessRewards is no longer blocked."
+    },
+    {
+      "contract": "exploit",
+      "line": 267,
+      "title": "The run's check that withdraw failed reverts",
+      "text": "attacker.withdraw succeeded, so require(!attackerOk) reverts with attacker withdraw must fail and the rest of the lock-up path never runs."
+    }
+  ]
+}

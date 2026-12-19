@@ -1,0 +1,34 @@
+--- a/test/43794-native-tokens-may-be-drained-from-margin-accounts-via-lack-o.sol
++++ b/test/43794-native-tokens-may-be-drained-from-margin-accounts-via-lack-o.sol
+@@ -36,9 +36,10 @@
+     function execute(Command calldata _cmd, bytes memory _encodedCmds) external {
+         Command[] memory cmdsToExecute = abi.decode(_encodedCmds, (Command[]));
+         uint256 n = cmdsToExecute.length;
+-        // @> VULN: the user command's value is forwarded. An ERC-20 swap does not refund it.
++        // FIX: Arkis PR #271. Compliance validates the command value. An ERC-20 swap
++        // does not spend native ETH, so a non-zero value is rejected (MismatchedEthValue).
++        require(_nativeValueAllowed(cmdsToExecute[n - 1].data, _cmd.value), "MismatchedEthValue");
+         cmdsToExecute[n - 1].value = _cmd.value;
+-        // FIX: compliance must reject a non-zero value on a call that does not spend native ETH.
+         address target = cmdsToExecute[n - 1].target;
+         uint256 value = cmdsToExecute[n - 1].value;
+         bytes memory data = cmdsToExecute[n - 1].data;
+@@ -47,6 +48,18 @@
+         require(ok, "call");
+     }
+ 
++    /// @dev Same rule as AbstractValidator.refundEth: the value must equal what the
++    ///      call spends. This reduced router has no selector that spends the account's ETH.
++    function _nativeValueAllowed(bytes memory data, uint256 value) private pure returns (bool) {
++        if (data.length >= 4) {
++            bytes4 selector = bytes4(data);
++            // Token-for-token swaps spend no ETH, matching refundEth(0).
++            if (selector == Router.swapExactTokensForTokens.selector) return value == 0;
++        }
++        // This reduced router has no margin-account selector that spends ETH.
++        return value == 0;
++    }
++
+     receive() external payable {}
+ }
+ 

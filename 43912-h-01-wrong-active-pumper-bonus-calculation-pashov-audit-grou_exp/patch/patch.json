@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the active-pumper bonus with a 100 denominator",
+  "summary": "`allocate` now multiplies the guardian bonus by `(100 + ACTIVE_PUMPERS_BONUS_PERCENTAGE) / 100`. The constant 3 is treated as 3 percent, so a 10000 ULTI bonus pays 10300 ULTI instead of 10003.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xf576e1f09e2eb4992d5ffdf68bec4ea489fa417d#code",
+    "note": "Pashov H-01 recommended changing the denominator from 10000 to 100. The ULTI GitHub repo is not publicly readable; the deployed verified ULTI contract at 0xf576e1f09e2eb4992d5ffdf68bec4ea489fa417d uses `bonus * (100 + ULTIShared.ACTIVE_PUMPERS_BONUS_PERCENTAGE) / 100`. The patch applies that shipped formula to this reduction's `allocate`."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43912-h-01-wrong-active-pumper-bonus-calculation-pashov-audit-grou.sol",
+      "patched": "patch/src/test/43912-h-01-wrong-active-pumper-bonus-calculation-pashov-audit-grou.sol"
+    }
+  ],
+  "test": "test/43912-h-01-wrong-active-pumper-bonus-calculation-pashov-audit-grou_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid",
+    "label": "Reverts with paid: allocate pays 10300 ULTI, so the run's check for the short 10003 ULTI fails and the pumper is not underpaid"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/43912-h-01-wrong-active-pumper-bonus-calculation-pashov-audit-grou.sol",
+    "line": 41,
+    "title": "Fix: the +3 bonus is scaled by 103 / 100",
+    "text": "allocate multiplies the 10000 ULTI guardian bonus by (100 + 3) / 100. The payout is 10300 ULTI, the 3 percent add-on the whitepaper names, instead of 10003."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43912-h-01-wrong-active-pumper-bonus-calculation-pashov-audit-grou.sol",
+      "line": 65,
+      "title": "Same run: mark the contributor as an active pumper",
+      "text": "run() starts as before. The bonus branch still runs only when the contributor is an active pumper and the guardian bonus is greater than 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/43912-h-01-wrong-active-pumper-bonus-calculation-pashov-audit-grou.sol",
+      "line": 36,
+      "title": "The active-pumper flag is stored",
+      "text": "ACTIVE_PUMPERS_BONUS_PERCENTAGE stays 3. The fix changes only the denominator that scales that 3."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43912-h-01-wrong-active-pumper-bonus-calculation-pashov-audit-grou.sol",
+      "line": 67,
+      "title": "Allocate a 10000 ULTI guardian bonus",
+      "text": "The promised payout is still 10000 * 103 / 100 = 10300 ULTI."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/43912-h-01-wrong-active-pumper-bonus-calculation-pashov-audit-grou.sol",
+      "line": 41,
+      "title": "Fix: bonus is scaled by 103 / 100",
+      "text": "10000 * 103 / 100 = 10300. The extra is 300 ULTI, the 3 percent add-on, not 3 ULTI."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/43912-h-01-wrong-active-pumper-bonus-calculation-pashov-audit-grou.sol",
+      "line": 45,
+      "title": "10300 ULTI is transferred to the pumper",
+      "text": "The distributor pays the full 10300 it was funded with. Nothing of the 3 percent bonus is left behind."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43912-h-01-wrong-active-pumper-bonus-calculation-pashov-audit-grou.sol",
+      "line": 70,
+      "title": "The short 10003 payout never appears",
+      "text": "The run requires lastPaid to be the short 10003 ULTI. It got 10300, so require(..., \"paid\") reverts and the whole run is rolled back: the pumper holds 0 ULTI and the distributor keeps its 10300."
+    }
+  ]
+}

@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove the lowest top contributor only when the depositor is a new entry",
+  "summary": "When the top-33 list is full, `_update` now `_insert`s the depositor first and `_remove`s `minContributor` only if that insert added a new key. An existing contributor's later deposit updates their row and leaves the lowest seat in place, so a 1-score sybil cannot take it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xf576e1f09e2eb4992d5ffdf68bec4ea489fa417d#code",
+    "note": "Pashov C-02 recommended `_topContributors.set` first and `_remove(minContributor)` only when set returned true (https://github.com/pashov/audits/blob/master/team/md/ULTI-security-review-November.md). The live ULTI contract at 0xf576e1f09e2eb4992d5ffdf68bec4ea489fa417d (Sourcify exact match, compiler 0.8.28) ships that check in `_updateTopContributors`: `if (_topContributors.set(...)) { _topContributors.remove(minContributorAddress[cycle]); }`. The GitHub tree named as the fixes-review commit (ulti-org/ulti-protocol-contract @ f603232) is not publicly reachable. The live function also recomputes the minimum by scanning the map; this reduction never did that, including in its own `fixedMode` control, so the patch takes only the membership check that stops this finding. The `fixedMode` branch is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43911-c-02-the-lowest-contributor-of-the-top-contributors-list-can.sol",
+      "patched": "patch/src/test/43911-c-02-the-lowest-contributor-of-the-top-contributors-list-can.sol"
+    }
+  ],
+  "test": "test/43911-c-02-the-lowest-contributor-of-the-top-contributors-list-can_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "lowest was not removed",
+    "label": "Reverts with lowest was not removed: the 968-score seat stays, the sybil is unpaid, and the 3300 ULTI pool is untouched"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/43911-c-02-the-lowest-contributor-of-the-top-contributors-list-can.sol",
+    "line": 78,
+    "title": "Fix: an existing contributor does not evict the lowest seat",
+    "text": "`_insert` updates the caller's existing row and returns `added = false`, so `_remove(doomed)` is skipped. The list stays at 33, address 32 with score 968 remains seated, and `kicked` stays unset."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43911-c-02-the-lowest-contributor-of-the-top-contributors-list-can.sol",
+      "line": 151,
+      "title": "Same attack: the list starts with the caller",
+      "text": "The caller deposits a score of 1_000_000. Thirty-two more contributors are seeded. The full list is 33. The lowest is address 32 with a score of 968."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43911-c-02-the-lowest-contributor-of-the-top-contributors-list-can.sol",
+      "line": 155,
+      "title": "The same caller deposits 1 more",
+      "text": "Their score is already the highest on the list. This deposit should only update that row."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/43911-c-02-the-lowest-contributor-of-the-top-contributors-list-can.sol",
+      "line": 78,
+      "title": "Fix: the lowest seat is not removed",
+      "text": "`_insert` finds the caller already seated, so `added` is false and `_remove` does not run. Length stays 33 and address 32 is still the minimum."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43911-c-02-the-lowest-contributor-of-the-top-contributors-list-can.sol",
+      "line": 156,
+      "title": "A fresh sybil still deposits 1",
+      "text": "The sybil tries to take a seat with a score of 1, the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/43911-c-02-the-lowest-contributor-of-the-top-contributors-list-can.sol",
+      "line": 132,
+      "title": "The sybil calls deposit for 1",
+      "text": "Length is still 33, so this deposit is compared against the minimum of 968 rather than filling an open seat."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/43911-c-02-the-lowest-contributor-of-the-top-contributors-list-can.sol",
+      "line": 69,
+      "occurrence": 3,
+      "title": "The full list rejects the score of 1",
+      "text": "Length is still 33 and 1 is not above the minimum of 968, so the sybil is not inserted."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43911-c-02-the-lowest-contributor-of-the-top-contributors-list-can.sol",
+      "line": 158,
+      "title": "run() reverts: the lowest seat was not removed",
+      "text": "`require(board.kicked() == VICTIM)` fails because nobody was kicked. The revert rolls back the deposits and the bonus payout: the board still holds 3300 ULTI and the sybil holds 0."
+    }
+  ]
+}

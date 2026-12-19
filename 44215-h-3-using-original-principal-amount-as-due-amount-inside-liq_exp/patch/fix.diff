@@ -1,0 +1,11 @@
+--- a/test/44215-h-3-using-original-principal-amount-as-due-amount-inside-liq.sol
++++ b/test/44215-h-3-using-original-principal-amount-as-due-amount-inside-liq.sol
+@@ -62,7 +62,7 @@
+     }
+ 
+     function _getAmountOwedForBid(uint256 bidId) internal view returns (uint256 amountDue) {
+-        amountDue = principal[bidId]; // @> VULN: S4 original principal, not principal minus repaidPrincipal
++        amountDue = principal[bidId] - repaidPrincipal[bidId]; // FIX: remaining unpaid principal
+     }
+ 
+     function liquidateDefaultedLoanWithIncentive(uint256 bidId, uint256 settlement) external {

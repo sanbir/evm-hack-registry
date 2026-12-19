@@ -1,0 +1,13 @@
+--- a/test/43031-h-08-function-withdraweth-from-giantmevandfeespool-can-steal.sol
++++ b/test/43031-h-08-function-withdraweth-from-giantmevandfeespool-can-steal.sol
+@@ -164,8 +164,8 @@
+         require(lpTokenETH.balanceOf(msg.sender) >= _amount, "Invalid balance");
+         require(idleETH >= _amount, "Come back later or withdraw less ETH");
+ 
+-        idleETH -= _amount; // @> VULN: decremented BEFORE the burn below, so the reward-accrual hook (triggered by burn) sees an inflated totalRewardsReceived()
+-        lpTokenETH.burn(msg.sender, _amount);
++        lpTokenETH.burn(msg.sender, _amount); // FIX: burn first so the reward-accrual hook sees idleETH still including this withdrawal
++        idleETH -= _amount;
+         (bool success, ) = msg.sender.call{value: _amount}("");
+         require(success, "Failed to transfer ETH");
+         // FIX (per report): move `idleETH -= _amount` to AFTER lpTokenETH.burn(...)

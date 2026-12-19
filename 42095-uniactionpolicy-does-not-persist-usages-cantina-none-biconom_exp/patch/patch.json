@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Persist UniActionPolicy usage by writing the storage rule",
+  "summary": "`check` now takes `ParamRule storage` and is no longer `view`, as Rhinestone shipped in PR 76. `checkAction` passes the stored rule instead of a memory copy, so `used` accumulates and a second 60 USD spend fails the 100 USD limit.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/erc7579/smartsessions/pull/76",
+    "note": "Cantina recommended changing check() to take storage and drop view. Rhinestone shipped that signature change in PR 76 (commit d3aba44). In the real contract checkAction already passed a storage rule through UniActionLib. This PoC copied the rule into memory first, so the patch also loads ParamRule storage and drops view on checkAction; otherwise the storage parameter would not compile."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42095-uniactionpolicy-does-not-persist-usages-cantina-none-biconom.sol",
+      "patched": "patch/src/test/42095-uniactionpolicy-does-not-persist-usages-cantina-none-biconom.sol"
+    }
+  ],
+  "test": "test/42095-uniactionpolicy-does-not-persist-usages-cantina-none-biconom_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "limit",
+    "label": "Reverts with limit: the second 60 USD spend is refused and run() rolls back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/42095-uniactionpolicy-does-not-persist-usages-cantina-none-biconom.sol",
+    "line": 89,
+    "title": "Fix: the second spend sees the stored 60 and fails the limit",
+    "text": "The first spend wrote used = 60 into storage. The second spend adds 60 again, 60 + 60 is over the 100 limit, and check returns false. checkAction reports failure and spend reverts with limit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/42095-uniactionpolicy-does-not-persist-usages-cantina-none-biconom.sol",
+      "line": 127,
+      "title": "Same attack: the account holds 120 USD",
+      "text": "run() starts as before. The policy limit will be 100 USD, and the spender will try two 60 USD transfers."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42095-uniactionpolicy-does-not-persist-usages-cantina-none-biconom.sol",
+      "line": 128,
+      "title": "The spending limit is set to 100 USD",
+      "text": "initialize stores limit 100 and used 0. The amount argument sits at calldata offset 32."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42095-uniactionpolicy-does-not-persist-usages-cantina-none-biconom.sol",
+      "line": 129,
+      "title": "The first spend is 60 USD",
+      "text": "60 is under the 100 limit. The check now reads the storage rule, so a successful spend can write used."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42095-uniactionpolicy-does-not-persist-usages-cantina-none-biconom.sol",
+      "line": 92,
+      "title": "Fix: used is written to storage",
+      "text": "check adds 60 to the storage rule. used() will read 60 on the next call instead of 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/42095-uniactionpolicy-does-not-persist-usages-cantina-none-biconom.sol",
+      "line": 111,
+      "title": "The account transfers the first 60 USD",
+      "text": "checkAction returned success, so the account sends 60 USD. 60 USD remains, and stored used is 60."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42095-uniactionpolicy-does-not-persist-usages-cantina-none-biconom.sol",
+      "line": 130,
+      "title": "The second spend of 60 USD is attempted",
+      "text": "The spender asks for another 60 USD. Stored used is 60, so this call is judged against the remaining 40."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42095-uniactionpolicy-does-not-persist-usages-cantina-none-biconom.sol",
+      "line": 89,
+      "title": "Fix: 60 + 60 exceeds the 100 limit",
+      "text": "used is 60, so 60 + 60 is over 100. check returns false, spend reverts with limit, and run() rolls back. The spender receives nothing."
+    }
+  ]
+}

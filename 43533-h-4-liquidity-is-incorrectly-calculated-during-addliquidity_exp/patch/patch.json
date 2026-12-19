@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Quote addLiquidity from the USD amount, not pool liquidity over the USD balance",
+  "summary": "`_addLiquidity` now quotes `liquidity = usdAmount * 1e18 / pool.USD_PER_LIQ()`, the reduced-model form of the `LiquidityAmounts.getLiquidityForAmounts` quote Axion shipped. A one-sided BOOST mint can still raise in-range liquidity, but the 1,000 USD add asks for 1,000 liquidity, the mint spends that 1,000 USD, and the AMO is empty.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AXION-MONEY/liquidity-amo/commit/324310cbd1dac8471203df632a74920c30e632a9",
+    "note": "Sherlock issue 280 recommended Uniswap V3 LiquidityAmounts.getLiquidityForAmounts. Axion shipped that in commit 324310c ('resolve issue 280'): _addLiquidity calls _getLiquidityForUsdAmount, which reads slot0 and the tick range and quotes with LiquidityAmounts. PR #12 was closed on GitHub without a merge click, but the same commit was merged into release/resolved_issues (6fcffd3) and current main V3AMO still quotes that way. This reduction has no ticks or slot0; the pool charges 1 USD per liquidity, so the patch quotes liquidity from usdAmount and pool.USD_PER_LIQ(), matching the control's getLiquidityForAmount1. The commit's mint-callback rewrite, deadline removal, and InsufficientTokenSpent check are left out: this pool still pulls via transferFrom, and those changes are not required to stop the inflated quote."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43533-h-4-liquidity-is-incorrectly-calculated-during-addliquidity.sol",
+      "patched": "patch/src/test/43533-h-4-liquidity-is-incorrectly-calculated-during-addliquidity.sol"
+    }
+  ],
+  "test": "test/43533-h-4-liquidity-is-incorrectly-calculated-during-addliquidity_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "liq",
+    "label": "Reverts with liq: the quote is 1,000, the mint spends the 1,000 USD, and pool liquidity is 5,000 so the run's check for 4,000 fails"
+  },
+  "fix": {
+    "contract": "0x4c076bb6d1c613f5e0f67ccb7b4f2ebf5a9dbb3a",
+    "line": 113,
+    "title": "Fix: the quote is 1,000 liquidity for 1,000 USD",
+    "text": "_addLiquidity now sets liquidity from usdAmount and the pool's 1 USD per liquidity price. After the one-sided mint, in-range liquidity is 4,000 and the pool still holds 1,000 USD, but the quote is 1,000, which the AMO's 1,000 USD can pay."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "Same attack: the attacker mints 3,000 BOOST",
+      "text": "run() starts exactly as before. The next mint is one-sided and will not deposit USD."
+    },
+    {
+      "contract": "exploit",
+      "line": 170,
+      "title": "3,000 liquidity is added with BOOST only",
+      "text": "pool.liquidity goes from 1,000 to 4,000. usd.balanceOf(pool) stays 1,000. The patched quote no longer reads those two values."
+    },
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "addLiquidity is called with the full 1,000 USD",
+      "text": "The AMO still mints 1,000 BOOST and approves 1,000 USD and 1,000 BOOST, then computes the liquidity quote."
+    },
+    {
+      "contract": "0x4c076bb6d1c613f5e0f67ccb7b4f2ebf5a9dbb3a",
+      "line": 113,
+      "title": "Fix: the quote is 1,000, not 4,000",
+      "text": "liquidity = 1,000 * 1e18 / 1e18 = 1,000. The old formula 1,000 * 4,000 / 1,000 is gone, so the one-sided position cannot inflate the quote."
+    },
+    {
+      "contract": "0x4c076bb6d1c613f5e0f67ccb7b4f2ebf5a9dbb3a",
+      "line": 115,
+      "title": "The mint spends 1,000 USD and succeeds",
+      "text": "The pool charges 1 USD per liquidity. 1,000 liquidity needs 1,000 USD, which the AMO approved, so the pull succeeds and the pool's USD balance becomes 2,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "The run's check for liquidity 4,000 reverts",
+      "text": "The mint added 1,000 liquidity, so pool.liquidity is 5,000. require(pool.liquidity() == 4000 ether, \"liq\") reverts, and the whole run rolls back: the AMO holds 0 USD and the pool is back at 1,000 USD."
+    }
+  ]
+}

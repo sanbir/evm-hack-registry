@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bind userOpHash into the enable-mode signature digest",
+  "summary": "`_getEnableModeDataHash` now hashes `moduleType` and `userOpHash` with the module and init data, as Biconomy shipped in Nexus. A signature for one user operation no longer validates a later operation, so the replay cannot reinstall the module.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/bcnmy/nexus/commit/9b0ce25484e82f152aab1259b6de92f906b3d771",
+    "note": "Spearbit recommended signing over userOpHash (finding 43810). Biconomy shipped that in PR 112, commit 9b0ce25: MODULE_ENABLE_MODE_TYPE_HASH covers module, moduleType, userOpHash and initDataHash, and _enableMode passes userOpHash into the digest. The patch applies that hash to this reduction's Account. moduleType is the constant 2 already used by the PoC's AccountFixed control. preview() and Exploit.run() pass the first userOpHash so the honest first enable still matches the signature the owner gives."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43810-enable-mode-signature-can-be-replayed-spearbit-none-biconomy.sol",
+      "patched": "patch/src/test/43810-enable-mode-signature-can-be-replayed-spearbit-none-biconomy.sol"
+    }
+  ],
+  "test": "test/43810-enable-mode-signature-can-be-replayed-spearbit-none-biconomy_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "EnableModeSigError",
+    "label": "Reverts with EnableModeSigError: the replayed signature does not match HASH_B, the module stays uninstalled, and the 1000 USDC never leaves"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "file": "test/43810-enable-mode-signature-can-be-replayed-spearbit-none-biconomy.sol",
+    "line": 142,
+    "occurrence": 12,
+    "title": "Fix: the replayed signature no longer matches",
+    "text": "The second enableMode hashes HASH_B into the digest. The owner signed the HASH_A digest, so isValidSignatureWithSender does not return the ERC-1271 magic value and enableMode reverts EnableModeSigError. The module is not reinstalled and execute never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43810-enable-mode-signature-can-be-replayed-spearbit-none-biconomy.sol",
+      "line": 231,
+      "title": "Same attack: preview the enable-mode digest",
+      "text": "run() starts as before. The owner is about to sign the hash of the drainer module and the recipient init data, now also bound to HASH_A."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/43810-enable-mode-signature-can-be-replayed-spearbit-none-biconomy.sol",
+      "line": 120,
+      "title": "Fix: the digest now includes userOpHash",
+      "text": "MODULE_ENABLE_MODE_TYPE_HASH binds module, moduleType, userOpHash and keccak256(initData). HASH_A is part of the struct the owner signs."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43810-enable-mode-signature-can-be-replayed-spearbit-none-biconomy.sol",
+      "line": 234,
+      "title": "The first user operation still installs the module",
+      "text": "enableMode hashes HASH_A, the signature matches, and the module installs. The account is empty, so onInstall transfers nothing."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43810-enable-mode-signature-can-be-replayed-spearbit-none-biconomy.sol",
+      "line": 241,
+      "title": "1000 USDC arrives after the uninstall",
+      "text": "The owner has removed the module. The payroll lands on the account. The old signature is still the only one the owner gave."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43810-enable-mode-signature-can-be-replayed-spearbit-none-biconomy.sol",
+      "line": 242,
+      "title": "Replay the signature under HASH_B",
+      "text": "The second enable uses the same signature and init data with a different userOpHash, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/43810-enable-mode-signature-can-be-replayed-spearbit-none-biconomy.sol",
+      "line": 142,
+      "occurrence": 12,
+      "title": "Fix: EnableModeSigError, the funds stay",
+      "text": "The HASH_B digest does not match the HASH_A signature. enableMode reverts, the module stays uninstalled, and the 1000 USDC never moves. The revert unwinds the mint as well, so the patched run ends with the account empty and the attacker paid nothing."
+    }
+  ]
+}

@@ -50,6 +50,38 @@ sequenceDiagram
     Note over A: Attacker walks away with the victim's entire deposit
 ```
 
+## Fix
+
+**Pull mintFungible deposits from msg.sender, not a caller-supplied from.** `mintFungible` now `safeTransferFrom`s the native and foreign deposits from `msg.sender`. A caller who passes `from = victim` can no longer spend the victim's approvals. The `from` argument, the storage layout and the rest of the interface stay as they were.
+
+```diff
+-        nativeAsset.safeTransferFrom(from, address(this), nativeDeposit);
+-        foreignAsset.safeTransferFrom(from, address(this), foreignDeposit);
++        nativeAsset.safeTransferFrom(msg.sender, address(this), nativeDeposit);
++        foreignAsset.safeTransferFrom(msg.sender, address(this), foreignDeposit);
+         ...
+-        emit Mint(from, to, nativeDeposit, foreignDeposit);
++        emit Mint(msg.sender, to, nativeDeposit, foreignDeposit);
+```
+
+**Why it stops the exploit.** The run still calls `mintFungible(USDC, 100e18, 100e18, from = victim, to = exploit)`. The patched pull spends the exploit's VADER. The exploit never approved the pool, so the token reverts with `ERC20: insufficient allowance`. The victim keeps 100 VADER and 100 USDC, and the exploit holds 0 of each. On the original code the same call drained both victim balances and the attacker recovered 100 of each.
+
+**Provenance.** Code4rena H-14 recommended removing the `from` argument and transferring from `msg.sender` ([report](https://code4rena.com/reports/2021-11-vader)). Duplicate H-26 gave the same mitigation. Vader later added `onlyRouter` on `mintFungible` in [vader-protocol-v2 commit 42fb971](https://github.com/vetherasset/vader-protocol-v2/commit/42fb97108418766bbcbd3f51de613aa2445040cd); the matching router wrapper still forwarded a caller-supplied `from`. This PoC initializes the Exploit as the pool router, so `onlyRouter` would not stop the recorded attack. The patch keeps the `from` argument so the existing call still compiles, and pulls both deposits from `msg.sender` as H-14 recommended.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/42336-h-14-anyone-can-arbitrarily-mint-fungible-tokens-in-vaderpoo.sol](patch/src/test/42336-h-14-anyone-can-arbitrarily-mint-fungible-tokens-in-vaderpoo.sol); [test/42336-h-14-anyone-can-arbitrarily-mint-fungible-tokens-in-vaderpoo_patch.sol](test/42336-h-14-anyone-can-arbitrarily-mint-fungible-tokens-in-vaderpoo_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_attacker_steals_victim_liquidity_via_arbitrary_from` (control, original code) | PASS: victim native and foreign both drop to 0; attacker recovers 100 of each |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ERC20: insufficient allowance`; victim still holds 100 VADER and 100 USDC; exploit holds 0 of each |
+| `test_patched_honestMintAndBurnStillWork` (functionality) | PASS: an honest LP mints 100 LP from 100+100 and burns them back for 100 VADER and 100 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed pool. "Go to the fix" stops on line 1623, the `mintFungible` entry.
+
 ## Reproduction
 
 ```bash

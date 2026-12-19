@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accept a legitimate buy order as a Debita transfer counterparty",
+  "summary": "`TaxTokensReceipt.transferFrom` now also accepts `registry.isBuyOrderLegit` on `from` or `to`. `sellNFT` can move the receipt into the buy order, Alice is paid 1000, and the escrowed cash leaves the order.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-10-debita-judging/issues/560",
+    "note": "Sherlock issue 560 recommends adding IBuyOrderFactory.isBuyOrderLegit on both sides of TaxTokensReceipt.transferFrom. The issue is labeled Sponsor Confirmed and Won't Fix; no protocol fix commit was found. The PoC Registry stands in for the factories, so the patch adds isBuyOrderLegit there. The PoC has no buy-order factory, so BuyOrder's constructor marks itself the way buyOrderFactory.createBuyOrder sets isBuyOrderLegit."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44227-h-4-no-one-can-sell-taxtokensreceipts-nft-receipt-to-the-buy.sol",
+      "patched": "patch/src/test/44227-h-4-no-one-can-sell-taxtokensreceipts-nft-receipt-to-the-buy.sol"
+    }
+  ],
+  "test": "test/44227-h-4-no-one-can-sell-taxtokensreceipts-nft-receipt-to-the-buy_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "sale succeeded",
+    "label": "Reverts with sale succeeded: Alice sells receipt 1, is paid 1000, and the buy order's escrow is released"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "file": "test/44227-h-4-no-one-can-sell-taxtokensreceipts-nft-receipt-to-the-buy.sol",
+    "line": 75,
+    "title": "Fix: the buy order is a Debita receiver",
+    "text": "transferFrom now asks isBuyOrderLegit(to). The buy order was marked at construction, so the receiver check passes and sellNFT can take Alice's receipt."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/44227-h-4-no-one-can-sell-taxtokensreceipts-nft-receipt-to-the-buy.sol",
+      "line": 142,
+      "title": "Same run: Alice holds receipt 1",
+      "text": "run() starts as before. The TaxTokensReceipt is minted to the seller."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44227-h-4-no-one-can-sell-taxtokensreceipts-nft-receipt-to-the-buy.sol",
+      "line": 143,
+      "title": "Bob escrows 1000",
+      "text": "The buy order is funded and active, with the receipt as the wanted token."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44227-h-4-no-one-can-sell-taxtokensreceipts-nft-receipt-to-the-buy.sol",
+      "line": 148,
+      "title": "Alice calls sellNFT",
+      "text": "The order tries transferFrom from Alice into itself, the same call that used to revert."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/44227-h-4-no-one-can-sell-taxtokensreceipts-nft-receipt-to-the-buy.sol",
+      "line": 75,
+      "title": "Fix: the buy order is accepted",
+      "text": "isBuyOrderLegit(to) is true for this order, so the receiver side counts as Debita and the require no longer reverts."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44227-h-4-no-one-can-sell-taxtokensreceipts-nft-receipt-to-the-buy.sol",
+      "line": 154,
+      "title": "Alice is paid",
+      "text": "The sale is no longer caught. Alice's cash balance is 1000 and the receipt now belongs to the buy order."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44227-h-4-no-one-can-sell-taxtokensreceipts-nft-receipt-to-the-buy.sol",
+      "line": 156,
+      "title": "The run's buggy check reverts",
+      "text": "nftOwner is the buy order, not Alice. run() still requires saleReverted. The sale succeeded, so the call reverts with sale succeeded and the whole run is rolled back."
+    }
+  ]
+}

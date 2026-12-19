@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Evaluate the shipped unlocking formula so a 540-day vest unlocks 100%",
+  "summary": "`run()` now computes `2_000 + 8_000 * sqrt(unlockPeriod * S) / sqrt(540 days * S)`, the formula Superfluid shipped. At 540 days that is 10_000 BP (100% unlock, 0% penalty) instead of the hardcoded 80% penalty the extra `/ S` produced.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/superfluid-org/sup-token/commit/f7c91a5fd5104ba7d3250761db69a601a8343388",
+    "note": "Sherlock issue #20 recommends removing the extra `_SCALER` divide. Superfluid shipped a rewritten `_getUnlockingPercentage` in commit f7c91a5 (PR superfluid-finance/fluid#6, which also covers issues #21 and #22): `2_000 + 8_000 * sqrt(unlockPeriod * S) / sqrt(540 days * S)`. The patch applies that shipped formula to this reduction. The original model hardcoded the 80% penalty and the 20% unlocking the bug always produced; after the fix both sides of the model's comparison are the unlocking percentage in basis points, so at 540 days they match at 10_000. `_sqrt` is a local integer square root; the reduction has no OpenZeppelin Math."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43732-h-1-fluidlocker-getunlockingpercentage-incorrectly-divides-o.sol",
+      "patched": "patch/src/test/43732-h-1-fluidlocker-getunlockingpercentage-incorrectly-divides-o.sol"
+    }
+  ],
+  "test": "test/43732-h-1-fluidlocker-getunlockingpercentage-incorrectly-divides-o_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "formula fixed",
+    "label": "Reverts with formula fixed: at 540 days the unlocking percentage is 10_000 BP, so the 80% penalty is gone"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 7,
+    "title": "Fix: the 540-day unlock is 10_000 BP, not a stuck 80% penalty",
+    "text": "The shipped formula returns 2_000 + 8_000 * sqrt(540 days * S) / sqrt(540 days * S) = 10_000. The extra `/ S` that truncated the sqrt term to 0 is gone, so a max-period vest unlocks 100%."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 5,
+      "title": "Same run: unlockPeriod is 540 days",
+      "text": "run() starts as before with S = 1e18 and unlockPeriod = 540 days, the maximum vest."
+    },
+    {
+      "contract": "exploit",
+      "line": 7,
+      "title": "Fix: the formula returns 10_000 BP",
+      "text": "The extra `/ S` is gone. At 540 days the sqrt terms cancel and the unlocking percentage is 10_000, not the 2_000 the bug always produced. The 80% penalty is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 8,
+      "title": "The observed unlocking matches the intended 10_000",
+      "text": "expectedPenalty is 10_000 at the max period. buggyPenalty equals it, so harmed is false."
+    },
+    {
+      "contract": "exploit",
+      "line": 10,
+      "title": "The run's check that the formula is still wrong reverts",
+      "text": "require(harmed, \"formula fixed\") fails. The whole run is rolled back: no 80% penalty is recorded."
+    }
+  ]
+}

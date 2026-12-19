@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record the sale claim in redeemedDepositTokens",
+  "summary": "`creatorClaimSoldTokens` now sets `redeemedDepositTokens = depositTokenAmount` before transferring the sold deposits, as Locke shipped. After the claim, `recoverTokens` subtracts a remaining deposit liability of 0, so the 200 leftover tokens can be recovered.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/LockeProtocol/Locke/commit/23c13f263c005d4e3e3e729509cffc7cf117b01c",
+    "note": "H-10 recommended setting redeemedDepositTokens to depositTokenAmount in creatorClaimSoldTokens. Locke shipped that assignment in the 2022-01-10 'codearena fixes' commit (redeemedDepositTokens = amount, with amount = depositTokenAmount). The same commit also renamed isSale/creatorClaimSoldTokens and subtracted depositTokenFlashloanFeeAmount in recoverTokens; those other changes are left out. The patch keeps this PoC's names and applies only the redeemedDepositTokens write."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42396-h-10-recovertokens-doesnt-work-when-issale-is-true-code4rena.sol",
+      "patched": "patch/src/test/42396-h-10-recovertokens-doesnt-work-when-issale-is-true-code4rena.sol"
+    }
+  ],
+  "test": "test/42396-h-10-recovertokens-doesnt-work-when-issale-is-true-code4rena_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "redeemed still 0",
+    "label": "Reverts with redeemed still 0: the sale claim records 1000 as redeemed, so the run's check that redeemedDepositTokens is still 0 fails and the claim is rolled back"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "file": "test/42396-h-10-recovertokens-doesnt-work-when-issale-is-true-code4rena.sol",
+    "line": 92,
+    "title": "Fix: the sale claim records redeemedDepositTokens",
+    "text": "creatorClaimSoldTokens writes redeemedDepositTokens = amount (1000) before marking the claim and transferring the sold deposits. recoverTokens then sees a remaining deposit liability of 0, so leftover excess is recoverable."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/42396-h-10-recovertokens-doesnt-work-when-issale-is-true-code4rena.sol",
+      "line": 131,
+      "title": "Same run: the creator claims the sold deposits",
+      "text": "run() calls creatorClaimSoldTokens, as before. The stream holds 1000 sold deposits plus 200 leftover excess."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/42396-h-10-recovertokens-doesnt-work-when-issale-is-true-code4rena.sol",
+      "line": 92,
+      "title": "Fix: redeemedDepositTokens is set to 1000",
+      "text": "The patched claim writes redeemedDepositTokens = amount. The 1000 sold deposits are now recorded as redeemed, the same way a non-sale claimDepositTokens would record a redemption."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42396-h-10-recovertokens-doesnt-work-when-issale-is-true-code4rena.sol",
+      "line": 135,
+      "title": "depositTokenAmount is still 1000",
+      "text": "The run checks that depositTokenAmount did not change. That still holds: the fix records the claim in redeemedDepositTokens and leaves depositTokenAmount as it was."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42396-h-10-recovertokens-doesnt-work-when-issale-is-true-code4rena.sol",
+      "line": 136,
+      "title": "The stale-accounting check reverts",
+      "text": "The run requires redeemedDepositTokens == 0. It is now 1000, so require reverts with redeemed still 0 and the whole run is rolled back. The 200 leftover tokens are not left locked behind a completed sale claim."
+    }
+  ]
+}

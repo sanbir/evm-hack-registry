@@ -72,6 +72,38 @@ flowchart TD
 
 QI rewards are paid for a registration the off-chain BLS check rejected. This run drains 200 QI from ValidatorRewarder on top of the returned stake.
 
+## Fix
+
+**Clear QI reward eligibility when a registration is released as failed.** `releaseLockedTokens` now writes `qiRewardEligibilityByNodeId[nodeId] = false` after recording the failure. Storage layout and the external interface are unchanged. This is the fix BENQI shipped ([Cyfrin BENQI Ignite report](https://docs.benqi.fi/files/2024-12-11-cyfrin-benqi-ignite-v2.0.pdf), commit `0255923`): the same assignment appears on the failed non-feePaid branch of the public contest tree ([Ignite.sol](https://github.com/Cyfrin/2025-01-benqi/blob/main/ignite/src/Ignite.sol)).
+
+```diff
+     function releaseLockedTokens(bytes32 nodeId, bool failed) external {
+         require(failed, "failed");
+         regs[nodeId].failed = true;
+-        // FIX: qiRewardEligibilityByNodeId[nodeId] = false;
++        qiRewardEligibilityByNodeId[nodeId] = false; // FIX: failed QI registrations are no longer reward-eligible
+     }
+```
+
+**Why it stops the exploit.** The same `run()` still registers 1000 QI and releases the node as failed. The new write clears eligibility, so `run()`'s check that the node is still reward-eligible reverts with `eligibility cleared`. The whole call rolls back: the staker still holds 1000 QI, Ignite holds 0, and ValidatorRewarder keeps 1000 QI. A failed registration that is redeemed after the fix returns only the 1000 QI stake. An eligible registration that is not released as failed still pays the 200 QI reward.
+
+**Provenance.** Cyfrin recommended resetting `qiRewardEligibilityByNodeId` in `releaseLockedTokens`. The report records that BENQI fixed this in commit `0255923` and that Cyfrin verified QI rewards are no longer granted to failed registrations. The `ignite-contracts` repository is private; the public CodeHawks tree shows the shipped assignment. This patch applies that write to the PoC's reduced `releaseLockedTokens`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/44251-zeeve-admin-could-drain-validatorrewarder-by-abusing-off-cha.sol](patch/src/test/44251-zeeve-admin-could-drain-validatorrewarder-by-abusing-off-cha.sol); [test/44251-zeeve-admin-could-drain-validatorrewarder-by-abusing-off-cha_patch.sol](test/44251-zeeve-admin-could-drain-validatorrewarder-by-abusing-off-cha_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_failed_registration_pays_reward` (control, original code) | PASS: staker holds 1200 QI, rewarder holds 800 QI |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `eligibility cleared`; staker 1000 QI, rewarder 1000 QI, Ignite 0 |
+| `test_patched_failedRegistrationReturnsOnlyStake` (failed redeem) | PASS: eligibility false, staker receives 1000 QI, rewarder keeps 1000 QI |
+| `test_patched_eligibleRegistrationStillPaysRewards` (honest reward path) | PASS: eligible redeem pays 1200 QI to the staker and leaves 800 QI in the rewarder |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed Ignite. "Go to the fix" stops on the eligibility write in `releaseLockedTokens`.
+
 ## How to reproduce
 
 ```bash

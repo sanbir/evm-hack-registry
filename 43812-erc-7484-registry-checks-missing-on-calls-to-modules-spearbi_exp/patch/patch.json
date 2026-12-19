@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check the ERC-7484 registry before calling a fallback handler",
+  "summary": "`_fallback` now calls `_checkRegistry(handler, MODULE_TYPE_FALLBACK)` before `handler.call`, as Spearbit recommended. After attesters revoke the module, the sweep reverts with `ERC7484: threshold not met` and the 1000 tokens stay on the account.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/Biconomy-Spearbit-Security-Review-October-2024.pdf",
+    "note": "Spearbit 5.1.4 recommends calling `_checkRegistry(handler)` before the fallback handler. Biconomy opened PR 151 with that exact line, then closed it unmerged. The report's retest text says the check was added, but ModuleManager at the named retest commit 773943fb and later main still dispatch to the handler with no registry check. The patch applies the recommendation to this PoC's NexusAccount._fallback and adds the same `_checkRegistry` helper the reduction already uses on NexusAccountFixed. Hook and validator paths are outside this model."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43812-erc-7484-registry-checks-missing-on-calls-to-modules-spearbi.sol",
+      "patched": "patch/src/test/43812-erc-7484-registry-checks-missing-on-calls-to-modules-spearbi.sol"
+    }
+  ],
+  "test": "test/43812-erc-7484-registry-checks-missing-on-calls-to-modules-spearbi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "unregistered module call failed",
+    "label": "Reverts after the registry check: the handler holds 0, the account keeps its 1000 tokens"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/43812-erc-7484-registry-checks-missing-on-calls-to-modules-spearbi.sol",
+    "line": 102,
+    "title": "Fix: the fallback re-checks the registry and reverts",
+    "text": "_fallback now calls _checkRegistry before handler.call. The helper asks registry.check about the handler. The attestation was revoked, so the check reverts with ERC7484: threshold not met. The handler never runs and the account keeps its 1000 tokens."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43812-erc-7484-registry-checks-missing-on-calls-to-modules-spearbi.sol",
+      "line": 167,
+      "title": "Same attack: attesters revoke the module",
+      "text": "run() starts exactly as before. The fallback was installed while it was attested. This call clears that attestation."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/43812-erc-7484-registry-checks-missing-on-calls-to-modules-spearbi.sol",
+      "line": 33,
+      "title": "The attestation bit is cleared",
+      "text": "revoke writes attested[handler] = false. A later registry.check reverts."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43812-erc-7484-registry-checks-missing-on-calls-to-modules-spearbi.sol",
+      "line": 169,
+      "title": "The handler is still installed",
+      "text": "The account's fallback map still points the sweep selector at the revoked module."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43812-erc-7484-registry-checks-missing-on-calls-to-modules-spearbi.sol",
+      "line": 171,
+      "title": "A sweep call hits the account fallback",
+      "text": "The account has no sweep function, so the call enters fallback with the handler's calldata."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/43812-erc-7484-registry-checks-missing-on-calls-to-modules-spearbi.sol",
+      "line": 102,
+      "title": "Fix: the registry check runs before the handler",
+      "text": "_checkRegistry asks the registry about the handler. The attestation is gone, so registry.check reverts with ERC7484: threshold not met. handler.call never runs, the 1000 tokens stay on the account, and run() reverts."
+    }
+  ]
+}

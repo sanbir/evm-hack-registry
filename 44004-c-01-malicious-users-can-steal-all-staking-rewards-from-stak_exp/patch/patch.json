@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Assign the current reward to credit instead of adding it again",
+  "summary": "`transfer` now stores `credit = pending` instead of `credit += pending`. Repeated zero-value transfers write the same 500, so the booked reward stays at the fair amount and the run's `credit > pending` check fails.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/csx-protocol/csx-contracts/commit/3fe08003ac46d6e3256693209e04a9e58f8ead3e",
+    "note": "Shieldify C-01 recommended replacing += with = in _claimToCredit, because rewardOf() already includes the stored credit. CSX instead rewrote StakedCSX on the shieldify-audit-fixes branch (commit 3fe0800): the credit mapping and _claimToCredit were removed, and _updateReward assigns rewards[account][token] = earned(account, token), where earned already includes the stored rewards. The PoC models the add-again as credit += pending. The patch applies the shipped assignment: credit = pending. Layout and the transfer/run interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44004-c-01-malicious-users-can-steal-all-staking-rewards-from-stak.sol",
+      "patched": "patch/src/test/44004-c-01-malicious-users-can-steal-all-staking-rewards-from-stak.sol"
+    }
+  ],
+  "test": "test/44004-c-01-malicious-users-can-steal-all-staking-rewards-from-stak_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reward stable",
+    "label": "Reverts with reward stable: four zero-value transfers leave credit at 500, so credit > pending is false"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/44004-c-01-malicious-users-can-steal-all-staking-rewards-from-stak.sol",
+    "line": 6,
+    "occurrence": 2,
+    "title": "Fix: the second transfer assigns 500 instead of adding it",
+    "text": "The second zero-value transfer writes credit = pending. pending is still 500, so credit stays 500. The vulnerable += would have stored 1000 here."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/44004-c-01-malicious-users-can-steal-all-staking-rewards-from-stak.sol",
+      "line": 7,
+      "title": "Same run: four zero-value transfers",
+      "text": "run() starts as before. pending is 500 and credit is 0. The four this.transfer(address(1), 0) calls still go through."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44004-c-01-malicious-users-can-steal-all-staking-rewards-from-stak.sol",
+      "line": 6,
+      "occurrence": 1,
+      "title": "First transfer books the fair 500",
+      "text": "credit = pending stores 500. That is the same first booking the vulnerable += produced."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44004-c-01-malicious-users-can-steal-all-staking-rewards-from-stak.sol",
+      "line": 6,
+      "occurrence": 2,
+      "title": "Fix: the second transfer keeps credit at 500",
+      "text": "credit = pending writes 500 again. The stored reward is not added on top of itself, so credit does not become 1000."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44004-c-01-malicious-users-can-steal-all-staking-rewards-from-stak.sol",
+      "line": 6,
+      "occurrence": 4,
+      "title": "The fourth transfer still stores 500",
+      "text": "The last zero-value transfer assigns credit = pending again. After four transfers credit is 500, the same amount the first transfer booked."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44004-c-01-malicious-users-can-steal-all-staking-rewards-from-stak.sol",
+      "line": 7,
+      "occurrence": 11,
+      "title": "The inflated credit never appears",
+      "text": "harmed = credit > pending is false because credit is 500. require(harmed, \"reward stable\") reverts and the run is rolled back."
+    }
+  ]
+}

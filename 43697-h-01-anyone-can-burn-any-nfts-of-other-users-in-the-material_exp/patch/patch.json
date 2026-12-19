@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Gate burns with the craft-logic whitelist",
+  "summary": "`burnObject` and `burnBatchObject` now use `onlyBurnWhitelist`, the check PHI shipped. The constructor pins a craft-logic address; a stranger's `burnObject(holder, 7, 1)` reverts with `UnauthorizedCaller`, so object 7 stays with the holder.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/PHI-LABS-INC/PHIMaterial/blob/ba8273811900b30ef10414b4ed4e7a1216cb1ebb/src/object/MaterialObject.sol",
+    "note": "Shieldify recommended either burning msg.sender or gating burnObject with onlyCraftLogic. The team shipped a craft-logic whitelist: onlyBurnWhitelist, constructor pins for CraftLogic and UGCCraftLogic, and removal of burnBatchObject (https://github.com/solodit/solodit_content/blob/main/reports/Shieldify/2023-07-27-PHIMaterial.md). The public PHIMaterial repo's first commit already contains that MaterialObject. This PoC has no CraftLogic and deploys MaterialObject with no constructor args; the attacker is the deployer, so the patch takes a craftLogic constructor argument and Exploit passes address(0xC0A7), which is not the attacker. burnBatchObject is kept and given the same modifier so the batch path is closed. The write-up Remediation says the team applied the report's recommendation; the shipped change is the whitelist, not msg.sender == from."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43697-h-01-anyone-can-burn-any-nfts-of-other-users-in-the-material.sol",
+      "patched": "patch/src/test/43697-h-01-anyone-can-burn-any-nfts-of-other-users-in-the-material.sol"
+    }
+  ],
+  "test": "test/43697-h-01-anyone-can-burn-any-nfts-of-other-users-in-the-material_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UnauthorizedCaller()",
+    "label": "Reverts with UnauthorizedCaller: object 7 stays with the holder and the balance stays 1"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "file": "test/43697-h-01-anyone-can-burn-any-nfts-of-other-users-in-the-material.sol",
+    "line": 68,
+    "title": "Fix: the caller is not on the burn whitelist",
+    "text": "onlyBurnWhitelist reads _burnWhitelist[msg.sender]. The constructor pinned the craft-logic stand-in, not this Exploit. The check reverts with UnauthorizedCaller before super._burn, so object 7 is not destroyed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43697-h-01-anyone-can-burn-any-nfts-of-other-users-in-the-material.sol",
+      "line": 103,
+      "title": "Same attack: the holder is minted object 7",
+      "text": "run() starts as before. One unique object, token id 7, amount 1, is minted to the holder."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43697-h-01-anyone-can-burn-any-nfts-of-other-users-in-the-material.sol",
+      "line": 104,
+      "title": "ownerOf(7) is the holder",
+      "text": "The read returns the holder. The attacker is a different address and is not on the burn whitelist."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43697-h-01-anyone-can-burn-any-nfts-of-other-users-in-the-material.sol",
+      "line": 105,
+      "title": "The holder holds exactly one of object 7",
+      "text": "balanceOf(holder, 7) is 1. A successful burn would drop that balance to 0 and clear the owner slot."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43697-h-01-anyone-can-burn-any-nfts-of-other-users-in-the-material.sol",
+      "line": 106,
+      "title": "A stranger calls burnObject for the holder",
+      "text": "msg.sender is this exploit, not the holder and not the pinned craft-logic address. The call still passes from as the holder and amount 1."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/43697-h-01-anyone-can-burn-any-nfts-of-other-users-in-the-material.sol",
+      "line": 68,
+      "title": "Fix: the whitelist check reverts",
+      "text": "_burnWhitelist[msg.sender] is false. burnObject reverts with UnauthorizedCaller. super._burn does not run, ownerOf(7) stays the holder, and the balance stays 1."
+    }
+  ]
+}

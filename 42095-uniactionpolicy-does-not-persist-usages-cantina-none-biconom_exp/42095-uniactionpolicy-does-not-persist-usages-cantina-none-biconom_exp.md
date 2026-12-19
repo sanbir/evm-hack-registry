@@ -77,6 +77,52 @@ The session was allowed to move at most 100 USD. It moves 120 USD, 20 USD more t
 
 Accept `ParamRule storage` and remove `view`, which is what PR 76 does. The addition then updates the slot `checkAction` reads on the next call. Keep the comparison before the write so a spend over the remaining budget does not increase `used`.
 
+## Fix
+
+**Persist UniActionPolicy usage by writing the storage rule.** `check` now takes `ParamRule storage` and is no longer `view`. `checkAction` loads `rules[account]` as storage and drops `view`, so the increment lands in the slot the next call reads. Storage layout and the external interface stay the same. This is the fix Rhinestone shipped ([PR 76](https://github.com/erc7579/smartsessions/pull/76)).
+
+```diff
+-    function checkAction(address account, uint256 value, bytes calldata data) external view returns (uint256) {
++    function checkAction(address account, uint256 value, bytes calldata data) external returns (uint256) {
+         require(value == 0, "value");
+-        ParamRule memory rule = rules[account];
++        ParamRule storage rule = rules[account];
+         if (!check(rule, data)) return VALIDATION_FAILED;
+         return VALIDATION_SUCCESS;
+     }
+
+-    function check(ParamRule memory rule, bytes calldata data) internal view returns (bool) {
++    function check(ParamRule storage rule, bytes calldata data) internal returns (bool) {
+         bytes32 param = bytes32(data[4 + rule.offset:4 + rule.offset + 32]);
+         if (rule.isLimited) {
+             if (rule.usage.used + uint256(param) > rule.usage.limit) {
+                 return false;
+             }
+-            // @> VULN: rule is a memory copy and check is view, so this increment never lands in storage
++            // FIX: rule is storage and check is not view, so this increment persists
+             rule.usage.used += uint256(param);
+         }
+         return true;
+```
+
+**Why it stops the exploit.** The first `spend(60)` writes `used = 60`. The second `spend(60)` reads that stored 60, `60 + 60` is over the 100 limit, and `check` returns false. `spend` reverts with `limit`. `run()` reverts as a whole, so the 120 USD mint is rolled back with it and the spender receives nothing. On the original code the same two spends moved 120 USD and left stored `used` at 0.
+
+**Provenance.** Cantina recommended changing `check()` to take storage and drop `view`. Rhinestone shipped that signature change in PR 76. In the real contract `checkAction` already passed a storage rule through `UniActionLib`. This PoC copied the rule into memory first, so the patch also loads `ParamRule storage` and drops `view` on `checkAction`; otherwise the storage parameter would not compile.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/42095-uniactionpolicy-does-not-persist-usages-cantina-none-biconom.sol](patch/src/test/42095-uniactionpolicy-does-not-persist-usages-cantina-none-biconom.sol); [test/42095-uniactionpolicy-does-not-persist-usages-cantina-none-biconom_patch.sol](test/42095-uniactionpolicy-does-not-persist-usages-cantina-none-biconom_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_two_spends_exceed_limit_by_20` (control, original code) | PASS: taken 120 USD, account 0, stored used 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `limit`; spender holds 0 USD |
+| `test_patched_usagePersistsAndLimitHolds` (honest spends still work) | PASS: first 60 stored, second 60 refused, remaining 40 succeeds, used 100 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed policy. "Go to the fix" stops on the `return false` that refuses the second 60 USD spend.
+
 ## How to reproduce
 
 ```bash

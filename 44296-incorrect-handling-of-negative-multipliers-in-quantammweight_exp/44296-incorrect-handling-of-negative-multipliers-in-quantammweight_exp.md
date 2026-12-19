@@ -77,6 +77,54 @@ A swap against the falling weight does not execute. The trader who needs to sell
 
 Subtract `FixedPoint.mulUp(uint256(-multiplierScaled18), timeSinceLastUpdate)`, which is the change in commit `31636cf`.
 
+## Fix
+
+**Negate the negative multiplier before the uint256 cast.** On the negative branch,
+`calculateBlockNormalisedWeight` now subtracts
+`FixedPoint.mulUp(uint256(-multiplierScaled18), timeSinceLastUpdate)`. Storage layout and the
+external interface are unchanged. This is the fix QuantAMM shipped
+([commit 31636cf](https://github.com/QuantAMMProtocol/QuantAMM-V1/commit/31636cf736e9f6eda09f569bceb4e8d9bd3137bb)).
+
+```diff
+         if (_multiplier > 0) {
+             return uint256(_weight) + FixedPoint.mulDown(uint256(multiplierScaled18), timeSinceLastUpdate);
+         } else {
+-            return uint256(_weight) - FixedPoint.mulUp(uint256(multiplierScaled18), timeSinceLastUpdate); // @> VULN: uint256(negative) is ~2^256, so this subtraction underflows
++            return uint256(_weight) - FixedPoint.mulUp(uint256(-multiplierScaled18), timeSinceLastUpdate); // FIX: negate the multiplier before the uint256 cast
+             // FIX: return uint256(_weight) - FixedPoint.mulUp(uint256(-multiplierScaled18), timeSinceLastUpdate);
+         }
+```
+
+**Why it stops the exploit.** The swap needs the falling weight at timestamp `1784893842`.
+With the fix, `uint256(-(-0.001e18))` is `0.001e18`, `mulUp` of that with the elapsed time is
+`1784894`, and the weight is `149999999998215106` instead of underflowing. `onSwap(1 ether)`
+returns `149999999998215106`. The PoC's `require(swapFailed, "negative-multiplier swap reverted")`
+then fails, so `run()` reverts.
+
+**Provenance.** Cyfrin's recommendation was to multiply by `-1` before the `uint256` cast.
+QuantAMM shipped that change in `QuantAMMWeightedPool.sol` at commit `31636cf`
+(`uint256(-multiplierScaled18)`). The patch applies that one-line negation to this PoC's model.
+The rest of that commit is unrelated packing and test edits.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44296-incorrect-handling-of-negative-multipliers-in-quantammweight.sol](patch/src/test/44296-incorrect-handling-of-negative-multipliers-in-quantammweight.sol);
+[test/44296-incorrect-handling-of-negative-multipliers-in-quantammweight_patch.sol](test/44296-incorrect-handling-of-negative-multipliers-in-quantammweight_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_negative_multiplier_reverts_swap` (control, original code) | PASS: the swap reverts; the negated formula returns a weight below `0.15e18` |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `negative-multiplier swap reverted`; weight `149999999998215106`; `onSwap(1 ether)` returns that amount |
+| `test_patched_negativeAndPositiveWeightsStillWork` (functionality) | PASS: negative multiplier lowers the weight, positive multiplier raises it, `dt = 0` keeps `0.15e18` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed pool. "Go to the fix" stops on the negative branch that now negates
+the multiplier before `mulUp`.
+
 ## How to reproduce
 
 ```bash

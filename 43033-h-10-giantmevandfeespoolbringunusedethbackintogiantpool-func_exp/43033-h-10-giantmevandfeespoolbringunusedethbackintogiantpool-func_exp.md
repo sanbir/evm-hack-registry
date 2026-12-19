@@ -139,3 +139,60 @@ cycles amplify the theft. Confirmed by the Stakehouse team
 - [AuditVault finding #43033](https://github.com/Auditware/AuditVault/blob/main/findings/43033-h-10-giantmevandfeespoolbringunusedethbackintogiantpool-func.md)
 - [Code4rena report 2022-11-stakehouse](https://code4rena.com/reports/2022-11-stakehouse)
 - Reduced source: [code-423n4/2022-11-stakehouse](https://github.com/code-423n4/2022-11-stakehouse) `contracts/liquid-staking/GiantMevAndFeesPool.sol` (`bringUnusedETHBackIntoGiantPool`, `totalRewardsReceived`)
+
+## Fix
+
+**Restore idleETH when unused ETH is brought back into the giant pool.** After
+`burnLPTokensForETH`, `bringUnusedETHBackIntoGiantPool` now does `idleETH += _amount`.
+That is the only change: storage layout, the external interface, and
+`totalRewardsReceived` (`balance + totalClaimed - idleETH`) stay as they were.
+This is the accounting Stakehouse shipped in the later
+[lsd-contracts GiantMevAndFeesPool](https://github.com/stakehouse-dev/lsd-contracts/commit/3424bfb20b8802b44ef2b78ac7fc23c59101eabc)
+(`idleETH += _amounts[i][j]` after the burn).
+
+```diff
+     function bringUnusedETHBackIntoGiantPool(StakingFundsVault _vault, uint256 _amount) external {
+         _vault.burnLPTokensForETH(_amount);
+-        // @> VULN: idleETH is NEVER incremented. ETH just returned into
+-        // address(this).balance, so totalRewardsReceived (= balance +
+-        // totalClaimed - idleETH) invents phantom rewards equal to the
+-        // returned amount. Any LP can claim them, stealing principal.
+-        // FIX (per report): idleETH += _amount;
++        // Increase the amount of ETH that's idle
++        idleETH += _amount;
+     }
+```
+
+**Why it stops the exploit.** After both 4 ETH deposits, staking 4 ETH leaves
+`idleETH = 4` and balance 4. Bring-back returns the 4 ETH, and the new increment
+puts `idleETH` back to 8. `totalRewardsReceived` is then `8 + 0 - 8 = 0`, not the
+fabricated 4 ETH. The exploit's `require(pool.totalRewardsReceived() == STAKE_AMOUNT)`
+reverts with `phantom rewards equal returned capital`, so the stake, bring-back
+and claim roll back. The pool still holds both 4 ETH deposits; the attacker
+receives 0.
+
+**Provenance.** Code4rena H-10 recommended `idleETH += _amounts[i]` before
+`burnLPTokensForETH`. That sample would not compile: `_amounts[i]` is a
+`uint256[]`. Stakehouse's later pool burns first, then adds each `_amounts[i][j]`
+to `idleETH` ([lsd-contracts commit 3424bfb](https://github.com/stakehouse-dev/lsd-contracts/commit/3424bfb20b8802b44ef2b78ac7fc23c59101eabc)).
+The patch applies only that increment, reduced to this PoC's single `_amount`.
+The later rewrite's pause, reentrancy guard, and `updateAccumulatedETHPerLP` at
+the start of the function are left out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/43033-h-10-giantmevandfeespoolbringunusedethbackintogiantpool-func.sol](patch/src/test/43033-h-10-giantmevandfeespoolbringunusedethbackintogiantpool-func.sol);
+[test/43033-h-10-giantmevandfeespoolbringunusedethbackintogiantpool-func_patch.sol](test/43033-h-10-giantmevandfeespoolbringunusedethbackintogiantpool-func_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: attacker claims 2 ETH of phantom rewards; pool balance falls from 8 ETH to 6 ETH; `idleETH` stays 4 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `phantom rewards equal returned capital`; pool keeps 8 ETH, `idleETH` 8, attacker receives 0 |
+| `test_patched_bringBackKeepsIdleETHAndPaysRealRewards` (functionality) | PASS: bring-back restores `idleETH` to 8 and pays 0 phantom rewards; a later 2 ETH donation is split 1 ETH / 1 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on `idleETH += _amount` after the vault burn.

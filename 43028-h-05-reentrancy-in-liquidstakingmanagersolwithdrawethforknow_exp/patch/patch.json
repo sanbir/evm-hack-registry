@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Ban the knot and guard withdrawETHForKnot before paying 4 ETH",
+  "summary": "withdrawETHForKnot is now nonReentrant and writes bannedBLSPublicKeys before rawExecute, as Stakehouse shipped after H-05. A receive() callback can no longer take a second 4 ETH for the same knot.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/stakehouse-dev/lsd-contracts/blob/3424bfb20b8802b44ef2b78ac7fc23c59101eabc/contracts/liquid-staking/LiquidStakingManager.sol#L384",
+    "note": "Code4rena H-05 recommended banning the public key before the send and adding OpenZeppelin nonReentrant. Stakehouse's post-audit LiquidStakingManager (lsd-contracts initial commit 3424bfb, 2023-04-21) does both: withdrawETHForKnot is nonReentrant and bannedBLSPublicKeys is written before rawExecute. The patch applies only those two changes. The later rewrite's custom errors and dropped balance/banned-runner checks are left out so this reduction keeps the audited checks and storage layout; the ReentrancyGuard status is appended."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43028-h-05-reentrancy-in-liquidstakingmanagersolwithdrawethforknow.sol",
+      "patched": "patch/src/test/43028-h-05-reentrancy-in-liquidstakingmanagersolwithdrawethforknow.sol"
+    }
+  ],
+  "test": "test/43028-h-05-reentrancy-in-liquidstakingmanagersolwithdrawethforknow_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Failed to execute",
+    "label": "Reverts: the re-entrant withdraw is rejected, the 4 ETH send is rolled back, and the wallet keeps 8 ETH"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "file": "test/43028-h-05-reentrancy-in-liquidstakingmanagersolwithdrawethforknow.sol",
+    "line": 79,
+    "occurrence": 5,
+    "title": "Fix: the re-entrant withdraw hits nonReentrant and reverts",
+    "text": "The first withdrawETHForKnot set the reentrancy lock and banned publicKeys1 before sending 4 ETH. receive() calls withdraw again while that lock is still held, so the second entry reverts ReentrancyGuard: reentrant call. rawExecute then reverts Failed to execute, the first 4 ETH send is rolled back, and the wallet still holds 8 ETH for the two knots."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43028-h-05-reentrancy-in-liquidstakingmanagersolwithdrawethforknow.sol",
+      "line": 208,
+      "title": "Same attack: the wallet already holds 8 ETH for two knots",
+      "text": "run() starts exactly as before. Each knot's refund is 4 ETH. publicKeys2's 4 ETH is supposed to stay in the wallet."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43028-h-05-reentrancy-in-liquidstakingmanagersolwithdrawethforknow.sol",
+      "line": 210,
+      "title": "The node runner asks to withdraw publicKeys1",
+      "text": "One call to withdraw(). The fair result is a 4 ETH refund. The runner's receive() will try to call withdraw again before this call returns."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/43028-h-05-reentrancy-in-liquidstakingmanagersolwithdrawethforknow.sol",
+      "line": 123,
+      "title": "The knot is unbanned and the wallet still has 8 ETH",
+      "text": "isBLSPublicKeyBanned is false, the caller is the node runner, and balance >= 4 ether. Lifecycle is INITIALS_REGISTERED, so the refund is allowed."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/43028-h-05-reentrancy-in-liquidstakingmanagersolwithdrawethforknow.sol",
+      "line": 131,
+      "title": "Fix: the knot is banned before any ETH leaves",
+      "text": "bannedBLSPublicKeys[publicKeys1] is written first. Even without the lock, a second entry for the same key would now fail the ban check."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/43028-h-05-reentrancy-in-liquidstakingmanagersolwithdrawethforknow.sol",
+      "line": 51,
+      "title": "The smart wallet pushes 4 ETH with a full-gas call",
+      "text": "rawExecute still uses call, so the runner's receive() runs. The knot is already banned and the manager's reentrancy lock is held."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "file": "test/43028-h-05-reentrancy-in-liquidstakingmanagersolwithdrawethforknow.sol",
+      "line": 173,
+      "title": "receive() tries to withdraw the same knot again",
+      "text": "The flag is set and this.withdraw() calls withdrawETHForKnot for publicKeys1, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/43028-h-05-reentrancy-in-liquidstakingmanagersolwithdrawethforknow.sol",
+      "line": 79,
+      "occurrence": 5,
+      "title": "Fix: the re-entrant call reverts",
+      "text": "nonReentrant sees the lock still held and reverts. The revert unwinds receive(), rawExecute, and the whole run. The runner is paid nothing and the wallet keeps 8 ETH."
+    }
+  ]
+}

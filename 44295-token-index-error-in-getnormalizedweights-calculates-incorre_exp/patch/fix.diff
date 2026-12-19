@@ -1,0 +1,11 @@
+--- a/test/44295-token-index-error-in-getnormalizedweights-calculates-incorre.sol
++++ b/test/44295-token-index-error-in-getnormalizedweights-calculates-incorre.sol
+@@ -67,7 +67,7 @@
+         firstFourWeights[4] = 0;
+         normalizedWeights[0] = calculateBlockNormalisedWeight(firstFourWeights[0], firstFourWeights[tokenIndex], timeSinceLastUpdate);
+         if (totalTokens > 4) {
+-            tokenIndex = this.shiftIndex(tokenIndex);
++            // FIX: do not decrement tokenIndex; multipliers for tokens 4-7 stay at indices 4-7
+             int256[] memory secondFourWeights = new int256[](8);
+             secondFourWeights[0] = 2e17;
+             secondFourWeights[4] = 0;

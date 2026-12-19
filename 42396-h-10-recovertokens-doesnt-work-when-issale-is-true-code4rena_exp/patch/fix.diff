@@ -1,0 +1,25 @@
+--- a/test/42396-h-10-recovertokens-doesnt-work-when-issale-is-true-code4rena.sol
++++ b/test/42396-h-10-recovertokens-doesnt-work-when-issale-is-true-code4rena.sol
+@@ -74,7 +74,8 @@
+ 
+     /**
+      *  @dev Faithful reduction of creatorClaimSoldTokens.
+-     *  Does NOT touch redeemedDepositTokens / depositTokenAmount.
++     *  Sale claim records the deposit as redeemed so recoverTokens can
++     *  count leftover excess.
+      */
+     function creatorClaimSoldTokens(address destination) public lock {
+         // can only claim when its a sale
+@@ -88,11 +89,8 @@
+         require(block.timestamp >= endStream, "stream");
+ 
+         uint256 amount = depositTokenAmount;
++        redeemedDepositTokens = amount;
+         claimedDepositTokens = true;
+-        // @> VULN: does not set redeemedDepositTokens = depositTokenAmount (or
+-        // zero depositTokenAmount). recoverTokens still subtracts the full
+-        // original deposit liability and under-counts recoverable excess.
+-        // FIX: redeemedDepositTokens = depositTokenAmount; after the transfer.
+ 
+         MockERC20(depositToken).transfer(destination, amount);
+     }

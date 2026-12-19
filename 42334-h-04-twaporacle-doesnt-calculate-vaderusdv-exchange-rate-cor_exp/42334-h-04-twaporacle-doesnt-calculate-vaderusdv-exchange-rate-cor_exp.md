@@ -100,6 +100,38 @@ The report notes that Vader removed and redesigned the TWAP module after the
 review. Consumers of any oracle should additionally sanity-check decimal domains
 and bound price changes before minting or redemption.
 
+## Fix
+
+**Scale the VADER:USDV TWAP by `10 ** decimals`, not the decimal count.** `vaderUSDV` now multiplies the TWAP ratio by `10 ** IERC20Metadata(token).decimals()` instead of by `decimals()`. A 1:1 18-decimal market reports `1e18` rather than `18`. Storage layout and the external interface are unchanged.
+
+```diff
+     function vaderUSDV(address token, uint256 sumUSD, uint256 sumNative) external view returns (uint256 result) {
+-        // The audited TwapOracle.sol L156 expression is preserved verbatim.
+-        result = ((sumUSD * IERC20Metadata(token).decimals()) / sumNative); // @> VULN: multiplies by 18, not 10**18, collapsing the price scale
++        // H-04: scale the TWAP ratio by 10**token.decimals(), not the decimal count.
++        result = ((sumUSD * (10 ** IERC20Metadata(token).decimals())) / sumNative); // FIX: scale by 10**decimals, not the decimal count
+         // FIX: result = ((sumUSD * (10 ** IERC20Metadata(token).decimals())) / sumNative);
+     }
+```
+
+**Why it stops the exploit.** The mint path computes `vaderIn * 1e18 / vaderPerUSDV`. With the patched quote, one VADER (`1e18`) against a 1:1 market yields `1e18` USDV. `run()` still requires the quoted rate to equal `18`; that check reverts with `bad rate must be decimal count`, the mint is rolled back, and the attacker keeps the original `1e18` VADER with `0` USDV.
+
+**Provenance.** This is the mitigation TomFrenchBlockchain / WatchPug recommended in [Code4rena H-04](https://code4rena.com/reports/2021-11-vader): replace `sumUSD * IERC20Metadata(token).decimals()` with a `10 ** decimals()` scale. Vader confirmed the finding and [removed TwapOracle](https://github.com/code-423n4/2021-11-vader-findings/issues/19), redesigning the module as LBTwap for a later audit; they did not ship this consult-line change. The patch applies the recommended scale to the PoC's `vaderUSDV`, which holds the audited L156 expression.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/42334-h-04-twaporacle-doesnt-calculate-vaderusdv-exchange-rate-cor.sol](patch/src/test/42334-h-04-twaporacle-doesnt-calculate-vaderusdv-exchange-rate-cor.sol); [test/42334-h-04-twaporacle-doesnt-calculate-vaderusdv-exchange-rate-cor_patch.sol](test/42334-h-04-twaporacle-doesnt-calculate-vaderusdv-exchange-rate-cor_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_overMintsUSDVFromCollapsedTwapScale` (control, original code) | PASS: rate `18`, one VADER mints `1e36 / 18` USDV |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `bad rate must be decimal count`; attacker keeps `1e18` VADER and `0` USDV |
+| `test_patched_oneToOneMintStillWorks` (honest mint) | PASS: 1:1 quote is `1e18`; one VADER mints one USDV |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed oracle. "Go to the fix" stops on `vaderUSDV` scaling the 1:1 market by `10**18`.
+
 ## How to reproduce
 
 ```bash

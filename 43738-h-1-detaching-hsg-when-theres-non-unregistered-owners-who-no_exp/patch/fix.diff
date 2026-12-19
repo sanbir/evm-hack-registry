@@ -1,0 +1,26 @@
+--- a/test/43738-h-1-detaching-hsg-when-theres-non-unregistered-owners-who-no.sol
++++ b/test/43738-h-1-detaching-hsg-when-theres-non-unregistered-owners-who-no.sol
+@@ -13,6 +13,8 @@
+ interface ISafe {
+     function execRemoveHSGAsGuard() external;
+     function execDisableHSGAsOnlyModule() external;
++    function getOwners() external view returns (address[] memory);
++    function removeOwner(address who) external;
+ }
+ 
+ interface IHats {
+@@ -143,8 +145,13 @@
+         _checkOwner();
+         ISafe s = safe; // save SLOAD
+ 
++        // FIX: unregister Safe owners who no longer wear the signer hat
++        address[] memory owners = s.getOwners();
++        for (uint256 i; i < owners.length; ++i) {
++            if (!HATS.isWearerOfHat(owners[i], signerHat)) s.removeOwner(owners[i]);
++        }
++
+         // first remove as guard, then as module
+-        // @> VULN: owners who no longer wear the signer hat stay owners of the Safe
+         s.execRemoveHSGAsGuard();
+         s.execDisableHSGAsOnlyModule();
+         emit Detached();

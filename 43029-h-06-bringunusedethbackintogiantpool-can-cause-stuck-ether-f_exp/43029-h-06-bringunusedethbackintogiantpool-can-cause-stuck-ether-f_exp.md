@@ -195,6 +195,66 @@ Per the report: update `idleETH` inside `bringUnusedETHBackIntoGiantPool`.
  }
 ```
 
+## Fix
+
+**Credit returned vault ETH back to idleETH.** After `burnLPTokensForETH` pays the unused
+ETH back into the Giant Pool, `bringUnusedETHBackIntoGiantPool` now does `idleETH += _amount`.
+Nothing else changes: `idleETH` keeps its storage slot, and `depositETH`, `withdrawETH` and
+the vault interface are untouched. This is the accounting Stakehouse shipped in
+[`GiantMevAndFeesPool`](https://github.com/stakehouse-dev/lsd-contracts/blob/3424bfb20b8802b44ef2b78ac7fc23c59101eabc/contracts/liquid-staking/GiantMevAndFeesPool.sol)
+(`idleETH += _amounts[i][j]` after the burn).
+
+```diff
+     function bringUnusedETHBackIntoGiantPool(StakingFundsVault _vault, uint256 _amount) external {
+         _vault.burnLPTokensForETH(_amount);
+-        // @> VULN: idleETH is NEVER incremented here. The ETH the vault just
+-        // paid back is now sitting in this contract's balance, but `idleETH`
+-        // (the only variable `withdrawETH` checks) still reflects the OLD,
+-        // lower value from `depositETHForStakingViaVault`'s `idleETH -= _amount`.
+-        // FIX (per report): `idleETH += _amount;`
++        // FIX: credit the ETH the vault just paid back as idle again.
++        // Stakehouse's post-audit GiantMevAndFeesPool does idleETH += _amounts[i][j]
++        // after burnLPTokensForETH, so withdrawETH can see the returned ETH.
++        idleETH += _amount;
++        // withdrawETH's idleETH gate now matches the ETH sitting in the pool.
+     }
+```
+
+**Why it stops the exploit.** The run deposits 1 ETH, stakes it, then brings it back. On the
+original pool the vault pays the 1 ETH home and `idleETH` stays 0, so `withdrawETH(1 ether)`
+reverts with `Come back later or withdraw less ETH`. With the fix, bring-back sets `idleETH`
+to 1 ether. The run still requires `idleETH == 0` after that call, so `run()` reverts with
+`idleETH stayed stuck at 0 despite the pool holding the ETH again` and the whole sequence
+rolls back. An honest depositor who stakes and brings the ETH back can then `withdrawETH`
+and receive the 1 ETH.
+
+**Provenance.** H-06's recommendation was only "Update `idleETH`". H-10 asked for
+`idleETH += _amounts[i]` before the burn. Stakehouse's later pool burns first, then
+increments `idleETH` by each returned amount (lsd-contracts commit `3424bfb`). The patch
+applies that increment to this PoC's single-vault reduction. The Remediation section above
+uses a balance-delta form (`idleETH += address(this).balance - balanceBefore`); that is not
+what the protocol shipped. Setting `idleETH = address(this).balance` would also count reward
+ETH as idle on the real `GiantMevAndFeesPool`, so it is not used.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/43029-h-06-bringunusedethbackintogiantpool-can-cause-stuck-ether-f.sol](patch/src/test/43029-h-06-bringunusedethbackintogiantpool-can-cause-stuck-ether-f.sol);
+[test/43029-h-06-bringunusedethbackintogiantpool-can-cause-stuck-ether-f_patch.sol](test/43029-h-06-bringunusedethbackintogiantpool-can-cause-stuck-ether-f_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: pool holds 1 ETH again, `idleETH` stays 0, `withdrawETH(1 ether)` reverts |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `idleETH stayed stuck at 0 despite the pool holding the ETH again`; pool, vault and giant LP stay empty |
+| `test_patched_bringBackRestoresIdleAndWithdraw` (functionality) | PASS: after stake and bring-back, `idleETH` is 1 ether and the depositor withdraws 1 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed pool. "Go to the fix" stops on the `idleETH += _amount` credit
+after the vault pays the ETH back.
+
 ## How to reproduce
 
 ```bash

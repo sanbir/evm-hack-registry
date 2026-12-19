@@ -1,0 +1,15 @@
+--- a/test/43533-h-4-liquidity-is-incorrectly-calculated-during-addliquidity.sol
++++ b/test/43533-h-4-liquidity-is-incorrectly-calculated-during-addliquidity.sol
+@@ -108,9 +108,9 @@
+         protocolMint(address(this), boostAmount);
+         boost.approve(address(pool), boostAmount);
+         usd.approve(address(pool), usdAmount);
+-        uint128 currentLiquidity = pool.liquidity();
+-        // @> VULN: liquidity is scaled by in-range liquidity over the USD balance, so a one-sided position inflates the quote
+-        liquidity = (usdAmount * currentLiquidity) / usd.balanceOf(address(pool));
++        // FIX: quote liquidity from the USD amount at this pool's price (1 USD per liquidity),
++        // the reduced-model form of LiquidityAmounts.getLiquidityForAmounts.
++        liquidity = (usdAmount * 1 ether) / pool.USD_PER_LIQ();
+         quotedLiquidity = liquidity;
+         try pool.mint(address(this), -100, 100, uint128(liquidity), 0, 0, deadline) returns (uint256 amount0, uint256 amount1) {
+             boostSpent = amount0;

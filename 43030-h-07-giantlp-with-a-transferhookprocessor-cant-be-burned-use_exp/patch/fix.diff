@@ -1,0 +1,37 @@
+--- a/test/43030-h-07-giantlp-with-a-transferhookprocessor-cant-be-burned-use.sol
++++ b/test/43030-h-07-giantlp-with-a-transferhookprocessor-cant-be-burned-use.sol
+@@ -165,8 +165,8 @@
+         require(lpTokenETH.balanceOf(msg.sender) >= _amount, "Invalid balance");
+         require(idleETH >= _amount, "Come back later or withdraw less ETH");
+ 
++        lpTokenETH.burn(msg.sender, _amount); // FIX: burn first so the reward hook sees idleETH still including this withdrawal
+         idleETH -= _amount;
+-        lpTokenETH.burn(msg.sender, _amount); // @> triggers beforeTokenTransfer(_from=sender, _to=address(0), amount)
+         (bool success, ) = msg.sender.call{value: _amount}("");
+         require(success, "Failed to transfer ETH");
+     }
+@@ -191,15 +191,15 @@
+         }
+ 
+         // Make sure that `_to` gets total accrued before transfer as post transferred anything owed will be wiped
+-        // @> VULN: no `if (_to != address(0))` guard here, unlike the `_from` branch above.
+-        // During a burn (withdrawETH), `_to == address(0)`, and this call
+-        // reaches `require(_recipient != address(0), "Zero address")` and reverts.
+-        _distributeETHRewardsToUserForToken(
+-            _to,
+-            address(lpTokenETH),
+-            lpTokenETH.balanceOf(_to),
+-            _to
+-        );
++        // FIX: skip reward distribution when `_to` is address(0) (a burn), matching the `_from` guard.
++        if (_to != address(0)) {
++            _distributeETHRewardsToUserForToken(
++                _to,
++                address(lpTokenETH),
++                lpTokenETH.balanceOf(_to),
++                _to
++            );
++        }
+     }
+ 
+     function afterTokenTransfer(address, address, uint256) external {}

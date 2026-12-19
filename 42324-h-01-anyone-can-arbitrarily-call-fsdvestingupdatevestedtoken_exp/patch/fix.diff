@@ -1,0 +1,14 @@
+--- a/test/42324-h-01-anyone-can-arbitrarily-call-fsdvestingupdatevestedtoken.sol
++++ b/test/42324-h-01-anyone-can-arbitrarily-call-fsdvestingupdatevestedtoken.sol
+@@ -37,9 +37,10 @@
+     }
+ 
+     function updateVestedTokens(address _user, uint256 _amount) external {
++        require(msg.sender == fsd, "FSDVesting::updateVestedTokens: Only FSD can update the vested amount");
+         require(_user == beneficiary, "FSDVesting::updateVestedTokens: Only beneficiary can update the vested amount");
+         require(_amount != 0, "FSDVesting::updateVestedTokens: Amount cannot be zero");
+-        // @> VULN: no onlyFsd, and _user is an argument, so any caller can inflate amount.
++        // FIX: only FSD may raise amount; a stranger's call reverts before amount changes.
+         amount = amount + _amount;
+     }
+ 

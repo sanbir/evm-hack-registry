@@ -1,0 +1,40 @@
+--- a/test/43542-c-03-fulfiller-can-arbitrate-the-rebalancing-process-interac.sol
++++ b/test/43542-c-03-fulfiller-can-arbitrate-the-rebalancing-process-interac.sol
+@@ -63,6 +63,7 @@
+     uint256 public r1;
+     uint256 public totalShares;
+     mapping(address => uint256) public sharesOf;
++    bool private locked;
+ 
+     constructor(Erc20 _t0, Erc20 _t1) {
+         t0 = _t0;
+@@ -79,16 +80,20 @@
+     }
+ 
+     function fulfillOrder(address fulfiller, uint256 amountIn, uint256 amountOut) external {
++        require(!locked, "REENTRANCY");
++        locked = true;
+         r1 -= amountIn;
+         require(t1.transfer(fulfiller, amountIn), "tokenIn");
+-        // @> VULN: sourceConsideration runs while tokenOut is still absent from reserves, so a deposit inside it mints against a depressed pool
++        // sourceConsideration still runs before tokenOut is credited; deposit/withdraw now revert while locked
+         uint256 minted = IFulfiller(fulfiller).sourceConsideration(amountOut);
+         require(minted > 0, "mint");
+         require(t0.transferFrom(fulfiller, address(this), amountOut), "tokenOut");
+         r0 += amountOut;
++        locked = false;
+     }
+ 
+     function deposit(uint256 a0, uint256 a1) external returns (uint256 minted) {
++        require(!locked, "REENTRANCY");
+         uint256 value = r0 + r1;
+         minted = (a0 + a1) * totalShares / value;
+         require(t0.transferFrom(msg.sender, address(this), a0), "a0");
+@@ -100,6 +105,7 @@
+     }
+ 
+     function withdraw() external returns (uint256 o0, uint256 o1) {
++        require(!locked, "REENTRANCY");
+         uint256 s = sharesOf[msg.sender];
+         o0 = s * r0 / totalShares;
+         o1 = s * r1 / totalShares;

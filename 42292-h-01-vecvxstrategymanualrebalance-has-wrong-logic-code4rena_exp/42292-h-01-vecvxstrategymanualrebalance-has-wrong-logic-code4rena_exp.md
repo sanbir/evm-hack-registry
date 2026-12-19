@@ -72,6 +72,45 @@ Depositors lose 100 CVX of liquidity that the 90 percent target should have left
 
 Subtract `balanceInLock` from the desired lock amount. Do not subtract the 1e18 ratio.
 
+## Fix
+
+**Lock only the shortfall against the CVX already in the locker.** `manualRebalance` now computes `newLockAmount = totalCVXBalance * toLock / MAX_BPS` and sets `cvxToLock = newLockAmount - balanceInLock`. The 1e18 `currentLockRatio` is gone. Storage layout and the external interface are unchanged. This is the math Badger shipped ([vested-cvx `MyStrategy.manualRebalance`](https://github.com/GalloDaSballo/vested-cvx/blob/main/contracts/MyStrategy.sol)).
+
+```diff
+-        uint256 currentLockRatio = balanceInLock * (10 ** 18) / totalCVXBalance;
+-        uint256 newLockRatio = totalCVXBalance * toLock / MAX_BPS;
++        // Amount we want to have in lock
++        uint256 newLockAmount = totalCVXBalance * toLock / MAX_BPS;
+ 
+-        if (newLockRatio <= currentLockRatio) {
++        if (newLockAmount <= balanceInLock) {
+             return;
+         }
+ 
+-        // @> VULN: newLockRatio is a CVX amount and currentLockRatio is a 1e18 percentage.
+-        uint256 cvxToLock = newLockRatio - currentLockRatio;
++        // FIX: subtract the CVX already locked, not a 1e18 percentage.
++        uint256 cvxToLock = newLockAmount - balanceInLock;
+```
+
+**Why it stops the exploit.** With 800 locked, 200 liquid, and `toLock` 9000, the target is 900 CVX. The patched subtraction asks for 100, not 899.2. The strategy locks 100 and leaves 100 liquid. The run then requires `lastCvxToLock == 900e18 - 0.8e18` and reverts with `ratio gap`, so the locker stays at 800 and the strategy still holds 200.
+
+**Provenance.** Code4rena H-01 recommended setting `currentLockRatio` to `balanceInLock`. Badger acknowledged the math was wrong and said they rewrote `manualRebalance` ([issue #47](https://github.com/code-423n4/2021-09-bvecvx-findings/issues/47)). The shipped strategy drops the 1e18 ratio, names the target `newLockAmount`, and subtracts `balanceInLock`. The same math is on the live implementation [`0xeA563B601C2Ce9c67a1f41222856E06AAB76D1fa`](https://etherscan.io/address/0xeA563B601C2Ce9c67a1f41222856E06AAB76D1fa#code). The patch applies only that change to this PoC's `manualRebalance`. The existing `manualRebalanceFixed` helper is left as it was.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/42292-h-01-vecvxstrategymanualrebalance-has-wrong-logic-code4rena.sol](patch/src/test/42292-h-01-vecvxstrategymanualrebalance-has-wrong-logic-code4rena.sol); [test/42292-h-01-vecvxstrategymanualrebalance-has-wrong-logic-code4rena_patch.sol](test/42292-h-01-vecvxstrategymanualrebalance-has-wrong-logic-code4rena_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_rebalance_locks_the_liquid_balance` (control, original code) | PASS: `cvxToLock` 899.2 CVX, 200 locked, locker holds 1000, liquid 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ratio gap`; locker 800, liquid 200, locked 800 |
+| `test_patched_rebalanceLocksOnlyTheShortfall` (functionality) | PASS: `manualRebalance(9000)` locks 100, leaves 100 liquid; a second call at 9000 is a no-op |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed strategy. "Go to the fix" stops on the subtraction that now takes `balanceInLock` from the 900 CVX target.
+
 ## How to reproduce
 
 ```bash

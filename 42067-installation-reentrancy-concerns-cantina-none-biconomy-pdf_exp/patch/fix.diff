@@ -1,0 +1,37 @@
+--- a/test/42067-installation-reentrancy-concerns-cantina-none-biconomy-pdf.sol
++++ b/test/42067-installation-reentrancy-concerns-cantina-none-biconomy-pdf.sol
+@@ -81,23 +81,24 @@
+             address smartAccount = msg.sender;
+             bytes32 permissionId = keccak256(abi.encode(session.sessionValidator, session.policy, smartAccount));
+ 
+-            // $enabledSessions.add — session is live before any policy is installed.
+-            sessionEnabled[smartAccount] = true;
+-            permissionOf[smartAccount] = permissionId;
+-
+-            // $sessionValidators.enable — validator accepts signatures before erc1271 policies exist.
+-            validatorOf[smartAccount] = session.sessionValidator;
+-            IValidator(session.sessionValidator).onEnable(smartAccount, permissionId);
+-
+             // $userOpPolicies.enable → initializeWithMultiplexer (external).
+-            // @> VULN: sessionEnabled and the validator are already set, erc1271Installed is still false, so isValidSignature returns MAGIC and the callee installs a second module that pulls the account's USD.
++            // FIX: policies run before the session is enabled and before the validator is installed.
+             IPolicy(session.policy).initializeWithMultiplexer(smartAccount, permissionId, session.policyInit);
+ 
+-            // $erc1271Policies.enable — too late. The drain already returned.
++            // $erc1271Policies.enable
+             erc1271Installed[smartAccount] = true;
+ 
+             // $actionPolicies.enable
+             actionPolicySet[smartAccount] = true;
++
++            // $enabledSessions.add — session is live only after every policy is installed.
++            sessionEnabled[smartAccount] = true;
++            permissionOf[smartAccount] = permissionId;
++
++            // $sessionValidators.enable — validator is installed last.
++            validatorOf[smartAccount] = session.sessionValidator;
++            IValidator(session.sessionValidator).onEnable(smartAccount, permissionId);
++
+             permissionIds[i] = permissionId;
+         }
+     }

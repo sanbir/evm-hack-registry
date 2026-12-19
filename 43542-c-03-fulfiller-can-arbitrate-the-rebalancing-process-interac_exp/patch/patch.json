@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock deposit and withdraw while a rebalance order is being filled",
+  "summary": "`fulfillOrder` sets a rebalance lock before calling the fulfiller and clears it only after tokenOut is credited. `deposit` and `withdraw` revert with `REENTRANCY` while that lock is held, so shares cannot be minted against the half-updated reserves.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Bunniapp/bunni-v2/commit/456b690fbc34d254b73c684058c4c0b369cedf51",
+    "note": "Pashov C-03 recommended locking BunniHub between rebalanceOrderPreHook and rebalanceOrderPostHook. Bunni shipped that in commit 456b690 (lockForRebalance / unlockForRebalance). A later Cyfrin finding showed unlockForRebalance could be called by a malicious hook; commit fe67253 removed the external unlock and kept the lock until the end of the transaction. This PoC's pool is both hub and rebalance coordinator, so the lock is taken and released inside fulfillOrder rather than through an external unlock."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43542-c-03-fulfiller-can-arbitrate-the-rebalancing-process-interac.sol",
+      "patched": "patch/src/test/43542-c-03-fulfiller-can-arbitrate-the-rebalancing-process-interac.sol"
+    }
+  ],
+  "test": "test/43542-c-03-fulfiller-can-arbitrate-the-rebalancing-process-interac_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "REENTRANCY",
+    "label": "Reverts with REENTRANCY: the callback deposit is refused, the pool keeps 1200 of each token"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/43542-c-03-fulfiller-can-arbitrate-the-rebalancing-process-interac.sol",
+    "line": 96,
+    "title": "Fix: deposit reverts while the rebalance lock is held",
+    "text": "sourceConsideration still runs after tokenIn has left and before tokenOut is credited. The fulfiller's deposit now hits require(!locked) and reverts with REENTRANCY, so no shares are minted on the depressed sum of 1800."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43542-c-03-fulfiller-can-arbitrate-the-rebalancing-process-interac.sol",
+      "line": 205,
+      "title": "The fulfiller takes the rebalance order",
+      "text": "The pool holds 1200 of each token. The order moves 600 token1 out and expects 600 token0 back."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/43542-c-03-fulfiller-can-arbitrate-the-rebalancing-process-interac.sol",
+      "line": 83,
+      "title": "The pool takes the rebalance lock",
+      "text": "fulfillOrder checks that the pool is not already locked, then holds the lock for the rest of the fill. r1 still drops from 1200 to 600."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/43542-c-03-fulfiller-can-arbitrate-the-rebalancing-process-interac.sol",
+      "line": 88,
+      "title": "The fulfiller is still called before tokenOut is recorded",
+      "text": "sourceConsideration runs while r0 is 1200 and r1 is 600, the same half-updated window as before."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43542-c-03-fulfiller-can-arbitrate-the-rebalancing-process-interac.sol",
+      "line": 201,
+      "title": "The fulfiller tries to deposit 300 of each token",
+      "text": "After hedging the 600 token1 into token0, sourceConsideration calls deposit, which is the step that previously minted 400 shares."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/43542-c-03-fulfiller-can-arbitrate-the-rebalancing-process-interac.sol",
+      "line": 96,
+      "title": "Fix: the mid-rebalance deposit reverts",
+      "text": "require(!locked) fails. The revert unwinds the deposit, the callback and fulfillOrder, so the pool keeps 1200 of each token and the fulfiller extracts nothing."
+    }
+  ]
+}

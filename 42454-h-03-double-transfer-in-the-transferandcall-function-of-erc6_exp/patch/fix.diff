@@ -1,0 +1,16 @@
+--- a/test/42454-h-03-double-transfer-in-the-transferandcall-function-of-erc6.sol
++++ b/test/42454-h-03-double-transfer-in-the-transferandcall-function-of-erc6.sol
+@@ -70,11 +70,9 @@
+         receiver.onTokenTransfer(msg.sender, _value, _data);
+     }
+ 
+-    /// @notice Verbatim vulnerable transferAndCall (double transfer).
++    /// @notice transferAndCall transfers _value once, then notifies a contract recipient.
+     function transferAndCall(address _to, uint256 _value, bytes memory _data) public returns (bool success) {
+-        super.transfer(_to, _value);
+-        _transfer(msg.sender, _to, _value); // @> VULN: second transfer of the same _value — double debit
+-        // FIX: remove the line above; super.transfer already moved the tokens.
++        _transfer(msg.sender, _to, _value); // FIX: transfer _value once (Behodler/limbo#3)
+         if (isContract(_to)) {
+             contractFallback(_to, _value, _data);
+         }

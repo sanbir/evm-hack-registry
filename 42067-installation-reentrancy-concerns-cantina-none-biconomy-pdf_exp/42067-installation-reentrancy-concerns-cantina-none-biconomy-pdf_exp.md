@@ -89,6 +89,58 @@ The user asked to install one limited session. The transaction installs a second
 
 Do what PR 102 does: run every policy `enable`, including `initializeWithMultiplexer`, before `$enabledSessions.add` and `$sessionValidators.enable`. While those two are unset, `isValidSignature` cannot succeed, so the callback cannot install a module. Policies should also avoid external calls inside `initializeWithMultiplexer`.
 
+## Fix
+
+**Install session policies before enabling the session and its validator.** `enableSessions` now runs the userOp, erc1271, and action policy enables first, then writes `sessionEnabled` and installs the validator. Storage layout and the external interface stay the same. This is the fix Rhinestone shipped ([PR 102](https://github.com/erc7579/smartsessions/pull/102)).
+
+```diff
+-            // $enabledSessions.add — session is live before any policy is installed.
+-            sessionEnabled[smartAccount] = true;
+-            permissionOf[smartAccount] = permissionId;
+-
+-            // $sessionValidators.enable — validator accepts signatures before erc1271 policies exist.
+-            validatorOf[smartAccount] = session.sessionValidator;
+-            IValidator(session.sessionValidator).onEnable(smartAccount, permissionId);
+-
+             // $userOpPolicies.enable → initializeWithMultiplexer (external).
+-            // @> VULN: sessionEnabled and the validator are already set, erc1271Installed is still false, so isValidSignature returns MAGIC and the callee installs a second module that pulls the account's USD.
++            // FIX: policies run before the session is enabled and before the validator is installed.
+             IPolicy(session.policy).initializeWithMultiplexer(smartAccount, permissionId, session.policyInit);
+ 
+-            // $erc1271Policies.enable — too late. The drain already returned.
++            // $erc1271Policies.enable
+             erc1271Installed[smartAccount] = true;
+ 
+             // $actionPolicies.enable
+             actionPolicySet[smartAccount] = true;
++
++            // $enabledSessions.add — session is live only after every policy is installed.
++            sessionEnabled[smartAccount] = true;
++            permissionOf[smartAccount] = permissionId;
++
++            // $sessionValidators.enable — validator is installed last.
++            validatorOf[smartAccount] = session.sessionValidator;
++            IValidator(session.sessionValidator).onEnable(smartAccount, permissionId);
+```
+
+**Why it stops the exploit.** The attack needs `initializeWithMultiplexer` to run after `sessionEnabled` and `validatorOf` are set and before `erc1271Installed` is set. With the PR 102 order, that callback runs while `sessionEnabled` is still false, so `isValidSignature` returns `FAIL` and `installExecutor` reverts with `erc1271`. `run()` reverts as a whole, so the 1000 USD mint is rolled back with it, `moduleCount` stays 1, and the module receives nothing. On the original code the same callback installed a second module and that module took 1000 USD.
+
+**Provenance.** Cantina recommended moving `$enabledSessions.add()` and `$sessionValidators.enable()` to the end of installation. Rhinestone implemented that order in PR 102: userOp, erc1271, and action policies first, then the enabled-session write, then the validator. The patch applies that order to this PoC's `SmartSessions.enableSessions`. PR 102 also reordered `_enablePolicy` for a separate finding; that change is omitted because this model has no `_enablePolicy`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/42067-installation-reentrancy-concerns-cantina-none-biconomy-pdf.sol](patch/src/test/42067-installation-reentrancy-concerns-cantina-none-biconomy-pdf.sol); [test/42067-installation-reentrancy-concerns-cantina-none-biconomy-pdf_patch.sol](test/42067-installation-reentrancy-concerns-cantina-none-biconomy-pdf_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_second_module_drains_1000` (control, original code) | PASS: stolen 1000 USD, account 0, `moduleCount` 2 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `erc1271`; module holds 0 USD, `moduleCount` stays 1 |
+| `test_patched_honestEnableInstallsSession` (honest enable still works) | PASS: session, validator, and policies stored; account keeps 1000 USD; a later drain-hash install reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `SmartSessions` contract. "Go to the fix" stops on the `sessionEnabled` check that now returns `FAIL`.
+
 ## How to reproduce
 
 ```bash

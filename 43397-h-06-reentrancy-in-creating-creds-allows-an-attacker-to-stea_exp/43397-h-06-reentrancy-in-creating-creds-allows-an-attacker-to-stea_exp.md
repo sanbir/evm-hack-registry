@@ -145,3 +145,49 @@ by Phi; selected for the public report for its severe multi-curve impact.
 - [AuditVault finding #43397](https://github.com/Auditware/AuditVault/blob/main/findings/43397-h-06-reentrancy-in-creating-creds-allows-an-attacker-to-stea.md)
 - [Code4rena report 2024-08-phi](https://code4rena.com/reports/2024-08-phi)
 - Reduced source: [code-423n4/2024-08-phi](https://github.com/code-423n4/2024-08-phi) `@ 8c0985f` `src/Cred.sol` (`_createCredInternal`, `buyShareCred`)
+
+## Fix
+
+**Guard buyShareCred and sellShareCred with nonReentrant.** This is the fix Phi shipped on the live Cred: [`_handleTrade`](https://github.com/PHI-LABS-INC/phi-box-contract/blob/main/src/Cred.sol#L598-L607) is `nonReentrant`, and both buy and sell go through that function. The reduction has no `_handleTrade`, so the same guard is applied to `buyShareCred` and `sellShareCred`, using Cred's existing `locked` / `nonReentrant` / `Reentrancy` pattern. `createCred` stays unguarded, matching production. Storage layout is otherwise unchanged (`locked` is appended); the external interface is unchanged.
+
+```diff
+     address public owner;
++    uint256 private locked;
++
++    error Reentrancy();
+ 
+     constructor() {
+         owner = msg.sender;
++        locked = 1;
+     }
+ 
++    modifier nonReentrant() {
++        if (locked != 1) revert Reentrancy();
++        locked = 2;
++        _;
++        locked = 1;
++    }
++
+-    function buyShareCred(uint256 credId_, uint256 amount_) public payable {
++    function buyShareCred(uint256 credId_, uint256 amount_) public payable nonReentrant {
+-    function sellShareCred(uint256 credId_, uint256 amount_) external {
++    function sellShareCred(uint256 credId_, uint256 amount_) external nonReentrant {
+```
+
+**Why it stops the exploit.** `createCred` still auto-buys 1 share, and that buy still refunds excess ETH. The refund now runs while `buyShareCred` holds the lock, so the callback's `buyShareCred` hits `nonReentrant` and reverts `Reentrancy`. The refund call fails, the outer buy reverts `refund failed`, and the run unwinds. Cred keeps the 50 ETH seed and the Exploit holds 0.
+
+**Provenance.** Code4rena H-06 recommended `nonReentrant` on `createCred` ([report](https://code4rena.com/reports/2024-08-phi)). Phi's published Cred ([phi-box-contract `src/Cred.sol`](https://github.com/PHI-LABS-INC/phi-box-contract/blob/main/src/Cred.sol#L598-L607)) instead added `nonReentrant` to `_handleTrade`. The patch follows that shipped guard. Later production edits (`createCred` signature, nonces, `amount_`) are not part of this fix and were left out.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/43397-h-06-reentrancy-in-creating-creds-allows-an-attacker-to-stea.sol](patch/src/test/43397-h-06-reentrancy-in-creating-creds-allows-an-attacker-to-stea.sol); [test/43397-h-06-reentrancy-in-creating-creds-allows-an-attacker-to-stea_patch.sol](test/43397-h-06-reentrancy-in-creating-creds-allows-an-attacker-to-stea_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: Cred seeded with 50 ETH; Exploit holds >40 ETH after the drain |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `refund failed`; Cred still holds 50 ETH; Exploit holds 0 |
+| `test_patched_createBuySellStillWork` (Cred still works) | PASS: create with excess refund, buy 10 shares, sell 5 at 0.001 ETH; 6 shares left, 0.005 ETH received |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed Cred. "Go to the fix" stops on the `nonReentrant` check that rejects the re-entrant buy.

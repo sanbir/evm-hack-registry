@@ -1,0 +1,39 @@
+--- a/test/43543-c-04-top-bid-can-lock-rent-indefinitely-by-clearing-the-next.sol
++++ b/test/43543-c-04-top-bid-can-lock-rent-indefinitely-by-clearing-the-next.sol
+@@ -88,17 +88,6 @@
+         nextBid = Bid({manager: msg.sender, rent: rent, deposit: deposit, epoch: currentEpoch});
+     }
+ 
+-    function cancelNextBid(address recipient) external returns (uint256 refund) {
+-        if (topBid.manager != address(0) && topBid.deposit / topBid.rent < K) revert BidLocked();
+-        require(msg.sender == nextBid.manager, "not next");
+-        refund = nextBid.deposit;
+-        // @> VULN: cancel clears the next bid before its K-epoch promotion, so the higher bidder never takes the seat
+-        nextBid.manager = address(0);
+-        nextBid.deposit = 0;
+-        nextBid.rent = 0;
+-        require(bidToken.transfer(recipient, refund), "refund");
+-    }
+-
+     function poke() external {
+         if (nextBid.manager != address(0) && currentEpoch >= nextBid.epoch + K && nextBid.rent * 100 > topBid.rent * 110)
+         {
+@@ -136,7 +125,7 @@
+         bidToken.approve(address(amAmm), attackerDeposit);
+         amAmm.bid(111 ether / 100, attackerDeposit);
+         address displaced = amAmm.getNextManager();
+-        amAmm.cancelNextBid(address(this));
++        IAmAmmV1(address(amAmm)).cancelNextBid(address(this));
+         amAmm.harvest();
+         harvested = feeToken.balanceOf(address(this));
+         require(displaced == address(this), "replaced");
+@@ -147,3 +136,9 @@
+         require(harvested == FEES, "fees");
+     }
+ }
++
++// The pre-fix public entry point. The attacker keeps sending the same calldata (same
++// selector and arguments) as in the vulnerable run; the patched AmAmm no longer exposes it.
++interface IAmAmmV1 {
++    function cancelNextBid(address recipient) external returns (uint256 refund);
++}

@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price early-bird LP amounts from the live pool ratio",
+  "summary": "`deposit` now sets `depositPrice` from `1e18 * inputReserve / ultiReserve` instead of the launch constant `1e18 / INITIAL_RATIO`. After a swap that moves spot, `ultiForLP` matches the pool, so the 1 percent slippage check lets the 10 token deposit add liquidity.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xf576e1f09e2eb4992d5ffdf68bec4ea489fa417d#code",
+    "note": "Pashov H-03 recommends using the spot price for the ULTI added as liquidity during early bird. The November report's fix-review table marks H-03 Resolved. The deployed ULTI token at 0xf576e1f09e2eb4992d5ffdf68bec4ea489fa417d sizes ultiForLP from the live market price (twap) even while ultiForUser still uses the early-bird ratio, and _tryIncreaseLiquidity catches a failed increaseLiquidity so a leftover mismatch cannot revert the deposit. This PoC has no TWAP; the pool reserves are the live price, which is also the finding's recommendation and the PoC's UltiFixed control. The catch is not copied: matching the quote is the root-cause fix, and addLiquidity then succeeds. The GitHub repo ulti-org/ulti-protocol-contract is no longer public; the report lists fixes-review commit f603232cdb5f06bea18ccf2c69f4479d71449871."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43914-h-03-dos-on-deposits-during-the-early-bird-period-pashov-aud.sol",
+      "patched": "patch/src/test/43914-h-03-dos-on-deposits-during-the-early-bird-period-pashov-aud.sol"
+    }
+  ],
+  "test": "test/43914-h-03-dos-on-deposits-during-the-early-bird-period-pashov-aud_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "deposit was not refused",
+    "label": "Reverts with deposit was not refused: the 10 token deposit succeeds after the swap, so the exploit's check that deposits are bricked fails"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/43914-h-03-dos-on-deposits-during-the-early-bird-period-pashov-aud.sol",
+    "line": 107,
+    "title": "Fix: depositPrice follows the live reserves",
+    "text": "After the 250 token swap the pool holds 1250 input and 8e35 ULTI. depositPrice is 1e18 * 1250e18 / 8e35 = 1562, not the launch 1000. ultiForLP then matches the pool within the 1 percent band, and addLiquidity succeeds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43914-h-03-dos-on-deposits-during-the-early-bird-period-pashov-aud.sol",
+      "line": 176,
+      "title": "Same attack: spot starts at the launch ratio",
+      "text": "run() starts as before. 1000 input and 1e36 ULTI give the launch ratio that 1e18/INITIAL_RATIO used to encode."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43914-h-03-dos-on-deposits-during-the-early-bird-period-pashov-aud.sol",
+      "line": 178,
+      "title": "250 input is swapped into the pool",
+      "text": "The constant-product swap still removes ULTI and increases the input reserve."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/43914-h-03-dos-on-deposits-during-the-early-bird-period-pashov-aud.sol",
+      "line": 65,
+      "title": "The pool still pays 2e35 ULTI for that swap",
+      "text": "ultiOut = reserveUlti * 250 / (reserveInput + 250). The swap itself is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43914-h-03-dos-on-deposits-during-the-early-bird-period-pashov-aud.sol",
+      "line": 180,
+      "title": "Spot is more than 1 percent away from the launch price",
+      "text": "The new ratio is 64 percent of the starting ratio. MAX_ADD_LP_SLIPPAGE_BPS is still 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43914-h-03-dos-on-deposits-during-the-early-bird-period-pashov-aud.sol",
+      "line": 182,
+      "title": "The call is still inside the early-bird day",
+      "text": "launchTimestamp is this block. The deposit still runs during the first day."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/43914-h-03-dos-on-deposits-during-the-early-bird-period-pashov-aud.sol",
+      "line": 107,
+      "title": "Fix: depositPrice is the live reserve ratio",
+      "text": "depositPrice = 1e18 * 1250e18 / 8e35 = 1562. ultiForLP is sized from the post-swap pool, so addLiquidity's 1 percent check passes and the 10 token deposit is taken."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43914-h-03-dos-on-deposits-during-the-early-bird-period-pashov-aud.sol",
+      "line": 185,
+      "title": "The deposit succeeds, so depositReverted is false",
+      "text": "The low-level deposit call returns ok. depositReverted is stored as false. The next require, deposit was not refused, then reverts run() and the whole attack is rolled back."
+    }
+  ]
+}

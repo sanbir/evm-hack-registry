@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Unregister Safe owners who no longer wear the signer hat on detach",
+  "summary": "`detachHSG()` walks `safe.getOwners()` and calls `removeOwner` for every owner who does not wear the signer hat, then removes the gate as guard and module. A former hat wearer is no longer a Safe owner, so the post-detach transfer reverts and the Safe keeps its tokens.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-11-hats-protocol-judging/issues/4",
+    "note": "Sherlock H-1 recommends looping Safe owners on detach and unregistering anyone who does not wear the necessary hat. Hats labeled the issue Won't Fix (spengrah, 2024-12-12): current hats-zodiac detachHSG is still the unfixed body. PR #81 addressed a different Sherlock issue (reentrancy). The reduction has no isValidSigner or registeredSignerHats; the patch uses the same hat check checkTransaction already enforces, and MiniSafe.removeOwner while the gate is still the module. ISafe gains getOwners and removeOwner so the gate can make those calls."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43738-h-1-detaching-hsg-when-theres-non-unregistered-owners-who-no.sol",
+      "patched": "patch/src/test/43738-h-1-detaching-hsg-when-theres-non-unregistered-owners-who-no.sol"
+    }
+  ],
+  "test": "test/43738-h-1-detaching-hsg-when-theres-non-unregistered-owners-who-no_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "detach removed the former owner",
+    "label": "Reverts with detach removed the former owner: the former wearer is unregistered, the 1000 token pull never runs, and the Safe keeps its 1000"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/43738-h-1-detaching-hsg-when-theres-non-unregistered-owners-who-no.sol",
+    "line": 151,
+    "title": "Fix: detach unregisters the former hat owner",
+    "text": "The former owner is still on the Safe and no longer wears signer hat 2, so detachHSG calls removeOwner. The gate is still the Safe module, so the removal succeeds. After that the former owner cannot execute, and the exploit's isOwner check reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43738-h-1-detaching-hsg-when-theres-non-unregistered-owners-who-no.sol",
+      "line": 235,
+      "title": "Same attack: the signer hat moves off the former owner",
+      "text": "run() starts as before. The address still sits on the Safe, but it no longer wears signer hat 2."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43738-h-1-detaching-hsg-when-theres-non-unregistered-owners-who-no.sol",
+      "line": 239,
+      "title": "The same transfer is attempted while the gate is attached",
+      "text": "The former owner calls pull. The guard is still installed, so this call is expected to revert."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/43738-h-1-detaching-hsg-when-theres-non-unregistered-owners-who-no.sol",
+      "line": 140,
+      "title": "The guard rejects the hatless signer",
+      "text": "checkTransaction requires the signer to wear the signer hat. The former owner does not, so the 1000 token transfer reverts."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43738-h-1-detaching-hsg-when-theres-non-unregistered-owners-who-no.sol",
+      "line": 243,
+      "title": "The owner hat detaches the gate",
+      "text": "detachHSG is called by the owner-hat wearer. The former owner is still a Safe owner at this point."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/43738-h-1-detaching-hsg-when-theres-non-unregistered-owners-who-no.sol",
+      "line": 151,
+      "title": "Fix: the former owner is unregistered",
+      "text": "detachHSG walks the Safe owners. The former owner does not wear the signer hat, so removeOwner drops that seat while the gate is still the module."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43738-h-1-detaching-hsg-when-theres-non-unregistered-owners-who-no.sol",
+      "line": 245,
+      "occurrence": 3,
+      "title": "The exploit sees the former owner is gone",
+      "text": "run() requires the former owner to still be a Safe owner after detach. That check fails with detach removed the former owner, so the 1000 token pull never runs and the Safe keeps its tokens."
+    }
+  ]
+}

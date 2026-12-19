@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Quote the buyback burn from the spot's distance to peg",
+  "summary": "`unfarmBuyBurn` now reads `pool.spotPrice()` and sizes the burn from the active position so `burnAndBuy` lands on the 1.0 peg. Out-of-range BOOST in `balanceOf` and `liquidity()` no longer inflates the burn.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AXION-MONEY/liquidity-amo/pull/7",
+    "note": "Sherlock issue 114 recommended quoteSwap until the target price. AXION's PR 7 (commit 5393926, merged into release/resolved_issues as f69cbc31) replaced the balance formula with a quote of the USD needed to reach targetSqrtPriceX96, then converted that amount to position liquidity. The later develop branch still quotes the swap to the target and caps at position liquidity. This PoC's Pool has no quoteSwap; the patch applies the same idea to the model's burnAndBuy: remaining liquidity fraction is sqrt(spot), which is the constant-product quote that lands the buyback on the 1.0 peg. Balance reads, pool.liquidity(), and the 995000/1e6 scale are gone. V3AmoFixed is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43530-h-1-boost-buyback-burns-incorrect-amount-of-liquidity-sherlo.sol",
+      "patched": "patch/src/test/43530-h-1-boost-buyback-burns-incorrect-amount-of-liquidity-sherlo.sol"
+    }
+  ],
+  "test": "test/43530-h-1-boost-buyback-burns-incorrect-amount-of-liquidity-sherlo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "overburn",
+    "label": "Reverts with overburn: the burn is 51.316701949486201000, not 754.827586206896551724, so the run's check fails and the 472.115258506922654752 USD profit is never paid"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/43530-h-1-boost-buyback-burns-incorrect-amount-of-liquidity-sherlo.sol",
+    "line": 177,
+    "occurrence": 1,
+    "title": "Fix: the burn is quoted from the spot, not from balances",
+    "text": "remaining = sqrt(spot). With spot 0.9 that leaves about 94.868% of the 1000 active liquidity, so the burn is 51.316701949486201000. The 1000 out-of-range BOOST is ignored, so the buyback cannot schedule the old 754.827586206896551724 burn."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43530-h-1-boost-buyback-burns-incorrect-amount-of-liquidity-sherlo.sol",
+      "line": 248,
+      "title": "Same attack: the active pool is seeded at 1000 BOOST and 900 USD",
+      "text": "run() starts as before. Spot is 0.9, under the 1.0 peg."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43530-h-1-boost-buyback-burns-incorrect-amount-of-liquidity-sherlo.sol",
+      "line": 250,
+      "title": "1,000 BOOST is still added out of range",
+      "text": "balanceOf(BOOST) becomes 2000 and spot stays 0.9. The patched AMO does not read those balances."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43530-h-1-boost-buyback-burns-incorrect-amount-of-liquidity-sherlo.sol",
+      "line": 253,
+      "title": "Anyone still calls unfarmBuyBurn",
+      "text": "The function is still public. It now quotes from spotPrice and activeLiquidity."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/43530-h-1-boost-buyback-burns-incorrect-amount-of-liquidity-sherlo.sol",
+      "line": 177,
+      "occurrence": 1,
+      "title": "Fix: 51.316701949486201000 liquidity is scheduled",
+      "text": "sqrt(0.9) leaves about 94.868% of the active position. The burn is the rest, 51.316701949486201000, not the balance-weighted 754.827586206896551724."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/43530-h-1-boost-buyback-burns-incorrect-amount-of-liquidity-sherlo.sol",
+      "line": 132,
+      "title": "The buyback swap stops at the peg",
+      "text": "burnAndBuy swaps the USD taken from that smaller burn. Spot becomes 1.000000000000000001, not 14.972671758443269419."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43530-h-1-boost-buyback-burns-incorrect-amount-of-liquidity-sherlo.sol",
+      "line": 256,
+      "title": "The overburn check reverts the run",
+      "text": "run() requires lastLiquidity to be the buggy 754.827586206896551724. It got 51.316701949486201000, so require reverts with overburn and the 100 BOOST sale never happens."
+    }
+  ]
+}

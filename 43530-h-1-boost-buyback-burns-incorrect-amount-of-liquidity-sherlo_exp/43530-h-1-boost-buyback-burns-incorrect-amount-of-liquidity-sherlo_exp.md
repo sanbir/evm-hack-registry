@@ -82,6 +82,65 @@ The AMO spends its USD to push BOOST from 0.9 through the peg to about 14.97. Th
 
 Size the burn with `quoteSwap` against the pool's spot, as issue 114 recommends. Do not derive it from `balanceOf` on a concentrated-liquidity pool.
 
+## Fix
+
+**Quote the buyback burn from the spot's distance to peg.** `unfarmBuyBurn` reads `pool.spotPrice()` and `pool.activeLiquidity()`, then sets the remaining fraction to `sqrt(spot)`. With spot 0.9 that burns `51.316701949486201000` of the 1000 active liquidity and `burnAndBuy` lands at spot `1.000000000000000001`. Storage layout and the external interface stay the same. `V3AmoFixed` is unchanged. This is the quote-to-target idea AXION wrote for issue 114 ([PR 7](https://github.com/AXION-MONEY/liquidity-amo/pull/7)): quote the swap to the peg, convert that amount to position liquidity, and ignore pool token balances.
+
+```diff
+     function unfarmBuyBurn() external returns (uint256 liquidity, uint256 newBoostPrice) {
+-        uint256 totalLiquidity = pool.liquidity();
+-        uint256 boostBalance = boost.balanceOf(address(pool));
+-        uint256 usdBalance = usd.balanceOf(address(pool));
+-        require(boostBalance > usdBalance, "PriceNotInRange");
+-        lastLiquidity = (totalLiquidity * (boostBalance - usdBalance)) / (boostBalance + usdBalance); // @> VULN: balances count out-of-range BOOST, so the burn is not the distance to peg
+-        lastLiquidity = (lastLiquidity * LIQUIDITY_COEFF) / FACTOR;
+-        liquidity = lastLiquidity;
++        uint256 spot = pool.spotPrice();
++        require(spot < 1e18, "PriceNotInRange");
++        uint256 positionLiquidity = pool.activeLiquidity();
++        // Quote the burn from the spot's distance to peg, not from token balances.
++        // After burnAndBuy, price = spot / (1 - f)^2, so remaining fraction sqrt(spot)
++        // lands the buyback on the 1.0 peg. Out-of-range BOOST does not enter this.
++        uint256 remaining = _sqrt(spot * 1e18);
++        liquidity = positionLiquidity - (positionLiquidity * remaining) / 1e18; // FIX: quote to peg
++        if (liquidity > positionLiquidity) liquidity = positionLiquidity;
++        lastLiquidity = liquidity;
+         usd.approve(address(pool), type(uint256).max);
+         newBoostPrice = pool.burnAndBuy(liquidity);
+         lastPrice = newBoostPrice;
+         uint256 got = boost.balanceOf(address(this));
+         if (got != 0) boost.transfer(address(0x000000000000000000000000000000000000dEaD), got);
+     }
++
++    function _sqrt(uint256 x) internal pure returns (uint256 z) {
++        if (x == 0) return 0;
++        z = x;
++        uint256 y = (x + 1) / 2;
++        while (y < z) {
++            z = y;
++            y = (x / y + y) / 2;
++        }
++    }
+```
+
+**Why it stops the exploit.** The run still seeds 1000 BOOST / 900 USD and adds 1000 BOOST out of range, so `balanceOf` is 2000 and spot is still 0.9. The patched quote ignores those balances and burns `51.316701949486201000`. Spot after the buyback is `1.000000000000000001`, not `14.972671758443269419`. `run()` then hits `require(burned == 754827586206896551724, "overburn")` and reverts, so the 100 BOOST sale never pays `562.115258506922654752` USD. Replaying the same seed, side add, buyback and sale against the patched AMO, the sale returns `90.000000000000000103` USD and the leftover after the 90 USD cost is 103 wei.
+
+**Provenance.** Issue 114's mitigation is to use `quoteSwap` until the target price. AXION's [PR 7](https://github.com/AXION-MONEY/liquidity-amo/pull/7) (commit `5393926`, later merged into `release/resolved_issues` as `f69cbc31`) replaced the balance formula with a `quoteSwap` of the USD needed to reach `targetSqrtPriceX96`, then `_getLiquidityForUsdAmount`. The later `develop` branch still quotes the swap to the target and caps at position liquidity. This PoC's pool has no `quoteSwap`; the patch applies that quote to the model's `burnAndBuy`, where remaining liquidity `sqrt(spot)` is the constant-product amount that lands on the 1.0 peg. The PoC control that reuses the old formula on active reserves is a different check and is left as written.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/43530-h-1-boost-buyback-burns-incorrect-amount-of-liquidity-sherlo.sol](patch/src/test/43530-h-1-boost-buyback-burns-incorrect-amount-of-liquidity-sherlo.sol); [test/43530-h-1-boost-buyback-burns-incorrect-amount-of-liquidity-sherlo_patch.sol](test/43530-h-1-boost-buyback-burns-incorrect-amount-of-liquidity-sherlo_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_side_boost_pushes_the_buyback_through_the_peg` (control, original code) | PASS: burn `754827586206896551724`, spot `14972671758443269419`, sale `562115258506922654752`, profit `472115258506922654752` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `overburn`; replayed burn `51316701949486201000`, spot `1000000000000000001`, sale `90000000000000000103`, leftover `103` |
+| `test_patched_buybackStillReachesPeg` (honest buyback) | PASS: no side BOOST, burn `51316701949486201000`, spot `1000000000000000001`, 100 BOOST still sells for `90000000000000000103` USD |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed AMO. "Go to the fix" stops on the `sqrt(spot)` quote that sizes the burn.
+
 ## How to reproduce
 
 ```bash

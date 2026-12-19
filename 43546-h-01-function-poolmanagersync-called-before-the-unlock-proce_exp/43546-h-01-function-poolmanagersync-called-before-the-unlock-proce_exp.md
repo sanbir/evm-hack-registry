@@ -83,6 +83,50 @@ The rebalance that should push the order output into the pool reverts. The 60 to
 
 Call `unlock` first and run `sync` plus the transfer inside the unlock callback, while `unlocked` is true.
 
+## Fix
+
+**Unlock first, then sync and transfer inside the callback.** `rebalanceOrderPostHook` now only calls `poolManager.unlock`. `sync` and the transfer of `orderOutputAmount` run in `unlockCallback`, after `unlock` has set `unlocked`. Storage layout and the external interface stay the same. This is the fix Bunni shipped ([commit a8497a9](https://github.com/Bunniapp/bunni-v2/commit/a8497a93b08533f3577bb19d2b6b1e536ff3b015)).
+
+```diff
+     function rebalanceOrderPostHook() external {
+-        poolManager.sync(address(token)); // @> VULN: sync runs before unlock, and sync requires the lock to be open
+-        if (address(token) != address(0)) {
+-            token.transfer(address(poolManager), orderOutputAmount);
+-        }
++        // FIX: unlock first; sync and the transfer run in the callback while the lock is open
+         poolManager.unlock(abi.encode(orderOutputAmount));
+     }
+
+-    function unlockCallback(bytes calldata) external {
+-        poolManager.sync(address(token));
++    function unlockCallback(bytes calldata data) external {
++        uint256 amount = abi.decode(data, (uint256));
++        poolManager.sync(address(token)); // FIX: sync while unlocked
++        if (address(token) != address(0)) {
++            token.transfer(address(poolManager), amount);
++        }
+         rebalanced = true;
+     }
+```
+
+**Why it stops the exploit.** The original post-hook called `sync` while `unlocked` was still false, so `onlyWhenUnlocked` reverted `ManagerLocked` and the 60 ether never left the hook. After the patch, `unlock` opens the lock first; the callback's `sync` succeeds, the hook transfers 60 ether to the pool manager, and `rebalanced` is set. `run()` then takes its success branch and reverts with `rebalanced`, so the PoC's stuck-output checks never pass.
+
+**Provenance.** Pashov H-01 recommended moving `sync` and the `safeTransfer` into the `REBALANCE_POSTHOOK` callback. Bunni applied that move in [commit a8497a9](https://github.com/Bunniapp/bunni-v2/commit/a8497a93b08533f3577bb19d2b6b1e536ff3b015) on top of the audited tree `7faae47`. The patch is that same reorder, reduced to this PoC's hook.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/43546-h-01-function-poolmanagersync-called-before-the-unlock-proce.sol](patch/src/test/43546-h-01-function-poolmanagersync-called-before-the-unlock-proce.sol); [test/43546-h-01-function-poolmanagersync-called-before-the-unlock-proce_patch.sol](test/43546-h-01-function-poolmanagersync-called-before-the-unlock-proce_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_sync_before_unlock_reverts_and_sticks_output` (control, original code) | PASS: post-hook reverts, `rebalanced` false, 60 ether stuck on the hook, pool balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `rebalanced`; replaying the same mint / `setOutput` / post-hook calls leaves 0 on the hook and 60 ether on the pool |
+| `test_patched_postHookSettlesOutput` (honest post-hook) | PASS: `sync` snapshots the pre-transfer pool balance, 60 ether moves to the pool, lock closes after the callback |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed hook. "Go to the fix" stops on the callback `sync` that now runs while the lock is open.
+
 ## How to reproduce
 
 ```bash

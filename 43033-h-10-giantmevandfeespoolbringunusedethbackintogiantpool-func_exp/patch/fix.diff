@@ -1,0 +1,16 @@
+--- a/test/43033-h-10-giantmevandfeespoolbringunusedethbackintogiantpool-func.sol
++++ b/test/43033-h-10-giantmevandfeespoolbringunusedethbackintogiantpool-func.sol
+@@ -161,11 +161,8 @@
+     ///      bug is what's MISSING after it.
+     function bringUnusedETHBackIntoGiantPool(StakingFundsVault _vault, uint256 _amount) external {
+         _vault.burnLPTokensForETH(_amount);
+-        // @> VULN: idleETH is NEVER incremented. ETH just returned into
+-        // address(this).balance, so totalRewardsReceived (= balance +
+-        // totalClaimed - idleETH) invents phantom rewards equal to the
+-        // returned amount. Any LP can claim them, stealing principal.
+-        // FIX (per report): idleETH += _amount;
++        // Increase the amount of ETH that's idle
++        idleETH += _amount;
+     }
+ 
+     function claimRewards(address _recipient) external {

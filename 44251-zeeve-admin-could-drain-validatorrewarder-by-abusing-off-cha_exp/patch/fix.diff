@@ -1,0 +1,11 @@
+--- a/test/44251-zeeve-admin-could-drain-validatorrewarder-by-abusing-off-cha.sol
++++ b/test/44251-zeeve-admin-could-drain-validatorrewarder-by-abusing-off-cha.sol
+@@ -78,7 +78,7 @@
+     function releaseLockedTokens(bytes32 nodeId, bool failed) external {
+         require(failed, "failed");
+         regs[nodeId].failed = true;
+-        // FIX: qiRewardEligibilityByNodeId[nodeId] = false;
++        qiRewardEligibilityByNodeId[nodeId] = false; // FIX: failed QI registrations are no longer reward-eligible
+     }
+ 
+     function redeemAfterExpiry(bytes32 nodeId) external {

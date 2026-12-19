@@ -109,6 +109,53 @@ forge test -vv
 
 `test_exploit_unregistered_module_moves_tokens` asserts the handler holds 1000 tokens, the account holds 0, and the handler is not attested. `test_control_registry_check_reverts` asserts the fixed fallback reverts with `ERC7484: threshold not met` and both balances are unchanged.
 
+## Fix
+
+**Check the ERC-7484 registry before calling a fallback handler.** `_fallback` now calls `_checkRegistry(handler, MODULE_TYPE_FALLBACK)` before `handler.call`. `NexusAccount` also gets the same `_checkRegistry` helper the reduction already used on `NexusAccountFixed`. Storage layout and the external interface stay the same. Spearbit recommended this check ([report](https://cdn.cantina.xyz/reports/Biconomy-Spearbit-Security-Review-October-2024.pdf), finding 5.1.4).
+
+```diff
+         if (handler != address(0)) {
+-            // @> VULN: handler is called with no _checkRegistry(handler, MODULE_TYPE_FALLBACK)
++            // FIX: re-check the ERC-7484 registry before calling the installed handler
++            _checkRegistry(handler, MODULE_TYPE_FALLBACK);
+             (success, result) = handler.call(callData);
+             if (!success) {
+                 assembly {
+                     revert(add(result, 0x20), mload(result))
+                 }
+             }
+             emit HandlerCalled(handler);
+         }
+     }
++
++    function _checkRegistry(address module, uint256 moduleType) internal view {
++        IERC7484 moduleRegistry = registry;
++        if (address(moduleRegistry) != address(0)) {
++            // this will revert if attestations / threshold are not met
++            moduleRegistry.check(module, moduleType);
++        }
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack revokes the handler, then sends `sweep` so fallback forwards to that module. With the fix, `_checkRegistry` runs first. `registry.check` sees the revoked attestation and reverts with `ERC7484: threshold not met`. `handler.call` never runs, `moduleExecute` never pays the module, and `run()` reverts with `unregistered module call failed`. The handler holds 0 tokens and the account still holds 1000. An attested handler still serves the same sweep.
+
+**Provenance.** Spearbit recommended calling `_checkRegistry(handler)` before the fallback handler. Biconomy opened [PR 151](https://github.com/bcnmy/nexus/pull/151) with that line, then closed it unmerged. The report's retest text says the check was added to the hook and fallback, but `ModuleManager._fallback` at the named retest commit `773943fb` and on later `main` still calls the handler with no registry check. The patch applies the recommendation to this PoC's `NexusAccount._fallback`. Hook and validator paths are outside this model.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/43812-erc-7484-registry-checks-missing-on-calls-to-modules-spearbi.sol](patch/src/test/43812-erc-7484-registry-checks-missing-on-calls-to-modules-spearbi.sol); [test/43812-erc-7484-registry-checks-missing-on-calls-to-modules-spearbi_patch.sol](test/43812-erc-7484-registry-checks-missing-on-calls-to-modules-spearbi_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_unregistered_module_moves_tokens` (control, original code) | PASS: handler holds 1000 tokens, account holds 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `unregistered module call failed`; handler holds 0, account keeps 1000 |
+| `test_patched_attestedHandlerStillSweeps` (functionality) | PASS: an attested handler still receives the 1000 tokens |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed account. "Go to the fix" stops on the `registry.check` call that now reverts.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/43812-erc-7484-registry-checks-missing-on-calls-to-modules-spearbi.md

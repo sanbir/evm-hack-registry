@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Skip reward distribution to `_to` when it is the zero address",
+  "summary": "`beforeTokenTransfer` now guards the `_to` branch with `if (_to != address(0))`, matching the existing `_from` guard. A burn (`_to == address(0)`) no longer calls `_distributeETHRewardsToUserForToken` with a zero recipient. `withdrawETH` also burns `GiantLP` before decrementing `idleETH`, the order Stakehouse shipped, so the unblocked burn does not pay the deposit out as a phantom reward and the 4 ETH principal can be returned.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/stakehouse-dev/lsd-contracts/blob/main/contracts/liquid-staking/GiantMevAndFeesPool.sol",
+    "note": "Code4rena H-07 recommended skipping reward updates for the zero address. Duplicate reports #60 and #191 spelled out the same `if (_to != address(0))` wrap. Stakehouse's later GiantMevAndFeesPool keeps that guard. After the guard, this PoC's verbatim withdrawETH still decremented idleETH before the burn (H-08); the hook then paid the 4 ETH deposit as a phantom reward and the principal transfer reverted, so funds stayed stuck. Stakehouse shipped the matching order in GiantPoolBase._withdrawETH (burn, then idleETH -= _amount). The patch applies the H-07 guard and that burn-before-decrement order so honest withdrawETH can complete. The later reward-accounting rewrite is not copied."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43030-h-07-giantlp-with-a-transferhookprocessor-cant-be-burned-use.sol",
+      "patched": "patch/src/test/43030-h-07-giantlp-with-a-transferhookprocessor-cant-be-burned-use.sol"
+    }
+  ],
+  "test": "test/43030-h-07-giantlp-with-a-transferhookprocessor-cant-be-burned-use_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdrawETH should have reverted (burn is broken)",
+    "label": "Reverts because withdrawETH succeeds: the 4 ETH is returned and GiantLP is burned, so the PoC's require(!withdrawSucceeded) fails"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/43030-h-07-giantlp-with-a-transferhookprocessor-cant-be-burned-use.sol",
+    "line": 195,
+    "occurrence": 3,
+    "title": "Fix: the burn skips reward distribution to address(0)",
+    "text": "withdrawETH burns GiantLP, so beforeTokenTransfer is called with _to == address(0). The new guard is false, the zero-recipient distribute call is skipped, and the burn completes. The depositor's 4 ETH can leave the pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43030-h-07-giantlp-with-a-transferhookprocessor-cant-be-burned-use.sol",
+      "line": 248,
+      "title": "Same run: the user deposits 4 ETH",
+      "text": "run() starts as before. depositETH mints 4 GiantLP 1:1 and idleETH is 4 ether."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43030-h-07-giantlp-with-a-transferhookprocessor-cant-be-burned-use.sol",
+      "line": 255,
+      "title": "The user asks to withdraw",
+      "text": "withdrawETH(4 ether) is called. It burns the user's GiantLP first, then decrements idleETH, and the transfer hook fires with _to == address(0)."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/43030-h-07-giantlp-with-a-transferhookprocessor-cant-be-burned-use.sol",
+      "line": 195,
+      "occurrence": 3,
+      "title": "Fix: the _to guard skips the zero address",
+      "text": "beforeTokenTransfer still pays _from. For _to it now checks _to != address(0). On this burn the check fails, so _distributeETHRewardsToUserForToken is not called with address(0) and the burn does not revert."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43030-h-07-giantlp-with-a-transferhookprocessor-cant-be-burned-use.sol",
+      "line": 256,
+      "title": "The stuck-funds check reverts",
+      "text": "withdrawETH returns the 4 ETH and burns the GiantLP, so withdrawSucceeded is true. require(!withdrawSucceeded) reverts with \"withdrawETH should have reverted (burn is broken)\" and the run is rolled back: the deposit is not left frozen."
+    }
+  ]
+}

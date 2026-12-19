@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Send WETH-pool ETH with a gas-forwarding call instead of transfer",
+  "summary": "`LPool.doTransferOut` unwraps WETH and pays the recipient with `to.call{value: amount}(\"\")` plus `require(success)`, as OpenLeverage shipped. A contract lender whose `receive` needs more than 2300 gas can redeem, so the 1 ETH is no longer frozen in the pool.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/OpenLeverageDev/openleverage-contracts/commit/e1993a6adfd92945fbb5d4b2b1d0ee87de3257a4",
+    "note": "Code4rena H-01 recommended replacing payable.transfer with a checked call or Address.sendValue. OpenLeverage shipped that change in commit e1993a6 (C4-findings #75): LPool.doTransferOut and OpenLevV1Lib.doTransferOut both use `(bool success, ) = to.call{value: amount}(\"\"); require(success);`. This PoC only deploys LPool, so the patch applies the LPool half verbatim. Layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42441-h-01-openlevv1libs-and-lpools-dotransferout-functions-call-n.sol",
+      "patched": "patch/src/test/42441-h-01-openlevv1libs-and-lpools-dotransferout-functions-call-n.sol"
+    }
+  ],
+  "test": "test/42441-h-01-openlevv1libs-and-lpools-dotransferout-functions-call-n_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "redeem should revert for a >2300-gas contract lender",
+    "label": "Reverts because the contract lender's redeem succeeds: 1 ETH is returned, nothing stays frozen in the pool"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/42441-h-01-openlevv1libs-and-lpools-dotransferout-functions-call-n.sol",
+    "line": 652,
+    "occurrence": 5,
+    "title": "Fix: doTransferOut pays the contract lender with a full-gas call",
+    "text": "The second WETH-pool payout is the contract lender's redeem. doTransferOut still unwraps 1 ETH of WETH, then forwards that ETH with call instead of the 2300-gas transfer. The lender's receive (one SSTORE) completes, redeem returns, and the 1 ETH leaves the pool."
+  },
+  "story": [
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "file": "test/42441-h-01-openlevv1libs-and-lpools-dotransferout-functions-call-n.sol",
+      "line": 1364,
+      "title": "Same run: a contract lender supplies 1 ETH",
+      "text": "run() starts as before. The ordinary contract lender mints into the WETH money market; the pool holds its 1 ETH as WETH."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "file": "test/42441-h-01-openlevv1libs-and-lpools-dotransferout-functions-call-n.sol",
+      "line": 1367,
+      "title": "The empty-receive lender still redeems",
+      "text": "CheapLender's redeem still goes through doTransferOut. Its empty receive fitted the old stipend and still fits the new call."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "file": "test/42441-h-01-openlevv1libs-and-lpools-dotransferout-functions-call-n.sol",
+      "line": 1371,
+      "title": "The contract lender asks to redeem",
+      "text": "ContractLender calls redeem for its 1e18 lTokens, the same call that reverted on the original pool."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/42441-h-01-openlevv1libs-and-lpools-dotransferout-functions-call-n.sol",
+      "line": 652,
+      "occurrence": 5,
+      "title": "Fix: the payout forwards all remaining gas",
+      "text": "doTransferOut unwraps the WETH and calls the lender with the full remaining gas. receive() stores msg.value and returns, so redeem succeeds and the lender holds 1 ETH."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "file": "test/42441-h-01-openlevv1libs-and-lpools-dotransferout-functions-call-n.sol",
+      "line": 1372,
+      "title": "The freeze check reverts",
+      "text": "tryRedeemAll returns ok == true, so require(!ok) reverts with \"redeem should revert for a >2300-gas contract lender\". The run is rolled back; the 1 ETH is not left frozen in the pool."
+    }
+  ]
+}

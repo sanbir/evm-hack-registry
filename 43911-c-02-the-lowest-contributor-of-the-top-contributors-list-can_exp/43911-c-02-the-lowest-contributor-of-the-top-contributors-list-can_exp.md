@@ -88,6 +88,67 @@ flowchart TD
 
 The contributor with score 968 loses the 100 ULTI seat bonus and is no longer in the set the review says is used for the pump and for top-distributor rewards. The replacement score is 1. The caller's own second deposit is what creates the hole. No other contributor has to cooperate.
 
+## Fix
+
+**Remove the lowest top contributor only when the depositor is a new entry.** When the
+list is full, `_update` now `_insert`s the depositor first and `_remove`s `minContributor`
+only if that insert added a new key. An existing contributor's later deposit updates
+their row and leaves the lowest seat in place. Storage layout and the external interface
+are unchanged; the `fixedMode` control branch is left as it was. This is the check the
+live ULTI contract shipped in `_updateTopContributors`
+([verified source](https://etherscan.io/address/0xf576e1f09e2eb4992d5ffdf68bec4ea489fa417d#code)):
+`set` first, and `remove(minContributor)` only when `set` returned true.
+
+```diff
+             } else {
+-                _remove(doomed); // @> VULN: lowest is removed even though `who` is already on the list
+-                values[who] = updated;
+-                kicked = doomed;
++                // FIX: set/update first; remove the lowest only when `who` is a new entry
++                bool added = _insert(who, updated);
++                if (added) {
++                    _remove(doomed);
++                    kicked = doomed;
++                }
+             }
+```
+
+**Why it stops the exploit.** The attack needs the caller's second deposit to drop the
+list from 33 to 32 so a score of 1 can take the open seat. With the fix, `_insert`
+updates the caller's existing row and returns `added = false`, so `_remove` is skipped.
+Length stays 33, address 32 with score 968 remains seated, and the sybil's deposit of 1
+is not above the minimum. `pay()` still runs in that call, then
+`require(board.kicked() == VICTIM)` reverts with `lowest was not removed`, which rolls
+the run back: the board keeps 3300 ULTI and the sybil holds 0.
+
+**Provenance.** Pashov C-02 recommended the same `set`-then-conditional-`remove` change
+([review](https://github.com/pashov/audits/blob/master/team/md/ULTI-security-review-November.md)).
+The live ULTI deployment at `0xf576e1f09e2eb4992d5ffdf68bec4ea489fa417d` (Sourcify exact
+match) ships that check. The GitHub tree named as the fixes-review commit is not publicly
+reachable. The live function also recomputes the minimum by scanning the map; this
+reduction never did that, including in its own `fixedMode` control, so the patch takes
+only the membership check that stops this finding.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/43911-c-02-the-lowest-contributor-of-the-top-contributors-list-can.sol](patch/src/test/43911-c-02-the-lowest-contributor-of-the-top-contributors-list-can.sol);
+[test/43911-c-02-the-lowest-contributor-of-the-top-contributors-list-can_patch.sol](test/43911-c-02-the-lowest-contributor-of-the-top-contributors-list-can_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_sybil_takes_the_kicked_seat` (control, original code) | PASS: victim kicked, sybil seated and paid 100 ULTI, victim paid 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `lowest was not removed`; board still holds 3300 ULTI, sybil 0 |
+| `test_patched_existingDepositorKeepsLowestSeat` (functionality) | PASS: existing depositor updates in place, victim stays and is paid 100 ULTI, sybil excluded |
+| `test_patched_higherNewcomerStillReplacesLowest` (functionality) | PASS: a new score of 2000 replaces the 968 seat and the list stays at 33 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Board. "Go to the fix" stops on `if (added)`, which is false
+for the caller's second deposit, so the lowest seat is not removed.
+
 ## How to reproduce
 
 ```bash

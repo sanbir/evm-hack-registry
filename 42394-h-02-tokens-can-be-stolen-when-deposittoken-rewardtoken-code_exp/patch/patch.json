@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract reward inventory from same-token recoverTokens excess",
+  "summary": "When `depositToken == rewardToken`, `recoverTokens` now subtracts both outstanding deposits and the reward inventory (`rewardTokenAmount + rewardTokenFeeAmount`) from the live balance. The creator can still recover stray tokens, but not the 500 rewards depositors are owed.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2021-11-streaming",
+    "note": "H-02 recommends a same-token special case: excess = balanceOf - (depositTokenAmount - redeemedDepositTokens) - (rewardTokenAmount + rewardTokenFeeAmount). Locke later shipped require(_rewardToken != _depositToken, \"tkns\") in LockeProtocol/Locke commit 23c13f263c005d4e3e3e729509cffc7cf117b01c (10 Jan 2022). That constructor check would revert this PoC's Exploit constructor, which deploys Locke with the same token, and a deploy-time revert cannot be recorded. The patch applies the finding's formula on the deposit branch so same-token streams still deploy and recoverTokens still runs."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42394-h-02-tokens-can-be-stolen-when-deposittoken-rewardtoken-code.sol",
+      "patched": "patch/src/test/42394-h-02-tokens-can-be-stolen-when-deposittoken-rewardtoken-code.sol"
+    }
+  ],
+  "test": "test/42394-h-02-tokens-can-be-stolen-when-deposittoken-rewardtoken-code_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "should steal full reward inventory",
+    "label": "Reverts with should steal full reward inventory: recoverTokens pays 0, the stream keeps 1000 deposits and 500 rewards"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/42394-h-02-tokens-can-be-stolen-when-deposittoken-rewardtoken-code.sol",
+    "line": 96,
+    "title": "Fix: excess subtracts the reward inventory too",
+    "text": "The deposit branch now subtracts outstanding deposits and, because this stream uses the same token for rewards, rewardTokenAmount + rewardTokenFeeAmount. Balance is 1500, deposits 1000, rewards 500, so excess is 0 instead of 500."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Same attack: creator calls recoverTokens",
+      "text": "run() still asks Locke to recover excess of the shared deposit/reward token. The stream holds 1000 deposits and 500 rewards."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42394-h-02-tokens-can-be-stolen-when-deposittoken-rewardtoken-code.sol",
+      "line": 96,
+      "title": "Fix: excess is 0, not the reward inventory",
+      "text": "excess = 1500 - 1000 - 500 = 0. The 500 reward tokens stay reserved for depositors."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42394-h-02-tokens-can-be-stolen-when-deposittoken-rewardtoken-code.sol",
+      "line": 98,
+      "title": "Transfer pays nothing",
+      "text": "recoverTokens transfers the computed excess, which is 0. The stream still holds all 1500 tokens."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "The theft check reverts",
+      "text": "stolen is 0, so require(stolen == REWARD) reverts with should steal full reward inventory. The run is rolled back and the creator gained nothing."
+    }
+  ]
+}

@@ -94,6 +94,60 @@ The attacker receives 10 ETH. The margin account and the router both end at 0. T
 
 Do not copy `_cmd.value` onto a call unless compliance has allowed that value for that target and selector. An ERC-20 swap should be called with value 0.
 
+## Fix
+
+**Reject a non-zero command value on a swap that does not spend ETH.** `execute` now asks whether the payload may carry native value before it copies `_cmd.value` onto the call. `swapExactTokensForTokens` spends no ETH, so a 10 ETH value reverts `MismatchedEthValue`. Storage layout and the external interface are unchanged. This is the rule Arkis shipped in PR #271: the command value is forwarded to compliance, and validators apply `refundEth` (`MismatchedEthValue` unless the value equals what the call spends).
+
+```diff
+     function execute(Command calldata _cmd, bytes memory _encodedCmds) external {
+         Command[] memory cmdsToExecute = abi.decode(_encodedCmds, (Command[]));
+         uint256 n = cmdsToExecute.length;
+-        // @> VULN: the user command's value is forwarded. An ERC-20 swap does not refund it.
++        // FIX: Arkis PR #271. Compliance validates the command value. An ERC-20 swap
++        // does not spend native ETH, so a non-zero value is rejected (MismatchedEthValue).
++        require(_nativeValueAllowed(cmdsToExecute[n - 1].data, _cmd.value), "MismatchedEthValue");
+         cmdsToExecute[n - 1].value = _cmd.value;
+-        // FIX: compliance must reject a non-zero value on a call that does not spend native ETH.
+         address target = cmdsToExecute[n - 1].target;
+         uint256 value = cmdsToExecute[n - 1].value;
+         bytes memory data = cmdsToExecute[n - 1].data;
+@@
+         require(ok, "call");
+     }
+ 
++    /// @dev Same rule as AbstractValidator.refundEth: the value must equal what the
++    ///      call spends. This reduced router has no selector that spends the account's ETH.
++    function _nativeValueAllowed(bytes memory data, uint256 value) private pure returns (bool) {
++        if (data.length >= 4) {
++            bytes4 selector = bytes4(data);
++            // Token-for-token swaps spend no ETH, matching refundEth(0).
++            if (selector == Router.swapExactTokensForTokens.selector) return value == 0;
++        }
++        // This reduced router has no margin-account selector that spends ETH.
++        return value == 0;
++    }
++
+     receive() external payable {}
+```
+
+**Why it stops the exploit.** The attack sets the outer command value to the margin account's 10 ETH and the payload to `swapExactTokensForTokens`. The new check sees that selector and a non-zero value, so `execute` reverts `MismatchedEthValue` before the router is called. The margin account keeps 10 ETH, the router stays at 0, and the attacker receives nothing.
+
+**Provenance.** Trail of Bits TOB-ARK-10 recommended that compliance validate the transferred command value ([review](https://github.com/trailofbits/publications/blob/master/reviews/2024-12-arkis-defi-prime-brokerage-securityreview.pdf)). The report's Detailed Fix Review records the finding Resolved in PR #271: `CommandSafeExecutor` forwards `_cmd.value` to the compliance diamond, and validators refund native tokens unless the call explicitly needs them. The GitLab PR is not public; the live Account `0x8a6f1c00b2799e6e175b94865c68e3836683ff33` and `AbstractValidator.refundEth` on the compliance diamond show that shipped path. This PoC has no compliance diamond, so the same rule is applied inside `execute`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/43794-native-tokens-may-be-drained-from-margin-accounts-via-lack-o.sol](patch/src/test/43794-native-tokens-may-be-drained-from-margin-accounts-via-lack-o.sol); [test/43794-native-tokens-may-be-drained-from-margin-accounts-via-lack-o_patch.sol](test/43794-native-tokens-may-be-drained-from-margin-accounts-via-lack-o_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_margin_eth_is_swept_from_the_router` (control, original code) | PASS: attacker gained 10 ETH, margin account empty |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `MismatchedEthValue`; margin account keeps 10 ETH, attacker balance unchanged |
+| `test_patched_erc20SwapWithZeroValueStillWorks` (honest ERC-20 swap) | PASS: `execute` with value 0 succeeds and the margin account still holds 10 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed margin account. "Go to the fix" stops on the value check that now reverts.
+
 ## How to reproduce
 
 ```bash

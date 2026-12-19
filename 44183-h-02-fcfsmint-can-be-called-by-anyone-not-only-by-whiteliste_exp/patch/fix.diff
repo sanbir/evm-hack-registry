@@ -1,0 +1,10 @@
+--- a/test/44183-h-02-fcfsmint-can-be-called-by-anyone-not-only-by-whiteliste.sol
++++ b/test/44183-h-02-fcfsmint-can-be-called-by-anyone-not-only-by-whiteliste.sol
+@@ -59,6 +59,7 @@
+     }
+ 
+     function FCFSMint(uint256 _salt, bytes32 _msgHash, bytes memory _signature) external payable virtual {
++        require(whitelist[msg.sender], "not whitelisted");
+         require(isFCFSMintingActive, "FCFS minting is not active");
+         require(saleSupplyMinted + 1 <= saleSupply, "Maximum supply reached");
+         require(msg.value == salePrice, "Incorrect ether amount");

@@ -184,6 +184,59 @@ Per the report: accumulate the ledger instead of overwriting it.
  }
 ```
 
+## Fix
+
+**Add each payout to the user's cumulative claimed total.**
+`_distributeETHRewardsToUserForToken` now writes `claimed[_user][_token] += due`
+instead of overwriting the ledger with the amount just paid. Storage layout and
+the external interface are unchanged.
+
+```diff
+             uint256 due = ((accumulatedETHPerLPShare * balance) / PRECISION) - claimed[_user][_token];
+             if (due > 0) {
+-                claimed[_user][_token] = due; // @> VULN: should be `+= due` — this DISCARDS the previously recorded cumulative claim
++                claimed[_user][_token] += due; // FIX: accumulate the lifetime claimed total
+                 totalClaimed += due;
+                 (bool success, ) = _recipient.call{value: due}("");
+                 require(success, "Failed to transfer");
+```
+
+**Why it stops the exploit.** After the two setup claims, `claimed[userA]` is
+1.2 ETH, the true lifetime total. The third `claimRewards` then computes
+`due = 1.2 - 1.2 = 0`, so `if (due > 0)` fails and nothing is paid. `run()`
+requires that third claim to pay out, so it reverts with
+`repeat claim should have paid out despite no new reward` and the run is rolled
+back. Replaying the same third claim without that check, userA is paid 0 and
+userB can still claim the remaining 1.2 ETH.
+
+**Provenance.** Code4rena H-09
+([report](https://code4rena.com/reports/2022-11-stakehouse)) recommended
+`claimed[_user][_token] += due`. Stakehouse's later
+[lsd-contracts](https://github.com/stakehouse-dev/lsd-contracts/blob/3424bfb20b8802b44ef2b78ac7fc23c59101eabc/contracts/liquid-staking/StakingFundsVault.sol)
+tree replaced the overwrite with `_increaseClaimedForUserAndToken`, which writes
+`claimed = previous claimed + due`. The contest repository and `lsd-arena` still
+assign `claimed = due`. This reduction has no mint-time baseline, so the patch
+applies the equivalent one-line increment.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/43032-h-09-incorrect-accounting-in-syndicaterewardsprocessor-resul.sol](patch/src/test/43032-h-09-incorrect-accounting-in-syndicaterewardsprocessor-resul.sol);
+[test/43032-h-09-incorrect-accounting-in-syndicaterewardsprocessor-resul_patch.sol](test/43032-h-09-incorrect-accounting-in-syndicaterewardsprocessor-resul_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: userA extracts 1.8 ETH vs a 1.2 ETH fair share |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts on the third-claim check; userA keeps 1.2 ETH; userB can still claim 1.2 ETH |
+| `test_patched_repeatedClaimsPayFairShare` (honest repeated claims) | PASS: A and B each receive 0.6 ETH per round, 1.2 ETH total; a repeat claim pays 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the third claim, where `due` is 0
+and the extra payout is skipped.
+
 ## How to reproduce
 
 ```bash

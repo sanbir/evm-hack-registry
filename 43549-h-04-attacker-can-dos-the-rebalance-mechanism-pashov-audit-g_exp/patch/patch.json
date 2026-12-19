@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check the balance increase across the pull, not the total balance",
+  "summary": "`rebalanceOrderPreHook` caches `currency.balanceOfSelf()` before the pull and requires the increase to be at least the order amount, as Bunni shipped in PR #98. A leftover wei on the hook no longer makes the check fail, so the rebalance completes.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Bunniapp/bunni-v2/commit/ee9a2650e8206ce6309f6b685c91ade968483f95",
+    "note": "Pashov H-04 recommended checking that the token-balance increase equals args.amount. The August 2024 fixes-review commits still had balanceOfSelf() != args.amount. Bunni later shipped the delta check in PR #98 (commit ee9a265): cache the input balance before the pull, then require balanceOfSelf() - inputBalanceBefore >= args.amount. The patch applies that shipped check to this PoC's hook. Pashov asked for equality; the protocol used at-least, which is what this patch adopts."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43549-h-04-attacker-can-dos-the-rebalance-mechanism-pashov-audit-g.sol",
+      "patched": "patch/src/test/43549-h-04-attacker-can-dos-the-rebalance-mechanism-pashov-audit-g.sol"
+    }
+  ],
+  "test": "test/43549-h-04-attacker-can-dos-the-rebalance-mechanism-pashov-audit-g_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "rebalanced",
+    "label": "Reverts with rebalanced: the 1 wei donation no longer bricks the prehook, so the exploit's require(dos) fails and the run is rolled back"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/43549-h-04-attacker-can-dos-the-rebalance-mechanism-pashov-audit-g.sol",
+    "line": 52,
+    "title": "Fix: the check uses the increase across the pull",
+    "text": "The hook cached 1 wei before the pull. After 1000e18 arrives the increase is 1000e18, which is at least the order amount, so the check passes even though the total balance is 1000e18 + 1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43549-h-04-attacker-can-dos-the-rebalance-mechanism-pashov-audit-g.sol",
+      "line": 71,
+      "title": "Same attack: 1 wei is donated to the hook",
+      "text": "run() starts as before. The extra wei lands on the hook before the prehook, the same leftover that used to make the total-balance check fail."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/43549-h-04-attacker-can-dos-the-rebalance-mechanism-pashov-audit-g.sol",
+      "line": 50,
+      "title": "The hook caches the balance before the pull",
+      "text": "inputBalanceBefore is 1, the donated wei already sitting on the hook."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/43549-h-04-attacker-can-dos-the-rebalance-mechanism-pashov-audit-g.sol",
+      "line": 51,
+      "title": "The order pulls 1000 tokens onto the hook",
+      "text": "The pull is unchanged. The hook now holds 1000e18 plus the donated wei."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/43549-h-04-attacker-can-dos-the-rebalance-mechanism-pashov-audit-g.sol",
+      "line": 52,
+      "title": "Fix: the increase is the order amount",
+      "text": "balanceOfSelf() - inputBalanceBefore is 1000e18, which is not less than amount. The leftover wei is ignored and rebalanced is set."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43549-h-04-attacker-can-dos-the-rebalance-mechanism-pashov-audit-g.sol",
+      "line": 72,
+      "occurrence": 5,
+      "title": "The prehook returns, so the try succeeds",
+      "text": "rebalanceOrderPreHook did not revert. The exploit expected a revert here; instead the call returns and the catch branch that would set dos is skipped."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43549-h-04-attacker-can-dos-the-rebalance-mechanism-pashov-audit-g.sol",
+      "line": 72,
+      "occurrence": 9,
+      "title": "require(dos) reverts with rebalanced",
+      "text": "dos is still false, so require(dos, \"rebalanced\") fails. The whole run is rolled back: the hook is empty again and rebalanced stays false."
+    }
+  ]
+}

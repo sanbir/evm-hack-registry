@@ -78,6 +78,40 @@ While the early-bird window is open, a single swap past the slippage band makes 
 
 During the early-bird window, set `depositPrice` from the pool's current reserves the same way the fixed contract does: `1e18 * inputReserve / ultiReserve`.
 
+## Fix
+
+**Price early-bird LP amounts from the live pool ratio.** `deposit` now sets `depositPrice` from `1e18 * inputReserve / ultiReserve` on every call, including the first day. Storage layout and the external interface are unchanged. This is the live-price LP quote ULTI shipped after H-03 ([verified source](https://etherscan.io/address/0xf576e1f09e2eb4992d5ffdf68bec4ea489fa417d#code)): `_allocateDeposit` sizes `ultiForLP` from the market price even while the user allocation still uses the early-bird ratio.
+
+```diff
+     function deposit(uint256 inputTokenAmount) external {
+-        // @> VULN: early-bird depositPrice is the launch ratio, so a moved spot fails the slippage check
+-        uint256 depositPrice = 1e18 / INITIAL_RATIO;
++        // FIX: size LP from the live pool ratio, including during early bird, so addLiquidity matches spot
++        uint256 depositPrice = 1e18 * pool.inputReserve() / pool.ultiReserve();
+         if (block.timestamp >= launchTimestamp + EARLY_BIRD_PRICE_DURATION) {
+-            depositPrice = pool.spotUltiPerInput() / 1e18;
++            depositPrice = 1e18 * pool.inputReserve() / pool.ultiReserve();
+         }
+```
+
+**Why it stops the exploit.** After the 250 token swap the pool holds 1250 input and 8e35 ULTI, so the live `depositPrice` is 1562 rather than the launch 1000. `ultiForLP` then matches the pool within the 1 percent band, `addLiquidity` succeeds, and the 10 token deposit is taken. The exploit's `require(depositReverted, "deposit was not refused")` fails, `run()` reverts, and the recorded profit is 0.
+
+**Provenance.** Pashov H-03 recommends using the spot price for the ULTI added as liquidity during early bird ([ULTI November review](https://github.com/pashov/audits/blob/master/team/md/ULTI-security-review-November.md)). The report's fix-review table marks H-03 Resolved ([PDF](https://github.com/pashov/audits/blob/master/team/pdf/ULTI-security-review-November.pdf)). The deployed ULTI token prices `ultiForLP` from TWAP, and `_tryIncreaseLiquidity` catches a failed `increaseLiquidity` so a leftover mismatch cannot revert the deposit. This PoC has no TWAP; the pool reserves are the live price, which is also the finding's recommendation and the `UltiFixed` control. The catch is not copied: matching the quote is the root-cause fix, and `addLiquidity` then succeeds. The GitHub repo `ulti-org/ulti-protocol-contract` is no longer public; the report lists fixes-review commit `f603232cdb5f06bea18ccf2c69f4479d71449871`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/43914-h-03-dos-on-deposits-during-the-early-bird-period-pashov-aud.sol](patch/src/test/43914-h-03-dos-on-deposits-during-the-early-bird-period-pashov-aud.sol); [test/43914-h-03-dos-on-deposits-during-the-early-bird-period-pashov-aud_patch.sol](test/43914-h-03-dos-on-deposits-during-the-early-bird-period-pashov-aud_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_early_bird_deposit_reverts_after_swap` (control, original code) | PASS: swap pays 2e35 ULTI, the 10 token deposit is refused, the caller still holds 10 input |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `deposit was not refused`; replay of the same swap and deposit adds liquidity and leaves 5 input with the caller |
+| `test_patched_depositStillAddsLiquidity` (functionality) | PASS: launch price 1000 adds 5 input; after the swap price 1562 adds 5 input; a later deposit after the early-bird day still adds liquidity |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed market. "Go to the fix" stops on the `depositPrice` line, which now reads the live reserves.
+
 ## How to reproduce
 
 ```bash

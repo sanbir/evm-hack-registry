@@ -84,6 +84,57 @@ The staker loses 1,000 USDC of rewards that had already been distributed to thei
 
 Replace the three `_updateRewardRate` calls in `stake` with `_claimToCredit(msg.sender)`. That writes the pending WETH, USDC, and USDT into `credit` and only then advances the checkpoints, which is what `unStake` already does.
 
+## Fix
+
+**Save pending staking rewards before moving the checkpoint.** `stake()` now calls `_updateRewards(msg.sender)` instead of the three `_updateRewardRate` calls. `_updateRewards` reads `rewardOf`, assigns that USDC amount to `credit`, and only then sets each `rewardRate` to `lastRewardRate`. Storage layout and the external interface stay the same. This is the save-then-checkpoint step CSX shipped ([commit 3fe0800](https://github.com/csx-protocol/csx-contracts/commit/3fe08003ac46d6e3256693209e04a9e58f8ead3e)): `stake` calls `_updateRewards`, and `_updateReward` stores `rewards[account][token] = earned(...)` before `userRewardPerTokenPaid`.
+
+```diff
+         if (_amount == 0) {
+             revert AmountMustBeGreaterThanZero();
+         }
+-        _updateRewardRate(msg.sender, address(TOKEN_WETH));
+-        // @> VULN: moves the USDC checkpoint to lastRewardRate and drops the unclaimed reward
+-        _updateRewardRate(msg.sender, address(TOKEN_USDC));
+-        _updateRewardRate(msg.sender, address(TOKEN_USDT));
++        // FIX: save pending rewards, then move the checkpoints (CSX _updateRewards)
++        _updateRewards(msg.sender);
+         _mint(msg.sender, _amount);
+         TOKEN_CSX.transferFrom(msg.sender, address(this), _amount);
+     }
+```
+
+```diff
++    function _updateRewards(address _account) private {
++        (uint256 usdcAmount,,) = rewardOf(_account);
++        credit[address(TOKEN_USDC)][_account] = usdcAmount;
++        _updateRewardRate(_account, address(TOKEN_WETH));
++        _updateRewardRate(_account, address(TOKEN_USDC));
++        _updateRewardRate(_account, address(TOKEN_USDT));
++    }
++
+     function _updateRewardRate(address _to, address _token) private {
+         rewardRate[_token][_to] = lastRewardRate[_token];
+     }
+```
+
+**Why it stops the exploit.** The second `stake(1)` used to move the USDC checkpoint to `lastRewardRate` without writing the pending 1,000 into `credit`, so `rewardOf` returned 0 and `claim` paid 0. After the patch, `_updateRewards` stores `credit[USDC][staker] = 1000` first. `rewardOf` stays 1,000, the exploit's `require(owedAfter == 0, "second stake wiped the reward")` reverts, and the run is rolled back. Replaying the same deposit, distribute, second stake, and claim pays the staker 1,000 USDC and leaves `StakedCSX` with 0 USDC.
+
+**Provenance.** Shieldify recommended replacing the three `_updateRewardRate` calls with `_claimToCredit(msg.sender)`. CSX did not ship that call: the team response is "Fixed by changing the reward logic and removing the `_claimToCredit()`", and commit 3fe0800 rewrites `StakedCSX` so `stake` calls `_updateRewards`. The original `_claimToCredit` added into `credit` with `+=` while `rewardOf` already included `credit` (finding 44004), so the patch uses the shipped assignment. The reduction still updates `lastRewardRate` in one `distribute` step; the commit's time-based streaming rewrite is a separate sandwich-distribution change and is not imported. The write-up Remediation above is the audit recommendation, not the shipped patch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/44005-h-01-unclaimed-user-staking-rewards-are-going-to-get-lost-on.sol](patch/src/test/44005-h-01-unclaimed-user-staking-rewards-are-going-to-get-lost-on.sol); [test/44005-h-01-unclaimed-user-staking-rewards-are-going-to-get-lost-on_patch.sol](test/44005-h-01-unclaimed-user-staking-rewards-are-going-to-get-lost-on_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_second_stake_wipes_1000_usdc` (control, original code) | PASS: owed 1000 before the second stake, `rewardOf` 0 after, `claim` pays 0, 1000 USDC stuck in `StakedCSX` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `second stake wiped the reward`; replaying the same steps keeps 1000 in `credit`, `claim` pays 1000, staking USDC ends at 0 |
+| `test_patched_secondStakeKeepsRewardsClaimable` (honest stake, dividend, second stake, claim) | PASS: first stake mints 100 sCSX, second stake keeps 1000 claimable, user receives 1000 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `StakedCSX`. "Go to the fix" stops on the `credit` write that saves the pending 1,000 USDC.
+
 ## How to reproduce
 
 ```bash

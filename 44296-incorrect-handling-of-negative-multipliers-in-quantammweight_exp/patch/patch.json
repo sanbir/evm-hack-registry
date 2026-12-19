@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Negate the negative multiplier before the uint256 cast",
+  "summary": "`calculateBlockNormalisedWeight` now subtracts `FixedPoint.mulUp(uint256(-multiplierScaled18), timeSinceLastUpdate)` on the negative branch, the change QuantAMM shipped in commit `31636cf`. The falling weight stays a small positive number, so `onSwap` no longer underflows.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/QuantAMMProtocol/QuantAMM-V1/commit/31636cf736e9f6eda09f569bceb4e8d9bd3137bb",
+    "note": "Cyfrin recommended multiplying by -1 before the uint256 cast. QuantAMM shipped that change in QuantAMMWeightedPool.sol at commit 31636cf (uint256(-multiplierScaled18)). The patch applies that one-line negation to this PoC's model; the commit's other edits are unrelated packing and test changes."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44296-incorrect-handling-of-negative-multipliers-in-quantammweight.sol",
+      "patched": "patch/src/test/44296-incorrect-handling-of-negative-multipliers-in-quantammweight.sol"
+    }
+  ],
+  "test": "test/44296-incorrect-handling-of-negative-multipliers-in-quantammweight_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "negative-multiplier swap reverted",
+    "label": "Reverts with negative-multiplier swap reverted: onSwap succeeds and the weight falls from 0.15e18 to 149999999998215106"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 43,
+    "title": "Fix: the negative multiplier is negated before mulUp",
+    "text": "The else branch now multiplies uint256(-multiplierScaled18). At timestamp 1784893842 that product is 1784894, so the 0.15e18 weight becomes 149999999998215106 instead of underflowing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Same swap: 1 token in",
+      "text": "run() still calls onSwap for 1 ether. lastUpdate is 0, so timeSinceLastUpdate is the unix timestamp 1784893842."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 55,
+      "title": "The pool reads the elapsed time",
+      "text": "onSwap loads block.timestamp - lastUpdate and passes the negative multiplier into calculateBlockNormalisedWeight, as before."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 43,
+      "title": "Fix: negate, then mulUp",
+      "text": "uint256(-multiplierScaled18) is 0.001e18. mulUp of that with 1784893842 is 1784894, and 0.15e18 minus that is 149999999998215106."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "The swap succeeds",
+      "text": "The low-level call returns true. swapFailed is false, so the later require that the swap reverted cannot pass."
+    },
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "run() reverts on the swapFailed check",
+      "text": "require(swapFailed, \"negative-multiplier swap reverted\") fails. The demonstration that the swap is stuck no longer holds."
+    }
+  ]
+}

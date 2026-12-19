@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject GiantLP transfers whose recipient is the pool",
+  "summary": "`GiantLP._beforeTokenTransfer` now reverts when `_to` is the pool. A holder can no longer park LP on `GiantMevAndFeesPool`, so `totalSupply` never includes a phantom self-share and every reward ETH remains claimable by real LP holders.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2022-11-stakehouse",
+    "note": "Code4rena H-02 recommended protecting GiantLP's inherited ERC20 transfer so it cannot trigger the pool hooks unchecked. The sponsor confirmed the finding; the later lsd-contracts rewrite still lets GiantLP move to the pool and changes reward accounting, so it is not a drop-in fix for this reduction. The patch applies the finding's recommendation as a recipient check on GiantLP (`_to != pool`), matching the PoC's existing GiantLPFixed negative control. User-to-user transfers stay allowed."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43026-h-02-rewards-of-giantmevandfeespool-can-be-locked-for-all-us.sol",
+      "patched": "patch/src/test/43026-h-02-rewards-of-giantmevandfeespool-can-be-locked-for-all-us.sol"
+    }
+  ],
+  "test": "test/43026-h-02-rewards-of-giantmevandfeespool-can-be-locked-for-all-us_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "GiantLP: cannot transfer to pool",
+    "label": "Reverts with GiantLP: cannot transfer to pool: the pool never self-holds LP and no reward ETH is locked"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/43026-h-02-rewards-of-giantmevandfeespool-can-be-locked-for-all-us.sol",
+    "line": 476,
+    "title": "Fix: the transfer into the pool reverts",
+    "text": "run() still asks the attacker to send 40 LP to the pool. GiantLP now rejects that recipient, so doTransfer reverts with `GiantLP: cannot transfer to pool` and the rest of the attack never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43026-h-02-rewards-of-giantmevandfeespool-can-be-locked-for-all-us.sol",
+      "line": 455,
+      "title": "Same attack: run() starts",
+      "text": "The exploit is funded with 100 ETH and enters run(), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43026-h-02-rewards-of-giantmevandfeespool-can-be-locked-for-all-us.sol",
+      "line": 459,
+      "title": "The pool and GiantLP are deployed",
+      "text": "GiantMevAndFeesPool is created and deploys GiantLP. Honest mints still succeed because the recipient is not the pool."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43026-h-02-rewards-of-giantmevandfeespool-can-be-locked-for-all-us.sol",
+      "line": 470,
+      "title": "Victim and attacker receive LP",
+      "text": "depositMintLP credits 60 LP to the victim and 40 LP to the attacker. totalSupply is 100 LP."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43026-h-02-rewards-of-giantmevandfeespool-can-be-locked-for-all-us.sol",
+      "line": 476,
+      "title": "Fix: transferring LP into the pool reverts",
+      "text": "The attacker still calls transfer(pool, 40 LP). GiantLP requires `_to != pool`, so the call reverts and the pool's LP balance stays 0. No reward slice is accrued to a phantom self-share."
+    }
+  ]
+}

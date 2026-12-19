@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make cancel revert if the order has already been filled",
+  "summary": "`cancel` now requires `filledBy[orderHash] == address(0)` before marking the order cancelled, matching Putty's shipped check on `_ownerOf`. After a frontrun fill, `acceptCounterOffer` reverts in `cancel` and the counter order is not filled.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/outdoteth/putty-v2/commit/71780c50d4787c18b94a1c782456a3c823c89333",
+    "note": "H-02 recommended `require(_ownerOf[uint256(orderHash)] == 0)` in cancel(). Putty shipped `require(_ownerOf[uint256(orderHash)] == address(0), \"Order already filled\")` in putty-v2 commit 71780c5 (PR #2). This PoC tracks a fill with filledBy rather than an ERC-721 _ownerOf mapping, so the patch uses filledBy[orderHash] == address(0) and the protocol's revert string."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42730-h-02-acceptcounteroffer-may-result-in-both-orders-being-fill.sol",
+      "patched": "patch/src/test/42730-h-02-acceptcounteroffer-may-result-in-both-orders-being-fill.sol"
+    }
+  ],
+  "test": "test/42730-h-02-acceptcounteroffer-may-result-in-both-orders-being-fill_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Order already filled",
+    "label": "Reverts with Order already filled: the frontrun fill stands only until acceptCounterOffer reverts, and run() rolls back so the maker keeps 200e18 and Putty holds 0"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/42730-h-02-acceptcounteroffer-may-result-in-both-orders-being-fill.sol",
+    "line": 76,
+    "title": "Fix: cancel reverts because the original order is already filled",
+    "text": "acceptCounterOffer calls cancel(originalOrder). The new require sees filledBy set by the frontrun fill and reverts with Order already filled, so fillOrder is never reached for the counter order."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/42730-h-02-acceptcounteroffer-may-result-in-both-orders-being-fill.sol",
+      "line": 166,
+      "title": "Same attack: the original order is filled first",
+      "text": "run() still lets the frontrunner fill originalOrder. filledCount becomes 1 and the maker posts 100e18, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42730-h-02-acceptcounteroffer-may-result-in-both-orders-being-fill.sol",
+      "line": 171,
+      "title": "Maker calls acceptCounterOffer",
+      "text": "The maker still tries to cancel the original order and fill the counter order in one call."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/42730-h-02-acceptcounteroffer-may-result-in-both-orders-being-fill.sol",
+      "line": 106,
+      "title": "acceptCounterOffer still cancels the original order first",
+      "text": "The patched acceptCounterOffer is unchanged: it calls cancel(originalOrder) before fillOrder of the counter."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/42730-h-02-acceptcounteroffer-may-result-in-both-orders-being-fill.sol",
+      "line": 76,
+      "title": "Fix: cancel reverts on the filled original",
+      "text": "filledBy[originalHash] is the frontrunner, not address(0), so cancel reverts with Order already filled. The counter order is not filled, and the whole run rolls back."
+    }
+  ]
+}

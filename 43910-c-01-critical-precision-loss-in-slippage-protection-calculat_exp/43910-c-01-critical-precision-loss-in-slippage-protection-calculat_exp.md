@@ -69,6 +69,33 @@ flowchart TD
 
 The protocol reserve loses 100 input tokens and the caller receives 0.001 ULTI. The attacker's input balance rises by 99999999999999999582 wei, just under 100 tokens. The corrected scale refuses the swap and the reserve stays put.
 
+## Fix
+
+**Scale the expected ULTI output by 1e18 instead of 18.** `swapInputForUlti` now computes `expectedUltiAmountWithoutSlippage` as `inputAmountToSwap * 1e18 / twap`. Storage layout and the external interface are unchanged. This is the scale the deployed ULTI token uses ([verified source](https://etherscan.io/address/0xf576e1f09e2eb4992d5ffdf68bec4ea489fa417d#code)): `_swapInputTokenForUlti` multiplies by `1e18`.
+
+```diff
+-        uint256 expectedUltiAmountWithoutSlippage = inputAmountToSwap * 18 / twap; // @> VULN: [S2] 18 instead of 1e18. 100e18 * 18 / 1e18 = 1800 wei.
++        uint256 expectedUltiAmountWithoutSlippage = inputAmountToSwap * 1e18 / twap; // FIX: 1e18 scale, as ULTI shipped after C-01.
+```
+
+**Why it stops the exploit.** After the same front-run, the vault still tries to swap its 100 input tokens with `minUltiAmount = 1` and TWAP `1e18`. Expected output is now `100e18`, so the 0.99 percent internal floor is `99.01e18`. The skewed pool still pays `0.001` ULTI, which is below that floor, so `swapInputForUlti` reverts with `slippage`. The whole `run()` is rolled back: the vault keeps `100e18` input tokens and the attacker extracts `0`.
+
+**Provenance.** Pashov C-01 recommends multiplying by `1e18` instead of `18` ([ULTI November review](https://github.com/pashov/audits/blob/master/team/md/ULTI-security-review-November.md)). The live ULTI contract ships that scale. The GitHub repo `ulti-org/ulti-protocol-contract` is no longer public; the report lists fixes-review commit `f603232cdb5f06bea18ccf2c69f4479d71449871`. The deployed token also raised `MAX_SWAP_SLIPPAGE_BPS` from 99 to 132 for a separate finding (H-02); that change is not part of this patch. The PoC pool has no fee, and `swapFixed` already used the `1e18` scale as the control.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/43910-c-01-critical-precision-loss-in-slippage-protection-calculat.sol](patch/src/test/43910-c-01-critical-precision-loss-in-slippage-protection-calculat.sol); [test/43910-c-01-critical-precision-loss-in-slippage-protection-calculat_patch.sol](test/43910-c-01-critical-precision-loss-in-slippage-protection-calculat_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_slippage_floor_is_1782_wei` (control, original code) | PASS: internal min 1782, fill 0.001 ULTI, extracted 99999999999999999582 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `slippage`; vault keeps 100e18 input tokens, extracted stays 0 |
+| `test_patched_honestSwapStillPaysUlti` (functionality) | PASS: 10-token swap at the starting pool, floor 9.901e18, fill 9990009990009990009 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed vault. "Go to the fix" stops on the expected-output line, which now multiplies by `1e18`.
+
 ## How to reproduce
 
 ```bash

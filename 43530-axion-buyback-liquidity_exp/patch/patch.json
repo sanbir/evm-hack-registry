@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Burn only the requested liquidity, not ten times that amount",
+  "summary": "`burn` now subtracts `requested` from `liquidity` instead of `requested * 10`. The same `attack()` call still burns, but it removes 10 rather than 100, so `liquidity` ends at 990 and the recorded 900 over-burn never appears.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AXION-MONEY/liquidity-amo/pull/7",
+    "note": "Sherlock H-1 (issue 114) recommended sizing the buyback with quoteSwap until the target price. AXION shipped that in liquidity-amo PR 7: _unfarmBuyBurn() quotes the USD needed to reach targetSqrtPriceX96, converts that USD amount to liquidity with V3 math, and caps the burn at the position. This reduction has no pool or quoter; it models the over-burn as requested * 10. The patch applies the same intent: burn the requested amount, which is the model's correctly sized removal."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43530-axion-buyback-liquidity.sol",
+      "patched": "patch/src/test/43530-axion-buyback-liquidity.sol"
+    }
+  ],
+  "test": "test/43530-axion-buyback-liquidity_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Attack completes with 0 ETH profit: burn(10) removes 10, liquidity stays 990, and success stays false"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/43530-axion-buyback-liquidity.sol",
+    "line": 19,
+    "title": "Fix: burn(10) removes 10, not 100",
+    "text": "attack() still calls bug.burn(10). The patched burn subtracts the requested 10, so liquidity is 990. The success check looks for 900 and stays false."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43530-axion-buyback-liquidity.sol",
+      "line": 18,
+      "title": "Same attack: attack() is called",
+      "text": "The caller starts the same attack as before. The victim still holds 1000 liquidity."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43530-axion-buyback-liquidity.sol",
+      "line": 19,
+      "title": "Fix: burn(10) removes only 10",
+      "text": "bug.burn(10) runs against the patched victim. Liquidity falls from 1000 to 990, not to 900."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43530-axion-buyback-liquidity.sol",
+      "line": 19,
+      "occurrence": 2,
+      "title": "The over-burn check stays false",
+      "text": "success is set from liquidity == 900. The remaining liquidity is 990, so success stays false and the 10x burn is not recorded."
+    }
+  ]
+}

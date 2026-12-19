@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Set amAmmFeeAmount after the hook fee is deducted from the swap fee",
+  "summary": "`beforeSwap` now computes `hookFeesAmount`, subtracts it from `swapFeeAmount`, and only then writes `amAmmFeeAmount = swapFeeAmount`. The amAmm manager is paid the reduced 80e18, the referrer is paid 10e18 from the hook fee, and the hook keeps 20e18.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Bunniapp/bunni-v2/commit/42c4be45717ee93f6c375c5ce28aa25385e655a9",
+    "note": "Pashov C-02 recommended either amAmmFeeAmount = swapFeeAmount - hookFeesAmount or amAmmFeeAmount = swapFeeAmount - referrerRewardAmount. Bunni shipped the first option in commit 42c4be4: set amAmmFeeAmount to swapFeeAmount after hookFeesAmount has been deducted. The patch applies that reorder to this PoC's beforeSwap; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43541-c-02-fund-loss-because-of-wrong-amamm-fee-amount-pashov-audi.sol",
+      "patched": "patch/src/test/43541-c-02-fund-loss-because-of-wrong-amamm-fee-amount-pashov-audi.sol"
+    }
+  ],
+  "test": "test/43541-c-02-fund-loss-because-of-wrong-amamm-fee-amount-pashov-audi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "amAmm fee",
+    "label": "Reverts with amAmm fee: the manager is paid 80e18, the referrer 10e18, and the hook keeps 20e18"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/43541-c-02-fund-loss-because-of-wrong-amamm-fee-amount-pashov-audi.sol",
+    "line": 63,
+    "title": "Fix: amAmmFeeAmount is set after the hook fee is removed",
+    "text": "hookFeesAmount is 20e18 and swapFeeAmount has already fallen to 80e18. amAmmFeeAmount is now written from that reduced swapFeeAmount, so the later manager transfer sends 80e18 instead of the original 100e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43541-c-02-fund-loss-because-of-wrong-amamm-fee-amount-pashov-audi.sol",
+      "line": 94,
+      "title": "Same swap: 10 percent fee and a 20 percent hook modifier",
+      "text": "run() starts as before. Output is 1000e18, the swap fee is 100e18, and the hook already holds 10e18 of prior protocol fees."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/43541-c-02-fund-loss-because-of-wrong-amamm-fee-amount-pashov-audi.sol",
+      "line": 59,
+      "title": "The 100e18 swap fee is pulled into the hook",
+      "text": "The hook balance becomes 110e18: the new fee plus the 10e18 that already belonged to the protocol."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/43541-c-02-fund-loss-because-of-wrong-amamm-fee-amount-pashov-audi.sol",
+      "line": 63,
+      "title": "Fix: amAmmFeeAmount is written from the reduced swap fee",
+      "text": "The hook fee is taken first. swapFeeAmount is 80e18, and amAmmFeeAmount is set to that figure rather than the original 100e18."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/43541-c-02-fund-loss-because-of-wrong-amamm-fee-amount-pashov-audi.sol",
+      "line": 64,
+      "title": "The manager is paid 80e18",
+      "text": "token.transfer(manager, amAmmFeeAmount) sends the reduced amount. The 20e18 hook fee stays on the hook for the referrer split."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43541-c-02-fund-loss-because-of-wrong-amamm-fee-amount-pashov-audi.sol",
+      "line": 98,
+      "title": "The run's check for the buggy 100e18 payout reverts",
+      "text": "managerGot is 80e18, so require(managerGot == 100e18, \"amAmm fee\") reverts. The whole run is rolled back: the manager and referrer hold 0 and the hook keeps its 10e18 of prior fees."
+    }
+  ]
+}

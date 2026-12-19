@@ -70,6 +70,37 @@ flowchart TD
 
 LPs of token 4 lose `400e18` on this withdrawal: the caller receives 600 where a correct weight pays 200, and 400 remains in the pool instead of 800. Every later swap or join that reads normalized weight 4 is priced off the same wrong index.
 
+## Fix
+
+**Keep tokenIndex at 4 so second-slot multipliers stay at indices 4-7.** `_getNormalizedWeights` no longer decrements `tokenIndex` before reading the second weight word. Storage layout and the external interface are unchanged. This is the fix QuantAMM shipped ([commit 60815f2](https://github.com/QuantAMMProtocol/QuantAMM-V1/commit/60815f262748579cba99bafb640e7931d6f13c47)): that commit deletes `tokenIndex -= 4` in the real pool. In this PoC the same decrement is the `shiftIndex` call, so the patched copy skips it and leaves `tokenIndex` at 4.
+
+```diff
+         if (totalTokens > 4) {
+-            tokenIndex = this.shiftIndex(tokenIndex);
++            // FIX: do not decrement tokenIndex; multipliers for tokens 4-7 stay at indices 4-7
+             int256[] memory secondFourWeights = new int256[](8);
+             secondFourWeights[0] = 2e17;
+             secondFourWeights[4] = 0;
+```
+
+**Why it stops the exploit.** With `tokenIndex` left at 4, `calculateBlockNormalisedWeight` reads `secondFourWeights[4]`, the real multiplier `0`. Token 4's normalized weight stays `0.2e18`, so `withdrawToken4` would pay `200e18`. The run then requires the old buggy weight `6e17` and reverts with `buggy weight`, which rolls the withdrawal back: the pool keeps `1000e18` and the withdrawer holds `0`.
+
+**Provenance.** Cyfrin's recommended mitigation is the same change: when there are more than 4 tokens, do not decrement `tokenIndex` by 4. QuantAMM shipped that in [60815f2](https://github.com/QuantAMMProtocol/QuantAMM-V1/commit/60815f262748579cba99bafb640e7931d6f13c47) and Cyfrin marked it verified. The commit also adds a 4-token early return as a gas optimisation; this patch adopts only the index fix.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/44295-token-index-error-in-getnormalizedweights-calculates-incorre.sol](patch/src/test/44295-token-index-error-in-getnormalizedweights-calculates-incorre.sol); [test/44295-token-index-error-in-getnormalizedweights-calculates-incorre_patch.sol](test/44295-token-index-error-in-getnormalizedweights-calculates-incorre_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_token4_weight_uses_itself_as_multiplier` (control, original code) | PASS: weight `6e17`, paid `600e18`, pool left with `400e18` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `buggy weight`; pool keeps `1000e18`, withdrawer holds `0`, token 4 weight is `2e17` |
+| `test_patched_withdrawPaysFairToken4Share` (functionality) | PASS: weights `[0]` and `[4]` are `2e17`; withdrawal pays `200e18` and LPs keep `800e18` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed pool. "Go to the fix" stops on the interpolation that now reads the multiplier at index 4.
+
 ## How to reproduce
 
 ```bash

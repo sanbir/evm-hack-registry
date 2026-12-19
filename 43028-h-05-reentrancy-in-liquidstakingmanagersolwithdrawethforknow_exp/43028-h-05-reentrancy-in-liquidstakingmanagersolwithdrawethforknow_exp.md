@@ -88,6 +88,86 @@ The node runner is entitled to 4 ETH for one unstaked knot. The transaction pays
 
 Write `bannedBLSPublicKeys` before `rawExecute`, which is the diff in the report. `nonReentrant` on `withdrawETHForKnot` stops the callback as well. Either change makes the second entry revert. The control uses the ban-first order.
 
+## Fix
+
+**Ban the knot and guard withdrawETHForKnot before paying 4 ETH.** `withdrawETHForKnot` is now `nonReentrant` and writes `bannedBLSPublicKeys` before `rawExecute`. Storage layout of the original mappings is unchanged: the ReentrancyGuard status is appended. The external interface is unchanged. This is the fix Stakehouse shipped ([`LiquidStakingManager.withdrawETHForKnot`](https://github.com/stakehouse-dev/lsd-contracts/blob/3424bfb20b8802b44ef2b78ac7fc23c59101eabc/contracts/liquid-staking/LiquidStakingManager.sol#L384)).
+
+```diff
+     mapping(address => bool) public bannedNodeRunners;
+ 
++    // FIX: ReentrancyGuard status, appended so the original layout is unchanged.
++    uint256 private _status;
++
+     constructor(MockAccountManager _accountManager, OwnableSmartWallet _wallet) {
+         accountManager = _accountManager;
+         wallet = _wallet;
++        _status = 1;
+     }
+ 
++    modifier nonReentrant() {
++        require(_status != 2, "ReentrancyGuard: reentrant call");
++        _status = 2;
++        _;
++        _status = 1;
++    }
++
+     function getAccountManager() public view returns (MockAccountManager) {
+         return accountManager;
+     }
+```
+
+```diff
+-    function withdrawETHForKnot(address _recipient, bytes calldata _blsPublicKeyOfKnot) external {
++    function withdrawETHForKnot(address _recipient, bytes calldata _blsPublicKeyOfKnot) external nonReentrant {
+         require(_recipient != address(0), "Zero address");
+         require(isBLSPublicKeyBanned(_blsPublicKeyOfKnot) == false, "BLS public key has already withdrawn or not a part of LSD network");
+
+         address associatedSmartWallet = smartWalletOfKnot[_blsPublicKeyOfKnot];
+         require(smartWalletOfNodeRunner[msg.sender] == associatedSmartWallet, "Not the node runner for the smart wallet ");
+         require(isNodeRunnerBanned(nodeRunnerOfSmartWallet[associatedSmartWallet]) == false, "Node runner is banned from LSD network");
+         require(associatedSmartWallet.balance >= 4 ether, "Insufficient balance");
+         require(
+             getAccountManager().blsPublicKeyToLifecycleStatus(_blsPublicKeyOfKnot) == IDataStructures.LifecycleStatus.INITIALS_REGISTERED,
+             "Initials not registered"
+         );
+
+-        // @> VULN: rawExecute pays 4 ETH before bannedBLSPublicKeys is written, so receive() can re-enter and take another 4 ETH
++        // FIX: ban the knot before rawExecute, as Stakehouse shipped after H-05
++        // update the mapping
++        bannedBLSPublicKeys[_blsPublicKeyOfKnot] = associatedSmartWallet;
++
+         // refund 4 ether from smart wallet to node runner's EOA
+         IOwnableSmartWallet(associatedSmartWallet).rawExecute(
+             _recipient,
+             "",
+             4 ether
+         );
+
+-        // FIX: write bannedBLSPublicKeys before rawExecute, so the second entry hits the ban and reverts
+-        // update the mapping
+-        bannedBLSPublicKeys[_blsPublicKeyOfKnot] = associatedSmartWallet;
+-
+         emit ETHWithdrawnFromSmartWallet(associatedSmartWallet, _blsPublicKeyOfKnot, msg.sender);
+```
+
+**Why it stops the exploit.** The attack needs `receive()` to call `withdrawETHForKnot` again while `publicKeys1` is still unbanned and the wallet still holds the other knot's 4 ETH. With the fix the first call takes the reentrancy lock and bans the knot before the send. The second entry reverts `ReentrancyGuard: reentrant call`. `rawExecute` then reverts `Failed to execute`, the 4 ETH transfer is rolled back, and the wallet still holds 8 ETH. An honest runner that does not re-enter still receives 4 ETH and leaves 4 ETH in the wallet.
+
+**Provenance.** Code4rena H-05 recommended banning the public key before the send and adding OpenZeppelin `nonReentrant` ([report](https://code4rena.com/reports/2022-11-stakehouse), [issue 110](https://github.com/code-423n4/2022-11-stakehouse-findings/issues/110)). Stakehouse's post-audit `LiquidStakingManager` does both. The patch applies only those two changes. The later source also switches to custom errors and drops the live-balance and banned-runner checks; those edits are left out so this reduction keeps the audited checks.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/43028-h-05-reentrancy-in-liquidstakingmanagersolwithdrawethforknow.sol](patch/src/test/43028-h-05-reentrancy-in-liquidstakingmanagersolwithdrawethforknow.sol); [test/43028-h-05-reentrancy-in-liquidstakingmanagersolwithdrawethforknow_patch.sol](test/43028-h-05-reentrancy-in-liquidstakingmanagersolwithdrawethforknow_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reenters_and_extracts_eight` (control, original code) | PASS: extracted 8 ETH, entitled 4 ETH, shortfall 4 ETH, wallet after 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `Failed to execute`; wallet still holds 8 ETH, runner holds 0 |
+| `test_patched_honestWithdrawPaysFour` (functionality) | PASS: honest runner receives 4 ETH, wallet keeps 4 ETH, withdrawn knot banned |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed manager. "Go to the fix" stops on the `nonReentrant` check that rejects the re-entrant `withdrawETHForKnot`.
+
 ## How to reproduce
 
 ```bash

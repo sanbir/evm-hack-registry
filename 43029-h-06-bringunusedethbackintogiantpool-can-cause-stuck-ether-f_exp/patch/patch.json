@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit returned vault ETH back to idleETH",
+  "summary": "`bringUnusedETHBackIntoGiantPool` now does `idleETH += _amount` after the vault pays the unused ETH back, as Stakehouse shipped in lsd-contracts. The returned 1 ETH is idle again, so `withdrawETH` can pay the depositor instead of leaving the ETH frozen.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/stakehouse-dev/lsd-contracts/blob/3424bfb20b8802b44ef2b78ac7fc23c59101eabc/contracts/liquid-staking/GiantMevAndFeesPool.sol",
+    "note": "H-06 only asked to update idleETH. H-10 recommended idleETH += _amounts[i] before burnLPTokensForETH. Stakehouse's later GiantMevAndFeesPool (lsd-contracts initial commit 3424bfb, 2023-04-21) burns first, then idleETH += _amounts[i][j]. The patch applies that increment to this PoC's single-vault reduction. The write-up Remediation's balance-delta form is not what the protocol shipped. Duplicate recommendation idleETH = address(this).balance would count reward ETH as idle on the real pool, so it is not used."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43029-h-06-bringunusedethbackintogiantpool-can-cause-stuck-ether-f.sol",
+      "patched": "patch/src/test/43029-h-06-bringunusedethbackintogiantpool-can-cause-stuck-ether-f.sol"
+    }
+  ],
+  "test": "test/43029-h-06-bringunusedethbackintogiantpool-can-cause-stuck-ether-f_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "idleETH stayed stuck at 0 despite the pool holding the ETH again",
+    "label": "Reverts: idleETH is 1 ether after bring-back, so the stuck-at-0 check fails and the 1 ETH is not left frozen"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/43029-h-06-bringunusedethbackintogiantpool-can-cause-stuck-ether-f.sol",
+    "line": 137,
+    "title": "Fix: returned ETH is credited back to idleETH",
+    "text": "After the vault pays the 1 ETH back, bringUnusedETHBackIntoGiantPool adds that amount to idleETH. idleETH goes from 0 to 1 ether, matching the pool's balance, so the returned ETH is withdrawable again."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43029-h-06-bringunusedethbackintogiantpool-can-cause-stuck-ether-f.sol",
+      "line": 186,
+      "title": "Same run: depositor funds the Giant Pool",
+      "text": "run() starts as before. depositETH credits 1 ether to idleETH."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43029-h-06-bringunusedethbackintogiantpool-can-cause-stuck-ether-f.sol",
+      "line": 191,
+      "title": "ETH is staked into the vault",
+      "text": "depositETHForStakingViaVault sends the 1 ETH to the vault and decrements idleETH to 0, as in the original run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43029-h-06-bringunusedethbackintogiantpool-can-cause-stuck-ether-f.sol",
+      "line": 198,
+      "title": "Unused ETH is brought back",
+      "text": "Staking never commenced, so bringUnusedETHBackIntoGiantPool asks the vault to burn the claim and pay the 1 ETH back."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/43029-h-06-bringunusedethbackintogiantpool-can-cause-stuck-ether-f.sol",
+      "line": 133,
+      "title": "The vault still pays the ETH back",
+      "text": "burnLPTokensForETH runs unchanged and the pool's balance returns to 1 ether."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/43029-h-06-bringunusedethbackintogiantpool-can-cause-stuck-ether-f.sol",
+      "line": 137,
+      "title": "Fix: idleETH is incremented by the returned amount",
+      "text": "idleETH += 1 ether. The accounting now matches the ETH sitting in the pool."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43029-h-06-bringunusedethbackintogiantpool-can-cause-stuck-ether-f.sol",
+      "line": 203,
+      "title": "The stuck-at-0 check reverts",
+      "text": "run() still requires idleETH == 0 after bring-back. idleETH is 1 ether, so that check reverts and the whole run is rolled back. The 1 ETH is not left frozen."
+    }
+  ]
+}

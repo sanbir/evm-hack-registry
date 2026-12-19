@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Decide isCreator from tokenCreator, not royalty recipients",
+  "summary": "`_getFees` now sets `isCreator` from `tokenCreator(tokenId) == seller`, the change Foundation shipped after the audit. Listing the seller among royalty recipients no longer turns a secondary sale into a creator sale, so the seller still receives `ownerRev`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2022-02-foundation-findings/issues/30#issuecomment-1060623733",
+    "note": "The auditors recommended always calculating owner/seller revenue separately from royalty revenue. Foundation confirmed the finding and shipped a `_getFees` change that looks up `ITokenCreator.tokenCreator` and sets `isCreator = (_creator == seller)`, then reads royalty recipients without the seller short-circuit. The patch applies that shipped check to this reduction: `MutableRoyaltiesNFT.tokenCreator` stands in for `ITokenCreator`, and `_getCreatorPaymentInfo` no longer returns `isCreator=true` when the seller appears in `getRoyalties`. Later Foundation markets also treat a sole royalty recipient who is the seller as a creator sale; that later rule is not part of the 2022-02 shipped fix and is not applied here."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42485-h-02-creators-can-steal-sale-revenue-from-owners-sales-code4.sol",
+      "patched": "patch/src/test/42485-h-02-creators-can-steal-sale-revenue-from-owners-sales-code4.sol"
+    }
+  ],
+  "test": "test/42485-h-02-creators-can-steal-sale-revenue-from-owners-sales-code4_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "flagged as creator sale",
+    "label": "Reverts with flagged as creator sale: seller is not tokenCreator, so the PoC's stolen-revenue assertions never run and the seller is not paid 0"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/42485-h-02-creators-can-steal-sale-revenue-from-owners-sales-code4.sol",
+    "line": 100,
+    "occurrence": 2,
+    "title": "Fix: isCreator is tokenCreator == seller, not royalty membership",
+    "text": "After the royalty rug, `_getFees` asks `tokenCreator` and compares it to the seller. The seller is not the creator, so `isCreator` stays false even though the seller is now listed as a royalty recipient. The later `getFees` view reports the same flag, and `run()` reverts on `require(ic1, \"flagged as creator sale\")` before any ETH is paid out."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/42485-h-02-creators-can-steal-sale-revenue-from-owners-sales-code4.sol",
+      "line": 244,
+      "title": "Same attack: the honest secondary split still holds",
+      "text": "run() first asks getFees with the seller absent from royalty recipients. tokenCreator is the creator, not the seller, so isCreator is false and the owner share is still 8.5 ETH."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42485-h-02-creators-can-steal-sale-revenue-from-owners-sales-code4.sol",
+      "line": 254,
+      "title": "Creator still injects the seller into royalty recipients",
+      "text": "rugRoyalties writes the seller into getRoyalties, the same registry-style override as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/42485-h-02-creators-can-steal-sale-revenue-from-owners-sales-code4.sol",
+      "line": 100,
+      "occurrence": 2,
+      "title": "Fix: tokenCreator is not the seller",
+      "text": "The post-rug getFees call looks up tokenCreator. It returns the creator, so isCreator stays false. Royalty recipient membership is no longer consulted for that flag."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/42485-h-02-creators-can-steal-sale-revenue-from-owners-sales-code4.sol",
+      "line": 122,
+      "occurrence": 4,
+      "title": "Secondary split still pays the seller",
+      "text": "Because isCreator is false, ownerRev is price − 5% fee − 10% royalty = 8.5 ETH, and ownerRevTo is the seller."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42485-h-02-creators-can-steal-sale-revenue-from-owners-sales-code4.sol",
+      "line": 259,
+      "title": "The PoC's creator-sale assertion reverts",
+      "text": "getFees returns isCreator=false, so require(ic1, \"flagged as creator sale\") fails. The 10 ETH sale is never settled, and neither the creator nor the seller receives the stolen split."
+    }
+  ]
+}

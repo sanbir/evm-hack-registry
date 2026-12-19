@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restrict updateVestedTokens to the FSD token",
+  "summary": "`updateVestedTokens` now requires `msg.sender == fsd`. A stranger who passes the beneficiary as `_user` reverts, so `amount` stays 100 and the cliff claim stays 5. The `_user` argument, storage layout and the rest of the interface are unchanged.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2021-11-fairside",
+    "note": "Code4rena H-01 recommended restricting `updateVestedTokens` to `FSD.sol` with an `onlyFSD` role. FairSide confirmed the finding. Duplicate issue 32 showed the same `onlyFsd` check (`address(fsd) == msg.sender`). The C4 contest repo is gone and no later FSDVesting with a shipped fix was found. The patch adds that caller check and keeps the `_user` argument so the PoC's call still compiles; dropping `_user` was a separate gas finding (G-14)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42324-h-01-anyone-can-arbitrarily-call-fsdvestingupdatevestedtoken.sol",
+      "patched": "patch/src/test/42324-h-01-anyone-can-arbitrarily-call-fsdvestingupdatevestedtoken.sol"
+    }
+  ],
+  "test": "test/42324-h-01-anyone-can-arbitrarily-call-fsdvestingupdatevestedtoken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "FSDVesting::updateVestedTokens: Only FSD can update the vested amount",
+    "label": "Reverts with Only FSD can update the vested amount: amount stays 100, the vest still holds 100, the beneficiary holds 0"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/42324-h-01-anyone-can-arbitrarily-call-fsdvestingupdatevestedtoken.sol",
+    "line": 40,
+    "title": "Fix: updateVestedTokens reverts unless the caller is FSD",
+    "text": "The stranger's poke reaches updateVestedTokens with the beneficiary and 1900. The new require checks msg.sender against fsd (0xF5D). The stranger is not FSD, so the call reverts and amount stays 100."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Same attack: the fair cliff claim is 5",
+      "text": "run() starts as before. amount is 100. Immediate unlock is 5 percent. The linear remainder over 18 months is still 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "The caller is not the beneficiary",
+      "text": "The vesting beneficiary is the exploit contract. The transaction sender is a different account."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "A stranger still calls updateVestedTokens",
+      "text": "The arguments are the beneficiary and 1900, the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/42324-h-01-anyone-can-arbitrarily-call-fsdvestingupdatevestedtoken.sol",
+      "line": 75,
+      "title": "The stranger forwards the same update",
+      "text": "poke still calls vest.updateVestedTokens(user, amt). The stranger is not the FSD token."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42324-h-01-anyone-can-arbitrarily-call-fsdvestingupdatevestedtoken.sol",
+      "line": 40,
+      "title": "Fix: the caller check reverts",
+      "text": "require(msg.sender == fsd) fails. amount stays 100, the vest still holds 100 tokens, and claimVestedTokens is never reached."
+    }
+  ]
+}

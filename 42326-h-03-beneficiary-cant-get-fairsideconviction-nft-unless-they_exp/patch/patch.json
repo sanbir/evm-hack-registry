@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Release the conviction NFT when totalClaimed equals the vest",
+  "summary": "`claimVestedTokens` now releases `fairSideConviction` when `amount == totalClaimed`. `totalClaimed` already includes this call, so a beneficiary who claimed 400 of a 1000 FSD vest and then takes the remaining 600 receives NFT 1. The payout, layout and interface are unchanged.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2021-11-fairside",
+    "note": "WatchPug's H-03 recommendation is to change `if (amount == tokenClaim)` to `if (amount == totalClaimed)`. FairSide confirmed the finding and disputed severity; the C4 contest repo is gone and no later FSDVesting with a shipped fix was found. The duplicate (cmichel, issue 72) suggested `amount <= totalClaimed`; after this claim `totalClaimed` cannot exceed `amount`, so the H-03 equality is the one applied. The PoC's `FSDVestingFixed` control already uses that equality."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42326-h-03-beneficiary-cant-get-fairsideconviction-nft-unless-they.sol",
+      "patched": "patch/src/test/42326-h-03-beneficiary-cant-get-fairsideconviction-nft-unless-they.sol"
+    }
+  ],
+  "test": "test/42326-h-03-beneficiary-cant-get-fairsideconviction-nft-unless-they_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "nft left the contract",
+    "label": "Reverts with nft left the contract: the remainder claim releases NFT 1 to the beneficiary, so the run's stuck-NFT check fails"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 147,
+    "title": "Fix: the NFT is released because totalClaimed equals the vest",
+    "text": "claimVestedTokens has just paid the remaining 600 FSD, so totalClaimed is 1000. amount == totalClaimed is 1000 == 1000, tokenizeConviction runs, and NFT 1 is transferred to the beneficiary."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 236,
+      "title": "Same run: conviction NFT 1 is escrowed on the vest",
+      "text": "run() starts as before. The schedule already holds fairSideConviction token 1. This block does not mint it to the beneficiary yet."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 117,
+      "title": "The vest is already fully vested",
+      "text": "block.timestamp is past start plus duration, so vestedAmount is the full 1000 FSD. 400 FSD was claimed earlier."
+    },
+    {
+      "contract": "exploit",
+      "line": 242,
+      "title": "The beneficiary claims the remaining 600 FSD",
+      "text": "claimVestedTokens pays the 600 FSD remainder and then decides whether to release the NFT."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 142,
+      "title": "600 FSD is paid; totalClaimed is 1000",
+      "text": "safeTransfer sends this claim. totalClaimed is already 1000 FSD, the original vest."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 147,
+      "title": "Fix: amount equals totalClaimed, so the NFT is released",
+      "text": "The check is amount == totalClaimed, 1000 == 1000. tokenizeConviction and transferFrom run, and NFT 1 moves to the beneficiary."
+    },
+    {
+      "contract": "exploit",
+      "line": 250,
+      "title": "The stuck-NFT check reverts",
+      "text": "run() requires NFT 1 to still sit on the vesting contract. The beneficiary now owns it, so the require reverts with nft left the contract and the whole run is rolled back."
+    }
+  ]
+}

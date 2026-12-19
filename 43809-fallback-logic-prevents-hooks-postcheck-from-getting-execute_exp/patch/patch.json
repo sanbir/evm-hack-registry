@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return fallback handler bytes so withHook can run postCheck",
+  "summary": "`NexusAccount.fallback` copies the handler returndata into memory and returns it from Solidity instead of `return`ing from assembly. `withHook` then runs `postCheck`, which reverts the 100 NXT pull.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/bcnmy/nexus/pull/183",
+    "note": "Spearbit recommended caching returndata, running postCheck, then returning the cached bytes (Kernel.sol). Biconomy shipped that rule in PR 183: fallback keeps withHook, stops assembly-returning, and returns the handler bytes so the modifier's postCheck runs. The patch applies that shipped shape to this PoC's NexusAccount. NexusAccountFixed, already in the file for the control test, is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43809-fallback-logic-prevents-hooks-postcheck-from-getting-execute.sol",
+      "patched": "patch/src/test/43809-fallback-logic-prevents-hooks-postcheck-from-getting-execute.sol"
+    }
+  ],
+  "test": "test/43809-fallback-logic-prevents-hooks-postcheck-from-getting-execute_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fallback",
+    "label": "Reverts with fallback: postCheck rejects the drop, the account keeps 100 NXT"
+  },
+  "fix": {
+    "contract": "0x985829592c30abe818e8ef0f7470b3f3fdc0c91e",
+    "file": "test/43809-fallback-logic-prevents-hooks-postcheck-from-getting-execute.sol",
+    "line": 91,
+    "title": "Fix: postCheck runs and reverts the balance drop",
+    "text": "fallback now returns the handler bytes from Solidity, so withHook reaches postCheck. The hook sees the account balance below the 100 NXT snapshot and reverts with post. The transfer is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43809-fallback-logic-prevents-hooks-postcheck-from-getting-execute.sol",
+      "line": 174,
+      "title": "Same attack: the account is called with empty calldata",
+      "text": "run() starts as before. fallback is still wrapped in withHook and the hook is set."
+    },
+    {
+      "contract": "0x985829592c30abe818e8ef0f7470b3f3fdc0c91e",
+      "file": "test/43809-fallback-logic-prevents-hooks-postcheck-from-getting-execute.sol",
+      "line": 89,
+      "title": "withHook calls preCheck before the module",
+      "text": "The modifier loads the hook and passes msg.data, unchanged."
+    },
+    {
+      "contract": "0x9e2417e152fd353b6d789faf13eb4cef7a4e7627",
+      "file": "test/43809-fallback-logic-prevents-hooks-postcheck-from-getting-execute.sol",
+      "line": 50,
+      "title": "preCheck records that the account holds 100 NXT",
+      "text": "preRan is set. The snapshot is 100 NXT."
+    },
+    {
+      "contract": "0x5caea031552c83bf6917da7c42fa6e1d80c06c89",
+      "file": "test/43809-fallback-logic-prevents-hooks-postcheck-from-getting-execute.sol",
+      "line": 70,
+      "title": "The module still pulls 100 NXT from the account",
+      "text": "The handler transferFroms 100 NXT to the exploit, as in the vulnerable run. That write is still uncommitted."
+    },
+    {
+      "contract": "0x985829592c30abe818e8ef0f7470b3f3fdc0c91e",
+      "file": "test/43809-fallback-logic-prevents-hooks-postcheck-from-getting-execute.sol",
+      "line": 91,
+      "title": "Fix: postCheck runs and reverts",
+      "text": "fallback returned to withHook instead of exiting the call. postCheck sees the balance drop and reverts with post. run() then reverts with fallback, and the account still holds 100 NXT."
+    }
+  ]
+}

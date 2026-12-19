@@ -74,6 +74,37 @@ flowchart TD
 
 The amAmm manager receives the protocol's 20e18 hook fee on top of the 80e18 swap fee, and the referrer is paid 10e18 that was not removed from the manager's amount. The hook's 10e18 of prior fees is consumed. The protocol is left with nothing from this swap.
 
+## Fix
+
+**Set amAmmFeeAmount after the hook fee is deducted from the swap fee.** `beforeSwap` now computes `hookFeesAmount`, subtracts it from `swapFeeAmount`, and only then writes `amAmmFeeAmount = swapFeeAmount`. Storage layout and the external interface are unchanged. This is the fix Bunni shipped ([commit 42c4be4](https://github.com/Bunniapp/bunni-v2/commit/42c4be45717ee93f6c375c5ce28aa25385e655a9)).
+
+```diff
+         swapFeeAmount = outputAmount * swapFee / SWAP_FEE_BASE;
+-        amAmmFeeAmount = swapFeeAmount; // @> VULN: S3 snapshot includes the hook fee that is subtracted next
+         hookFeesAmount = swapFeeAmount * hookFeeModifier / MODIFIER_BASE;
+         swapFeeAmount -= hookFeesAmount; // S4
++        amAmmFeeAmount = swapFeeAmount; // FIX: set after the hook fee is deducted
+         token.transfer(manager, amAmmFeeAmount);
+```
+
+**Why it stops the exploit.** On the same 1000e18 output, the swap fee is still 100e18 and the hook fee is still 20e18. `amAmmFeeAmount` is now 80e18, so the manager transfer sends 80e18. The referrer still receives 10e18, and the hook keeps 20e18 (the 10e18 of prior fees plus the 10e18 residual hook fee). The run's check `require(managerGot == 100e18, "amAmm fee")` reverts, the whole `run()` is rolled back, and the manager and referrer hold 0 while the hook keeps its 10e18 of prior fees.
+
+**Provenance.** Pashov C-02 recommended either `amAmmFeeAmount = swapFeeAmount - hookFeesAmount` or `amAmmFeeAmount = swapFeeAmount - referrerRewardAmount`. Bunni shipped the first option in [commit 42c4be4](https://github.com/Bunniapp/bunni-v2/commit/42c4be45717ee93f6c375c5ce28aa25385e655a9): set `amAmmFeeAmount` to `swapFeeAmount` after `hookFeesAmount` has been deducted. The second option would still send the hook fee, minus the referrer reward, to the manager. The patch applies the shipped reorder to this PoC's `beforeSwap`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/43541-c-02-fund-loss-because-of-wrong-amamm-fee-amount-pashov-audi.sol](patch/src/test/43541-c-02-fund-loss-because-of-wrong-amamm-fee-amount-pashov-audi.sol); [test/43541-c-02-fund-loss-because-of-wrong-amamm-fee-amount-pashov-audi_patch.sol](test/43541-c-02-fund-loss-because-of-wrong-amamm-fee-amount-pashov-audi_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_amamm_takes_hook_fee_and_referrer_is_paid_again` (control, original code) | PASS: manager 100e18, referrer 10e18, hook 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `amAmm fee`; after rollback the hook keeps 10e18. Replaying the same swap pays the manager 80e18, the referrer 10e18, and leaves 20e18 on the hook |
+| `test_patched_swapFeeSplitStillWorks` (honest swap) | PASS: 80e18 / 10e18 / 20e18 split; with a zero hook-fee modifier the manager receives the full 100e18 and the hook keeps its prior 10e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed hook. "Go to the fix" stops on the assignment that now writes `amAmmFeeAmount` from the reduced `swapFeeAmount`.
+
 ## How to reproduce
 
 ```bash

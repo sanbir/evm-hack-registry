@@ -1,0 +1,11 @@
+--- a/test/43025-h-01-any-user-being-the-first-to-claim-rewards-from-giantmev.sol
++++ b/test/43025-h-01-any-user-being-the-first-to-claim-rewards-from-giantmev.sol
+@@ -88,7 +88,7 @@
+             // the true lifetime-claimed total, inflating the "due" computed above on
+             // the NEXT claim.
+             // FIX: claimed[msg.sender][LP_TOKEN] += due;  (or `= accumulatedETHPerLPShare * balance / PRECISION`)
+-            claimed[msg.sender][LP_TOKEN] = due;
++            claimed[msg.sender][LP_TOKEN] += due;
+             totalClaimed += due;
+             (bool ok,) = _recipient.call{ value: due }("");
+             require(ok, "transfer failed");

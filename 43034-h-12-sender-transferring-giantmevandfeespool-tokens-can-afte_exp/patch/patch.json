@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale claimed[from] down to the sender's remaining GiantLP after a transfer",
+  "summary": "`afterTokenTransfer` now also calls `_setClaimedToMax(from)`, so `claimed[from]` matches the sender's post-transfer balance. The next settle no longer underflows, and later rewards stay claimable.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/stakehouse-dev/lsd-contracts/blob/main/contracts/liquid-staking/GiantMevAndFeesPool.sol",
+    "note": "Code4rena H-12 recommended reducing claimed[] on the from side (or tracking claimed per share). Duplicates #206 and #358 spelled out `_setClaimedToMax(_from)` in afterTokenTransfer. Stakehouse's later GiantMevAndFeesPool writes claimed[from] to remaining shares on transfer (`claimed[_from] = accumulatedETHPerLPShare * (activeLiquidityFrom - _amount) / PRECISION`). This reduction has no active-liquidity accounting, and afterTokenTransfer already runs after balances move, so the patch applies the equivalent `_setClaimedToMax(from)`. The later rewrite's active-range bookkeeping is not copied."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43034-h-12-sender-transferring-giantmevandfeespool-tokens-can-afte.sol",
+      "patched": "patch/src/test/43034-h-12-sender-transferring-giantmevandfeespool-tokens-can-afte.sol"
+    }
+  ],
+  "test": "test/43034-h-12-sender-transferring-giantmevandfeespool-tokens-can-afte_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "claimed[from] NOT reduced - the bug",
+    "label": "Reverts because claimed[from] is reduced to 1 ETH after the 4 LP transfer, so the exploit's check that it stayed 2 ETH fails"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/43034-h-12-sender-transferring-giantmevandfeespool-tokens-can-afte.sol",
+    "line": 182,
+    "title": "Fix: claimed[from] is set to max for the remaining 4 LP",
+    "text": "afterTokenTransfer still sets claimed[userB] to max. It now also sets claimed[userA] to max for userA's remaining 4 LP, which is 1 ETH. claimed[userA] is no longer left at 2 ETH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43034-h-12-sender-transferring-giantmevandfeespool-tokens-can-afte.sol",
+      "line": 264,
+      "title": "Same attack: userA transfers half their GiantLP",
+      "text": "userA still holds 8 LP and has already claimed 2 ETH. run() transfers 4 LP to userB, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/43034-h-12-sender-transferring-giantmevandfeespool-tokens-can-afte.sol",
+      "line": 181,
+      "title": "claimed[userB] is still set to max",
+      "text": "afterTokenTransfer sets claimed[userB] to the entitlement of the 4 LP just received, so userB does not inherit past rewards."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/43034-h-12-sender-transferring-giantmevandfeespool-tokens-can-afte.sol",
+      "line": 182,
+      "title": "Fix: claimed[userA] is scaled to the remaining 4 LP",
+      "text": "_setClaimedToMax(from) writes claimed[userA] = 1 ETH, the max entitlement of the 4 LP userA still holds. The next settle subtracts 1 ETH from 1 ETH instead of underflowing."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43034-h-12-sender-transferring-giantmevandfeespool-tokens-can-afte.sol",
+      "line": 267,
+      "title": "The stale-claimed check reverts",
+      "text": "run() requires claimed[userA] to still be 2 ETH. It is 1 ETH, so the require reverts with claimed[from] NOT reduced - the bug. The transfer is rolled back and userA is not DoS'd."
+    }
+  ]
+}

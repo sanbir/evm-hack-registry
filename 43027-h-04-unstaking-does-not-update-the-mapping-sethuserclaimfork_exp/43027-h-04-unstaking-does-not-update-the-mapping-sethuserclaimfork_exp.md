@@ -101,6 +101,66 @@ sequenceDiagram
 - A fresh honest staker at the same accumulator is unaffected.
 - The victim's follow-up `unstake` of the remaining 2 sETH also reverts — funds + rewards frozen.
 
+## Fix
+
+**Re-snapshot `sETHUserClaimForKnot` after `unstake` reduces the balance.** After
+`sETHStakedBalanceForKnot` is cut, `unstake()` now writes the claim debt from the
+remaining balance, using the same
+`_getCorrectAccumulatedETHPerFreeFloatingShareForBLSPublicKey` helper that
+`_claimAsStaker` already uses. Storage layout and the external interface are
+unchanged. This is the fix Stakehouse shipped
+([lsd-contracts `Syndicate.sol` at 3424bfb](https://github.com/stakehouse-dev/lsd-contracts/blob/3424bfb20b8802b44ef2b78ac7fc23c59101eabc/contracts/syndicate/Syndicate.sol)).
+
+```diff
+             sETHTotalStakeForKnot[_blsPubKey] -= _sETHAmount;
+             sETHStakedBalanceForKnot[_blsPubKey][msg.sender] -= _sETHAmount;
++
++            uint256 accumulatedETHPerShare = _getCorrectAccumulatedETHPerFreeFloatingShareForBLSPublicKey(_blsPubKey);
++            sETHUserClaimForKnot[_blsPubKey][msg.sender] =
++            (accumulatedETHPerShare * sETHStakedBalanceForKnot[_blsPubKey][msg.sender]) / PRECISION;
+ 
+             bool transferResult = sETH.transfer(_sETHRecipient, _sETHAmount);
+```
+
+**Why it stops the exploit.** Alice still stakes 5 sETH, still receives the 4 ETH
+owed on that position, and still unstakes down to 2 sETH. The patched `unstake()`
+then sets her debt to `accPerShare * 2 = 1.6 ETH`, the same snapshot Carol gets
+when she stakes a fresh 2 sETH. Over the next window both 2 sETH positions are
+paid 5.0 ETH, so the 2.4 ETH shortfall is gone. The Playground `run()` still
+requires the stale 4 ETH debt and reverts with `expected stale 4 ETH debt`.
+
+**Provenance.** Code4rena H-04 recommended writing
+`sETHUserClaimForKnot` from `accumulatedETHPerShare * remaining balance`, but
+that local is not in scope in `unstake()`. Stakehouse added the missing helper
+call together with the snapshot; that pair is in the production contract above
+and in Certora's 2023-01 Blockswap formal-verification copy. The C4 contest
+repository was not updated. The Root cause section quotes the finding's sample
+line; the shipped code also loads `accumulatedETHPerShare` first. The patched
+`Syndicate` copy re-points two relative imports so it compiles from `patch/src`;
+those lines change no logic. The Playground exploit copy only changes its
+`Syndicate` import so the harness is compiled against the patched contract.
+
+**Verified with Foundry.** The patched copy is
+[patch/src/src/syndicate/Syndicate.sol](patch/src/src/syndicate/Syndicate.sol);
+[test/43027-h-04-unstaking-does-not-update-the-mapping-sethuserclaimfork_patch.sol](test/43027-h-04-unstaking-does-not-update-the-mapping-sethuserclaimfork_patch.sol)
+runs the same stake / unstake / claim window against it. The control is the
+PoC's own tests.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `testUnstakerIsShortedRelativeToHonestStaker` (control, original code) | PASS: Alice paid 2.6 ETH, Carol paid 5.0 ETH, shortfall 2.4 ETH |
+| `testStaleDebtBricksRemainingPosition` (control, original code) | PASS: remaining position underflows and cannot unstake |
+| `test_patched_exploitBlocked` (same window, patched code) | PASS: debt after unstake is 1.6 ETH; Alice and Carol each paid 5.0 ETH |
+| `test_patched_remainingStakeStillClaimsAndUnstakes` (functionality) | PASS: remaining 2 sETH still claims 5.0 ETH and can fully unstake |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `Syndicate`. "Go to the fix" stops on the `sETHUserClaimForKnot`
+write that snapshots the remaining 2 sETH.
+
 ## Reproduction
 
 ```bash

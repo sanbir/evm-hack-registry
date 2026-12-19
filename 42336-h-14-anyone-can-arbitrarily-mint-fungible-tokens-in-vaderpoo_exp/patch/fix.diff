@@ -1,0 +1,22 @@
+--- a/test/42336-h-14-anyone-can-arbitrarily-mint-fungible-tokens-in-vaderpoo.sol
++++ b/test/42336-h-14-anyone-can-arbitrarily-mint-fungible-tokens-in-vaderpoo.sol
+@@ -1638,8 +1638,8 @@
+             foreignAsset
+         ); // gas savings
+ 
+-        nativeAsset.safeTransferFrom(from, address(this), nativeDeposit);
+-        foreignAsset.safeTransferFrom(from, address(this), foreignDeposit);
++        nativeAsset.safeTransferFrom(msg.sender, address(this), nativeDeposit);
++        foreignAsset.safeTransferFrom(msg.sender, address(this), foreignDeposit);
+ 
+         PairInfo storage pair = pairInfo[foreignAsset];
+         uint256 totalLiquidityUnits = pair.totalSupply;
+@@ -1670,7 +1670,7 @@
+ 
+         lp.mint(to, liquidity);
+ 
+-        emit Mint(from, to, nativeDeposit, foreignDeposit);
++        emit Mint(msg.sender, to, nativeDeposit, foreignDeposit);
+     }
+ 
+     /*

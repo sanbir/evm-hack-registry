@@ -1,0 +1,11 @@
+--- a/test/42394-h-02-tokens-can-be-stolen-when-deposittoken-rewardtoken-code.sol
++++ b/test/42394-h-02-tokens-can-be-stolen-when-deposittoken-rewardtoken-code.sol
+@@ -93,7 +93,7 @@
+             // FIX: if (token == depositToken && token == rewardToken) subtract
+             // both (depositTokenAmount - redeemedDepositTokens) AND
+             // (rewardTokenAmount + rewardTokenFeeAmount).
+-            uint256 excess = MockERC20(token).balanceOf(address(this)) - (depositTokenAmount - redeemedDepositTokens);
++            uint256 excess = MockERC20(token).balanceOf(address(this)) - (depositTokenAmount - redeemedDepositTokens) - (token == rewardToken ? (rewardTokenAmount + rewardTokenFeeAmount) : 0);
+             // allow saving of the token
+             MockERC20(token).transfer(recipient, excess);
+ 

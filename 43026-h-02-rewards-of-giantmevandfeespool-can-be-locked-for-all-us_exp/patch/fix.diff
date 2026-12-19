@@ -1,0 +1,11 @@
+--- a/test/43026-h-02-rewards-of-giantmevandfeespool-can-be-locked-for-all-us.sol
++++ b/test/43026-h-02-rewards-of-giantmevandfeespool-can-be-locked-for-all-us.sol
+@@ -197,6 +197,8 @@
+     }
+ 
+     function _beforeTokenTransfer(address _from, address _to, uint256 _amount) internal virtual override {
++        // FIX: the pool must never become an LP holder of its own token.
++        require(_to != pool, "GiantLP: cannot transfer to pool");
+         if (address(transferHookProcessor) != address(0)) ITransferHookProcessor(transferHookProcessor).beforeTokenTransfer(_from, _to, _amount); // @> unprotected transfer hook: any holder may move LP anywhere, including into the pool itself
+     }
+ 

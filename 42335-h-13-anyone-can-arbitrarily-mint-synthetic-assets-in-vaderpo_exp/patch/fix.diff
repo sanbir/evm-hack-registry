@@ -1,0 +1,20 @@
+--- a/test/42335-h-13-anyone-can-arbitrarily-mint-synthetic-assets-in-vaderpo.sol
++++ b/test/42335-h-13-anyone-can-arbitrarily-mint-synthetic-assets-in-vaderpo.sol
+@@ -1465,7 +1465,7 @@
+     function mintSynth(
+         IERC20 foreignAsset,
+         uint256 nativeDeposit,
+-        address from,
++        address /*from*/,
+         address to
+     )
+         external
+@@ -1474,7 +1474,7 @@
+         supportedToken(foreignAsset)
+         returns (uint256 amountSynth)
+     {
+-        nativeAsset.safeTransferFrom(from, address(this), nativeDeposit);
++        nativeAsset.safeTransferFrom(msg.sender, address(this), nativeDeposit);
+ 
+         ISynth synth = synthFactory.synths(foreignAsset);
+ 

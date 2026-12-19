@@ -71,6 +71,61 @@ flowchart TD
 
 Restrict `updateVestedTokens` to the FSD token, and stop taking the beneficiary as a caller-supplied argument.
 
+## Fix
+
+**Restrict updateVestedTokens to the FSD token.** `updateVestedTokens` now requires
+`msg.sender == fsd` before it changes `amount`. A stranger who passes the beneficiary as
+`_user` reverts, so `amount` stays 100 and the cliff claim stays 5. Nothing else changes:
+the `_user` argument, the storage layout and the rest of the interface stay as they were.
+This is the restriction Code4rena H-01 recommended
+([report](https://code4rena.com/reports/2021-11-fairside)).
+
+```diff
+     function updateVestedTokens(address _user, uint256 _amount) external {
++        require(msg.sender == fsd, "FSDVesting::updateVestedTokens: Only FSD can update the vested amount");
+         require(_user == beneficiary, "FSDVesting::updateVestedTokens: Only beneficiary can update the vested amount");
+         require(_amount != 0, "FSDVesting::updateVestedTokens: Amount cannot be zero");
+-        // @> VULN: no onlyFsd, and _user is an argument, so any caller can inflate amount.
++        // FIX: only FSD may raise amount; a stranger's call reverts before amount changes.
+         amount = amount + _amount;
+     }
+```
+
+**Why it stops the exploit.** The run still has the stranger call `updateVestedTokens(beneficiary, 1900)`.
+The new require compares `msg.sender` to `fsd` (`0xF5D`). The stranger is not FSD, so the
+call reverts with `FSDVesting::updateVestedTokens: Only FSD can update the vested amount`.
+`amount` stays 100, the vest still holds 100 tokens, the beneficiary holds 0, and
+`claimVestedTokens` is never reached. On the original code the same call raised `amount`
+to 2000 and the cliff paid 100.
+
+**Provenance.** Code4rena H-01 recommended that only `FSD.sol` may call `updateVestedTokens`,
+via an `onlyFSD` role. FairSide confirmed the finding. Duplicate issue 32 showed the same
+check as `address(fsd) == msg.sender`. The Code4rena contest repository is no longer
+available, and no later `FSDVesting` with a shipped fix was found, so the patch follows
+the recommendation. The `_user` argument is kept so the PoC's call still compiles; dropping
+it was a separate gas finding (G-14). The Remediation note to stop taking the beneficiary
+as an argument is that gas change, not the access-control fix.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/42324-h-01-anyone-can-arbitrarily-call-fsdvestingupdatevestedtoken.sol](patch/src/test/42324-h-01-anyone-can-arbitrarily-call-fsdvestingupdatevestedtoken.sol);
+[test/42324-h-01-anyone-can-arbitrarily-call-fsdvestingupdatevestedtoken_patch.sol](test/42324-h-01-anyone-can-arbitrarily-call-fsdvestingupdatevestedtoken_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_stranger_inflates_the_cliff_claim` (control, original code) | PASS: claimed 100, vested amount 2000 |
+| `test_control_cliff_pays_5` (control, original code) | PASS: control claim 5 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Only FSD can update the vested amount`; amount stays 100, the vest holds 100, the beneficiary holds 0 |
+| `test_patched_fsdUpdateAndCliffClaimStillWork` (functionality) | PASS: a stranger's update reverts; FSD raises amount from 100 to 150; an honest cliff claim still pays 5 and leaves 95 locked |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vest. "Go to the fix" stops on the `msg.sender == fsd` check
+that now reverts.
+
 ## How to reproduce
 
 ```bash

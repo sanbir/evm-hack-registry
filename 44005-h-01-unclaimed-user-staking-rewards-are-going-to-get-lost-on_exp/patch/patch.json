@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Save pending staking rewards before moving the checkpoint",
+  "summary": "`stake()` now calls `_updateRewards`, which writes the pending USDC into `credit` and only then sets `rewardRate` to `lastRewardRate`, the save-then-checkpoint step CSX shipped in `_updateReward`. A second stake keeps the 1,000 USDC claimable.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/csx-protocol/csx-contracts/commit/3fe08003ac46d6e3256693209e04a9e58f8ead3e",
+    "note": "Shieldify recommended replacing the three `_updateRewardRate` calls in `stake` with `_claimToCredit`. CSX instead rewrote reward accounting in commit 3fe0800: `stake` calls `_updateRewards`, `_updateReward` assigns `rewards[account][token] = earned(...)` and then `userRewardPerTokenPaid`, and `_claimToCredit` was removed. The original `_claimToCredit` used `+=` on `credit` (finding 44004), so the patch follows the shipped assignment. The reduction keeps instant `lastRewardRate` updates; the commit's time-based streaming rewrite is a separate sandwich-distribution change and is not imported. `credit` in the reduction is the analogue of shipped `rewards`."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44005-h-01-unclaimed-user-staking-rewards-are-going-to-get-lost-on.sol",
+      "patched": "patch/src/test/44005-h-01-unclaimed-user-staking-rewards-are-going-to-get-lost-on.sol"
+    }
+  ],
+  "test": "test/44005-h-01-unclaimed-user-staking-rewards-are-going-to-get-lost-on_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "second stake wiped the reward",
+    "label": "Reverts with second stake wiped the reward: rewardOf stays 1000 USDC after the second stake, so the exploit's check fails and the 1000 is not left stuck"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "file": "test/44005-h-01-unclaimed-user-staking-rewards-are-going-to-get-lost-on.sol",
+    "line": 120,
+    "title": "Fix: the pending 1000 USDC is written to credit",
+    "text": "On the second stake, `_updateRewards` reads `rewardOf` (still 1000 USDC) and assigns that amount to `credit` before moving the USDC checkpoint. The later `rewardOf` is 1000, not 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/44005-h-01-unclaimed-user-staking-rewards-are-going-to-get-lost-on.sol",
+      "line": 165,
+      "title": "Same run: 1,000 USDC is deposited as staking rewards",
+      "text": "The staker already holds 100 CSX from the first stake. The dividend has not been distributed yet."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44005-h-01-unclaimed-user-staking-rewards-are-going-to-get-lost-on.sol",
+      "line": 166,
+      "title": "The 1,000 USDC is distributed to stakers",
+      "text": "distribute adds the USDC onto lastRewardRate. The staker's own checkpoint is still the old one."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44005-h-01-unclaimed-user-staking-rewards-are-going-to-get-lost-on.sol",
+      "line": 168,
+      "title": "rewardOf still shows 1,000 USDC",
+      "text": "Before the second stake, the staker is owed the full dividend."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44005-h-01-unclaimed-user-staking-rewards-are-going-to-get-lost-on.sol",
+      "line": 171,
+      "title": "The staker stakes 1 more wei of CSX",
+      "text": "stake() now saves the pending reward before it updates the checkpoint."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/44005-h-01-unclaimed-user-staking-rewards-are-going-to-get-lost-on.sol",
+      "line": 120,
+      "title": "Fix: the 1,000 USDC is stored in credit",
+      "text": "_updateRewards writes credit[USDC][staker] = 1000, then sets rewardRate to lastRewardRate. The pending amount is no longer discarded."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/44005-h-01-unclaimed-user-staking-rewards-are-going-to-get-lost-on.sol",
+      "line": 105,
+      "title": "rewardOf still reports the 1,000 USDC",
+      "text": "After the second stake the index gap is 0, but credit holds 1000, so rewardOf adds that credit and returns 1000 USDC."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44005-h-01-unclaimed-user-staking-rewards-are-going-to-get-lost-on.sol",
+      "line": 173,
+      "occurrence": 5,
+      "title": "owedAfter is 1000, so the wipe check reverts",
+      "text": "The exploit stores owedAfter = 1000. require(owedAfter == 0) then fails with \"second stake wiped the reward\", and the deposit and second stake are rolled back."
+    }
+  ]
+}

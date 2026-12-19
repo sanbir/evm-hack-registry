@@ -1,0 +1,11 @@
+--- a/test/43913-h-02-dos-on-the-pump-function-due-to-excessively-low-slippag.sol
++++ b/test/43913-h-02-dos-on-the-pump-function-due-to-excessively-low-slippag.sol
+@@ -50,7 +50,7 @@
+ 
+ contract UltiPump {
+     uint256 public constant ULTI_NUMBER = 33;
+-    uint256 public constant MAX_SWAP_SLIPPAGE_BPS = 3 * ULTI_NUMBER;
++    uint256 public constant MAX_SWAP_SLIPPAGE_BPS = 132; // FIX: 1.32% covers the 1% pool fee
+ 
+     MiniToken public inputToken;
+     MiniToken public ulti;

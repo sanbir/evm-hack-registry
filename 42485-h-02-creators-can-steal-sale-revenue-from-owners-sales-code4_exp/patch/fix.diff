@@ -1,0 +1,63 @@
+--- a/test/42485-h-02-creators-can-steal-sale-revenue-from-owners-sales-code4.sol
++++ b/test/42485-h-02-creators-can-steal-sale-revenue-from-owners-sales-code4.sol
+@@ -46,6 +46,12 @@
+         _recipients = recipients;
+         recipientBasisPoints = bps;
+     }
++
++    /// @dev ITokenCreator stand-in: Foundation's shipped _getFees looks this up
++    /// independently of royalty recipients.
++    function tokenCreator(uint256 /*tokenId*/) external view returns (address payable) {
++        return payable(creator);
++    }
+ }
+ 
+ /// @dev Reduced NFTMarketCreators + NFTMarketFees fee split.
+@@ -66,9 +72,6 @@
+             for (uint256 i = 0; i < _recipients.length; ++i) {
+                 if (_recipients[i] != address(0)) {
+                     hasRecipient = true;
+-                    if (_recipients[i] == seller) {
+-                        return (_recipients, _bps, true); // @> VULN: seller-as-recipient ⇒ isCreator=true (steals ownerRev)
+-                    }
+                 }
+             }
+             if (hasRecipient) {
+@@ -90,8 +93,13 @@
+             uint256 ownerRev
+         )
+     {
+-        bool isCreator;
+-        (creatorRecipients, creatorShares, isCreator) = _getCreatorPaymentInfo(nftContract, tokenId, seller);
++        bool isCreator = false;
++        // FIX: Foundation's shipped _getFees looks up tokenCreator instead of
++        // trusting the isCreator flag from royalty-recipient membership.
++        try MutableRoyaltiesNFT(nftContract).tokenCreator(tokenId) returns (address payable _creator) {
++            isCreator = _creator == seller;
++        } catch {}
++        (creatorRecipients, creatorShares,) = _getCreatorPaymentInfo(nftContract, tokenId, seller);
+ 
+         // Calculate the Foundation fee
+         uint256 fee;
+@@ -106,7 +114,7 @@
+         if (creatorRecipients.length > 0) {
+             if (isCreator) {
+                 // When sold by the creator, all revenue is split if applicable.
+-                creatorRev = price - foundationFee; // @> VULN: secondary seller flagged isCreator → ownerRev=0
++                creatorRev = price - foundationFee; // creator sale only when tokenCreator == seller
+             } else {
+                 // Rounding favors the owner first, then creator, and foundation last.
+                 creatorRev = (price * CREATOR_ROYALTY_BASIS_POINTS) / BASIS_POINTS;
+@@ -129,8 +137,10 @@
+         uint256[] memory creatorShares;
+         (foundationFee, creatorRecipients, creatorShares, creatorRev, ownerRevTo, ownerRev) =
+             _getFees(nftContract, tokenId, seller, price);
+-        // Re-derive isCreator for assertions (seller-in-recipients).
+-        (,, isCreatorFlag) = _getCreatorPaymentInfo(nftContract, tokenId, seller);
++        // Re-derive isCreator the same way as _getFees (tokenCreator == seller).
++        try MutableRoyaltiesNFT(nftContract).tokenCreator(tokenId) returns (address payable _creator) {
++            isCreatorFlag = _creator == seller;
++        } catch {}
+         creatorRecipients;
+         creatorShares;
+     }

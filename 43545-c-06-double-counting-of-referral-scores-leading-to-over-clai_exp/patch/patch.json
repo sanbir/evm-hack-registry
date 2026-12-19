@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accrue the destination referrer before moving score onto it",
+  "summary": "`mint` now increases the new referrer's `rewardDebt` by the incoming score times the current `acc` before that score is added, as Bunni shipped for C-06. The moved 1.1 FEE cannot earn the index referrer 1 already claimed, so referrer 2's claim stays 0.5 FEE.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Bunniapp/bunni-v2/commit/4deb8830d8d9e7d14ee39b37db627fb404cfe222",
+    "note": "Pashov C-06 recommended processing the destination referrer's rewards before transferring the score. Bunni shipped that in PR #45 (pashov-fix/C-06): commit 4deb883 adds _beforeMintWithReferrer, which accrues the new referrer at its current score and sets referrerRewardPerTokenPaid to the current index before _mint adds the incoming balance. After C-01 the referrer is immutable once set, so that hook only runs when toReferrer == 0; this PoC still allows a later switch, so the same accrual runs whenever mint moves score onto a different referrer. The PoC stores rewardDebt instead of an unclaimed bucket, so the equivalent write is rewardDebt[referrer] += updatedToBalance * acc / 1e18. BunniTokenFixed in the original file is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43545-c-06-double-counting-of-referral-scores-leading-to-over-clai.sol",
+      "patched": "patch/src/test/43545-c-06-double-counting-of-referral-scores-leading-to-over-clai.sol"
+    }
+  ],
+  "test": "test/43545-c-06-double-counting-of-referral-scores-leading-to-over-clai_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "overclaim",
+    "label": "Reverts with overclaim: referrer 2 is paid 0.5 FEE, the extra 0.55 FEE stays in the reward contract"
+  },
+  "fix": {
+    "contract": "0xd3cd8a8185dbe670709b3913d6b6eb9e8373372b",
+    "file": "test/43545-c-06-double-counting-of-referral-scores-leading-to-over-clai.sol",
+    "line": 87,
+    "occurrence": 15,
+    "title": "Fix: the destination referrer is accrued before the score moves",
+    "text": "Depositor 1 mints 0.1 FEE more and switches to referrer 2. rewardDebt[2] increases by 1.1 FEE times the current index (0.55 FEE) before the 1.1 FEE score is added, so the moved score cannot earn the already-distributed rewards."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43545-c-06-double-counting-of-referral-scores-leading-to-over-clai.sol",
+      "line": 203,
+      "title": "Same attack: depositor 1 mints 1 FEE with referrer 1",
+      "text": "run() starts as before. The first mint has no previous balance, so only referrer 1's score increases."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43545-c-06-double-counting-of-referral-scores-leading-to-over-clai.sol",
+      "line": 205,
+      "title": "One FEE of referral rewards is distributed",
+      "text": "acc becomes 0.5 FEE of reward per 1 FEE of score. Both referrers still have a score of 1 FEE."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43545-c-06-double-counting-of-referral-scores-leading-to-over-clai.sol",
+      "line": 206,
+      "title": "Referrer 1 claims the fair 0.5 FEE",
+      "text": "That claim is paid to a sink. The score behind it is about to move."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43545-c-06-double-counting-of-referral-scores-leading-to-over-clai.sol",
+      "line": 207,
+      "title": "Depositor 1 mints 0.1 FEE and switches to referrer 2",
+      "text": "The mint still moves the old 1 FEE score onto referrer 2 and adds the new 0.1 FEE, so referrer 2's score becomes 2.1 FEE."
+    },
+    {
+      "contract": "0xd3cd8a8185dbe670709b3913d6b6eb9e8373372b",
+      "file": "test/43545-c-06-double-counting-of-referral-scores-leading-to-over-clai.sol",
+      "line": 87,
+      "occurrence": 15,
+      "title": "Fix: referrer 2 is accrued before the score is added",
+      "text": "rewardDebt[2] grows by 1.1 FEE times acc (0.55 FEE) while referrer 2's existing score is still 1 FEE. The incoming score starts at the current index."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43545-c-06-double-counting-of-referral-scores-leading-to-over-clai.sol",
+      "line": 208,
+      "title": "Referrer 2 claims 0.5 FEE, not 1.05 FEE",
+      "text": "claimable is 2.1 FEE times 0.5 minus the 0.55 FEE debt, which is the original 0.5 FEE. The extra 0.55 FEE is not paid."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43545-c-06-double-counting-of-referral-scores-leading-to-over-clai.sol",
+      "line": 213,
+      "title": "The overclaim check reverts",
+      "text": "run() requires taken == 1.05 FEE. The claim paid 0.5 FEE, so the require reverts with overclaim and the extra 0.55 FEE stays in the reward contract."
+    }
+  ]
+}

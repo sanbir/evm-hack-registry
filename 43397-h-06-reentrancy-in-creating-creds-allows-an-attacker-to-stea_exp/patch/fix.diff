@@ -1,0 +1,55 @@
+--- a/test/43397-h-06-reentrancy-in-creating-creds-allows-an-attacker-to-stea.sol
++++ b/test/43397-h-06-reentrancy-in-creating-creds-allows-an-attacker-to-stea.sol
+@@ -60,11 +60,22 @@
+     mapping(address => bool) public whitelistedCurve;
+ 
+     address public owner;
++    uint256 private locked;
+ 
++    error Reentrancy();
++
+     constructor() {
+         owner = msg.sender;
++        locked = 1;
+     }
+ 
++    modifier nonReentrant() {
++        if (locked != 1) revert Reentrancy();
++        locked = 2;
++        _;
++        locked = 1;
++    }
++
+     function addToWhitelist(address curve) external {
+         require(msg.sender == owner, "only owner");
+         whitelistedCurve[curve] = true;
+@@ -101,7 +112,8 @@
+ 
+     /// @dev Reduced buyShareCred - prices via the cred's current bonding curve;
+     ///      excess ETH is refunded with a raw call (reentrancy vector).
+-    function buyShareCred(uint256 credId_, uint256 amount_) public payable {
++    ///      nonReentrant matches Phi's post-audit _handleTrade guard.
++    function buyShareCred(uint256 credId_, uint256 amount_) public payable nonReentrant {
+         CredInfo storage cred = creds[credId_];
+         require(cred.bondingCurve != address(0), "no cred");
+         uint256 price = FixedPriceBondingCurve(cred.bondingCurve).getBuyPrice(cred.currentSupply, amount_);
+@@ -112,15 +124,16 @@
+ 
+         uint256 excessPayment = msg.value - price;
+         if (excessPayment > 0) {
+-            // @> VULN: external refund before counter increment / without reentrancy guard
+-            // FIX: nonReentrant on createCred/buyShareCred; or CEI (effects before interaction)
++            // Refund still happens here; the nonReentrant guard on buy/sell
++            // (Phi's _handleTrade fix) blocks re-entry while this call is in flight.
+             (bool ok, ) = msg.sender.call{value: excessPayment}("");
+             require(ok, "refund failed");
+         }
+     }
+ 
+     /// @dev Reduced sellShareCred - pays sell price from contract balance.
+-    function sellShareCred(uint256 credId_, uint256 amount_) external {
++    ///      nonReentrant matches Phi's post-audit _handleTrade guard.
++    function sellShareCred(uint256 credId_, uint256 amount_) external nonReentrant {
+         CredInfo storage cred = creds[credId_];
+         require(shareBalance[credId_][msg.sender] >= amount_, "not enough shares");
+         uint256 price = FixedPriceBondingCurve(cred.bondingCurve).getSellPrice(cred.currentSupply, amount_);

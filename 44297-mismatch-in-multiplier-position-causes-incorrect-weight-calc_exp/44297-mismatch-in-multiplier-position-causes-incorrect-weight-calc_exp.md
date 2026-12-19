@@ -85,6 +85,35 @@ The swapper receives 0.03 token0 more than a correct multiplier on both sides wo
 
 Store the second slot the way the first slot is stored, `splitWeights[1][i + moreThan4Tokens] = weights[i4 + tokenLength]`, and read multipliers at a stride of 4. That is the Cyfrin diff, applied in QuantAMM commits 31636cf and 8a6b3b2. `WeightedPoolFixed` writes and reads lane `4 + i`.
 
+## Fix
+
+**Store second-slot multipliers immediately after the extra weights.** `setWeights` now writes `slot1[i + moreThan4Tokens]` instead of `slot1[i4]`. For six tokens that packs the second slot as `[w5, w6, m5, m6, …]`. `currentWeight` already reads `packedIndex + (totalTokens - 4)`, so token 5 now picks up `m6` from lane 3. Storage layout and the external interface stay the same. This is the write QuantAMM shipped ([commit 31636cf](https://github.com/QuantAMMProtocol/QuantAMM-V1/commit/31636cf736e9f6eda09f569bceb4e8d9bd3137bb)); the follow-up [8a6b3b2](https://github.com/QuantAMMProtocol/QuantAMM-V1/commit/8a6b3b2d8ecd8cb52ecd652a0c3e02ab4964e8df) only retargets `getNormalizedWeights`, which this PoC does not model.
+
+```diff
+             slot1[i] = weights[i4];
+-            slot1[i4] = weights[i4 + tokenLength];
++            slot1[i + moreThan4Tokens] = weights[i4 + tokenLength];
+```
+
+**Why it stops the exploit.** The attack needs token 5's multiplier read to land on zero padding while token 0 still includes `m * 5`. After the write change, `slot1[3]` holds `m6`, both weights become `171666666666666666`, and `onSwap(5, 0, 1 ether)` would pay 1 token0. `run()` then hits `require(currentWeight(5) == w, "token5 multiplier dropped")` and reverts, so the pool keeps its 10 token0 and the swapper receives 0.
+
+**Provenance.** Cyfrin recommended storing the second-slot multipliers at `i + moreThan4Tokens` and noted that `getNormalizedWeights` still assumed a stride of 4. QuantAMM shipped that write in 31636cf and the `getNormalizedWeights` reader update in 8a6b3b2. The PoC's `currentWeight` already uses the swap-path stride `totalTokens - 4`, so only the write changes. `WeightedPoolFixed` in the original file uses the other layout (always stride 4) and is left unchanged; the Remediation sentence that says to read multipliers at a stride of 4 describes that control contract, not the protocol commit.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/44297-mismatch-in-multiplier-position-causes-incorrect-weight-calc.sol](patch/src/test/44297-mismatch-in-multiplier-position-causes-incorrect-weight-calc.sol); [test/44297-mismatch-in-multiplier-position-causes-incorrect-weight-calc_patch.sol](test/44297-mismatch-in-multiplier-position-causes-incorrect-weight-calc_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_token5_swap_pays_1_03` (control, original code) | PASS: 1.03 token0 received |
+| `test_control_multiplier_lane_pays_1_to_1` (original control contract) | PASS: output 1 ether, `currentWeight(5) == currentWeight(0)` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `token5 multiplier dropped`; pool keeps 10 token0, swapper holds 0 |
+| `test_patched_equalWeightsPayOneToOne` (honest swap) | PASS: both weights `171666666666666666`, second slot stores multipliers at lanes 2 and 3, swap pays 1 token0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed pool. "Go to the fix" stops on the second-slot write that now stores `m6` at lane 3.
+
 ## How to reproduce
 
 ```bash

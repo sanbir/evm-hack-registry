@@ -79,6 +79,39 @@ The 1,000 USD that was funded for the peg add cannot enter the pool. `addLiquidi
 
 Quote liquidity with the Uniswap V3 amount formula from the current sqrt price and the position's tick range, and take the minimum of the token0 and token1 results. Do not scale by `pool.liquidity() / usd.balanceOf(pool)`.
 
+## Fix
+
+**Quote addLiquidity from the USD amount, not pool liquidity over the USD balance.** `_addLiquidity` now sets `liquidity = usdAmount * 1e18 / pool.USD_PER_LIQ()`. Storage layout and the external interface are unchanged. This is the reduced-model form of the quote Axion shipped ([commit 324310c](https://github.com/AXION-MONEY/liquidity-amo/commit/324310cbd1dac8471203df632a74920c30e632a9)): `_getLiquidityForUsdAmount` calling `LiquidityAmounts.getLiquidityForAmounts`.
+
+```diff
+         usd.approve(address(pool), usdAmount);
+-        uint128 currentLiquidity = pool.liquidity();
+-        // @> VULN: liquidity is scaled by in-range liquidity over the USD balance, so a one-sided position inflates the quote
+-        liquidity = (usdAmount * currentLiquidity) / usd.balanceOf(address(pool));
++        // FIX: quote liquidity from the USD amount at this pool's price (1 USD per liquidity),
++        // the reduced-model form of LiquidityAmounts.getLiquidityForAmounts.
++        liquidity = (usdAmount * 1 ether) / pool.USD_PER_LIQ();
+         quotedLiquidity = liquidity;
+```
+
+**Why it stops the exploit.** After the one-sided mint, in-range liquidity is 4,000 and the pool still holds 1,000 USD. The old quote `1000 * 4000 / 1000` asked for 4,000 liquidity, the mint wanted 4,000 USD, and 1,000 USD stayed in the AMO. The new quote is 1,000. The mint spends that 1,000 USD and pool liquidity becomes 5,000. `run()` then hits `require(pool.liquidity() == 4000 ether, "liq")` and reverts, so the whole run rolls back: the AMO holds 0 USD and the pool is back at 1,000 USD. Replaying the same unbalanced mint and `addLiquidity(1000 ether)` against the patched AMO quotes 1,000, spends the 1,000 USD, and leaves the pool with 2,000 USD.
+
+**Provenance.** Sherlock issue 280 recommended Uniswap V3 `LiquidityAmounts`. Axion's commit 324310c ("resolve issue 280") replaced the `pool.liquidity() / usd.balanceOf(pool)` quote with `_getLiquidityForUsdAmount`. [PR #12](https://github.com/AXION-MONEY/liquidity-amo/pull/12) was closed on GitHub without a merge click; the same commit was merged into `release/resolved_issues` (`6fcffd3`), and current `main` `V3AMO` still quotes with `LiquidityAmounts`. This reduction has no ticks or `slot0`, and the pool charges 1 USD per liquidity, so the patch uses that price. The commit's mint-callback rewrite, deadline removal, and `InsufficientTokenSpent` check are left out: this pool still pulls via `transferFrom`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/43533-h-4-liquidity-is-incorrectly-calculated-during-addliquidity.sol](patch/src/test/43533-h-4-liquidity-is-incorrectly-calculated-during-addliquidity.sol); [test/43533-h-4-liquidity-is-incorrectly-calculated-during-addliquidity_patch.sol](test/43533-h-4-liquidity-is-incorrectly-calculated-during-addliquidity_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_inflated_quote_locks_1000_usd` (control, original code) | PASS: quote 4,000, 1,000 USD left in the AMO, pool USD still 1,000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `liq`; after rollback the AMO holds 0 USD; replay quotes 1,000 and the pool holds 2,000 USD |
+| `test_patched_addLiquiditySpendsTheUsd` (functionality) | PASS: balanced add quotes 1,000 and spends 1,000 USD; a later add after a one-sided mint still quotes 1,000 and spends another 1,000 USD |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed AMO. "Go to the fix" stops on the quote that now returns 1,000.
+
 ## How to reproduce
 
 ```bash

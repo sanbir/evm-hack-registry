@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Guard buyShareCred and sellShareCred with nonReentrant",
+  "summary": "buyShareCred and sellShareCred now take Cred's reentrancy lock, as Phi did on `_handleTrade`. The excess-ETH refund during createCred can no longer re-enter a trade, so the open cred's bonding curve is never overwritten and Cred keeps its ETH.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/PHI-LABS-INC/phi-box-contract/blob/main/src/Cred.sol#L598-L607",
+    "note": "The C4 H-06 recommendation was to add nonReentrant on createCred. Phi's published Cred (PHI-LABS-INC/phi-box-contract) instead adds nonReentrant to _handleTrade, which buyShareCred and sellShareCred both call; createCred itself is still unguarded. The patch applies that shipped guard to this reduction's buyShareCred and sellShareCred, using Cred's existing locked/nonReentrant/Reentrancy pattern. The later createCred signature, nonce, and amount_ changes are left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43397-h-06-reentrancy-in-creating-creds-allows-an-attacker-to-stea.sol",
+      "patched": "patch/src/test/43397-h-06-reentrancy-in-creating-creds-allows-an-attacker-to-stea.sol"
+    }
+  ],
+  "test": "test/43397-h-06-reentrancy-in-creating-creds-allows-an-attacker-to-stea_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "refund failed",
+    "label": "Reverts with refund failed: the re-entrant buy is rejected, Cred keeps its 50 ETH seed"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/43397-h-06-reentrancy-in-creating-creds-allows-an-attacker-to-stea.sol",
+    "line": 73,
+    "occurrence": 2,
+    "title": "Fix: the re-entrant buy hits nonReentrant and reverts",
+    "text": "createCred's auto-buy already holds the lock when the excess-ETH refund runs. The attacker's receive() calls buyShareCred again; locked is 2, so the guard reverts Reentrancy. The refund call fails, buyShareCred reverts refund failed, and the whole run unwinds. Cred still holds the 50 ETH seed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43397-h-06-reentrancy-in-creating-creds-allows-an-attacker-to-stea.sol",
+      "line": 258,
+      "title": "Same attack: createCred on the cheap curve",
+      "text": "Cred is seeded with 50 ETH. The attacker helper starts createCred on the cheap curve with excess ETH, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/43397-h-06-reentrancy-in-creating-creds-allows-an-attacker-to-stea.sol",
+      "line": 103,
+      "title": "createCred writes bondingCurve for the open credId",
+      "text": "creds[credIdCounter].bondingCurve is set to the cheap curve. credIdCounter is still 1; the increment still happens after the auto-buy."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/43397-h-06-reentrancy-in-creating-creds-allows-an-attacker-to-stea.sol",
+      "line": 116,
+      "title": "buyShareCred takes the reentrancy lock",
+      "text": "The auto-buy of 1 share enters buyShareCred. nonReentrant sets locked to 2 before pricing, minting, or refunding."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/43397-h-06-reentrancy-in-creating-creds-allows-an-attacker-to-stea.sol",
+      "line": 129,
+      "title": "The excess ETH refund still fires",
+      "text": "buyShareCred sends the unused ETH back to the attacker. The lock is still held for the rest of this buy."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/43397-h-06-reentrancy-in-creating-creds-allows-an-attacker-to-stea.sol",
+      "line": 73,
+      "occurrence": 2,
+      "title": "Fix: the re-entrant buy reverts",
+      "text": "The refund hands control back to the attacker, who calls buyShareCred for 1000 shares. nonReentrant sees locked != 1 and reverts Reentrancy. No extra shares are minted, the curve is not overwritten, and Cred keeps its 50 ETH."
+    }
+  ]
+}

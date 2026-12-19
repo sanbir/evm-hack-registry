@@ -1,0 +1,13 @@
+--- a/test/43549-h-04-attacker-can-dos-the-rebalance-mechanism-pashov-audit-g.sol
++++ b/test/43549-h-04-attacker-can-dos-the-rebalance-mechanism-pashov-audit-g.sol
+@@ -47,8 +47,9 @@
+     }
+ 
+     function rebalanceOrderPreHook(uint256 amount) external {
++        uint256 inputBalanceBefore = currency.balanceOfSelf(); // FIX: cache the balance before the pull
+         currency.transferFrom(msg.sender, address(this), amount); // STORY: pull
+-        if (currency.balanceOfSelf() != amount) { // @> VULN: the whole balance must equal the order amount, so a 1 wei donation makes the check fail
++        if (currency.balanceOfSelf() - inputBalanceBefore < amount) { // FIX: require the increase, not the total, is at least the order amount
+             revert BunniHook__PrehookPostConditionFailed();
+         }
+         rebalanced = true;

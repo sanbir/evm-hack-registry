@@ -197,6 +197,59 @@ Per the report: move `idleETH -= _amount` to AFTER `lpTokenETH.burn(...)`.
  }
 ```
 
+## Fix
+
+**Burn the LP token before decrementing idleETH.** `withdrawETH` now calls
+`lpTokenETH.burn` first and only then subtracts `_amount` from `idleETH`. That is the
+order Stakehouse shipped in `GiantPoolBase._withdrawETH`
+([lsd-contracts](https://github.com/stakehouse-dev/lsd-contracts/blob/main/contracts/liquid-staking/GiantPoolBase.sol)):
+burn, then `idleETH -= _amount`, then send ETH. Nothing else changes: same storage
+layout, same interface, and the control contract `GiantMevAndFeesPoolFixed` is left as
+it was.
+
+```diff
+         require(idleETH >= _amount, "Come back later or withdraw less ETH");
+ 
+-        idleETH -= _amount; // @> VULN: decremented BEFORE the burn below, so the reward-accrual hook (triggered by burn) sees an inflated totalRewardsReceived()
+-        lpTokenETH.burn(msg.sender, _amount);
++        lpTokenETH.burn(msg.sender, _amount); // FIX: burn first so the reward-accrual hook sees idleETH still including this withdrawal
++        idleETH -= _amount;
+         (bool success, ) = msg.sender.call{value: _amount}("");
+```
+
+**Why it stops the exploit.** The theft needs the burn's reward hook to run after
+`idleETH` has already dropped by the withdrawal. With two 4 ETH deposits that made
+`totalRewardsReceived()` report `8 + 0 - 4 = 4` ETH of phantom rewards, of which
+userB was paid 2 ETH on a still-unburned 4 ETH balance. After the swap the hook
+still sees `idleETH = 8`, so `totalRewardsReceived()` is `8 + 0 - 8 = 0`. userB
+receives only the 4 ETH principal. `Exploit.run()` then fails
+`require(userB.balance > 4 ether)` with `userB should have profited beyond their own principal`,
+and the whole run is rolled back.
+
+**Provenance.** Code4rena H-08 recommended moving `idleETH -= _amount` after the
+burn ([finding #129](https://github.com/code-423n4/2022-11-stakehouse-findings/issues/129)).
+The protocol's later `GiantPoolBase._withdrawETH` uses that order. The patch applies
+it to this PoC's `withdrawETH`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/43031-h-08-function-withdraweth-from-giantmevandfeespool-can-steal.sol](patch/src/test/43031-h-08-function-withdraweth-from-giantmevandfeespool-can-steal.sol);
+[test/43031-h-08-function-withdraweth-from-giantmevandfeespool-can-steal_patch.sol](test/43031-h-08-function-withdraweth-from-giantmevandfeespool-can-steal_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: userB ends with 6 ETH for a 4 ETH deposit; the pool is left with 2 ETH against userA's 4 ETH claim |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `userB should have profited beyond their own principal`; after the revert both depositors still hold 4 ETH and the pool holds 0 |
+| `test_patched_withdrawReturnsOnlyPrincipal` (pool still works) | PASS: userTwo withdraws 4 ETH and gets 4 ETH back; the pool keeps 4 ETH and `idleETH = 4`; userOne then withdraws their full 4 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `withdrawETH`. "Go to the fix" stops on the burn that now
+runs while `idleETH` still includes the withdrawal.
+
 ## How to reproduce
 
 ```bash

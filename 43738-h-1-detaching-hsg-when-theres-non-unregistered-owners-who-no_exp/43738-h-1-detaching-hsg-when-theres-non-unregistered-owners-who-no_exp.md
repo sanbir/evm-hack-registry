@@ -99,6 +99,73 @@ forge test -vv
 
 `test_exploit_former_owner_transfers_after_detach` asserts the former owner holds 1000 tokens, the Safe holds 0, the former owner is still an owner, the hat is gone, and the pre-detach attempt was blocked. `test_control_unregisters_former_and_transfer_reverts` asserts the fixed detach clears the owner and the transfer reverts, leaving 1000 tokens in the Safe.
 
+## Fix
+
+**Unregister Safe owners who no longer wear the signer hat on detach.** `detachHSG()`
+walks `safe.getOwners()` and calls `removeOwner` for every owner who does not wear the
+signer hat, then removes the gate as guard and as module. Storage layout and the rest of
+the interface stay the same. `ISafe` gains `getOwners` and `removeOwner` so the gate can
+make those calls. Hats did not ship this change: Sherlock labeled H-1
+[Won't Fix](https://github.com/sherlock-audit/2024-11-hats-protocol-judging/issues/4).
+The patch follows the finding's recommended mitigation.
+
+```diff
+     function execDisableHSGAsOnlyModule() external;
++    function getOwners() external view returns (address[] memory);
++    function removeOwner(address who) external;
+ }
+```
+
+```diff
+         ISafe s = safe; // save SLOAD
+ 
++        // FIX: unregister Safe owners who no longer wear the signer hat
++        address[] memory owners = s.getOwners();
++        for (uint256 i; i < owners.length; ++i) {
++            if (!HATS.isWearerOfHat(owners[i], signerHat)) s.removeOwner(owners[i]);
++        }
++
+         // first remove as guard, then as module
+-        // @> VULN: owners who no longer wear the signer hat stay owners of the Safe
+         s.execRemoveHSGAsGuard();
+```
+
+**Why it stops the exploit.** After the signer hat moves off the former owner, that
+address is still a Safe owner. The patched `detachHSG` sees that the former owner does
+not wear hat 2 and removes the seat while the gate is still the Safe module. The
+exploit's `require(safe.isOwner(former), "detach removed the former owner")` then
+reverts, the 1000-token `pull` never runs, and the Safe keeps its 1000 tokens. On the
+same steps without the exploit's assertions, `pull` reverts with `Safe: not owner`.
+
+**Provenance.** The auditor recommended looping Safe owners on detach and unregistering
+anyone who does not wear the necessary hat
+([Sherlock issue 4](https://github.com/sherlock-audit/2024-11-hats-protocol-judging/issues/4)).
+Hats confirmed the issue and declined a code change: current `hats-zodiac` `detachHSG`
+is still the unfixed body. PR #81 fixed a different Sherlock issue (reentrancy). This
+reduction has no `isValidSigner` or `registeredSignerHats`, so the loop uses the same
+`isWearerOfHat(..., signerHat)` check that `checkTransaction` already enforces.
+`HatsSignerGateFixed` in the PoC is unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/43738-h-1-detaching-hsg-when-theres-non-unregistered-owners-who-no.sol](patch/src/test/43738-h-1-detaching-hsg-when-theres-non-unregistered-owners-who-no.sol);
+[test/43738-h-1-detaching-hsg-when-theres-non-unregistered-owners-who-no_patch.sol](test/43738-h-1-detaching-hsg-when-theres-non-unregistered-owners-who-no_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_former_owner_transfers_after_detach` (control, original code) | PASS: former owner holds 1000 tokens, Safe holds 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `detach removed the former owner`; former holds 0, Safe holds 1000 |
+| `test_patched_formerOwnerCannotPullAfterDetach` (attack steps, assertions off) | PASS: former is unregistered, `pull` reverts `Safe: not owner`, Safe keeps 1000 |
+| `test_patched_detachKeepsHatWearerAndSafeStillPays` (functionality) | PASS: a current hat wearer stays an owner after detach and can move the Safe's 1000 tokens |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed gate. "Go to the fix" stops on the `removeOwner` of the former
+hat owner inside `detachHSG`.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/43738-h-1-detaching-hsg-when-theres-non-unregistered-owners-who-no.md

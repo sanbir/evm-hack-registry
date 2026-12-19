@@ -67,6 +67,78 @@ flowchart TD
 
 The account owner removed the module and then received 1000 USDC. The old enable-mode signature installs that module again and the module transfers all 1000 USDC to the caller. The owner did not sign the second user operation.
 
+## Fix
+
+**Bind userOpHash into the enable-mode signature digest.** `_getEnableModeDataHash` now
+hashes `moduleType` and `userOpHash` with the module and the init-data hash, and
+`enableMode` passes the user operation hash it already receives. Storage layout and the
+rest of the account interface stay the same; `preview` takes the userOpHash so a signer
+can compute the digest the account will check. This is the fix Biconomy shipped
+([Nexus PR 112, commit 9b0ce25](https://github.com/bcnmy/nexus/commit/9b0ce25484e82f152aab1259b6de92f906b3d771)).
+
+```diff
+     bytes32 public constant MODULE_ENABLE_MODE_TYPE_HASH =
+-        keccak256("ModuleEnableMode(address module,bytes32 initDataHash)");
++        keccak256("ModuleEnableMode(address module,uint256 moduleType,bytes32 userOpHash,bytes32 initDataHash)");
+...
+-    function _getEnableModeDataHash(address module, bytes calldata initData) internal view returns (bytes32 digest) {
++    function _getEnableModeDataHash(address module, bytes calldata initData, bytes32 userOpHash) internal view returns (bytes32 digest) {
+         digest = _hashTypedData(
+-            keccak256(abi.encode(MODULE_ENABLE_MODE_TYPE_HASH, module, keccak256(initData))) // @> VULN: userOpHash is not in the enable-mode digest, so one signature installs the module again
++            keccak256(abi.encode(MODULE_ENABLE_MODE_TYPE_HASH, module, uint256(2), userOpHash, keccak256(initData))) // FIX: bind moduleType and userOpHash so one signature cannot install the module again
+         );
+     }
+ 
+-    function preview(address module, bytes calldata initData) external view returns (bytes32) {
+-        return _getEnableModeDataHash(module, initData);
++    function preview(address module, bytes calldata initData, bytes32 userOpHash) external view returns (bytes32) {
++        return _getEnableModeDataHash(module, initData, userOpHash);
+     }
+...
+     function enableMode(address module, bytes calldata initData, bytes calldata sig, bytes32 userOpHash) external {
+-        userOpHash;
+-        bytes32 digest = _getEnableModeDataHash(module, initData);
++        bytes32 digest = _getEnableModeDataHash(module, initData, userOpHash);
++        // userOpHash is bound into the digest above, so a later user operation cannot reuse this signature
+         require(
+             validator.isValidSignatureWithSender(address(this), digest, sig) == 0x1626ba7e, "EnableModeSigError"
+         );
+```
+
+**Why it stops the exploit.** The owner still signs once, now over the digest for `HASH_A`.
+The first enable matches that digest and installs the module. After the uninstall and the
+1000 USDC mint, the replay calls `enableMode` with the same signature and `HASH_B`. The
+digest is different, `isValidSignatureWithSender` does not return `0x1626ba7e`, and
+`enableMode` reverts `EnableModeSigError`. The module is not reinstalled and `execute`
+never runs. Because `run()` is one call, the revert also unwinds the mint, so the patched
+Playground run ends with profit 0.
+
+**Provenance.** Spearbit recommended signing over `userOpHash`. Biconomy shipped that in
+PR 112 (commit 9b0ce25): the type hash covers module, moduleType, userOpHash and
+initDataHash. This reduction has no module-type argument, so the patch uses the constant
+`2` already used by the PoC's `AccountFixed` control. `Exploit.run()` now calls
+`preview(..., HASH_A)` so the honest first enable still matches the signature; the replay
+still submits that same signature under `HASH_B`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/43810-enable-mode-signature-can-be-replayed-spearbit-none-biconomy.sol](patch/src/test/43810-enable-mode-signature-can-be-replayed-spearbit-none-biconomy.sol);
+[test/43810-enable-mode-signature-can-be-replayed-spearbit-none-biconomy_patch.sol](test/43810-enable-mode-signature-can-be-replayed-spearbit-none-biconomy_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_replays_enable_mode_signature` (control, original code) | PASS: the same signature reinstalls the module and the attacker receives 1000 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `EnableModeSigError`; attacker balance 0, module not installed |
+| `test_patched_enableModeStillWorks` (honest enable still works) | PASS: `HASH_A` installs, uninstall clears, replay under `HASH_B` leaves 1000 USDC on the account, a fresh `HASH_B` signature installs again |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed account. "Go to the fix" stops on the signature check that
+now reverts `EnableModeSigError`.
+
 ## How to reproduce
 
 ```bash

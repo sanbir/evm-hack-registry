@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear every previously initialized token before writing the new spending limits",
+  "summary": "`initializeWithMultiplexer` now walks the tokens recorded for the account, zeros `spendingLimit` and `alreadySpent`, then writes the new list, as Rhinestone did in PR 117. A fresh 100 USD limit starts from 0 usage, so the 30 USD spend succeeds.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/erc7579/smartsessions/pull/117",
+    "note": "Cantina first suggested setting alreadySpent = 0 on tokens in the new list, then noted that tokens missing from that list would keep old storage, and recommended clearing all previous storage. Rhinestone shipped PR 117: an EnumerableSet of initialized tokens, and initializeWithMultiplexer zeros spendingLimit and alreadySpent for every previously listed token before writing the new limits. The audited commit already set alreadySpent = 0 on tokens in the new list; this PoC follows the finding's quoted body, which omits that line. The patch applies PR 117's clear-all to this model: seed() records the token the way a previous initialize would, and an address list stands in for EnumerableSet. This model has no approvedAmount. PR 117 also dropped the alreadySpent = 0 write on the new list because the clear loop already zeros reused tokens."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42096-erc20spendinglimitpolicy-doesnt-clear-previous-data-cantina.sol",
+      "patched": "patch/src/test/42096-erc20spendinglimitpolicy-doesnt-clear-previous-data-cantina.sol"
+    }
+  ],
+  "test": "test/42096-erc20spendinglimitpolicy-doesnt-clear-previous-data-cantina_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "old usage kept",
+    "label": "Reverts with old usage kept: re-init clears the previous 80 USD, the 30 USD spend succeeds, and run() rolls back when it still expects the stale 80"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/42096-erc20spendinglimitpolicy-doesnt-clear-previous-data-cantina.sol",
+    "line": 84,
+    "title": "Fix: previous alreadySpent is cleared before the new limit is stored",
+    "text": "seed recorded the USD token, so re-init walks that list and sets alreadySpent and spendingLimit back to 0. The new 100 USD limit is then written on a clean slot."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/42096-erc20spendinglimitpolicy-doesnt-clear-previous-data-cantina.sol",
+      "line": 146,
+      "title": "Same run: the account holds 30 USD",
+      "text": "run() starts as before. This 30 USD is what a fresh 100 USD limit should let the session move."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42096-erc20spendinglimitpolicy-doesnt-clear-previous-data-cantina.sol",
+      "line": 147,
+      "title": "Previous usage of 80 USD is stored",
+      "text": "seed restores limit 100 USD and alreadySpent 80 USD, and records the token as previously initialized."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42096-erc20spendinglimitpolicy-doesnt-clear-previous-data-cantina.sol",
+      "line": 152,
+      "title": "The owner sets a fresh 100 USD limit",
+      "text": "initializeWithMultiplexer is given the same token and a new limit of 100 USD."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/42096-erc20spendinglimitpolicy-doesnt-clear-previous-data-cantina.sol",
+      "line": 84,
+      "title": "Fix: old usage is cleared",
+      "text": "The clear loop sets alreadySpent and spendingLimit to 0 for the previously listed USD token. The new spendingLimit is written afterwards."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42096-erc20spendinglimitpolicy-doesnt-clear-previous-data-cantina.sol",
+      "line": 153,
+      "title": "alreadySpent reads 0",
+      "text": "After re-init the old 80 USD is gone. The remaining budget is the full 100 USD."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42096-erc20spendinglimitpolicy-doesnt-clear-previous-data-cantina.sol",
+      "line": 155,
+      "title": "The 30 USD spend succeeds",
+      "text": "0 plus 30 is under 100, so checkAction accepts the spend and the account transfers 30 USD."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42096-erc20spendinglimitpolicy-doesnt-clear-previous-data-cantina.sol",
+      "line": 157,
+      "title": "The run still expects the stale 80 USD",
+      "text": "run() requires alreadySpent to still be 80. It is 0, so the require reverts with old usage kept and the whole run is rolled back."
+    }
+  ]
+}

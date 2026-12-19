@@ -85,6 +85,36 @@ A wallet that was not allocated an FCFS spot receives NFT 0. It pays 0.06 ETH, w
 
 Add `require(whitelist[msg.sender], "not whitelisted")` to `FCFSMint`, as the report asked. The signature can stay as a second check. The control uses that require and the non-whitelisted call reverts.
 
+## Fix
+
+**Require `whitelist[msg.sender]` in `FCFSMint`.** The function now reverts unless the caller is on the whitelist. The signer check, the 0.06 ETH price, the per-wallet limit of 2, the storage layout, and the external interface stay the same.
+
+```diff
+     function FCFSMint(uint256 _salt, bytes32 _msgHash, bytes memory _signature) external payable virtual {
++        require(whitelist[msg.sender], "not whitelisted");
+         require(isFCFSMintingActive, "FCFS minting is not active");
+         require(saleSupplyMinted + 1 <= saleSupply, "Maximum supply reached");
+         require(msg.value == salePrice, "Incorrect ether amount");
+```
+
+**Why it stops the exploit.** The same unlisted caller still presents a signer signature and 0.06 ETH. `whitelist[msg.sender]` is false, so `FCFSMint` reverts with `not whitelisted` before `_safeMint`. The caller holds 0 NFTs, `fcfsMinted` stays 0, and the contract balance stays 0.
+
+**Provenance.** Shieldify H-02 recommended adding a check that the caller is whitelisted ([report](https://github.com/shieldify-security/audits-portfolio-md/blob/main/Vallarok-Security-Review.md)). The team response was Acknowledged, not Fixed. The verified deployed `RunaAGI` at `0x9d21650745B593A488f8F0D84ADe822889221AB7` still does not read a whitelist mapping in `FCFSMint`. The original `purple-banana/contract-runa` repository is no longer public. This patch applies the audit recommendation to the PoC's `whitelist` mapping, using the same require as the existing control.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/44183-h-02-fcfsmint-can-be-called-by-anyone-not-only-by-whiteliste.sol](patch/src/test/44183-h-02-fcfsmint-can-be-called-by-anyone-not-only-by-whiteliste.sol); [test/44183-h-02-fcfsmint-can-be-called-by-anyone-not-only-by-whiteliste_patch.sol](test/44183-h-02-fcfsmint-can-be-called-by-anyone-not-only-by-whiteliste_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_unlisted_wallet_receives_nft` (control, original code) | PASS: unlisted caller receives NFT 0 and pays 0.06 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `not whitelisted`; caller holds 0 NFTs, contract balance 0 |
+| `test_patched_whitelistedCallerCanMint` (functionality) | PASS: a listed wallet mints twice at 0.06 ETH each; a third mint reverts with `Limit reached` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `FCFSMint`. "Go to the fix" stops on the `whitelist[msg.sender]` require that now reverts.
+
 ## How to reproduce
 
 ```bash

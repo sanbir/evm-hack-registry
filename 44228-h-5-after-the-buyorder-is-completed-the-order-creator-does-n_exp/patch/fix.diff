@@ -1,0 +1,11 @@
+--- a/test/44228-h-5-after-the-buyorder-is-completed-the-order-creator-does-n.sol
++++ b/test/44228-h-5-after-the-buyorder-is-completed-the-order-creator-does-n.sol
+@@ -85,7 +85,7 @@
+ 
+     function sellNFT(uint256 receiptID) external {
+         require(active, "no order");
+-        nft.transferFrom(msg.sender, address(this), receiptID); // @> VULN: NFT is delivered to the order contract, not the creator
++        nft.transferFrom(msg.sender, creator, receiptID); // FIX: NFT is delivered to the order creator
+         // FIX: nft.transferFrom(msg.sender, creator, receiptID);
+         aero.transfer(msg.sender, price); // @beat:pay
+         active = false;

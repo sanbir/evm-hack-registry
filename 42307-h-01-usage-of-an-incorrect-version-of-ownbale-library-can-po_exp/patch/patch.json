@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Set the proxy owner in initialize instead of Ownable's constructor",
+  "summary": "`Ownable` no longer writes `_owner` in a constructor. `initialize` calls `__Ownable_init()`, which stores `msg.sender` in the proxy's owner slot, so `takeOutRewardTokens` accepts the deployer and the 1000 CQT can leave the proxy.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2021-10-covalent/pull/23",
+    "note": "Covalent merged PR 23 (commit 575d42a): DelegatedStaking inherits OwnableUpgradeable and initialize calls __Ownable_init() first. The finding recommended the same change. The PoC's Ownable is a local stand-in, so the patch drops the constructor owner write and adds that initializer call. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42307-h-01-usage-of-an-incorrect-version-of-ownbale-library-can-po.sol",
+      "patched": "patch/src/test/42307-h-01-usage-of-an-incorrect-version-of-ownbale-library-can-po.sol"
+    }
+  ],
+  "test": "test/42307-h-01-usage-of-an-incorrect-version-of-ownbale-library-can-po_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "impl owner is deployer",
+    "label": "Reverts with impl owner is deployer: initialize wrote the proxy owner, takeOutRewardTokens sent the 1000 CQT, and the run's check that the implementation still has a constructor owner fails"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 42,
+    "title": "Fix: initialize writes the owner into proxy storage",
+    "text": "__Ownable_init stores msg.sender in _owner. initialize calls it through the proxy, so the proxy's owner slot holds the deployer instead of address(0)."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Same run: 1000 CQT is sent to the proxy",
+      "text": "run() starts as before. The 1000 CQT sit on the proxy, and takeOutRewardTokens is the owner call that should send them back."
+    },
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "initialize runs through the proxy",
+      "text": "The deployer still calls initialize(1000 CQT) on the proxy. The patched body now calls __Ownable_init before recording the stake and rewards."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 42,
+      "title": "Fix: the owner is written into proxy storage",
+      "text": "__Ownable_init stores msg.sender in _owner. Because the call is a delegatecall, that write lands in the proxy, not only on the implementation."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "The proxy owner is the deployer",
+      "text": "owner() through the proxy reads the slot initialize just wrote. It is the deployer, not address(0)."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 51,
+      "title": "onlyOwner accepts the deployer",
+      "text": "takeOutRewardTokens hits onlyOwner. msg.sender matches _owner, so the check passes and the 1000 CQT transfer can run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 85,
+      "title": "The 1000 CQT leave the proxy",
+      "text": "takeOutRewardTokens transfers 1000 CQT to the owner. The stuck-balance outcome of the vulnerable run does not happen."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "The run's constructor-owner check reverts",
+      "text": "The PoC requires the implementation owner to still be the deployer from Ownable's constructor. That write is gone, so require reverts with impl owner is deployer and the whole run is rolled back."
+    }
+  ]
+}

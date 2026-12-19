@@ -83,6 +83,40 @@ The buyer receives 551361581698724154 FSD for a curve input whose fair payout is
 
 Use the expression from the report: `a * abs(a)` is not required, but both `(a - ONE)` and `APPROX_B * a` must use `abs(a)`. Leave the leading `a * pi/4` signed. That is the change FairSide shipped in PR 4.
 
+## Fix
+
+**Use abs(a) in both correction terms of _arctan.** `_arctan` now takes `abs(a)` in `(a - ONE)` and in `APPROX_B * a`. The leading `a * PI_4` stays signed. Storage layout and the external interface are unchanged. This is the expression Code4rena H-08 recommends ([report](https://code4rena.com/reports/2021-05-fairside)).
+
+```diff
+     function _arctan(int256 a) internal pure returns (int256) {
+         int256 linear = mul(a, PI_4);
+-        // @> VULN: (a - ONE) and APPROX_B * a use raw a; the paper uses abs(a), and this a is negative
+-        int256 wrong = mul(mul(a, a - ONE), APPROX_A + mul(APPROX_B, a));
+-        return linear - wrong;
++        int256 aa = a < 0 ? -a : a; // FIX: paper and report use abs(a) in both slots
++        int256 corr = mul(mul(a, aa - ONE), APPROX_A + mul(APPROX_B, aa));
++        return linear - corr;
+     }
+```
+
+**Why it stops the exploit.** At capital 1e18, `a` is -0.5e18. The patched `_arctan` returns -462161581698724154, so `buy` mints 462161581698724154 FSD. The run then requires `paid == 551361581698724154` and reverts with `paid`. The mint is rolled back: the buyer holds 0 FSD and `totalSupply` is 0. An honest `buy(1e18)` on the patched curve pays 462161581698724154.
+
+**Provenance.** Code4rena H-08 recommends the abs form of `_arctan` ([finding #73](https://github.com/code-423n4/2021-05-fairside-findings/issues/73)). FairSide confirmed the issue and wrote "Fixed in PR#4". The contest repository and that pull request now return 404, so the shipped diff cannot be inspected. The patch applies the report's recommended expression in this PoC's 1e18 `mul` helper. `_arctanFair` already used that form and is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/42204-h-08-incorrect-implementation-of-arctan-in-the-contract-fair.sol](patch/src/test/42204-h-08-incorrect-implementation-of-arctan-in-the-contract-fair.sol); [test/42204-h-08-incorrect-implementation-of-arctan-in-the-contract-fair_patch.sol](test/42204-h-08-incorrect-implementation-of-arctan-in-the-contract-fair_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_overpays_89200000000000000` (control, original code) | PASS: paid 551361581698724154, fair 462161581698724154, overpay 89200000000000000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `paid`; buyer holds 0 FSD; a later `buy(1e18)` pays 462161581698724154 |
+| `test_patched_buyPaysFairOnNegativeAndPositiveA` (functionality) | PASS: capital 1e18 pays 462161581698724154; capital 0.5e18 still matches `fairDelta` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed curve. "Go to the fix" stops on the correction that now uses `abs(a)`.
+
 ## How to reproduce
 
 ```bash

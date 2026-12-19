@@ -85,6 +85,58 @@ Liquidity providers fund the extra shares. The fulfiller's token0 balance rises 
 
 Lock `BunniHub` between the rebalance pre-hook and post-hook so `deposit` cannot run in the callback, which is the change the report recommends. Crediting tokenOut before any deposit, as the control does, removes the value gain.
 
+## Fix
+
+**Lock deposit and withdraw while a rebalance order is being filled.** `fulfillOrder` sets `locked` before it calls the fulfiller and clears it only after tokenOut is credited. `deposit` and `withdraw` revert with `REENTRANCY` while that lock is held. Storage layout and the external interface stay the same, apart from the added lock flag.
+
+This is the fix Bunni shipped for Pashov C-03 ([commit 456b690](https://github.com/Bunniapp/bunni-v2/commit/456b690fbc34d254b73c684058c4c0b369cedf51)): `lockForRebalance` held `BunniHub`'s reentrancy guard from the pre-hook until the post-hook.
+
+```diff
+     mapping(address => uint256) public sharesOf;
++    bool private locked;
+ 
+     function fulfillOrder(address fulfiller, uint256 amountIn, uint256 amountOut) external {
++        require(!locked, "REENTRANCY");
++        locked = true;
+         r1 -= amountIn;
+         require(t1.transfer(fulfiller, amountIn), "tokenIn");
+-        // @> VULN: sourceConsideration runs while tokenOut is still absent from reserves, so a deposit inside it mints against a depressed pool
++        // sourceConsideration still runs before tokenOut is credited; deposit/withdraw now revert while locked
+         uint256 minted = IFulfiller(fulfiller).sourceConsideration(amountOut);
+         require(minted > 0, "mint");
+         require(t0.transferFrom(fulfiller, address(this), amountOut), "tokenOut");
+         r0 += amountOut;
++        locked = false;
+     }
+ 
+     function deposit(uint256 a0, uint256 a1) external returns (uint256 minted) {
++        require(!locked, "REENTRANCY");
+         uint256 value = r0 + r1;
+         minted = (a0 + a1) * totalShares / value;
+ 
+     function withdraw() external returns (uint256 o0, uint256 o1) {
++        require(!locked, "REENTRANCY");
+         uint256 s = sharesOf[msg.sender];
+```
+
+**Why it stops the exploit.** The attack deposits 300 of each token inside `sourceConsideration`, while r1 is already 600 and r0 is still 1200. That deposit now hits `require(!locked)` and reverts with `REENTRANCY`. The revert unwinds the callback and `fulfillOrder`, so the pool keeps 1200 of each token and 1200 shares, and the fulfiller's balances stay at the post-seed amounts. A deposit made after `fulfillOrder` returns still mints against the post-trade reserves.
+
+**Provenance.** Pashov recommended locking `BunniHub` between the rebalance hooks. Bunni implemented that recommendation in commit 456b690. A later Cyfrin report showed that `unlockForRebalance` could be called by a malicious hook; [commit fe67253](https://github.com/Bunniapp/bunni-v2/commit/fe67253) removed the external unlock and left the lock held until the transaction ended. This PoC's pool is both the hub and the rebalance coordinator, so the lock is taken and released inside `fulfillOrder` rather than through an external unlock.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/43542-c-03-fulfiller-can-arbitrate-the-rebalancing-process-interac.sol](patch/src/test/43542-c-03-fulfiller-can-arbitrate-the-rebalancing-process-interac.sol); [test/43542-c-03-fulfiller-can-arbitrate-the-rebalancing-process-interac_patch.sol](test/43542-c-03-fulfiller-can-arbitrate-the-rebalancing-process-interac_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_deposit_during_rebalance_extracts_150` (control, original code) | PASS: token0 ends 225 higher and the portfolio is 150 higher |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `REENTRANCY`; pool keeps 1200 of each token and 1200 shares |
+| `test_patched_depositWithdrawAndRebalanceStillWork` (pool still works) | PASS: deposit/withdraw return the deposited amounts; a fill that does not deposit in the callback credits tokenOut, and a later deposit/withdraw is value-neutral |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed pool. "Go to the fix" stops on the `deposit` check that now reverts.
+
 ## How to reproduce
 
 ```bash

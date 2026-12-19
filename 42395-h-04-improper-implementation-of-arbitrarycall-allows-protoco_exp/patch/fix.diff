@@ -1,0 +1,35 @@
+--- a/test/42395-h-04-improper-implementation-of-arbitrarycall-allows-protoco.sol
++++ b/test/42395-h-04-improper-implementation-of-arbitrarycall-allows-protoco.sol
+@@ -64,6 +64,7 @@
+     mapping(address => uint256) public incentives; // token => remaining incentive amount
+ 
+     bool private locked;
++    mapping(address => bool) public isIncentiveToken; // FIX: stays true after claim
+ 
+     modifier lock() {
+         require(!locked, "LOCKED");
+@@ -88,6 +89,7 @@
+     function createIncentive(address incentiveToken, uint256 amt) external {
+         MockERC20(incentiveToken).transferFrom(msg.sender, address(this), amt);
+         incentives[incentiveToken] += amt;
++        isIncentiveToken[incentiveToken] = true;
+     }
+ 
+     /// @dev After stream ends, creator claims the incentive back → incentives[token] = 0.
+@@ -103,12 +105,10 @@
+      *  @dev Faithful reduction of Locke.arbitraryCall (Streaming/src/Locke.sol#L733).
+      */
+     function arbitraryCall(address who, bytes memory data) public lock externallyGoverned {
+-        // cannot have an active incentive for the callee
+-        // @> VULN: once the incentive is claimed, incentives[who]==0 even though
+-        // `who` is still a token users previously approved to this contract.
+-        // Compromised gov can pass transferFrom calldata and drain allowances.
+-        // FIX: track isIncentiveToken[token]=true forever and reject those callees.
+-        require(incentives[who] == 0, "inc");
++        // cannot call a token that was ever used as an incentive
++        // FIX: isIncentiveToken stays true after claimIncentive, so leftover
++        // allowances cannot be pulled through arbitraryCall.
++        require(!isIncentiveToken[who], "inc");
+         // cannot be to deposit token nor reward token
+         require(who != depositToken && who != rewardToken, "erc");
+ 

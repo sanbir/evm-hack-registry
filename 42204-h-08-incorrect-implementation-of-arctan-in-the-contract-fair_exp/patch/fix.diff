@@ -1,0 +1,15 @@
+--- a/test/42204-h-08-incorrect-implementation-of-arctan-in-the-contract-fair.sol
++++ b/test/42204-h-08-incorrect-implementation-of-arctan-in-the-contract-fair.sol
+@@ -49,9 +49,9 @@
+ 
+     function _arctan(int256 a) internal pure returns (int256) {
+         int256 linear = mul(a, PI_4);
+-        // @> VULN: (a - ONE) and APPROX_B * a use raw a; the paper uses abs(a), and this a is negative
+-        int256 wrong = mul(mul(a, a - ONE), APPROX_A + mul(APPROX_B, a));
+-        return linear - wrong;
++        int256 aa = a < 0 ? -a : a; // FIX: paper and report use abs(a) in both slots
++        int256 corr = mul(mul(a, aa - ONE), APPROX_A + mul(APPROX_B, aa));
++        return linear - corr;
+     }
+ 
+     function _arctanFair(int256 a) internal pure returns (int256) {

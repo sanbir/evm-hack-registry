@@ -1,0 +1,27 @@
+--- a/test/43812-erc-7484-registry-checks-missing-on-calls-to-modules-spearbi.sol
++++ b/test/43812-erc-7484-registry-checks-missing-on-calls-to-modules-spearbi.sol
+@@ -83,7 +83,8 @@
+         bytes memory result;
+         address handler = fallbacks[msg.sig];
+         if (handler != address(0)) {
+-            // @> VULN: handler is called with no _checkRegistry(handler, MODULE_TYPE_FALLBACK)
++            // FIX: re-check the ERC-7484 registry before calling the installed handler
++            _checkRegistry(handler, MODULE_TYPE_FALLBACK);
+             (success, result) = handler.call(callData);
+             if (!success) {
+                 assembly {
+@@ -93,6 +94,14 @@
+             emit HandlerCalled(handler);
+         }
+     }
++
++    function _checkRegistry(address module, uint256 moduleType) internal view {
++        IERC7484 moduleRegistry = registry;
++        if (address(moduleRegistry) != address(0)) {
++            // this will revert if attestations / threshold are not met
++            moduleRegistry.check(module, moduleType);
++        }
++    }
+ }
+ 
+ contract NexusAccountFixed {

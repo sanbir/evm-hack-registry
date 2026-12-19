@@ -1,0 +1,22 @@
+--- a/test/43540-c-01-any-referrer-can-steal-others-scores-pashov-audit-group.sol
++++ b/test/43540-c-01-any-referrer-can-steal-others-scores-pashov-audit-group.sol
+@@ -65,6 +65,10 @@
+         }
+         uint256 toLocked = word & (uint256(1) << 255);
+         uint24 oldReferrer = uint24(word);
++        // FIX: once the referrer of an account is set, ignore a later caller-chosen referrer
++        if (oldReferrer != 0) {
++            referrer = oldReferrer;
++        }
+         uint256 oldBalance = (word >> 24) & ((uint256(1) << 231) - 1);
+         uint256 updatedBalance = oldBalance + amount;
+         uint256 updatedToBalance = updatedBalance << 24;
+@@ -76,7 +80,7 @@
+         } else {
+             scoreOf[referrer] += amount;
+         }
+-        // @> VULN: the mint stores the caller-chosen referrer over the holder's existing referrer
++        // FIX: the mint stores the holder's existing referrer; a later caller cannot overwrite it
+         assembly {
+             sstore(slot, or(toLocked, or(referrer, updatedToBalance)))
+         }

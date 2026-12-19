@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Re-snapshot sETHUserClaimForKnot after unstake reduces the balance",
+  "summary": "`unstake()` now writes `sETHUserClaimForKnot` from the post-unstake `sETHStakedBalanceForKnot`, using the same accumulated-ETH-per-share helper as `_claimAsStaker`. A remaining 2 sETH position is credited like any other 2 sETH stake, so the later claim is no longer shorted by the unstaked shares.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/stakehouse-dev/lsd-contracts/blob/3424bfb20b8802b44ef2b78ac7fc23c59101eabc/contracts/syndicate/Syndicate.sol",
+    "note": "C4 H-04 recommended adding `sETHUserClaimForKnot[_blsPubKey][msg.sender] = (accumulatedETHPerShare * sETHStakedBalanceForKnot[_blsPubKey][msg.sender]) / PRECISION` after the balance decrease, but `accumulatedETHPerShare` is not in scope in `unstake()`. Stakehouse shipped the same snapshot together with `uint256 accumulatedETHPerShare = _getCorrectAccumulatedETHPerFreeFloatingShareForBLSPublicKey(_blsPubKey);` (the helper `_claimAsStaker` already uses). That pair is in the production Syndicate at stakehouse-dev/lsd-contracts commit 3424bfb and in Certora's 2023-01-blockswap-fv Syndicate.sol. The C4 contest repo was not updated. The patched Syndicate copy re-points its two relative imports at the unchanged originals so it compiles from patch/src; those lines change no code. The Playground exploit copy only changes its Syndicate import so SyndicateHarness is compiled against the patched contract."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "src/syndicate/Syndicate.sol",
+      "patched": "patch/src/src/syndicate/Syndicate.sol",
+      "exploitContractName": "Syndicate"
+    },
+    {
+      "kind": "synthetic",
+      "siteFile": "43027-h-04-unstaking-does-not-update-the-mapping-sethuserclaimfork.sol"
+    }
+  ],
+  "test": "test/43027-h-04-unstaking-does-not-update-the-mapping-sethuserclaimfork_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected stale 4 ETH debt",
+    "label": "Reverts with expected stale 4 ETH debt: after unstake the remaining 2 sETH has a 1.6 ETH claim snapshot, so the Playground check for the stale 4 ETH debt fails and the 2.4 ETH shortfall never happens"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "file": "patch/src/src/syndicate/Syndicate.sol",
+    "line": 276,
+    "title": "Fix: unstake re-snapshots the claim debt at the remaining balance",
+    "text": "After cutting sETHStakedBalanceForKnot from 5 sETH to 2 sETH, unstake() writes sETHUserClaimForKnot = accumulatedETHPerShare * 2 / PRECISION = 1.6 ETH. The remaining position is now accounted like a fresh 2 sETH stake."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Same run: victim stakes 5 sETH",
+      "text": "The victim still deposits 5 sETH against the knot while the reward accumulator is zero."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "Victim partially unstakes 3 sETH",
+      "text": "unstake() still pays the 4 ETH owed on 5 shares and still cuts the balance to 2 sETH."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "file": "patch/src/src/syndicate/Syndicate.sol",
+      "line": 276,
+      "title": "Fix: the claim debt is rewritten for 2 sETH",
+      "text": "sETHUserClaimForKnot is set to accumulatedETHPerShare * 2 / PRECISION = 1.6 ETH, matching the remaining stake."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "The stale-debt check reverts",
+      "text": "run() still requires sETHUserClaimForKnot == 4 ETH. The patched snapshot is 1.6 ETH, so the require reverts with expected stale 4 ETH debt and the later 2.4 ETH shortfall never occurs."
+    }
+  ]
+}

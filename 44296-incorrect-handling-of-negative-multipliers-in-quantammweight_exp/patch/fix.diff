@@ -1,0 +1,11 @@
+--- a/test/44296-incorrect-handling-of-negative-multipliers-in-quantammweight.sol
++++ b/test/44296-incorrect-handling-of-negative-multipliers-in-quantammweight.sol
+@@ -40,7 +40,7 @@
+         if (_multiplier > 0) {
+             return uint256(_weight) + FixedPoint.mulDown(uint256(multiplierScaled18), timeSinceLastUpdate);
+         } else {
+-            return uint256(_weight) - FixedPoint.mulUp(uint256(multiplierScaled18), timeSinceLastUpdate); // @> VULN: uint256(negative) is ~2^256, so this subtraction underflows
++            return uint256(_weight) - FixedPoint.mulUp(uint256(-multiplierScaled18), timeSinceLastUpdate); // FIX: negate the multiplier before the uint256 cast
+             // FIX: return uint256(_weight) - FixedPoint.mulUp(uint256(-multiplierScaled18), timeSinceLastUpdate);
+         }
+     }

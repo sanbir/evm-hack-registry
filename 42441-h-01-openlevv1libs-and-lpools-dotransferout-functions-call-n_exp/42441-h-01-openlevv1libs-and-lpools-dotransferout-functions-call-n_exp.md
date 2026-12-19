@@ -82,17 +82,55 @@ reverting the redeem.
 
 ## Fix
 
-Replace `transfer` with a gas-forwarding low-level `call` (checked) or
-OpenZeppelin `Address.sendValue`. All affected paths (`LPool.redeem` /
-`redeemUnderlying` / `borrow`, and `OpenLevV1.closeTrade` / `liquidate`) are
-already `nonReentrant`, so reentrancy is not a concern:
+**Send WETH-pool ETH with a gas-forwarding call instead of transfer.**
+`LPool.doTransferOut` still unwraps WETH, then pays the recipient with
+`to.call{value: amount}("")` and `require(success)`. Storage layout and the
+external interface are unchanged. This is the fix OpenLeverage shipped
+([commit e1993a6](https://github.com/OpenLeverageDev/openleverage-contracts/commit/e1993a6adfd92945fbb5d4b2b1d0ee87de3257a4)).
 
-```solidity
-(bool ok, ) = to.call{value: amount}("");
-require(ok, "ETH transfer failed");
+```diff
+     function doTransferOut(address payable to, uint amount, bool convertWeth) internal {
+         if (isWethPool && convertWeth) {
+             IWETH(underlying).withdraw(amount);
+-            to.transfer(amount);
++            (bool success, ) = to.call{value: amount}("");
++            require(success);
+         } else {
+             IERC20(underlying).safeTransfer(to, amount);
+         }
 ```
 
-Sources: [AuditVault finding #42441](https://github.com/Auditware/AuditVault/blob/main/findings/42441-h-01-openlevv1libs-and-lpools-dotransferout-functions-call-n.md),
-real repo [code-423n4/2022-01-openleverage](https://github.com/code-423n4/2022-01-openleverage) —
-[`LPool.sol#L294-L301`](https://github.com/code-423n4/2022-01-openleverage/blob/main/openleverage-contracts/contracts/liquidity/LPool.sol#L294-L301),
-[`OpenLevV1Lib.sol#L253`](https://github.com/code-423n4/2022-01-openleverage/blob/main/openleverage-contracts/contracts/OpenLevV1Lib.sol#L253).
+**Why it stops the exploit.** The contract lender's `redeem` still unwraps 1 ETH
+of WETH, but the payout now forwards the remaining gas instead of the 2300-gas
+`transfer` stipend. `ContractLender.receive` (one `SSTORE`) completes, the lender
+holds 1 ETH, and the pool's WETH balance is 0. The PoC's
+`require(!ok, "redeem should revert for a >2300-gas contract lender")` then
+reverts, so the run cannot leave 1 ETH frozen in the pool. `CheapLender` still
+redeems its 1 ETH. `redeem`, `redeemUnderlying` and `borrowBehalf` stay
+`nonReentrant`.
+
+**Provenance.** Code4rena H-01 recommended a checked low-level call or
+OpenZeppelin `Address.sendValue`. OpenLeverage shipped the call form in
+[commit e1993a6](https://github.com/OpenLeverageDev/openleverage-contracts/commit/e1993a6adfd92945fbb5d4b2b1d0ee87de3257a4)
+(`C4-findings #75`) for both `LPool.doTransferOut` and `OpenLevV1Lib.doTransferOut`.
+This PoC only deploys `LPool`, so the patch applies the `LPool` half verbatim
+(`require(success)` with no reason string).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/42441-h-01-openlevv1libs-and-lpools-dotransferout-functions-call-n.sol](patch/src/test/42441-h-01-openlevv1libs-and-lpools-dotransferout-functions-call-n.sol);
+[test/42441-h-01-openlevv1libs-and-lpools-dotransferout-functions-call-n_patch.sol](test/42441-h-01-openlevv1libs-and-lpools-dotransferout-functions-call-n_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `testDoTransferOutFreezesContractLenderFunds` (control, original code) | PASS: `CheapLender` withdraws 1 ETH; `ContractLender`'s `redeem` reverts; 1 ETH of WETH stays in the pool |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `redeem should revert for a >2300-gas contract lender`; the contract lender then redeems 1 ETH and the pool holds 0 WETH |
+| `test_patched_contractLenderCanRedeem` (functionality) | PASS: both the empty-receive lender and the `SSTORE` lender mint 1e18 lTokens and redeem 1 ETH each; the pool ends empty |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on line 652 occurrence 5, the second
+`doTransferOut` payout, where the contract lender's redeem now succeeds.

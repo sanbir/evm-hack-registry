@@ -1,0 +1,23 @@
+--- a/test/42292-h-01-vecvxstrategymanualrebalance-has-wrong-logic-code4rena.sol
++++ b/test/42292-h-01-vecvxstrategymanualrebalance-has-wrong-logic-code4rena.sol
+@@ -66,15 +66,15 @@
+         uint256 balanceInLock = locker.balanceOf(address(this));
+         uint256 totalCVXBalance = balanceOfCVX + balanceInLock;
+ 
+-        uint256 currentLockRatio = balanceInLock * (10 ** 18) / totalCVXBalance;
+-        uint256 newLockRatio = totalCVXBalance * toLock / MAX_BPS;
++        // Amount we want to have in lock
++        uint256 newLockAmount = totalCVXBalance * toLock / MAX_BPS;
+ 
+-        if (newLockRatio <= currentLockRatio) {
++        if (newLockAmount <= balanceInLock) {
+             return;
+         }
+ 
+-        // @> VULN: newLockRatio is a CVX amount and currentLockRatio is a 1e18 percentage.
+-        uint256 cvxToLock = newLockRatio - currentLockRatio;
++        // FIX: subtract the CVX already locked, not a 1e18 percentage.
++        uint256 cvxToLock = newLockAmount - balanceInLock;
+         lastCvxToLock = cvxToLock;
+ 
+         uint256 maxCVX = cvx.balanceOf(address(this));

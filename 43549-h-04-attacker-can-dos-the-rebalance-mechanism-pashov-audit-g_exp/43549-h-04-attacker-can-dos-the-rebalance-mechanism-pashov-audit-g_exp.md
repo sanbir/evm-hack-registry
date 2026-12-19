@@ -70,6 +70,39 @@ Autonomous rebalancing does not run. The order cannot be filled while any unexpe
 
 Measure the balance before the pull and require that the increase equals `args.amount`. Do not require the total balance to equal `args.amount`.
 
+## Fix
+
+**Check the balance increase across the pull, not the total balance.** `rebalanceOrderPreHook` caches `currency.balanceOfSelf()` before `transferFrom` and requires the increase to be at least the order amount. Storage layout and the external interface are unchanged. This is the check Bunni shipped ([PR #98](https://github.com/Bunniapp/bunni-v2/pull/98), [commit ee9a265](https://github.com/Bunniapp/bunni-v2/commit/ee9a2650e8206ce6309f6b685c91ade968483f95)).
+
+```diff
+     function rebalanceOrderPreHook(uint256 amount) external {
++        uint256 inputBalanceBefore = currency.balanceOfSelf(); // FIX: cache the balance before the pull
+         currency.transferFrom(msg.sender, address(this), amount); // STORY: pull
+-        if (currency.balanceOfSelf() != amount) { // @> VULN: the whole balance must equal the order amount, so a 1 wei donation makes the check fail
++        if (currency.balanceOfSelf() - inputBalanceBefore < amount) { // FIX: require the increase, not the total, is at least the order amount
+             revert BunniHook__PrehookPostConditionFailed();
+         }
+         rebalanced = true;
+```
+
+**Why it stops the exploit.** The attack donates 1 wei, then the prehook pulls 1000e18. The old check required the whole balance to equal 1000e18, so 1000e18 + 1 reverted and `rebalanced` stayed false. With the fix the hook records the 1 wei first; the increase is 1000e18, the check passes, and `rebalanced` is set. The same `Exploit.run()` then fails its own `require(dos, "rebalanced")` and the run reverts with `rebalanced`. After that revert the hook is empty again. Replaying the donation against the patched hook, the prehook succeeds and the hook holds 1000e18 + 1.
+
+**Provenance.** Pashov H-04 recommended requiring that the balance increase equals `args.amount`. The August 2024 fixes-review commits still had `balanceOfSelf() != args.amount`. Bunni later shipped the delta check in commit ee9a265: cache the input balance, then require `balanceOfSelf() - inputBalanceBefore >= args.amount`. The patch adopts that shipped at-least check rather than the report's equality. An honest empty-hook pull of exactly 1000e18 still succeeds.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/43549-h-04-attacker-can-dos-the-rebalance-mechanism-pashov-audit-g.sol](patch/src/test/43549-h-04-attacker-can-dos-the-rebalance-mechanism-pashov-audit-g.sol); [test/43549-h-04-attacker-can-dos-the-rebalance-mechanism-pashov-audit-g_patch.sol](test/43549-h-04-attacker-can-dos-the-rebalance-mechanism-pashov-audit-g_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_donation_bricks_rebalance` (control, original code) | PASS: 1 wei donation, prehook reverts, `rebalanced` stays false, hook holds 1 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `rebalanced`; after the revert a 1 wei donation plus a 1000e18 pull sets `rebalanced` and the hook holds 1000e18 + 1 |
+| `test_patched_rebalanceStillWorks` (hook still works) | PASS: empty hook pull of 1000e18 succeeds; leftover 123 wei still rebalances and the hook holds 1000e18 + 123 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed hook. "Go to the fix" stops on the delta check that now lets the leftover wei through.
+
 ## How to reproduce
 
 ```bash

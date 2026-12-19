@@ -77,6 +77,52 @@ Managers lose 1000 BT1. The attacker holds it. The control path does not move th
 
 Transfer only the tokens received during this rebalance, which is the balance increase, not `balanceOf` of the hook.
 
+## Fix
+
+**Forward only the rebalance balance increase, not the hook's whole token balance.** `rebalanceOrderPreHook` snapshots the output-currency balance, and `rebalanceOrderPostHook` forwards `balanceAfter - balanceBefore`. Tokens already on the hook are excluded. The original `swept` slot and the post-hook selector stay the same. This is the fix Bunni shipped ([commit 44e1192](https://github.com/Bunniapp/bunni-v2/commit/44e11921653c8d7b09bffc4406b835f93720e14f), [PR #44](https://github.com/Bunniapp/bunni-v2/pull/44)).
+
+```diff
+     uint256 public swept;
++    uint256 public outputBalanceBefore;
++    bool public outputBalanceSnapshotted;
++
++    function rebalanceOrderPreHook(address currency) external {
++        outputBalanceBefore = BunniToken(currency).balanceOf(address(this));
++        outputBalanceSnapshotted = true;
++    }
++
+     function rebalanceOrderPostHook(address currency, address hub) external returns (uint256 orderOutputAmount) {
+         BunniToken token = BunniToken(currency);
+-        orderOutputAmount = token.balanceOf(address(this)); // @> VULN: full balance, not the amount this swap just received
+-        // FIX: orderOutputAmount = balanceAfter - balanceBefore
++        uint256 balanceBefore = outputBalanceSnapshotted
++            ? outputBalanceBefore
++            : token.balanceOf(address(this));
++        orderOutputAmount = token.balanceOf(address(this)) - balanceBefore; // FIX: forward only the balance increase
+         token.transfer(hub, orderOutputAmount);
+         swept = orderOutputAmount;
++        outputBalanceSnapshotted = false;
+     }
+```
+
+**Why it stops the exploit.** The attack calls `rebalanceOrderPostHook` while the hook already holds 1000 BT1 and no swap has delivered new BT1. The patched post-hook takes that 1000 as `balanceBefore`, computes a delta of 0, and transfers 0. `run()` then hits `require(stolen == 1000 ether, "swept")` and reverts. The hook still holds 1000 BT1 and the attacker holds 0.
+
+**Provenance.** Pashov recommended transferring only the amounts received from the rebalance swap. Bunni implemented that in commit 44e1192: the pre-hook stores `outputBalanceBefore`, and the post-hook subtracts it from `balanceOfSelf()`. The protocol kept the snapshot in transient storage; this reduction uses ordinary storage. The attack path never calls a pre-hook, so a post-hook with no snapshot treats the current balance as the baseline and forwards 0.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/43544-c-05-attacker-can-steal-bids-and-rent-tokens-from-bunnihook.sol](patch/src/test/43544-c-05-attacker-can-steal-bids-and-rent-tokens-from-bunnihook.sol); [test/43544-c-05-attacker-can-steal-bids-and-rent-tokens-from-bunnihook_patch.sol](test/43544-c-05-attacker-can-steal-bids-and-rent-tokens-from-bunnihook_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_sweeps_bids` (control, original code) | PASS: post-hook returns 1000 BT1, hook balance 0, attacker holds 1000 BT1 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `swept`; hook keeps 1000 BT1, attacker holds 0 |
+| `test_patched_rebalanceForwardsOnlyReceivedAmount` (honest rebalance) | PASS: after a snapshot, 50 BT1 received are forwarded and the 1000 BT1 of bids stay |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed hook. "Go to the fix" stops on the line that sets `orderOutputAmount` to the balance increase.
+
 ## How to reproduce
 
 ```bash

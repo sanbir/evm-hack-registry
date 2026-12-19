@@ -1,0 +1,50 @@
+--- a/test/43810-enable-mode-signature-can-be-replayed-spearbit-none-biconomy.sol
++++ b/test/43810-enable-mode-signature-can-be-replayed-spearbit-none-biconomy.sol
+@@ -86,7 +86,7 @@
+ 
+ contract Account {
+     bytes32 public constant MODULE_ENABLE_MODE_TYPE_HASH =
+-        keccak256("ModuleEnableMode(address module,bytes32 initDataHash)");
++        keccak256("ModuleEnableMode(address module,uint256 moduleType,bytes32 userOpHash,bytes32 initDataHash)");
+ 
+     OwnerValidator public validator;
+     MiniToken public token;
+@@ -115,14 +115,14 @@
+         return keccak256(abi.encodePacked("\x19\x01", _domainSeparator(), structHash));
+     }
+ 
+-    function _getEnableModeDataHash(address module, bytes calldata initData) internal view returns (bytes32 digest) {
++    function _getEnableModeDataHash(address module, bytes calldata initData, bytes32 userOpHash) internal view returns (bytes32 digest) {
+         digest = _hashTypedData(
+-            keccak256(abi.encode(MODULE_ENABLE_MODE_TYPE_HASH, module, keccak256(initData))) // @> VULN: userOpHash is not in the enable-mode digest, so one signature installs the module again
++            keccak256(abi.encode(MODULE_ENABLE_MODE_TYPE_HASH, module, uint256(2), userOpHash, keccak256(initData))) // FIX: bind moduleType and userOpHash so one signature cannot install the module again
+         );
+     }
+ 
+-    function preview(address module, bytes calldata initData) external view returns (bytes32) {
+-        return _getEnableModeDataHash(module, initData);
++    function preview(address module, bytes calldata initData, bytes32 userOpHash) external view returns (bytes32) {
++        return _getEnableModeDataHash(module, initData, userOpHash);
+     }
+ 
+     function execute(address to, uint256 amount) external {
+@@ -136,8 +136,8 @@
+     }
+ 
+     function enableMode(address module, bytes calldata initData, bytes calldata sig, bytes32 userOpHash) external {
+-        userOpHash;
+-        bytes32 digest = _getEnableModeDataHash(module, initData);
++        bytes32 digest = _getEnableModeDataHash(module, initData, userOpHash);
++        // userOpHash is bound into the digest above, so a later user operation cannot reuse this signature
+         require(
+             validator.isValidSignatureWithSender(address(this), digest, sig) == 0x1626ba7e, "EnableModeSigError"
+         );
+@@ -228,7 +228,7 @@
+ 
+     function run() external {
+         bytes memory initData = abi.encode(address(this));
+-        bytes32 digest = account.preview(address(module), initData);
++        bytes32 digest = account.preview(address(module), initData, HASH_A);
+         user.signOnce(validator, digest);
+ 
+         account.enableMode(address(module), initData, SIG, HASH_A);

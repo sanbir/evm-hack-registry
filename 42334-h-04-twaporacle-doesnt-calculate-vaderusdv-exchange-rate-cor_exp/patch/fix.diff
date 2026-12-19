@@ -1,0 +1,13 @@
+--- a/test/42334-h-04-twaporacle-doesnt-calculate-vaderusdv-exchange-rate-cor.sol
++++ b/test/42334-h-04-twaporacle-doesnt-calculate-vaderusdv-exchange-rate-cor.sol
+@@ -53,8 +53,8 @@
+ ///         one-to-one VADER/USDV market, so correct code returns 10**18.
+ contract TwapOracle {
+     function vaderUSDV(address token, uint256 sumUSD, uint256 sumNative) external view returns (uint256 result) {
+-        // The audited TwapOracle.sol L156 expression is preserved verbatim.
+-        result = ((sumUSD * IERC20Metadata(token).decimals()) / sumNative); // @> VULN: multiplies by 18, not 10**18, collapsing the price scale
++        // H-04: scale the TWAP ratio by 10**token.decimals(), not the decimal count.
++        result = ((sumUSD * (10 ** IERC20Metadata(token).decimals())) / sumNative); // FIX: scale by 10**decimals, not the decimal count
+         // FIX: result = ((sumUSD * (10 ** IERC20Metadata(token).decimals())) / sumNative);
+     }
+ 

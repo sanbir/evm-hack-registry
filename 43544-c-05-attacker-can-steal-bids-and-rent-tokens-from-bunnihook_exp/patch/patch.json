@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Forward only the rebalance balance increase, not the hook's whole token balance",
+  "summary": "rebalanceOrderPostHook now subtracts a pre-swap snapshot of the output-currency balance, so it forwards only the tokens that arrived for this rebalance. Bids and rents already sitting on the hook stay put. Storage layout of the original `swept` slot and the post-hook selector are unchanged.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Bunniapp/bunni-v2/commit/44e11921653c8d7b09bffc4406b835f93720e14f",
+    "note": "Pashov C-05 recommended transferring only the amounts received from the rebalance swap. Bunni shipped that in commit 44e1192 (PR #44): rebalanceOrderPreHook snapshots the output-currency balance, and rebalanceOrderPostHook does orderOutputAmount -= outputBalanceBefore. This reduction's attack calls the post-hook with no pre-hook, so the patched post-hook treats the current balance as the baseline when no snapshot was taken. The protocol stored the snapshot in transient storage; this PoC uses ordinary storage."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43544-c-05-attacker-can-steal-bids-and-rent-tokens-from-bunnihook.sol",
+      "patched": "patch/src/test/43544-c-05-attacker-can-steal-bids-and-rent-tokens-from-bunnihook.sol"
+    }
+  ],
+  "test": "test/43544-c-05-attacker-can-steal-bids-and-rent-tokens-from-bunnihook_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "swept",
+    "label": "run() reverts with swept: the post-hook returns 0, the 1000 BT1 of bids stay on the hook"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/43544-c-05-attacker-can-steal-bids-and-rent-tokens-from-bunnihook.sol",
+    "line": 41,
+    "title": "Fix: the output is the balance increase, not the whole balance",
+    "text": "No pre-hook ran, so balanceBefore is the 1000 BT1 already on the hook. Subtracting it from the current balance yields 0. The post-hook transfers 0, and the 1000 BT1 of bids remain."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43544-c-05-attacker-can-steal-bids-and-rent-tokens-from-bunnihook.sol",
+      "line": 66,
+      "title": "Same setup: the hook already holds 1000 BT1 of bids",
+      "text": "run() still reads the hook's BT1 balance before the post-hook. It is 1000 ether, the managers' bids. No swap has delivered new BT1."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43544-c-05-attacker-can-steal-bids-and-rent-tokens-from-bunnihook.sol",
+      "line": 67,
+      "title": "The same post-hook call runs",
+      "text": "The hook is still asked to forward the rebalance output of BT1 to the attacker's hub."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/43544-c-05-attacker-can-steal-bids-and-rent-tokens-from-bunnihook.sol",
+      "line": 41,
+      "title": "Fix: the output is the balance increase",
+      "text": "orderOutputAmount is balanceAfter minus balanceBefore. With no new BT1 received, that difference is 0, not the 1000 BT1 already on the hook."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/43544-c-05-attacker-can-steal-bids-and-rent-tokens-from-bunnihook.sol",
+      "line": 42,
+      "title": "The post-hook transfers 0 BT1",
+      "text": "The hub receives nothing. The bids stay on the hook."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43544-c-05-attacker-can-steal-bids-and-rent-tokens-from-bunnihook.sol",
+      "line": 69,
+      "title": "The PoC's swept check reverts",
+      "text": "stolen is 0, so require(stolen == 1000 ether, \"swept\") fails. The attacker does not receive the bids."
+    }
+  ]
+}

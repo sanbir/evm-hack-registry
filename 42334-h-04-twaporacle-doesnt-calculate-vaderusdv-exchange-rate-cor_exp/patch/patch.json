@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the VADER:USDV TWAP by 10**decimals, not the decimal count",
+  "summary": "`vaderUSDV` now multiplies the TWAP ratio by `10 ** IERC20Metadata(token).decimals()` instead of by `decimals()`. A 1:1 18-decimal market reports `1e18` rather than `18`, so the mint path that divides by the rate issues one USDV per VADER. Layout and interface are unchanged.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2021-11-vader",
+    "note": "TomFrenchBlockchain / WatchPug H-04 recommended replacing `sumUSD * IERC20Metadata(token).decimals()` with `sumUSD * (10 ** decimals())`. Vader confirmed the finding and removed TwapOracle, redesigning the module as LBTwap for a later audit; they did not ship this one-line consult fix. The patch applies the recommended scale to the PoC's `vaderUSDV`, which holds the audited L156 expression."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42334-h-04-twaporacle-doesnt-calculate-vaderusdv-exchange-rate-cor.sol",
+      "patched": "patch/src/test/42334-h-04-twaporacle-doesnt-calculate-vaderusdv-exchange-rate-cor.sol"
+    }
+  ],
+  "test": "test/42334-h-04-twaporacle-doesnt-calculate-vaderusdv-exchange-rate-cor_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bad rate must be decimal count",
+    "label": "Reverts with bad rate must be decimal count: the 1:1 market reports 1e18, so the run's check that the rate is 18 fails and the over-mint is rolled back"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 57,
+    "title": "Fix: the 1:1 market is scaled by 10**18",
+    "text": "vaderUSDV multiplies sumUSD by 10 ** token.decimals() before dividing by sumNative. With sumUSD = sumNative = 1e18 and 18-decimal VADER, the rate is 1e18 rather than 18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Same attack: read the VADER/USDV TWAP",
+      "text": "run() starts as before. The synthetic market is one VADER per USDV, so a correctly scaled 18-decimal quote is 1e18."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 57,
+      "title": "Fix: the rate is scaled by 10**18",
+      "text": "vaderUSDV multiplies by 10 ** decimals() rather than by 18. The 1:1 inputs return 1e18, the unit the mint path expects."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "The attacker still approves one VADER",
+      "text": "The same one-VADER approval runs. The mint path will divide that deposit by the oracle rate."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 84,
+      "title": "The mint divides by 1e18, not by 18",
+      "text": "mintUSDV computes vaderIn * 1e18 / vaderPerUSDV. With the corrected rate that is 1e18 USDV for one VADER, not 1e36 / 18."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "The decimal-count check reverts",
+      "text": "run() requires the quoted rate to equal 18. The patched oracle returned 1e18, so the require reverts with bad rate must be decimal count and the mint is rolled back."
+    }
+  ]
+}

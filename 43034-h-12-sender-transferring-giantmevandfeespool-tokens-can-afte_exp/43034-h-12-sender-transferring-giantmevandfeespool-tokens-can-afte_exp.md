@@ -138,3 +138,55 @@ then, intermediate rewards are lost forever. Confirmed by the Stakehouse team
 - [AuditVault finding #43034](https://github.com/Auditware/AuditVault/blob/main/findings/43034-h-12-sender-transferring-giantmevandfeespool-tokens-can-afte.md)
 - [Code4rena report 2022-11-stakehouse](https://code4rena.com/reports/2022-11-stakehouse)
 - Reduced source: [code-423n4/2022-11-stakehouse](https://github.com/code-423n4/2022-11-stakehouse) `GiantMevAndFeesPool.afterTokenTransfer` / GiantLP transfer hooks
+
+## Fix
+
+**Scale `claimed[from]` down to the sender's remaining GiantLP after a transfer.**
+`afterTokenTransfer` still sets `claimed[to]` to max, and now also calls
+`_setClaimedToMax(from)`. After userA sends 4 of 8 LP, `claimed[userA]` becomes
+1 ETH, the max entitlement of the remaining shares. Storage layout and the
+external interface are unchanged.
+
+```diff
+         _setClaimedToMax(to);
+-        from; // silence unused - the missing claimed[from] reduction is the bug
++        _setClaimedToMax(from); // FIX: scale claimed[from] to the remaining balance
+```
+
+**Why it stops the exploit.** `run()` transfers 4 LP, then requires
+`claimed[userA] == 2 ether`. With the fix that checkpoint is 1 ETH, so the
+require reverts with `claimed[from] NOT reduced - the bug` and the transfer is
+rolled back. Replaying the same transfer on the patched pool, a further transfer
+and `previewAccumulatedETH` succeed, and after a second 2 ETH reward round userA
+claims the 1 ETH that the original run left orphaned.
+
+**Provenance.** Code4rena H-12
+([report](https://code4rena.com/reports/2022-11-stakehouse),
+[issue #178](https://github.com/code-423n4/2022-11-stakehouse-findings/issues/178))
+recommended reducing `claimed[]` on the from side, or tracking claimed per share.
+Duplicates [#206](https://github.com/code-423n4/2022-11-stakehouse-findings/issues/206)
+and [#358](https://github.com/code-423n4/2022-11-stakehouse-findings/issues/358)
+spelled out `_setClaimedToMax(_from)`. Stakehouse's later
+[`GiantMevAndFeesPool`](https://github.com/stakehouse-dev/lsd-contracts/blob/main/contracts/liquid-staking/GiantMevAndFeesPool.sol)
+writes `claimed[from]` to remaining shares on transfer. This reduction has no
+active-liquidity accounting, and `afterTokenTransfer` already runs after balances
+move, so the patch applies the equivalent `_setClaimedToMax(from)`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/43034-h-12-sender-transferring-giantmevandfeespool-tokens-can-afte.sol](patch/src/test/43034-h-12-sender-transferring-giantmevandfeespool-tokens-can-afte.sol);
+[test/43034-h-12-sender-transferring-giantmevandfeespool-tokens-can-afte_patch.sol](test/43034-h-12-sender-transferring-giantmevandfeespool-tokens-can-afte_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: after the 4 LP transfer, further transfer and preview revert; userA's 1 ETH of round 2 is orphaned |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `claimed[from] NOT reduced - the bug`; replay scales `claimed[userA]` to 1 ETH and pays the later 1 ETH share |
+| `test_patched_transferThenClaimStillPaysRemainingShare` (functionality) | PASS: after a transfer, a second transfer succeeds and later rewards split 3/5 across the remaining LP |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on `_setClaimedToMax(from)`, where
+`claimed[userA]` is written down to 1 ETH.

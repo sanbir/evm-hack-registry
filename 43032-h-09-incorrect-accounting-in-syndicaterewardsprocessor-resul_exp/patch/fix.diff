@@ -1,0 +1,11 @@
+--- a/test/43032-h-09-incorrect-accounting-in-syndicaterewardsprocessor-resul.sol
++++ b/test/43032-h-09-incorrect-accounting-in-syndicaterewardsprocessor-resul.sol
+@@ -60,7 +60,7 @@
+             // Calculate how much ETH rewards the address is owed / due
+             uint256 due = ((accumulatedETHPerLPShare * balance) / PRECISION) - claimed[_user][_token];
+             if (due > 0) {
+-                claimed[_user][_token] = due; // @> VULN: should be `+= due` — this DISCARDS the previously recorded cumulative claim
++                claimed[_user][_token] += due; // FIX: accumulate the lifetime claimed total
+                 totalClaimed += due;
+                 (bool success, ) = _recipient.call{value: due}("");
+                 require(success, "Failed to transfer");

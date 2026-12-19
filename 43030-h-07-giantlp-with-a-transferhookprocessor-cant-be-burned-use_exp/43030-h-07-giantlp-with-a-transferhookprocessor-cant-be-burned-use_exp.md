@@ -199,6 +199,92 @@ existing `_from` guard.
 +        }
 ```
 
+## Fix
+
+**Skip reward distribution to `_to` when it is the zero address.**
+`beforeTokenTransfer` now wraps the `_to` payout in `if (_to != address(0))`,
+matching the existing `_from` guard. A burn (`_to == address(0)`) no longer
+calls `_distributeETHRewardsToUserForToken` with a zero recipient. Storage
+layout and the external interface are unchanged. This is the guard Stakehouse
+kept in the later
+[GiantMevAndFeesPool](https://github.com/stakehouse-dev/lsd-contracts/blob/main/contracts/liquid-staking/GiantMevAndFeesPool.sol).
+
+This PoC's `withdrawETH` is the audited body, which decremented `idleETH`
+before the burn. Once the burn no longer reverts, that order pays the 4 ETH
+deposit out as a phantom reward and the principal transfer fails, so the
+deposit would stay stuck. The patch also burns `GiantLP` before decrementing
+`idleETH`, the order Stakehouse shipped in
+[`GiantPoolBase._withdrawETH`](https://github.com/stakehouse-dev/lsd-contracts/blob/main/contracts/liquid-staking/GiantPoolBase.sol).
+
+```diff
+         require(idleETH >= _amount, "Come back later or withdraw less ETH");
+ 
++        lpTokenETH.burn(msg.sender, _amount); // FIX: burn first so the reward hook sees idleETH still including this withdrawal
+         idleETH -= _amount;
+-        lpTokenETH.burn(msg.sender, _amount); // @> triggers beforeTokenTransfer(_from=sender, _to=address(0), amount)
+         (bool success, ) = msg.sender.call{value: _amount}("");
+         require(success, "Failed to transfer ETH");
+```
+
+```diff
+         // Make sure that `_to` gets total accrued before transfer as post transferred anything owed will be wiped
+-        // @> VULN: no `if (_to != address(0))` guard here, unlike the `_from` branch above.
+-        // During a burn (withdrawETH), `_to == address(0)`, and this call
+-        // reaches `require(_recipient != address(0), "Zero address")` and reverts.
+-        _distributeETHRewardsToUserForToken(
+-            _to,
+-            address(lpTokenETH),
+-            lpTokenETH.balanceOf(_to),
+-            _to
+-        );
++        // FIX: skip reward distribution when `_to` is address(0) (a burn), matching the `_from` guard.
++        if (_to != address(0)) {
++            _distributeETHRewardsToUserForToken(
++                _to,
++                address(lpTokenETH),
++                lpTokenETH.balanceOf(_to),
++                _to
++            );
++        }
+```
+
+**Why it stops the exploit.** `withdrawETH(4 ether)` burns the depositor's
+`GiantLP`, so the hook runs with `_to == address(0)`. The new guard skips the
+zero-recipient distribute call, the burn completes, and the 4 ETH is returned.
+The PoC's `require(!withdrawSucceeded, "withdrawETH should have reverted (burn is broken)")`
+then reverts, and the run is rolled back: `idleETH` is not left at 4 ether and
+the depositor is not left holding unburnable `GiantLP`. An honest deposit and
+withdraw of 4 ETH now returns 4 ETH and clears the LP balance.
+
+**Provenance.** Code4rena H-07 recommended skipping reward updates for the zero
+address. Duplicate reports
+[#60](https://github.com/code-423n4/2022-11-stakehouse-findings/issues/60) and
+[#191](https://github.com/code-423n4/2022-11-stakehouse-findings/issues/191)
+wrote the same `if (_to != address(0))` wrap. Stakehouse's later pool keeps
+that guard. The burn-before-`idleETH` reorder is the H-08 mitigation the same
+protocol shipped; it is included here only so this PoC's `withdrawETH` can
+finish after the H-07 revert is gone. The later reward-accounting rewrite is
+not copied.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/43030-h-07-giantlp-with-a-transferhookprocessor-cant-be-burned-use.sol](patch/src/test/43030-h-07-giantlp-with-a-transferhookprocessor-cant-be-burned-use.sol);
+[test/43030-h-07-giantlp-with-a-transferhookprocessor-cant-be-burned-use_patch.sol](test/43030-h-07-giantlp-with-a-transferhookprocessor-cant-be-burned-use_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: deposit 4 ETH stays idle, `GiantLP` is not burned, a second `withdrawETH` reverts with `Zero address` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `withdrawETH should have reverted (burn is broken)`; replaying deposit and withdraw returns 4 ETH and burns the LP |
+| `test_patched_withdrawETHReturnsDeposit` (functionality) | PASS: an honest user deposits 4 ETH, withdraws 4 ETH, and the pool ends empty |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same deposit and withdraw against the fixed pool. "Go to the fix" stops on the `_to != address(0)`
+check during the burn, which now skips the zero-address payout.
+
 ## How to reproduce
 
 ```bash

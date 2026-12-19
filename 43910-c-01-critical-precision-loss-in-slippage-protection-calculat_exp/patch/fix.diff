@@ -1,0 +1,11 @@
+--- a/test/43910-c-01-critical-precision-loss-in-slippage-protection-calculat.sol
++++ b/test/43910-c-01-critical-precision-loss-in-slippage-protection-calculat.sol
+@@ -101,7 +101,7 @@
+         if (inputAmountToSwap == 0) revert("input");
+         if (minUltiAmount == 0) revert("min");
+         require(block.timestamp <= deadline, "deadline");
+-        uint256 expectedUltiAmountWithoutSlippage = inputAmountToSwap * 18 / twap; // @> VULN: [S2] 18 instead of 1e18. 100e18 * 18 / 1e18 = 1800 wei.
++        uint256 expectedUltiAmountWithoutSlippage = inputAmountToSwap * 1e18 / twap; // FIX: 1e18 scale, as ULTI shipped after C-01.
+         // FIX: uint256 expectedUltiAmountWithoutSlippage = inputAmountToSwap * 1e18 / twap;
+         uint256 minUltiAmountInternal = (expectedUltiAmountWithoutSlippage * (10000 - MAX_SWAP_SLIPPAGE_BPS)) / 10000;
+         uint256 effectiveMinUltiAmount = minUltiAmount > minUltiAmountInternal ? minUltiAmount : minUltiAmountInternal;

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Transfer _value once in ERC677.transferAndCall",
+  "summary": "`transferAndCall` now moves `_value` with a single `_transfer(msg.sender, _to, _value)` and then runs the ERC677 callback. The second debit is gone, so a 100 FLN call costs 100 FLN.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Behodler/limbo/pull/3",
+    "note": "Code4rena recommended removing the extra `_transfer(msg.sender, _to, _value)` and keeping `super.transfer`. Behodler shipped limbo PR #3, which replaces both lines with `_transfer(_msgSender(), _to, _value)` and also switches the callback's `msg.sender` to `_msgSender()`. This PoC's ERC677 has no Context/`_msgSender()`, so the patch applies the transfer change as `_transfer(msg.sender, _to, _value)` and leaves `contractFallback` on `msg.sender`."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42454-h-03-double-transfer-in-the-transferandcall-function-of-erc6.sol",
+      "patched": "patch/src/test/42454-h-03-double-transfer-in-the-transferandcall-function-of-erc6.sol"
+    }
+  ],
+  "test": "test/42454-h-03-double-transfer-in-the-transferandcall-function-of-erc6_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "double debit",
+    "label": "Reverts with double debit: transferAndCall moved 100 FLN once, so the exploit's 2x check fails and the sender keeps 1000 FLN"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 75,
+    "title": "Fix: transferAndCall moves _value once",
+    "text": "transferAndCall now calls _transfer(msg.sender, _to, _value) once. The sender is debited 100 FLN and the receiver is credited 100 FLN; the second _transfer that used to debit another 100 is gone."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "Same attack: transferAndCall for 100 FLN",
+      "text": "run() still calls transferAndCall(receiver, 100 ether, \"\"). The intended amount is 100 FLN."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 75,
+      "title": "Fix: _value is transferred once",
+      "text": "The patched transferAndCall moves 100 FLN with a single _transfer. The sender goes from 1000 to 900; the receiver goes from 0 to 100."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 77,
+      "title": "The ERC677 callback still runs",
+      "text": "The receiver is a contract, so onTokenTransfer still fires with value 100. Honest recipients keep working."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "Sender lost 100, not 200",
+      "text": "After the call the Exploit holds 900 FLN and the receiver holds 100. stolenExtra is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "The 2x check reverts",
+      "text": "require(senderBefore - senderAfter == AMOUNT * 2) fails with double debit. The whole run is rolled back: the Exploit keeps 1000 FLN and the receiver holds 0."
+    }
+  ]
+}

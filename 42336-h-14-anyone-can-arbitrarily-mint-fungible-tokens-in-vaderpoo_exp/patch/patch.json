@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pull mintFungible deposits from msg.sender, not a caller-supplied from",
+  "summary": "`mintFungible` now `safeTransferFrom`s the native and foreign deposits from `msg.sender`. A caller who passes `from = victim` can no longer spend the victim's approvals. The `from` argument, storage layout and the rest of the interface stay as they were.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2021-11-vader",
+    "note": "Code4rena H-14 recommended removing the `from` argument and transferring from `msg.sender`. Duplicate H-26 gave the same mitigation. Vader later added `onlyRouter` on `mintFungible` in vader-protocol-v2 commit 42fb971, and the matching router wrapper still forwarded a caller-supplied `from`. This PoC initializes the Exploit as the pool router, so `onlyRouter` would not stop the recorded attack. The patch keeps the `from` argument so the existing call still compiles, and pulls both deposits from `msg.sender` as H-14 recommended."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42336-h-14-anyone-can-arbitrarily-mint-fungible-tokens-in-vaderpoo.sol",
+      "patched": "patch/src/test/42336-h-14-anyone-can-arbitrarily-mint-fungible-tokens-in-vaderpoo.sol"
+    }
+  ],
+  "test": "test/42336-h-14-anyone-can-arbitrarily-mint-fungible-tokens-in-vaderpoo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: insufficient allowance",
+    "label": "Reverts with ERC20: insufficient allowance: the victim keeps 100 VADER and 100 USDC, the exploit holds 0 of each"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/42336-h-14-anyone-can-arbitrarily-mint-fungible-tokens-in-vaderpoo.sol",
+    "line": 1623,
+    "title": "Fix: mintFungible pulls the deposits from msg.sender",
+    "text": "The attacker still calls mintFungible with from = victim and to = itself. The patched transfer spends the caller's own VADER, not the victim's. The exploit never approved the pool and holds 0 VADER, so safeTransferFrom reverts with ERC20: insufficient allowance and the victim keeps 100 of each token."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 2159,
+      "title": "Same attack: run() still calls mintFungible",
+      "text": "The exploit starts as before. The victim still holds 100 VADER and 100 USDC and has approved the pool."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/42336-h-14-anyone-can-arbitrarily-mint-fungible-tokens-in-vaderpoo.sol",
+      "line": 1623,
+      "title": "mintFungible still accepts the caller-supplied from",
+      "text": "The function signature is unchanged. The from argument is no longer the address the pool pulls tokens from."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/42336-h-14-anyone-can-arbitrarily-mint-fungible-tokens-in-vaderpoo.sol",
+      "line": 1637,
+      "title": "Reserves are still read before the pull",
+      "text": "getReserves runs as before. The next step is the native safeTransferFrom."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "lib/openzeppelin-contracts/token/ERC20/utils/SafeERC20.sol",
+      "line": 34,
+      "title": "Fix: the native pull spends msg.sender",
+      "text": "safeTransferFrom now spends the exploit's VADER. The exploit has no allowance, so the token reverts with ERC20: insufficient allowance. The victim still holds 100 VADER and 100 USDC."
+    }
+  ]
+}

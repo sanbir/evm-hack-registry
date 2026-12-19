@@ -54,6 +54,46 @@ _shared/run-poc/run_poc.sh 42335-h-13-anyone-can-arbitrarily-mint-synthetic-asse
 
 Expected: `1 passed`. The assertions in [`test/42335-h-13-anyone-can-arbitrarily-mint-synthetic-assets-in-vaderpo_exp.sol`](test/42335-h-13-anyone-can-arbitrarily-mint-synthetic-assets-in-vaderpo_exp.sol) verify the victim's native drops to 0 and the attacker receives the full minted synth amount.
 
+## Fix
+
+**Pull the `mintSynth` native deposit from `msg.sender`.** `mintSynth` still accepts `from` so the existing selector is unchanged, but `safeTransferFrom` now spends `msg.sender`. A caller can only move their own VADER. Storage layout is unchanged. `mintFungible` is not part of this patch.
+
+```diff
+     function mintSynth(
+         IERC20 foreignAsset,
+         uint256 nativeDeposit,
+-        address from,
++        address /*from*/,
+         address to
+     )
+         external
+         override
+         nonReentrant
+         supportedToken(foreignAsset)
+         returns (uint256 amountSynth)
+     {
+-        nativeAsset.safeTransferFrom(from, address(this), nativeDeposit);
++        nativeAsset.safeTransferFrom(msg.sender, address(this), nativeDeposit);
+```
+
+**Why it stops the exploit.** The attacker still calls `mintSynth(USDC, 10e18, from = victim, to = attacker)`. The pool now pulls from the attacker, who holds 0 VADER after seeding, so the token reverts with `ERC20: transfer amount exceeds balance`. The victim keeps 10 VADER, the pool keeps the 100 VADER seed, and no synth is minted.
+
+**Provenance.** This is the mitigation recommended in [Code4rena H-13](https://code4rena.com/reports/2021-11-vader): stop trusting a caller-supplied `from` and transfer from `msg.sender`. Vader first disputed the finding, then confirmed on H-14/H-26 that synth mints should have been `onlyRouter`. The December 2021 contest code still pulled `from`, and `VaderRouterV2` has no `mintSynth` entry point, so `onlyRouter` alone would block honest mints in this PoC. No later shipped rewrite was found. The patch keeps the `from` parameter so the existing selector still enters `mintSynth`, and applies the recommended pull from `msg.sender`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/42335-h-13-anyone-can-arbitrarily-mint-synthetic-assets-in-vaderpo.sol](patch/src/test/42335-h-13-anyone-can-arbitrarily-mint-synthetic-assets-in-vaderpo.sol); [test/42335-h-13-anyone-can-arbitrarily-mint-synthetic-assets-in-vaderpo_patch.sol](test/42335-h-13-anyone-can-arbitrarily-mint-synthetic-assets-in-vaderpo_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_attacker_steals_victim_deposit_and_mints_synth_to_self` (control, original code) | PASS: victim loses 10 VADER; attacker receives 8264462809917355371 synth |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts; victim keeps 10 VADER; pool keeps 100 VADER; no synth created |
+| `test_patched_honestMintSynthStillWorks` (honest mint) | PASS: user mints 8264462809917355371 synth from their own 10 VADER; a stranger cannot spend that approval |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed pool. "Go to the fix" stops on `safeTransferFrom`, which now spends `msg.sender`.
+
 ## Sources
 
 - [AuditVault finding #42335](https://github.com/Auditware/AuditVault/blob/main/findings/42335-h-13-anyone-can-arbitrarily-mint-synthetic-assets-in-vaderpo.md)

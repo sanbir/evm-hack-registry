@@ -1,0 +1,28 @@
+--- a/test/42307-h-01-usage-of-an-incorrect-version-of-ownbale-library-can-po.sol
++++ b/test/42307-h-01-usage-of-an-incorrect-version-of-ownbale-library-can-po.sol
+@@ -38,7 +38,7 @@
+ contract Ownable {
+     address private _owner;
+ 
+-    constructor() {
++    function __Ownable_init() internal {
+         _owner = msg.sender;
+     }
+ 
+@@ -47,7 +47,7 @@
+     }
+ 
+     modifier onlyOwner() {
+-        // @> VULN: proxy storage never received the constructor write, so _owner is address(0) and the real owner is rejected
++        // FIX: initialize wrote _owner into proxy storage, so the deployer passes this check
+         require(msg.sender == _owner, "Ownable: caller is not the owner");
+         _;
+     }
+@@ -73,6 +73,7 @@
+     }
+ 
+     function initialize(uint128 minStakedRequired) public initializer {
++        __Ownable_init();
+         validatorMinStakedRequired = minStakedRequired;
+         rewardsLocked = minStakedRequired;
+     }

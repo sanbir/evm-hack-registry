@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Allow only LimboDAO or a governed contract to call assertGovernanceApproved",
+  "summary": "assertGovernanceApproved now uses the flashEnabled modifier Behodler shipped: the caller must be the DAO or a contract listed in governed. An unauthorized caller reverts with LIMBO: EP before transferFrom, so an approving user's EYE stays in their wallet. A governed contract can still pull the deposit for a user who approved the arbiter.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Behodler/limbo/commit/b215ce9dec9fa6a9b0a8cdc39ac84d3a9ab7acb1",
+    "note": "Code4rena recommended allowing only certain addresses to call assertGovernanceApproved. The duplicate finding asked that only a Governable contract invoke it. Behodler shipped that as limbo PR #16 (commit b215ce9): a governed mapping, setGoverned gated by onlySuccessfulProposal, and flashEnabled requiring msg.sender == DAO || governed[msg.sender] with revert LIMBO: EP. The patch applies only that access-control change. governed is appended after the existing state so the layout of the other fields stays put; later limbo rewrites of the deposit math are left out. Hard-coding sender to msg.sender would break Governable, which calls assertGovernanceApproved(msg.sender, address(this), emergency)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42453-h-01-lack-of-access-control-on-assertgovernanceapproved-can.sol",
+      "patched": "patch/src/test/42453-h-01-lack-of-access-control-on-assertgovernanceapproved-can.sol"
+    }
+  ],
+  "test": "test/42453-h-01-lack-of-access-control-on-assertgovernanceapproved-can_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "LIMBO: EP",
+    "label": "Reverts with LIMBO: EP: the victim keeps 100 EYE and the arbiter holds 0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/42453-h-01-lack-of-access-control-on-assertgovernanceapproved-can.sol",
+    "line": 222,
+    "title": "Fix: the caller must be the DAO or a governed contract",
+    "text": "flashEnabled requires msg.sender == DAO || governed[msg.sender]. The Exploit is neither, so the call reverts with LIMBO: EP. transferFrom never runs, the victim keeps 100 EYE, and no pendingFlashDecision is recorded."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/42453-h-01-lack-of-access-control-on-assertgovernanceapproved-can.sol",
+      "line": 293,
+      "title": "Same setup: the victim still holds 100 EYE",
+      "text": "run() starts as before. The victim holds the 100 EYE deposit and has approved the arbiter. The arbiter holds 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42453-h-01-lack-of-access-control-on-assertgovernanceapproved-can.sol",
+      "line": 298,
+      "title": "The unauthorized caller still invokes assertGovernanceApproved",
+      "text": "The Exploit calls assertGovernanceApproved with the victim as sender, the same arguments as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/42453-h-01-lack-of-access-control-on-assertgovernanceapproved-can.sol",
+      "line": 222,
+      "title": "Fix: flashEnabled rejects the caller",
+      "text": "The Exploit is not the DAO and is not in governed, so the require reverts with LIMBO: EP. The victim keeps 100 EYE and the arbiter still holds 0."
+    }
+  ]
+}

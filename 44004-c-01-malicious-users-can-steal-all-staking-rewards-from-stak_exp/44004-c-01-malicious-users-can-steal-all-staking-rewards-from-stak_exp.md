@@ -82,6 +82,56 @@ sequenceDiagram
 
 Apply the invariant before mutating state: accrue interest before adding principal; reject duplicate signers; use checked casts and bounded lengths; validate token/target/DAO identities; use `nonReentrant`; enforce slippage and fee equality; and validate the canonical authority or ownership relationship described by the report.
 
+## Fix
+
+**Assign the current reward to credit instead of adding it again.** `transfer` now stores
+`credit = pending` in place of `credit += pending`. Storage layout and the `transfer` / `run`
+interface are unchanged. This is the assignment CSX shipped when it rewrote `StakedCSX`
+([commit 3fe0800](https://github.com/csx-protocol/csx-contracts/commit/3fe08003ac46d6e3256693209e04a9e58f8ead3e)):
+`_updateReward` stores `rewards[account][token] = earned(account, token)`, and `earned` already
+includes the stored rewards.
+
+```diff
+     function transfer(address,uint256) external { // @> reward crediting runs again even for a zero-value token transfer
+-        credit+=pending; }
++        credit=pending; } // FIX: assign the current reward; do not add it again
+```
+
+**Why it stops the exploit.** The run makes four zero-value `transfer` calls. On the original
+code each call does `credit += pending`, so credit goes 500, 1000, 1500, 2000 and
+`require(harmed, "reward stable")` passes because `credit > pending`. With the assignment,
+each call writes 500, credit stays 500, `harmed` is false, and `run()` reverts with
+`reward stable`. The revert rolls the state back: `credit` is 0 and `harmed` is false.
+Replaying the same four transfers on a fresh patched instance leaves `credit` at 500.
+
+**Provenance.** Shieldify C-01 recommended replacing `+=` with `=` in `_claimToCredit`,
+because `rewardOf()` already adds the stored `credit`. The team response in the report is
+that CSX removed the `credit` mapping and changed the reward update. That rewrite is
+commit 3fe0800 on `shieldify-audit-fixes`: `_claimToCredit` is gone, and `_updateReward`
+assigns `rewards = earned(...)`. The public `main` branch still has the original `+=`.
+The PoC models the add-again as `credit += pending`; the patch uses the shipped assignment.
+The TL;DR on this page says the team recommended the `+=` to `=` change; that recommendation
+is the auditors', and the shipped code is the rewrite above.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44004-c-01-malicious-users-can-steal-all-staking-rewards-from-stak.sol](patch/src/test/44004-c-01-malicious-users-can-steal-all-staking-rewards-from-stak.sol);
+[test/44004-c-01-malicious-users-can-steal-all-staking-rewards-from-stak_patch.sol](test/44004-c-01-malicious-users-can-steal-all-staking-rewards-from-stak_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: four transfers book credit 500, 1000, 1500, 2000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `reward stable`; after the same four transfers credit is 500 |
+| `test_patched_transferCreditsPendingOnce` (functionality) | PASS: the first transfer books 500; later transfers, including a non-zero amount, leave credit at 500 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed crediting. "Go to the fix" stops on the second transfer, which now
+assigns 500 instead of adding it.
+
 ## How to reproduce
 
 ```bash

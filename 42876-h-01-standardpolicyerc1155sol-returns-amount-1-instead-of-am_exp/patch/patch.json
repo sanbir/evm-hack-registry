@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return the ERC1155 order amount and require maker and taker amounts to match",
+  "summary": "`canMatchMakerAsk` now returns `makerAsk.amount` instead of hardcoded `1`, and matches only when `makerAsk.amount == takerBid.amount`. The exchange then transfers the full listed quantity for the quoted price, so a buyer of 10 units receives 10 rather than 1.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2022-10-blur",
+    "note": "Code4rena H-01 recommends that ERC1155 policies return and consider the order amount. Duplicate reports (#734, #715, #20) spell out the two-line change: require makerAsk.amount == takerBid.amount and return makerAsk.amount. Blur acknowledged the finding and shipped no code change, saying the policy would not be deployed. The PoC only models canMatchMakerAsk; the original contract's canMatchMakerBid is absent. Duplicate #246's sample returns makerBid.amount from canMatchMakerAsk; this patch returns makerAsk.amount."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42876-h-01-standardpolicyerc1155sol-returns-amount-1-instead-of-am.sol",
+      "patched": "patch/src/test/42876-h-01-standardpolicyerc1155sol-returns-amount-1-instead-of-am.sol"
+    }
+  ],
+  "test": "test/42876-h-01-standardpolicyerc1155sol-returns-amount-1-instead-of-am_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buyer only got 1 ERC1155",
+    "label": "Reverts with buyer only got 1 ERC1155: the policy returns 10, the buyer receives all 10 units, and the run's harm check rolls the match back"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 94,
+    "title": "Fix: canMatchMakerAsk returns makerAsk.amount",
+    "text": "The policy returns makerAsk.amount (10) instead of hardcoded 1. Both orders specify amount 10, so the new amount-equality check passes. BlurExchange then transfers 10 ERC1155 units for the 100 WETH price."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "Buyer approves full price",
+      "text": "Buyer approves the exchange for 100 WETH — the full order price for amount=10. The run starts as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "Buyer executes a match for amount=10 at full price",
+      "text": "Sell and buy orders both specify amount=10 and price=100 WETH. Exchange.execute is called."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 94,
+      "title": "Fix: policy returns amount 10",
+      "text": "canMatchMakerAsk returns makerAsk.amount, which is 10. The exchange transfers 10 ERC1155 units and still settles 100 WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "The under-delivery check reverts",
+      "text": "The run requires the buyer to have received only 1 unit. The buyer received 10, so require(..., \"buyer only got 1 ERC1155\") reverts and the whole match is rolled back: seller still holds 10 units, buyer still holds 100 WETH."
+    }
+  ]
+}

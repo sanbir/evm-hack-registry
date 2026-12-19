@@ -1,0 +1,13 @@
+--- a/test/42326-h-03-beneficiary-cant-get-fairsideconviction-nft-unless-they.sol
++++ b/test/42326-h-03-beneficiary-cant-get-fairsideconviction-nft-unless-they.sol
+@@ -143,8 +143,8 @@
+ 
+         emit TokensClaimed(msg.sender, tokenClaim, block.timestamp);
+ 
+-        // @> VULN: amount is the original vest, tokenClaim is only this claim, so a prior claim never releases the NFT
+-        if (amount == tokenClaim) {
++        // FIX: release the NFT when the original vest equals totalClaimed, which already includes this claim
++        if (amount == totalClaimed) {
+             uint256 tokenId = fsd.tokenizeConviction(0);
+             fairSideConviction.transferFrom(address(this), msg.sender, tokenId);
+         }

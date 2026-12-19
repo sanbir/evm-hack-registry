@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store second-slot multipliers immediately after the extra weights",
+  "summary": "`setWeights` now writes the second-slot multipliers at `i + moreThan4Tokens`, the layout Cyfrin recommended and QuantAMM shipped. For six tokens that is `[w5, w6, m5, m6, …]`, so `currentWeight(5)` reads `m6` from lane 3 instead of the zero padding, and a 1 token5 swap pays 1 token0.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/QuantAMMProtocol/QuantAMM-V1/commit/31636cf736e9f6eda09f569bceb4e8d9bd3137bb",
+    "note": "Cyfrin recommended `splitWeights[1][i + moreThan4Tokens] = weights[i4 + tokenLength]` and noted that `getNormalizedWeights` still assumed a stride of 4. QuantAMM shipped the write in 31636cf and the `getNormalizedWeights` reader update in 8a6b3b2. This PoC's `currentWeight` already reads `packedIndex + (totalTokens - 4)`, matching the swap-path reader, so only the write changes. `WeightedPoolFixed` in the original file uses the other layout (always stride 4) and is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44297-mismatch-in-multiplier-position-causes-incorrect-weight-calc.sol",
+      "patched": "patch/src/test/44297-mismatch-in-multiplier-position-causes-incorrect-weight-calc.sol"
+    }
+  ],
+  "test": "test/44297-mismatch-in-multiplier-position-causes-incorrect-weight-calc_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "token5 multiplier dropped",
+    "label": "Reverts with token5 multiplier dropped: the swap would pay 1 token0, the exploit's buggy-weight check fails, and the pool keeps its 10 token0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/44297-mismatch-in-multiplier-position-causes-incorrect-weight-calc.sol",
+    "line": 72,
+    "occurrence": 2,
+    "title": "Fix: m6 is stored next to w6, not at lane 5",
+    "text": "The second loop writes `slot1[i + moreThan4Tokens]`. For six tokens `moreThan4Tokens` is 2, so the second iteration stores m6 at lane 3. `currentWeight(5)` already reads `packedIndex + 2`, which is that lane."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/44297-mismatch-in-multiplier-position-causes-incorrect-weight-calc.sol",
+      "line": 171,
+      "title": "Same attack: six weights and six multipliers are submitted",
+      "text": "run() still sends [w, w, w, w, w, w, m, m, m, m, m, m] with w = 1e18/6 and m = 0.001e18."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/44297-mismatch-in-multiplier-position-causes-incorrect-weight-calc.sol",
+      "line": 72,
+      "occurrence": 2,
+      "title": "Fix: the second slot stores m6 at lane 3",
+      "text": "slot1[i + moreThan4Tokens] puts m5 at lane 2 and m6 at lane 3. The old write left those lanes as zero padding and parked the multipliers at lanes 4 and 5."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44297-mismatch-in-multiplier-position-causes-incorrect-weight-calc.sol",
+      "line": 173,
+      "title": "1 token5 is swapped for token0",
+      "text": "Five blocks have elapsed, so each live multiplier of 0.001e18 should add 0.005e18 to its weight."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/44297-mismatch-in-multiplier-position-causes-incorrect-weight-calc.sol",
+      "line": 89,
+      "title": "Token 5 reads lane 3, which now holds m6",
+      "text": "packedIndex is 1 and tokensInTokenWeights is 2. slot1[3] is m6, so token 5's weight is w + 0.005e18, the same as token 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/44297-mismatch-in-multiplier-position-causes-incorrect-weight-calc.sol",
+      "line": 101,
+      "title": "The swap would pay 1 token0",
+      "text": "amountOut is amountIn times wOut/wIn. Both weights moved by the same multiplier, so 1 token5 buys 1 token0 rather than 1.03."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44297-mismatch-in-multiplier-position-causes-incorrect-weight-calc.sol",
+      "line": 174,
+      "title": "The buggy-weight check reverts the run",
+      "text": "run() requires currentWeight(5) == w. Token 5 now includes its multiplier, so the require reverts with token5 multiplier dropped and the pool keeps its 10 token0."
+    }
+  ]
+}

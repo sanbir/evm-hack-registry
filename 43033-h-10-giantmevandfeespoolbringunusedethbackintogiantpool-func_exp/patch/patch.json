@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restore idleETH when unused ETH is brought back into the giant pool",
+  "summary": "`bringUnusedETHBackIntoGiantPool` now does `idleETH += _amount` after the vault burn, as Stakehouse did in lsd-contracts. The returned 4 ETH is idle capital again, so `totalRewardsReceived` stays 0 and the phantom-reward claim cannot pay out.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/stakehouse-dev/lsd-contracts/commit/3424bfb20b8802b44ef2b78ac7fc23c59101eabc",
+    "note": "C4 H-10 recommended `idleETH += _amounts[i]` before `burnLPTokensForETH`. That line would not compile: `_amounts[i]` is a `uint256[]`. Stakehouse's later GiantMevAndFeesPool (lsd-contracts initial commit 3424bfb) burns first, then adds each `_amounts[i][j]` to `idleETH`. The patch applies only that increment, reduced to the PoC's single `_amount`. The later rewrite's pause, reentrancy guard, and `updateAccumulatedETHPerLP` at the start of the function are left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43033-h-10-giantmevandfeespoolbringunusedethbackintogiantpool-func.sol",
+      "patched": "patch/src/test/43033-h-10-giantmevandfeespoolbringunusedethbackintogiantpool-func.sol"
+    }
+  ],
+  "test": "test/43033-h-10-giantmevandfeespoolbringunusedethbackintogiantpool-func_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "phantom rewards equal returned capital",
+    "label": "Reverts: totalRewardsReceived is 0 after bring-back, so the exploit's phantom-reward check fails and the pool keeps its 8 ETH"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/43033-h-10-giantmevandfeespoolbringunusedethbackintogiantpool-func.sol",
+    "line": 165,
+    "title": "Fix: returned ETH is recorded as idle again",
+    "text": "After the vault pays 4 ETH back, idleETH += _amount restores idleETH from 4 to 8. Balance and idleETH match, so totalRewardsReceived stays 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43033-h-10-giantmevandfeespoolbringunusedethbackintogiantpool-func.sol",
+      "line": 234,
+      "title": "Same attack: stake idle capital into the vault",
+      "text": "Both depositors have already deposited 4 ETH each. run() deploys 4 ETH to the staking funds vault — idleETH drops by 4 while the pool balance falls by the same amount."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43033-h-10-giantmevandfeespoolbringunusedethbackintogiantpool-func.sol",
+      "line": 237,
+      "title": "Bring unused ETH back into the giant pool",
+      "text": "Staking never commenced, so the pool burns its vault LP claim. The vault pays 4 ETH back into the pool balance."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/43033-h-10-giantmevandfeespoolbringunusedethbackintogiantpool-func.sol",
+      "line": 165,
+      "title": "Fix: idleETH is restored after the burn",
+      "text": "idleETH += 4 ETH. Balance is 8 and idleETH is 8, so totalRewardsReceived is 0 rather than the fabricated 4 ETH."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43033-h-10-giantmevandfeespoolbringunusedethbackintogiantpool-func.sol",
+      "line": 240,
+      "title": "The phantom-reward check reverts",
+      "text": "run() requires totalRewardsReceived to equal the returned 4 ETH. It is 0, so the require reverts with \"phantom rewards equal returned capital\". The stake, bring-back and claim are rolled back; the pool still holds both 4 ETH deposits."
+    }
+  ]
+}

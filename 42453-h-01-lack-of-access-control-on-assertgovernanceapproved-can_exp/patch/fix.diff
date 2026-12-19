@@ -1,0 +1,33 @@
+--- a/test/42453-h-01-lack-of-access-control-on-assertgovernanceapproved-can.sol
++++ b/test/42453-h-01-lack-of-access-control-on-assertgovernanceapproved-can.sol
+@@ -147,7 +147,7 @@
+         address sender,
+         address target,
+         bool emergency
+-    ) public {
++    ) public flashEnabled {
+         if (
+             IERC20(flashGovernanceConfig.asset).transferFrom(sender, address(this), flashGovernanceConfig.amount) &&
+             pendingFlashDecision[target][sender].unlockTime < block.timestamp
+@@ -207,6 +207,21 @@
+     function setEnforcement(bool enforce) public {
+         enforceLimitsActive[msg.sender] = enforce;
+     }
++
++    // FIX: only LimboDAO or a contract it has enabled may pull a flash-governance deposit.
++    mapping(address => bool) public governed;
++
++    function setGoverned(address[] calldata governables, bool[] calldata isGoverned) external onlySuccessfulProposal {
++        require(governables.length == isGoverned.length, "LIMBO: length mismatch");
++        for (uint256 i = 0; i < governables.length; i++) {
++            governed[governables[i]] = isGoverned[i];
++        }
++    }
++
++    modifier flashEnabled() {
++        require(msg.sender == DAO || governed[msg.sender], "LIMBO: EP");
++        _;
++    }
+ }
+ 
+ // ---------------------------------------------------------------------------

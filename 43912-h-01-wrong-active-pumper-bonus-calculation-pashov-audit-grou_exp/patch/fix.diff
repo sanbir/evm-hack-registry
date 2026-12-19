@@ -1,0 +1,11 @@
+--- a/test/43912-h-01-wrong-active-pumper-bonus-calculation-pashov-audit-grou.sol
++++ b/test/43912-h-01-wrong-active-pumper-bonus-calculation-pashov-audit-grou.sol
+@@ -38,7 +38,7 @@
+ 
+     function allocate(address contributor, uint256 bonus) external returns (uint256 paid) {
+         if (isActivePumper[contributor] && bonus > 0) {
+-            paid = bonus * (10000 + ACTIVE_PUMPERS_BONUS_PERCENTAGE) / 10000; // @> VULN: denominator 10000 turns the +3 bonus into 0.03%
++            paid = bonus * (100 + ACTIVE_PUMPERS_BONUS_PERCENTAGE) / 100; // FIX: denominator 100 treats the +3 bonus as 3 percent
+             // FIX: paid = bonus * (100 + ACTIVE_PUMPERS_BONUS_PERCENTAGE) / 100;
+         }
+         lastPaid = paid;

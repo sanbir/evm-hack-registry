@@ -1,0 +1,59 @@
+--- a/test/42551-h-02-dos-blacklisted-user-may-prevent-withdrawexcessrewards.sol
++++ b/test/42551-h-02-dos-blacklisted-user-may-prevent-withdrawexcessrewards.sol
+@@ -78,6 +78,7 @@
+     Pool[] public pools;
+     Receipt[] public receipts;
+     mapping(uint256 => mapping(uint256 => uint256)) public taxes; // poolId => rewardIdx => tax
++    mapping(address => mapping(address => uint256)) public claimable; // user => token => unpaid payout
+ 
+     constructor() {
+         owner = msg.sender;
+@@ -141,24 +142,42 @@
+         Pool storage pool = pools[receipt.poolId];
+ 
+         uint256[] memory rewards = _pendingRewards(receiptId);
+-        bool success = true;
+ 
++        // Close the receipt before payouts so a failed transfer cannot keep the deposit counted.
++        pool.totalDepositsWei -= receipt.amountDepositedWei;
++        receipt.withdrawn = true;
++
+         for (uint256 i = 0; i < rewards.length; i++) {
+             pool.rewardsWeiClaimed[i] += rewards[i];
+             pool.rewardFunding[i] -= rewards[i];
+             uint256 tax = (pool.taxPerCapita * rewards[i]) / 1000;
+             uint256 transferAmount = rewards[i] - tax;
+             taxes[receipt.poolId][i] += tax;
+-            success = success && MockERC20(pool.rewardTokens[i]).transfer(receipt.owner, transferAmount); // @> VULN: failed transfer (blacklist) bricks whole withdraw
++            _payOrCredit(pool.rewardTokens[i], receipt.owner, transferAmount); // FIX: failed payout is credited
+         }
+ 
+-        success = success && MockERC20(pool.depositToken).transfer(receipt.owner, receipt.amountDepositedWei);
+-        require(success, "Token transfer failed");
++        _payOrCredit(pool.depositToken, receipt.owner, receipt.amountDepositedWei);
++    }
+ 
+-        pool.totalDepositsWei -= receipt.amountDepositedWei;
+-        receipt.withdrawn = true;
++    /// @dev Push the tokens if the recipient can receive them; otherwise credit a later claim.
++    function _payOrCredit(address token, address to, uint256 amount) internal {
++        if (amount == 0) return;
++        bool ok;
++        try MockERC20(token).transfer(to, amount) returns (bool success) {
++            ok = success;
++        } catch {
++            ok = false;
++        }
++        if (!ok) claimable[to][token] += amount;
+     }
+ 
++    function claim(address token) external {
++        uint256 amount = claimable[msg.sender][token];
++        require(amount > 0, "nothing to claim");
++        claimable[msg.sender][token] = 0;
++        require(MockERC20(token).transfer(msg.sender, amount), "Token transfer failed");
++    }
++
+     function withdrawExcessRewards(uint256 poolId) external {
+         require(msg.sender == owner, "owner");
+         Pool storage pool = pools[poolId];

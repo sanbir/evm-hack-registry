@@ -1,0 +1,156 @@
+--- a/test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain.sol
++++ b/test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain.sol
+@@ -1275,7 +1275,7 @@
+         uint256 balanceForeign,
+         uint112 reserveNative,
+         uint112 reserveForeign
+-    ) internal {
++    ) internal virtual {
+         require(
+             balanceNative <= type(uint112).max &&
+                 balanceForeign <= type(uint112).max,
+@@ -1377,6 +1377,17 @@
+ 
+     // Denotes whether the queue system is active
+     bool public queueActive;
++
++    uint32 private constant _SYNTH_TWAP_PERIOD = 30 minutes;
++
++    struct SynthTwapObservation {
++        uint256 price0Cumulative;
++        uint256 price1Cumulative;
++        uint32 timestamp;
++        bool initialized;
++    }
++
++    mapping(IERC20 => SynthTwapObservation) private synthTwapObservation;
+ 
+     /* ========== CONSTRUCTOR ========== */
+ 
+@@ -1449,8 +1460,64 @@
+         wrapper = _wrapper;
+         synthFactory = _synthFactory;
+         router = _router;
++    }
++
++    function _update(
++        IERC20 foreignAsset,
++        uint256 balanceNative,
++        uint256 balanceForeign,
++        uint112 reserveNative,
++        uint112 reserveForeign
++    ) internal override {
++        super._update(
++            foreignAsset,
++            balanceNative,
++            balanceForeign,
++            reserveNative,
++            reserveForeign
++        );
++        if (balanceNative == 0 || balanceForeign == 0) return;
++        SynthTwapObservation storage obs = synthTwapObservation[foreignAsset];
++        uint32 ts = uint32(block.timestamp % 2**32);
++        if (obs.initialized && uint32(ts - obs.timestamp) < _SYNTH_TWAP_PERIOD)
++            return;
++        (uint256 price0, uint256 price1, ) = cumulativePrices(foreignAsset);
++        obs.price0Cumulative = price0;
++        obs.price1Cumulative = price1;
++        obs.timestamp = ts;
++        obs.initialized = true;
+     }
+ 
++    function _synthTwapReserves(
++        IERC20 foreignAsset
++    ) private view returns (uint256 reserveNative, uint256 reserveForeign) {
++        SynthTwapObservation storage obs = synthTwapObservation[foreignAsset];
++        (uint112 liveNative, uint112 liveForeign, uint32 lastTs) = getReserves(
++            foreignAsset
++        );
++        uint32 ts = uint32(block.timestamp % 2**32);
++        require(
++            obs.initialized && uint32(ts - obs.timestamp) >= _SYNTH_TWAP_PERIOD,
++            "VaderPoolV2: Synth TWAP not ready"
++        );
++        (uint256 price0, uint256 price1, ) = cumulativePrices(foreignAsset);
++        unchecked {
++            uint32 sinceLast = ts - lastTs;
++            if (sinceLast > 0 && liveNative != 0 && liveForeign != 0) {
++                price0 += ((uint256(liveForeign) << 112) / liveNative) * sinceLast;
++                price1 += ((uint256(liveNative) << 112) / liveForeign) * sinceLast;
++            }
++            uint32 elapsed = ts - obs.timestamp;
++            uint256 avgPrice0 = (price0 - obs.price0Cumulative) / elapsed;
++            reserveNative = liveNative;
++            reserveForeign = (uint256(liveNative) * avgPrice0) >> 112;
++        }
++        require(
++            reserveNative != 0 && reserveForeign != 0,
++            "VaderPoolV2: Synth TWAP not ready"
++        );
++    }
++
+     /*
+      * @dev Allows minting of synthetic assets corresponding to the {foreignAsset} based
+      * on the native asset amount deposited and returns the minted synth asset amount.
+@@ -1483,10 +1550,14 @@
+                 IERC20Extended(address(foreignAsset))
+             );
+ 
+-        (uint112 reserveNative, uint112 reserveForeign, ) = getReserves(
++        (uint112 liveNative, uint112 liveForeign, ) = getReserves(
+             foreignAsset
+         ); // gas savings
+ 
++        (uint256 reserveNative, uint256 reserveForeign) = _synthTwapReserves(
++            foreignAsset
++        );
++
+         amountSynth = VaderMath.calculateSwap(
+             nativeDeposit,
+             reserveNative,
+@@ -1496,10 +1567,10 @@
+         // TODO: Clarify
+         _update(
+             foreignAsset,
+-            reserveNative + nativeDeposit,
+-            reserveForeign,
+-            reserveNative,
+-            reserveForeign
++            liveNative + nativeDeposit,
++            liveForeign,
++            liveNative,
++            liveForeign
+         );
+ 
+         synth.mint(to, amountSynth);
+@@ -1535,10 +1606,14 @@
+         IERC20(synth).safeTransferFrom(msg.sender, address(this), synthAmount);
+         synth.burn(synthAmount);
+ 
+-        (uint112 reserveNative, uint112 reserveForeign, ) = getReserves(
++        (uint112 liveNative, uint112 liveForeign, ) = getReserves(
+             foreignAsset
+         ); // gas savings
+ 
++        (uint256 reserveNative, uint256 reserveForeign) = _synthTwapReserves(
++            foreignAsset
++        );
++
+         amountNative = VaderMath.calculateSwap(
+             synthAmount,
+             reserveForeign,
+@@ -1548,10 +1623,10 @@
+         // TODO: Clarify
+         _update(
+             foreignAsset,
+-            reserveNative - amountNative,
+-            reserveForeign,
+-            reserveNative,
+-            reserveForeign
++            liveNative - amountNative,
++            liveForeign,
++            liveNative,
++            liveForeign
+         );
+ 
+         nativeAsset.safeTransfer(to, amountNative);

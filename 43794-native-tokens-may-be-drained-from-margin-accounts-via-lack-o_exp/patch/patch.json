@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a non-zero command value on a swap that does not spend ETH",
+  "summary": "`execute` now checks the command value against the call, as Arkis did in PR #271. `swapExactTokensForTokens` spends no ETH, so a 10 ETH value reverts `MismatchedEthValue` and the router never receives the margin account's balance.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/2024-12-arkis-defi-prime-brokerage-securityreview.pdf",
+    "note": "Trail of Bits TOB-ARK-10 recommended that compliance validate the command value. The Detailed Fix Review records the issue Resolved in PR #271: CommandSafeExecutor now forwards `_cmd.value` to the compliance diamond, validators apply `refundEth` (`MismatchedEthValue` unless `msg.value` equals the amount the call spends) and return commands whose `value` the validator chose (0 for token swaps). The GitLab PR is not public; the live Account `0x8a6f1c00b2799e6e175b94865c68e3836683ff33` and compliance diamond `0x76D46cb4c5cA64ba5aDCf3376E4BD3B75f0e61D2` show that shipped path (`AbstractValidator.refundEth`). This PoC has no compliance diamond, so the patch applies the same rule inside `execute`: `swapExactTokensForTokens` must carry value 0."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43794-native-tokens-may-be-drained-from-margin-accounts-via-lack-o.sol",
+      "patched": "patch/src/test/43794-native-tokens-may-be-drained-from-margin-accounts-via-lack-o.sol"
+    }
+  ],
+  "test": "test/43794-native-tokens-may-be-drained-from-margin-accounts-via-lack-o_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "MismatchedEthValue",
+    "label": "Reverts with MismatchedEthValue: the margin account keeps its 10 ETH and the attacker receives nothing"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/43794-native-tokens-may-be-drained-from-margin-accounts-via-lack-o.sol",
+    "line": 41,
+    "title": "Fix: a 10 ETH value on the ERC-20 swap is rejected",
+    "text": "execute checks the command value against the payload. swapExactTokensForTokens spends no ETH, so value 10 ETH fails the check and reverts MismatchedEthValue. The router is never called, the margin account keeps 10 ETH, and the later sweep has nothing to send."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43794-native-tokens-may-be-drained-from-margin-accounts-via-lack-o.sol",
+      "line": 92,
+      "title": "Same attack: the margin account holds 10 ETH",
+      "text": "run() starts exactly as before. That balance is the leverage token the command will try to attach as value."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43794-native-tokens-may-be-drained-from-margin-accounts-via-lack-o.sol",
+      "line": 109,
+      "title": "execute is called with value 10 ETH and an ERC-20 swap payload",
+      "text": "The encoded command list still starts with value 0. The outer command value is 10 ETH, as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/43794-native-tokens-may-be-drained-from-margin-accounts-via-lack-o.sol",
+      "line": 41,
+      "title": "Fix: the ERC-20 swap is refused a non-zero value",
+      "text": "The new check sees swapExactTokensForTokens and value 10 ETH. It reverts MismatchedEthValue before the router is called. The margin account still holds 10 ETH and the attacker is not paid."
+    }
+  ]
+}

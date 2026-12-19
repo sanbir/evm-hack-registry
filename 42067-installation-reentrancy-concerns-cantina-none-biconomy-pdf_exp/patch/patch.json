@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Install session policies before enabling the session and its validator",
+  "summary": "`enableSessions` now runs the userOp, erc1271, and action policy enables first, then `$enabledSessions.add` and `$sessionValidators.enable`, as Rhinestone did in PR 102. A policy `initializeWithMultiplexer` callback can no longer pass `isValidSignature` while the session is half-installed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/erc7579/smartsessions/pull/102",
+    "note": "Cantina recommended moving `$enabledSessions.add()` and `$sessionValidators.enable()` to the end of installation. Rhinestone shipped that order in PR 102 (commit 8317c5f): userOp, erc1271, and action policies first, then the enabled-session write, then the validator. The patch applies that order to this PoC's SmartSessions.enableSessions. PR 102 also reordered `_enablePolicy` for a separate finding; that change is omitted because this model has no `_enablePolicy`."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42067-installation-reentrancy-concerns-cantina-none-biconomy-pdf.sol",
+      "patched": "patch/src/test/42067-installation-reentrancy-concerns-cantina-none-biconomy-pdf.sol"
+    }
+  ],
+  "test": "test/42067-installation-reentrancy-concerns-cantina-none-biconomy-pdf_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "erc1271",
+    "label": "Reverts with erc1271: no second module, the account keeps its 1000 USD"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/42067-installation-reentrancy-concerns-cantina-none-biconomy-pdf.sol",
+    "line": 108,
+    "title": "Fix: isValidSignature fails while the session is still unset",
+    "text": "initializeWithMultiplexer now runs before sessionEnabled is written. The callback asks isValidSignature, the sessionEnabled check returns FAIL, and installExecutor reverts with erc1271. The 1000 USD stays in the account."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/42067-installation-reentrancy-concerns-cantina-none-biconomy-pdf.sol",
+      "line": 171,
+      "title": "Same attack: the account is funded with 1000 USD",
+      "text": "run() starts as before. One limited session is about to be installed. A fair install would leave this 1000 USD in the account."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42067-installation-reentrancy-concerns-cantina-none-biconomy-pdf.sol",
+      "line": 173,
+      "title": "The account starts enableSessions",
+      "text": "The session's validator is a yes-signer and its userOp policy is the hook that calls back into this module."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/42067-installation-reentrancy-concerns-cantina-none-biconomy-pdf.sol",
+      "line": 86,
+      "title": "initializeWithMultiplexer now runs first",
+      "text": "PR 102 moved the policy enables ahead of the session-enabled write and the validator. sessionEnabled is still false and validatorOf is still empty when this external call starts."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42067-installation-reentrancy-concerns-cantina-none-biconomy-pdf.sol",
+      "line": 47,
+      "title": "The policy still calls the module",
+      "text": "initializeWithMultiplexer decodes the callback and calls installExecutor on it, the same as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42067-installation-reentrancy-concerns-cantina-none-biconomy-pdf.sol",
+      "line": 189,
+      "title": "The module asks the account to install it",
+      "text": "installExecutor is authorized only by isValidSignature. The session is not enabled yet, so that check cannot return the magic value."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/42067-installation-reentrancy-concerns-cantina-none-biconomy-pdf.sol",
+      "line": 144,
+      "title": "The account asks isValidSignature",
+      "text": "installExecutor requires the ERC-1271 magic value. That call is what reaches the sessionEnabled check while the session is still unset."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/42067-installation-reentrancy-concerns-cantina-none-biconomy-pdf.sol",
+      "line": 108,
+      "title": "Fix: isValidSignature returns FAIL",
+      "text": "sessionEnabled is still false, so isValidSignature returns FAIL. installExecutor reverts with erc1271. No second module is recorded, moduleCount stays 1, and the 1000 USD never leaves the account."
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear QI reward eligibility when a registration is released as failed",
+  "summary": "`releaseLockedTokens` now sets `qiRewardEligibilityByNodeId[nodeId] = false` on the failed path. `redeemAfterExpiry` then skips `ValidatorRewarder.claimRewards`, so a failed prevalidated QI stake is refunded without draining the rewarder.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://docs.benqi.fi/files/2024-12-11-cyfrin-benqi-ignite-v2.0.pdf",
+    "note": "Cyfrin recommended resetting qiRewardEligibilityByNodeId in Ignite.releaseLockedTokens. The report records BENQI fixed this in commit 0255923 and Cyfrin verified that QI rewards are no longer granted to failed registrations. The ignite-contracts repo is private; the public CodeHawks tree at https://github.com/Cyfrin/2025-01-benqi/blob/main/ignite/src/Ignite.sol shows the same assignment on the failed non-feePaid branch (line 609). This patch applies that write to the PoC's reduced releaseLockedTokens. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44251-zeeve-admin-could-drain-validatorrewarder-by-abusing-off-cha.sol",
+      "patched": "patch/src/test/44251-zeeve-admin-could-drain-validatorrewarder-by-abusing-off-cha.sol"
+    }
+  ],
+  "test": "test/44251-zeeve-admin-could-drain-validatorrewarder-by-abusing-off-cha_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "eligibility cleared",
+    "label": "Reverts with eligibility cleared: the failed node is no longer reward-eligible, redeem never runs, and ValidatorRewarder keeps its 1000 QI"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/44251-zeeve-admin-could-drain-validatorrewarder-by-abusing-off-cha.sol",
+    "line": 81,
+    "title": "Fix: failed release clears QI reward eligibility",
+    "text": "releaseLockedTokens writes qiRewardEligibilityByNodeId[nodeId] = false after recording the failure. The later redeemAfterExpiry check is then false, so claimRewards is not called."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/44251-zeeve-admin-could-drain-validatorrewarder-by-abusing-off-cha.sol",
+      "line": 121,
+      "title": "Same attack: register a prevalidated 1000 QI stake",
+      "text": "run() starts as before. The staker registers NodeID-Superpools1 with 1000 QI and a 28 day duration."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/44251-zeeve-admin-could-drain-validatorrewarder-by-abusing-off-cha.sol",
+      "line": 75,
+      "title": "The node is still marked QI-reward eligible",
+      "text": "registerWithPrevalidatedQiStake sets qiRewardEligibilityByNodeId, as in the vulnerable run. Eligibility is supposed to last only while the registration can still earn rewards."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44251-zeeve-admin-could-drain-validatorrewarder-by-abusing-off-cha.sol",
+      "line": 122,
+      "title": "Release the registration as failed",
+      "text": "releaseLockedTokens is called with failed=true, the on-chain result of a rejected BLS proof."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/44251-zeeve-admin-could-drain-validatorrewarder-by-abusing-off-cha.sol",
+      "line": 81,
+      "title": "Fix: eligibility is cleared on the failed path",
+      "text": "The new write sets qiRewardEligibilityByNodeId[nodeId] = false. The failed flag is still stored, so the staker can still redeem the locked QI."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44251-zeeve-admin-could-drain-validatorrewarder-by-abusing-off-cha.sol",
+      "line": 123,
+      "title": "The eligibility check reverts the run",
+      "text": "run() requires qiRewardEligibilityByNodeId to still be true after the failed release. The flag is false, so the call reverts with eligibility cleared. The whole run rolls back: the staker still holds 1000 QI, Ignite holds 0, and ValidatorRewarder keeps 1000 QI."
+    }
+  ]
+}

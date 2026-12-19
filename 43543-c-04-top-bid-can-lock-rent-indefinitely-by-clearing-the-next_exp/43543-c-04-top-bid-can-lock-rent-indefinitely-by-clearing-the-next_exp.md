@@ -79,6 +79,51 @@ The outbidder never takes the manager seat. Their 24 ether deposit is refunded, 
 
 Remove `cancelNextBid`, which is the first fix in the report, or keep an ordered list of bids and refund a bidder only when that bidder cancels their own bid. Do not let a fresh next bid displace a challenger and then disappear before K epochs.
 
+## Fix
+
+**Remove `cancelNextBid` so a next bid cannot be cleared before promotion.** The function is deleted from `AmAmm`. Storage layout, `bid`, `poke` and `harvest` are unchanged. This is the fix Bunni shipped ([biddog commit f779eec](https://github.com/Bunniapp/biddog/commit/f779eecfa9954476b6862fccf6aa4978e1299bd3), [PR #1](https://github.com/Bunniapp/biddog/pull/1)).
+
+```diff
+-    function cancelNextBid(address recipient) external returns (uint256 refund) {
+-        if (topBid.manager != address(0) && topBid.deposit / topBid.rent < K) revert BidLocked();
+-        require(msg.sender == nextBid.manager, "not next");
+-        refund = nextBid.deposit;
+-        // @> VULN: cancel clears the next bid before its K-epoch promotion, so the higher bidder never takes the seat
+-        nextBid.manager = address(0);
+-        nextBid.deposit = 0;
+-        nextBid.rent = 0;
+-        require(bidToken.transfer(recipient, refund), "refund");
+-    }
+```
+
+The patched copy of the PoC's `Exploit` still sends the same `cancelNextBid(address)` calldata. It goes through a one-function interface, because the patched contract no longer declares that function:
+
+```diff
+-        amAmm.cancelNextBid(address(this));
++        IAmAmmV1(address(amAmm)).cancelNextBid(address(this));
+```
+
+**Why it stops the exploit.** After the manager's 1.11 ether bid refunds the outbidder, `run()` calls `cancelNextBid`. The patched `AmAmm` has no function for that selector and no fallback, so the call reverts with empty data and `run()` reverts with it. The bid is unwound: the outbidder is still `nextBid.manager`, the 1000 fee tokens stay in `AmAmm`, and the manager's fee-token balance stays 0.
+
+**Provenance.** Pashov recommended removing `cancelNextBid`, or keeping an ordered list of bids. Bunni deleted `IAmAmm.cancelNextBid` and `AmAmm.cancelNextBid` in biddog commit f779eec. `bunni-v2` later switched its AmAmm integration to that library. The patch applies that removal to this PoC's reduced `AmAmm`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/43543-c-04-top-bid-can-lock-rent-indefinitely-by-clearing-the-next.sol](patch/src/test/43543-c-04-top-bid-can-lock-rent-indefinitely-by-clearing-the-next.sol);
+[test/43543-c-04-top-bid-can-lock-rent-indefinitely-by-clearing-the-next_patch.sol](test/43543-c-04-top-bid-can-lock-rent-indefinitely-by-clearing-the-next_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_cancel_next_bid_keeps_fees` (control, original code) | PASS: next bid cleared, outbidder refunded 24 ether, manager harvested 1000 fee tokens |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; outbidder still next, 1000 fee tokens remain in `AmAmm` |
+| `test_patched_bidPokeAndHarvestStillWork` (honest flow) | PASS: a 2 ether bid becomes next and refunds the previous 24 ether; the old `cancelNextBid` selector fails; after K epochs `poke` promotes the outbidder and `harvest` pays them 1000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `AmAmm`. "Go to the fix" stops on the `cancelNextBid` call, which now reverts.
+
 ## How to reproduce
 
 ```bash

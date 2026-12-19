@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Burn the LP token before decrementing idleETH",
+  "summary": "`withdrawETH` now burns `lpTokenETH` first and only then subtracts `_amount` from `idleETH`, matching Stakehouse's shipped `_withdrawETH`. The burn's reward hook still sees the pre-withdraw `idleETH`, so `totalRewardsReceived()` does not invent a phantom reward.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/stakehouse-dev/lsd-contracts/blob/main/contracts/liquid-staking/GiantPoolBase.sol",
+    "note": "Code4rena H-08 recommended moving `idleETH -= _amount` after `lpTokenETH.burn`. Stakehouse shipped that order in GiantPoolBase._withdrawETH: burn, then idleETH -= _amount, then send ETH. The patch applies that order to the PoC's withdrawETH. Layout, interface, and the control contract GiantMevAndFeesPoolFixed are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43031-h-08-function-withdraweth-from-giantmevandfeespool-can-steal.sol",
+      "patched": "patch/src/test/43031-h-08-function-withdraweth-from-giantmevandfeespool-can-steal.sol"
+    }
+  ],
+  "test": "test/43031-h-08-function-withdraweth-from-giantmevandfeespool-can-steal_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "userB should have profited beyond their own principal",
+    "label": "Reverts: userB gets only the 4 ETH principal back, so run() fails its profit check and the 2 ETH theft is rolled back"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/43031-h-08-function-withdraweth-from-giantmevandfeespool-can-steal.sol",
+    "line": 167,
+    "title": "Fix: the LP burn runs while idleETH still includes the withdrawal",
+    "text": "withdrawETH now burns lpTokenETH before touching idleETH. The burn's beforeTokenTransfer hook still sees idleETH = 8 ether against a pool balance of 8 ether, so totalRewardsReceived() reports 0 extra rewards. No phantom share is paid to userB."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 272,
+      "title": "Same attack: userA deposits 4 ETH",
+      "text": "userA deposits their pre-funded 4 ETH. idleETH = 4 ether, pool balance = 4 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 273,
+      "title": "userB deposits 4 ETH",
+      "text": "userB deposits their own 4 ETH. idleETH = 8 ether, pool balance = 8 ether, total LP supply = 8 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 278,
+      "title": "userB withdraws their own 4 ETH — once",
+      "text": "userB calls withdrawETH(4 ether) to redeem their own principal, the same single withdrawal as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/43031-h-08-function-withdraweth-from-giantmevandfeespool-can-steal.sol",
+      "line": 167,
+      "title": "Fix: the burn runs first",
+      "text": "lpTokenETH.burn fires the reward hook while idleETH is still 8 ether. totalRewardsReceived() is balance + claimed - idleETH = 8 + 0 - 8 = 0, so no phantom reward is booked."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/43031-h-08-function-withdraweth-from-giantmevandfeespool-can-steal.sol",
+      "line": 168,
+      "title": "idleETH is reduced only after the hook",
+      "text": "idleETH drops from 8 ether to 4 ether after the burn has finished. withdrawETH then pays userB their 4 ETH principal and nothing more."
+    },
+    {
+      "contract": "exploit",
+      "line": 283,
+      "title": "The profit check fails",
+      "text": "userB holds 4 ETH, equal to the deposit. require(userB.balance > 4 ether) reverts with \"userB should have profited beyond their own principal\", and the whole run is rolled back. The pool never pays the 2 ETH phantom reward."
+    }
+  ]
+}

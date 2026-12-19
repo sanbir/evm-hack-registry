@@ -119,6 +119,59 @@ sequenceDiagram
 + (creatorRecipients, creatorShares) = _getCreatorPaymentInfo(nft, tokenId); // no seller short-circuit
 ```
 
+## Fix
+
+**Decide isCreator from tokenCreator, not royalty recipients.** `_getFees` now looks up `tokenCreator` and sets `isCreator` only when that address is the seller. `_getCreatorPaymentInfo` still returns royalty recipients, but listing the seller among them no longer flips a secondary sale onto the creator-sale payout path. Storage layout and the external `getFees` interface stay the same. This is the fix Foundation shipped ([sponsor comment on the finding](https://github.com/code-423n4/2022-02-foundation-findings/issues/30#issuecomment-1060623733)).
+
+```diff
++    function tokenCreator(uint256 /*tokenId*/) external view returns (address payable) {
++        return payable(creator);
++    }
+...
+                 if (_recipients[i] != address(0)) {
+                     hasRecipient = true;
+-                    if (_recipients[i] == seller) {
+-                        return (_recipients, _bps, true); // @> VULN: seller-as-recipient ⇒ isCreator=true (steals ownerRev)
+-                    }
+                 }
+...
+-        bool isCreator;
+-        (creatorRecipients, creatorShares, isCreator) = _getCreatorPaymentInfo(nftContract, tokenId, seller);
++        bool isCreator = false;
++        // FIX: Foundation's shipped _getFees looks up tokenCreator instead of
++        // trusting the isCreator flag from royalty-recipient membership.
++        try MutableRoyaltiesNFT(nftContract).tokenCreator(tokenId) returns (address payable _creator) {
++            isCreator = _creator == seller;
++        } catch {}
++        (creatorRecipients, creatorShares,) = _getCreatorPaymentInfo(nftContract, tokenId, seller);
+...
+-        // Re-derive isCreator for assertions (seller-in-recipients).
+-        (,, isCreatorFlag) = _getCreatorPaymentInfo(nftContract, tokenId, seller);
++        // Re-derive isCreator the same way as _getFees (tokenCreator == seller).
++        try MutableRoyaltiesNFT(nftContract).tokenCreator(tokenId) returns (address payable _creator) {
++            isCreatorFlag = _creator == seller;
++        } catch {}
+```
+
+**Why it stops the exploit.** After the royalty rewrite, `getFees` still sees the seller in the recipient list, but `isCreator` is `tokenCreator == seller`, which is false. The secondary split therefore keeps `ownerRev = 8.5 ETH` on a 10 ETH sale. The PoC then hits `require(ic1, "flagged as creator sale")` and reverts, so the 10 ETH settlement never runs and the creator does not receive 9.5 ETH.
+
+**Provenance.** Foundation confirmed H-02 and described the shipped `_getFees` change: look up `ITokenCreator.tokenCreator`, set `isCreator = (_creator == seller)`, and stop taking `isCreator` from `_getCreatorPaymentInfo`. The auditors had recommended always calculating owner revenue separately from royalties. This reduction adds `tokenCreator` on `MutableRoyaltiesNFT` as the `ITokenCreator` stand-in. Later Foundation markets also treat a sole royalty recipient who is the seller as a creator sale; that later rule is not the 2022-02 shipped fix and is not applied here.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/42485-h-02-creators-can-steal-sale-revenue-from-owners-sales-code4.sol](patch/src/test/42485-h-02-creators-can-steal-sale-revenue-from-owners-sales-code4.sol); [test/42485-h-02-creators-can-steal-sale-revenue-from-owners-sales-code4_patch.sol](test/42485-h-02-creators-can-steal-sale-revenue-from-owners-sales-code4_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_creator_steals_secondary_sale_revenue` (control, original code) | PASS: seller 0, creator 9.5 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `flagged as creator sale`; seller, creator, and market balances stay 0 |
+| `test_patched_secondarySalePaysSellerAfterRoyaltyRewrite` (secondary sale still works) | PASS: after the seller is listed as a recipient, seller 8.5 ETH, creator 1 ETH, treasury 0.5 ETH |
+| `test_patched_creatorPrimarySaleStillPaysCreator` (creator sale still works) | PASS: creator receives 8.5 ETH, treasury 1.5 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed fee split. "Go to the fix" stops on `isCreator = _creator == seller` in the post-rug `getFees` call.
+
 ## How to reproduce
 
 ```bash

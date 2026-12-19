@@ -1,0 +1,10 @@
+--- a/test/42730-h-02-acceptcounteroffer-may-result-in-both-orders-being-fill.sol
++++ b/test/42730-h-02-acceptcounteroffer-may-result-in-both-orders-being-fill.sol
+@@ -73,6 +73,7 @@
+         require(msg.sender == order.maker, "Not your order");
+ 
+         bytes32 orderHash = hashOrder(order);
++        require(filledBy[orderHash] == address(0), "Order already filled");
+ 
+         // mark the order as cancelled
+         // FIX: require(filledBy[orderHash] == address(0), "already filled");

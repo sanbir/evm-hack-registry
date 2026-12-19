@@ -1,0 +1,11 @@
+--- a/test/43034-h-12-sender-transferring-giantmevandfeespool-tokens-can-afte.sol
++++ b/test/43034-h-12-sender-transferring-giantmevandfeespool-tokens-can-afte.sol
+@@ -179,7 +179,7 @@
+         // FIX: also scale down claimed[from] proportional to the transferred
+         //      share, or track claimed on a per-share basis.
+         _setClaimedToMax(to);
+-        from; // silence unused - the missing claimed[from] reduction is the bug
++        _setClaimedToMax(from); // FIX: scale claimed[from] to the remaining balance
+     }
+ 
+     function _setClaimedToMax(address _user) internal {

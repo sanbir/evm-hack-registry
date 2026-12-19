@@ -1,0 +1,66 @@
+--- a/test/43697-h-01-anyone-can-burn-any-nfts-of-other-users-in-the-material.sol
++++ b/test/43697-h-01-anyone-can-burn-any-nfts-of-other-users-in-the-material.sol
+@@ -5,7 +5,8 @@
+     (Shieldify H-01, 2023-07). SYNTHETIC, cheatcode-free.
+     burnObject(from, id, amount) calls super._burn with no msg.sender check.
+     A unique object tracks ownerOf. After the burn, ownerOf is address(0)
+-    and the holder's balance is 0. The fixed path requires msg.sender == from. */
++    and the holder's balance is 0. The patched path gates burns with the
++    craft-logic whitelist PHI shipped (onlyBurnWhitelist). */
+ 
+ contract Holder {}
+ 
+@@ -49,19 +50,36 @@
+ }
+ 
+ contract MaterialObject is ObjectBase {
++    // Whitelist mapping for CraftLogic/UGCCraftLogic contracts
++    mapping(address => bool) private _burnWhitelist;
++
++    error UnauthorizedCaller();
++
++    // Reduced model: the protocol constructor takes CraftLogic and UGCCraftLogic
++    // and writes them here. This PoC has no CraftLogic contract, and the deployer
++    // is the attacker, so the pin is the constructor argument rather than msg.sender.
++    constructor(address craftLogic) {
++        if (craftLogic == address(0)) revert UnauthorizedCaller();
++        _burnWhitelist[craftLogic] = true;
++    }
++
++    // Modifier to ensure function can only be called by whitelisted contract
++    modifier onlyBurnWhitelist() {
++        if (!_burnWhitelist[msg.sender]) revert UnauthorizedCaller();
++        _;
++    }
++
+     function mintObject(address to, uint256 tokenid, uint256 amount) external {
+         _mint(to, tokenid, amount);
+     }
+ 
+     // Function to burn an object
+-    function burnObject(address from, uint256 tokenid, uint256 amount) external {
+-        // @> VULN: no check that msg.sender is `from` or an approved operator. super._burn destroys any holder's object and ownerOf becomes address(0).
++    function burnObject(address from, uint256 tokenid, uint256 amount) external onlyBurnWhitelist {
+         super._burn(from, tokenid, amount);
+     }
+ 
+     // Function to burn a batch of objects
+-    function burnBatchObject(address from, uint256[] memory tokenids, uint256[] memory amounts) external {
+-        // @> VULN: same missing owner check on the batch path. Any caller can pass any `from`.
++    function burnBatchObject(address from, uint256[] memory tokenids, uint256[] memory amounts) external onlyBurnWhitelist {
+         super._burnBatch(from, tokenids, amounts);
+     }
+ }
+@@ -72,9 +90,11 @@
+     BurnedMarker public marker; // nonce 3
+ 
+     uint256 public constant TOKEN_ID = 7;
++    // Stand-in for CraftLogic. The reduced PoC does not deploy that contract.
++    address internal constant CRAFT_LOGIC = address(0xC0A7);
+ 
+     constructor() {
+-        material = new MaterialObject();
++        material = new MaterialObject(CRAFT_LOGIC);
+         holder = new Holder();
+         marker = new BurnedMarker();
+     }

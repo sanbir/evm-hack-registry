@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep a holder's referrer once it is set",
+  "summary": "`_mint` now ignores a later caller-chosen `referrer` when the recipient already has one, as Bunni shipped in ERC20Referrer. A 1 wei deposit to the victim can no longer move the 100 ether score from referrer A to referrer B.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Bunniapp/bunni-v2/commit/3694e8c64801fafa4b78c30bdc31c57b8669bde7",
+    "note": "Pashov recommended that the referrer be set by the user instead of changing on every mint. Bunni shipped that as PR #41 (pashov-fix/C-01): commit 3694e8c makes the referrer immutable once set (`if toReferrer { referrer := toReferrer }` in ERC20Referrer._mint). The same PR later added a Hub check that only the recipient may set a first referrer (commit 418cc71); this PoC's victim already has referrer A, so the patch applies only the _mint change. The PoC packs the referrer in the low 24 bits; the real contract uses the high 24 bits. BunniTokenFixed in the original file is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43540-c-01-any-referrer-can-steal-others-scores-pashov-audit-group.sol",
+      "patched": "patch/src/test/43540-c-01-any-referrer-can-steal-others-scores-pashov-audit-group.sol"
+    }
+  ],
+  "test": "test/43540-c-01-any-referrer-can-steal-others-scores-pashov-audit-group_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stolen",
+    "label": "Reverts with stolen: referrer A keeps the 100 ether score plus the 1 wei mint, referrer B's score stays 0, and the attacker is paid nothing"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/43540-c-01-any-referrer-can-steal-others-scores-pashov-audit-group.sol",
+    "line": 70,
+    "title": "Fix: the mint keeps the holder's existing referrer",
+    "text": "The victim already has referrer 0xA, so _mint replaces the caller-chosen 0xB with 0xA. The later score update adds the 1 wei to A instead of moving the 100 ether balance onto B, and the packed word is stored with referrer A."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43540-c-01-any-referrer-can-steal-others-scores-pashov-audit-group.sol",
+      "line": 166,
+      "title": "Same attack: referrer A holds the victim's 100 ether score",
+      "text": "run() starts as before. The victim was minted 100 shares with referrer 0xA. That score is the claimable reward."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43540-c-01-any-referrer-can-steal-others-scores-pashov-audit-group.sol",
+      "line": 168,
+      "title": "1 wei is deposited to the victim with referrer B",
+      "text": "deposit pulls 1 wei and mints it to the victim, not to the attacker, still passing referrer 0xB."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/43540-c-01-any-referrer-can-steal-others-scores-pashov-audit-group.sol",
+      "line": 128,
+      "title": "The hub pulls the 1 wei",
+      "text": "The deposit still costs 1 wei of the deposit asset. The hub then mints that wei to the victim."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/43540-c-01-any-referrer-can-steal-others-scores-pashov-audit-group.sol",
+      "line": 70,
+      "title": "Fix: the existing referrer 0xA is kept",
+      "text": "oldReferrer is 0xA, so the mint ignores referrer 0xB. The holder's packed referrer cannot be overwritten."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/43540-c-01-any-referrer-can-steal-others-scores-pashov-audit-group.sol",
+      "line": 81,
+      "title": "The 1 wei is added to referrer A's score",
+      "text": "Because the referrer did not change, scoreOf[0xA] grows by 1 wei. Referrer A is not reduced by the old 100 ether balance."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43540-c-01-any-referrer-can-steal-others-scores-pashov-audit-group.sol",
+      "line": 169,
+      "title": "Referrer A's score is still 100 ether plus 1 wei",
+      "text": "The victim's shares grew by the dust mint. The score stayed on referrer A."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43540-c-01-any-referrer-can-steal-others-scores-pashov-audit-group.sol",
+      "line": 171,
+      "title": "Referrer B claims a score of 0",
+      "text": "claim(0xB) still runs, but scoreOf[0xB] is 0, so the hub transfers 0 reward tokens. run() then requires score A to be 0, gets 100 ether plus 1 wei, and reverts with stolen. The 1 wei deposit is rolled back."
+    }
+  ]
+}

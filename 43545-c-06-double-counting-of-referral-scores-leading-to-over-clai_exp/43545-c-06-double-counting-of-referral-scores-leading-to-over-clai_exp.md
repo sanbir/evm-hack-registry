@@ -82,6 +82,42 @@ Referrer 2 receives 1.05 FEE. Referrer 1 was already paid 0.5 FEE for the same s
 
 Before adding `updatedToBalance` to the new referrer, set that referrer's `rewardDebt` so the incoming score does not earn the current index. The same settlement should run for the old referrer when its score is reduced.
 
+## Fix
+
+**Accrue the destination referrer before moving score onto it.** When `mint` changes an account's referrer, it now adds `updatedToBalance * acc / 1e18` to the new referrer's `rewardDebt` before that score is credited. The moved balance therefore cannot earn an index that was already distributed. Storage layout and the external interface are unchanged. This is the fix Bunni shipped for C-06 ([commit 4deb883](https://github.com/Bunniapp/bunni-v2/commit/4deb8830d8d9e7d14ee39b37db627fb404cfe222), [PR #45](https://github.com/Bunniapp/bunni-v2/pull/45)).
+
+```diff
+         if (toReferrer != referrer) {
++            // FIX: accrue the destination referrer before the incoming score is added,
++            // so that score cannot earn rewards already indexed (Bunni C-06).
++            rewardDebt[referrer] += updatedToBalance * acc / 1e18;
+             if (toBalance != 0) {
+-                // @> VULN: the depositor's existing score is taken off the old referrer and given to the new one before that referrer's rewards are settled
++                // The depositor's existing score moves to the new referrer after that settlement.
+                 scoreOf[toReferrer] -= toBalance;
+                 totalScore -= toBalance;
+                 scoreOf[referrer] += updatedToBalance;
+                 totalScore += updatedToBalance;
+```
+
+**Why it stops the exploit.** After the 1 FEE distribution, `acc` is 0.5 FEE per 1 FEE of score and referrer 2 still has a score of 1 FEE. The switch mint adds 1.1 FEE of score to referrer 2. The new write sets `rewardDebt[2]` to 0.55 FEE first, so `claimReferralRewards(2)` pays `2.1 * 0.5 - 0.55 = 0.5` FEE instead of 1.05 FEE. `run()` then requires `taken == 1.05 ether` and reverts with `overclaim`. The extra 0.55 FEE stays in the reward contract.
+
+**Provenance.** Pashov recommended processing the destination referrer's rewards before transferring the score. Bunni's C-06 fix accrues the new referrer at its current score and checkpoints `referrerRewardPerTokenPaid` to the current index before `_mint` adds the incoming balance (`_beforeMintWithReferrer` in commit 4deb883). After C-01 the referrer is immutable once set, so that hook only runs when the stored referrer is 0; this PoC still allows a later switch, so the same accrual runs whenever `mint` moves score onto a different referrer. The PoC stores `rewardDebt` rather than an unclaimed bucket, so the equivalent write is the `rewardDebt` increment above. `BunniTokenFixed` is left as the original control.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/43545-c-06-double-counting-of-referral-scores-leading-to-over-clai.sol](patch/src/test/43545-c-06-double-counting-of-referral-scores-leading-to-over-clai.sol); [test/43545-c-06-double-counting-of-referral-scores-leading-to-over-clai_patch.sol](test/43545-c-06-double-counting-of-referral-scores-leading-to-over-clai_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_referrer2_claims_moved_score_twice` (control, original code) | PASS: referrer 2 claims 1.05 FEE and holds a 2.1 FEE score |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `overclaim`; exploit holds 0 FEE, reward contract keeps 0.55 FEE, depositor keeps 1 FEE |
+| `test_patched_switchPaysFairShare` (functionality) | PASS: referrer 1 still claims 0.5 FEE; after the switch referrer 2 claims 0.5 FEE, not 1.05 FEE |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed token. "Go to the fix" stops on the `rewardDebt` write that runs when the score moves onto referrer 2.
+
 ## How to reproduce
 
 ```bash

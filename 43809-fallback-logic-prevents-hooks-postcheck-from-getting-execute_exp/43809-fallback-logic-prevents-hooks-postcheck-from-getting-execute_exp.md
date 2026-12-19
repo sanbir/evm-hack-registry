@@ -89,6 +89,56 @@ The account loses 100 NXT. The hook was installed to reject that transfer and it
 
 Do not `return` from inside the fallback assembly. Copy `returndata` to memory, call `postCheck`, then return the copied bytes. The review points at Kernel.sol lines 178-215 for that shape. Biconomy applied it in PR 183.
 
+## Fix
+
+**Return fallback handler bytes so withHook can run postCheck.** `NexusAccount.fallback` copies the handler returndata into a memory `bytes` value and returns it from Solidity. `withHook` then runs `postCheck`. Storage layout is unchanged. The constructor, hook, and handler stay the same. This is the fix Biconomy shipped ([PR 183](https://github.com/bcnmy/nexus/pull/183)).
+
+```diff
+-    fallback() external payable withHook {
++    // FIX: return the handler bytes from Solidity so withHook's postCheck runs
++    // (Biconomy Nexus PR 183). An assembly `return` would exit the call first.
++    fallback(bytes calldata) external payable withHook returns (bytes memory result) {
+         address handler_ = handler;
+         if (handler_ != address(0)) {
+             assembly {
+                 calldatacopy(0, 0, calldatasize())
+                 mstore(calldatasize(), shl(96, caller()))
+                 if iszero(call(gas(), handler_, callvalue(), 0, add(calldatasize(), 20), 0, 0)) {
+                     returndatacopy(0, 0, returndatasize())
+                     revert(0, returndatasize())
+                 }
++                let n := returndatasize()
++                result := mload(0x40)
++                mstore(result, n)
++                returndatacopy(add(result, 0x20), 0, n)
++                mstore(0x40, add(add(result, 0x20), n))
+             }
+-            // @> VULN: assembly return ends the call, so withHook's postCheck never runs
+-            assembly {
+-                return(0, returndatasize())
+-            }
+         }
+     }
+```
+
+**Why it stops the exploit.** The handler still `transferFrom`s 100 NXT, but fallback no longer exits the call with assembly `return`. `withHook` reaches `postCheck`, the hook sees the balance below the 100 NXT snapshot, and the call reverts with `post`. `run()` then reverts with `fallback`. The account keeps 100 NXT and the exploit holds 0.
+
+**Provenance.** Spearbit recommended caching returndata, calling `postCheck`, then returning the cached bytes, and pointed at Kernel.sol. Biconomy's PR 183 kept `withHook` on fallback, stopped the assembly `return`, and returned the handler bytes so the modifier's `postCheck` runs. The patch applies that shipped shape to this PoC's `NexusAccount`. `NexusAccountFixed`, already in the file for the control test, is unchanged.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/43809-fallback-logic-prevents-hooks-postcheck-from-getting-execute.sol](patch/src/test/43809-fallback-logic-prevents-hooks-postcheck-from-getting-execute.sol); [test/43809-fallback-logic-prevents-hooks-postcheck-from-getting-execute_patch.sol](test/43809-fallback-logic-prevents-hooks-postcheck-from-getting-execute_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_fallback_return_skips_postcheck_and_drains` (control, original code) | PASS: exploit holds 100 NXT, account holds 0, `postRan` is false |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `fallback`; account still holds 100 NXT, exploit holds 0 |
+| `test_patched_fallbackStillReturnsHandlerBytes` (honest fallback) | PASS: handler bytes returned, `preCheck` and `postCheck` both run, 100 NXT stays on the account |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed account. "Go to the fix" stops on `withHook`'s `postCheck`, which now runs and reverts.
+
 ## How to reproduce
 
 ```bash

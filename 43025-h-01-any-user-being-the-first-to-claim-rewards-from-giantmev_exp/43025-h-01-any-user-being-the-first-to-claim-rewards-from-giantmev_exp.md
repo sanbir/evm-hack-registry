@@ -168,6 +168,57 @@ overwriting it with the last payout amount:
     }
 ```
 
+## Fix
+
+**Add each payout to the user's cumulative claimed total.** `claimRewards` now
+writes `claimed[msg.sender][LP_TOKEN] += due` instead of overwriting the
+checkpoint with the amount just paid. Storage layout and the external interface
+are unchanged.
+
+```diff
+             // FIX: claimed[msg.sender][LP_TOKEN] += due;  (or `= accumulatedETHPerLPShare * balance / PRECISION`)
+-            claimed[msg.sender][LP_TOKEN] = due;
++            claimed[msg.sender][LP_TOKEN] += due;
+             totalClaimed += due;
+```
+
+**Why it stops the exploit.** After cycle 2, A's second 5 ETH payout now raises
+`claimed[A]` from 5 ETH to 10 ETH. Cycle 3 then computes `due = 15 - 10 = 5`
+ETH, the fair share, rather than `15 - 5 = 10` ETH. `run()` requires that third
+claim to pay 10 ETH, so it reverts with `HARM: A's third claim paid double the
+fair 5 ETH share` and the run is rolled back. Replaying the same three cycles
+without that check, A collects 15 ETH and B can still claim the remaining 15 ETH.
+
+**Provenance.** Finding 43025 is Code4rena H-01
+([report](https://code4rena.com/reports/2022-11-stakehouse)), whose recommended
+mitigation is to rework `accumulatedETHPerLPShare` and `claimed`. This PoC
+reproduces the `claimed = due` overwrite on
+`SyndicateRewardsProcessor._distributeETHRewardsToUserForToken`. H-09 in the
+same report recommends `claimed[_user][_token] += due`. The sponsor confirmed
+both findings. No public mitigation commit was found: the contest repository
+and `stakehouse-dev/lsd-arena` still assign `claimed = due`. The Remediation
+section above attributes `+= due` to "the report"; that line is H-09's
+recommendation, applied here to the reduction.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/43025-h-01-any-user-being-the-first-to-claim-rewards-from-giantmev.sol](patch/src/test/43025-h-01-any-user-being-the-first-to-claim-rewards-from-giantmev.sol);
+[test/43025-h-01-any-user-being-the-first-to-claim-rewards-from-giantmev_patch.sol](test/43025-h-01-any-user-being-the-first-to-claim-rewards-from-giantmev_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: A extracts 20 ETH across 3 claims; pool left with 12 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts on the third-claim check; replay pays A 15 ETH and B 15 ETH |
+| `test_patched_repeatedClaimsPayFairShare` (honest repeated claims) | PASS: A and B each receive 5 ETH per cycle, 15 ETH total |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the second claim, where
+`claimed[A]` is increased to 10 ETH.
+
 ## How to reproduce
 
 ```bash

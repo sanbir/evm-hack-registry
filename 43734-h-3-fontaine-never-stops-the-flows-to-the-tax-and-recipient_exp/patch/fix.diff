@@ -1,0 +1,37 @@
+--- a/test/43734-h-3-fontaine-never-stops-the-flows-to-the-tax-and-recipient.sol
++++ b/test/43734-h-3-fontaine-never-stops-the-flows-to-the-tax-and-recipient.sol
+@@ -87,6 +87,15 @@
+         balanceOf[outflowTo[from]] += toRecipient;
+         balanceOf[taxPool] += toTax;
+     }
++
++    /// @dev SuperToken-style transfer used by terminateUnlock to forward the
++    ///      reclaimed buffer. The original mock had no transfer.
++    function transfer(address to, uint256 amount) external returns (bool) {
++        require(balanceOf[msg.sender] >= amount, "bal");
++        balanceOf[msg.sender] -= amount;
++        balanceOf[to] += amount;
++        return true;
++    }
+ }
+ 
+ /// @dev Reduced Fontaine — initialize opens flows and never stops them.
+@@ -117,7 +126,17 @@
+         // (and stops the tax flow) then forwards residual buffer to recipient/tax.
+     }
+ 
+-    // Intentionally NO stop / reclaim function — that is the bug.
++    /// @dev Protocol fix (superfluid-finance/fluid PR #8): stop the flows so the
++    ///      Superfluid deposit buffer is returned, then forward the leftover.
++    ///      This reduction has no unlockPeriod/endDate, so the 1-day early-end
++    ///      window is omitted; stopFlow is the mock's close for both streams.
++    function terminateUnlock() external {
++        FLUID.stopFlow(recipient);
++        uint256 leftoverBalance = FLUID.balanceOf(address(this));
++        if (leftoverBalance > 0) {
++            FLUID.transfer(recipient, leftoverBalance);
++        }
++    }
+ }
+ 
+ /// @dev Tax pool / recipient placeholders.

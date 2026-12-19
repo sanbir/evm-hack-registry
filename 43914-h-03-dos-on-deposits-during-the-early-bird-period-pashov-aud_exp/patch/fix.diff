@@ -1,0 +1,16 @@
+--- a/test/43914-h-03-dos-on-deposits-during-the-early-bird-period-pashov-aud.sol
++++ b/test/43914-h-03-dos-on-deposits-during-the-early-bird-period-pashov-aud.sol
+@@ -103,10 +103,10 @@
+     }
+ 
+     function deposit(uint256 inputTokenAmount) external {
+-        // @> VULN: early-bird depositPrice is the launch ratio, so a moved spot fails the slippage check
+-        uint256 depositPrice = 1e18 / INITIAL_RATIO;
++        // FIX: size LP from the live pool ratio, including during early bird, so addLiquidity matches spot
++        uint256 depositPrice = 1e18 * pool.inputReserve() / pool.ultiReserve();
+         if (block.timestamp >= launchTimestamp + EARLY_BIRD_PRICE_DURATION) {
+-            depositPrice = pool.spotUltiPerInput() / 1e18;
++            depositPrice = 1e18 * pool.inputReserve() / pool.ultiReserve();
+         }
+         uint256 inputTokenForLP = (inputTokenAmount * LP_CONTRIBUTION_PERCENTAGE) / 100;
+         uint256 ultiForLP = inputTokenForLP * 1e18 / depositPrice;

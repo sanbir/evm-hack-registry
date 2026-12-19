@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the expected ULTI output by 1e18 instead of 18",
+  "summary": "`swapInputForUlti` now computes `expectedUltiAmountWithoutSlippage` as `inputAmountToSwap * 1e18 / twap`. On the 100-token reserve swap at a 1e18 TWAP the internal floor is 99.01 ULTI, so the sandwiched fill of 0.001 ULTI reverts with `slippage`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xf576e1f09e2eb4992d5ffdf68bec4ea489fa417d#code",
+    "note": "Pashov C-01 recommends multiplying by 1e18 instead of 18. The deployed ULTI token at 0xf576e1f09e2eb4992d5ffdf68bec4ea489fa417d computes expectedUltiAmountWithoutSlippage = inputAmountToSwap * 1e18 / twap. The GitHub repo ulti-org/ulti-protocol-contract is no longer public; the November report lists fixes-review commit f603232cdb5f06bea18ccf2c69f4479d71449871. The live contract also raised MAX_SWAP_SLIPPAGE_BPS from 99 to 132 for H-02; that is a separate finding and is not applied here. The PoC pool has no fee, and swapFixed already used the 1e18 scale as the control."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43910-c-01-critical-precision-loss-in-slippage-protection-calculat.sol",
+      "patched": "patch/src/test/43910-c-01-critical-precision-loss-in-slippage-protection-calculat.sol"
+    }
+  ],
+  "test": "test/43910-c-01-critical-precision-loss-in-slippage-protection-calculat_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "slippage",
+    "label": "Reverts with slippage: the 0.001 ULTI fill is below the 99.01 ULTI floor, and the vault keeps its 100 input tokens"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/43910-c-01-critical-precision-loss-in-slippage-protection-calculat.sol",
+    "line": 104,
+    "title": "Fix: expected ULTI is scaled by 1e18",
+    "text": "expectedUltiAmountWithoutSlippage = 100e18 * 1e18 / 1e18 = 100e18. The 0.99 percent floor is then 99.01 ULTI, not 1782 wei."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43910-c-01-critical-precision-loss-in-slippage-protection-calculat.sol",
+      "line": 156,
+      "title": "Same attack: the attacker records their input balance",
+      "text": "run() starts as before. Profit would be the increase in the attacker's input-token balance from this point."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/43910-c-01-critical-precision-loss-in-slippage-protection-calculat.sol",
+      "line": 62,
+      "title": "A huge input buy still drains ULTI out of the pool",
+      "text": "The front-run is unchanged. Constant-product reserves move from 10000 and 10000 to a few dozen ULTI against a much larger input reserve."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43910-c-01-critical-precision-loss-in-slippage-protection-calculat.sol",
+      "line": 159,
+      "title": "The vault still tries to swap its 100 token reserve",
+      "text": "minUltiAmount is 1 and the TWAP is still 1e18. The caller-supplied minimum is below the internal floor, so the internal check is what matters."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/43910-c-01-critical-precision-loss-in-slippage-protection-calculat.sol",
+      "line": 104,
+      "title": "Fix: expected output uses the 1e18 scale",
+      "text": "100e18 * 1e18 / 1e18 = 100e18. The vulnerable product was 1800 wei."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/43910-c-01-critical-precision-loss-in-slippage-protection-calculat.sol",
+      "line": 106,
+      "title": "The internal floor is 99.01 ULTI",
+      "text": "minUltiAmountInternal = 100e18 * 9901 / 10000 = 99.01e18. The caller asked for 1 wei, so the effective minimum is 99.01 ULTI."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/43910-c-01-critical-precision-loss-in-slippage-protection-calculat.sol",
+      "line": 93,
+      "title": "The 0.001 ULTI fill reverts with slippage",
+      "text": "The skewed pool still pays 0.001 ULTI, which is below 99.01 ULTI. require(..., \"slippage\") fails, the swap is rolled back, and the vault keeps its 100 input tokens."
+    }
+  ]
+}

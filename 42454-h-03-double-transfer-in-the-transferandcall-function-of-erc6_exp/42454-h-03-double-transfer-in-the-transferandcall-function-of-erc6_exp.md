@@ -65,3 +65,36 @@ Direct double debit on every Flan `transferAndCall`.
 - Repo: code-423n4/2022-01-behodler `contracts/ERC677/ERC677.sol`
 
 Taxonomy: `[[wrong-condition]]` · `[[direct-drain]]` · `severity/high` · `sector/dex`
+
+## Fix
+
+**Transfer `_value` once in `ERC677.transferAndCall`.** `transferAndCall` now moves `_value` with a single `_transfer(msg.sender, _to, _value)` and then runs the ERC677 callback. Storage layout and the external interface are unchanged. This is the fix Behodler shipped ([limbo PR #3](https://github.com/Behodler/limbo/pull/3)).
+
+```diff
+     function transferAndCall(address _to, uint256 _value, bytes memory _data) public returns (bool success) {
+-        super.transfer(_to, _value);
+-        _transfer(msg.sender, _to, _value); // @> VULN: second transfer of the same _value — double debit
+-        // FIX: remove the line above; super.transfer already moved the tokens.
++        _transfer(msg.sender, _to, _value); // FIX: transfer _value once (Behodler/limbo#3)
+         if (isContract(_to)) {
+             contractFallback(_to, _value, _data);
+         }
+```
+
+**Why it stops the exploit.** The recorded run calls `transferAndCall` for 100 FLN. On the original code that call debits the sender twice, so the Exploit drops from 1000 FLN to 800 and the receiver holds 200. With the fix the same call moves 100 FLN once. The run then hits `require(senderBefore - senderAfter == AMOUNT * 2, "double debit")`, which reverts, so the whole `run()` is rolled back: the Exploit keeps 1000 FLN and the receiver holds 0.
+
+**Provenance.** Code4rena recommended removing the extra `_transfer` and keeping `super.transfer` ([H-03](https://code4rena.com/reports/2022-01-behodler)). Behodler confirmed the issue and shipped [Behodler/limbo#3](https://github.com/Behodler/limbo/pull/3), which replaces both transfer lines with `_transfer(_msgSender(), _to, _value)` and also changes the callback from `msg.sender` to `_msgSender()`. This PoC's reduced `ERC677` has no `Context`/`_msgSender()`, so the patch applies the transfer change as `_transfer(msg.sender, _to, _value)` and leaves `contractFallback` on `msg.sender`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/42454-h-03-double-transfer-in-the-transferandcall-function-of-erc6.sol](patch/src/test/42454-h-03-double-transfer-in-the-transferandcall-function-of-erc6.sol); [test/42454-h-03-double-transfer-in-the-transferandcall-function-of-erc6_patch.sol](test/42454-h-03-double-transfer-in-the-transferandcall-function-of-erc6_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_transferAndCallDebitsTwice` (control, original code) | PASS: sender 1000 → 800 FLN, receiver 200 FLN |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `double debit`; Exploit keeps 1000 FLN, receiver holds 0 |
+| `test_patched_transferAndCallMovesOnce` (functionality) | PASS: `transferAndCall` of 100 FLN moves 100 once, callback sees 100, plain `transfer` still moves once |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `transferAndCall`. "Go to the fix" stops on the single `_transfer` that now moves `_value` once.

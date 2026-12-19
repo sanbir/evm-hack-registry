@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Raise pump swap slippage from 99 bps to 132 bps",
+  "summary": "`MAX_SWAP_SLIPPAGE_BPS` is 132, the value the deployed ULTI token uses. On a 1000 ULTI quote the internal floor is 986.8, so a 1 percent pool fee that returns 990 clears the check and `pump` completes.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xf576e1f09e2eb4992d5ffdf68bec4ea489fa417d#code",
+    "note": "Pashov H-02 recommends a maximum slippage high enough to cover the 1 percent pool fee, TWAP-spot divergence, swap size, and possible future protocol fees. The deployed ULTI token at 0xf576e1f09e2eb4992d5ffdf68bec4ea489fa417d sets MAX_SWAP_SLIPPAGE_BPS = 132 (1.32 percent) in ULTIShared.sol. The GitHub repo ulti-org/ulti-protocol-contract is no longer public; the November report lists fixes-review commit f603232cdb5f06bea18ccf2c69f4479d71449871. The PoC control contract uses 200 bps; this patch uses the shipped 132. The sibling C-01 1e18 quote is already in this PoC and is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43913-h-02-dos-on-the-pump-function-due-to-excessively-low-slippag.sol",
+      "patched": "patch/src/test/43913-h-02-dos-on-the-pump-function-due-to-excessively-low-slippag.sol"
+    }
+  ],
+  "test": "test/43913-h-02-dos-on-the-pump-function-due-to-excessively-low-slippag_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bps",
+    "label": "Reverts with bps: the cap is 132, pump accepts the 990 fill, and the exploit's check that the cap is still 99 fails"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 80,
+    "title": "Fix: the internal floor uses 132 bps",
+    "text": "minUltiAmountInternal = 1000e18 * (10000 - 132) / 10000 = 986.8e18. The 1 percent pool fee still returns 990e18, which is above that floor, so the require on the swap output passes."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Same run: the pump is allowed to spend its input",
+      "text": "run() starts as before. The pump already holds 1000 of the input token."
+    },
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "The internal floor is now 986.8",
+      "text": "Expected output is still 1000. 132 bps of slippage leaves a minimum of 986.8, not 990.1."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "Call pump with a user minimum of 1",
+      "text": "The internal floor is still the one that binds. The caller asked for 1."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 80,
+      "title": "Fix: min out keeps 132 bps of room",
+      "text": "10000 minus 132 is applied to the fair quote. That is wider than the 100 bps pool fee."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 85,
+      "title": "The swap returns 990 and the require passes",
+      "text": "A 1 percent fee on 1000 is 990. 990 is above 986.8, so pump completes and the pump holds 990 ULTI."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "The 99 bps check reverts the run",
+      "text": "run() requires MAX_SWAP_SLIPPAGE_BPS to still be 99. It is 132, so require(..., \"bps\") fails and the whole run is rolled back."
+    }
+  ]
+}

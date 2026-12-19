@@ -1,0 +1,19 @@
+--- a/test/43029-h-06-bringunusedethbackintogiantpool-can-cause-stuck-ether-f.sol
++++ b/test/43029-h-06-bringunusedethbackintogiantpool-can-cause-stuck-ether-f.sol
+@@ -131,11 +131,11 @@
+     // ============================================================
+     function bringUnusedETHBackIntoGiantPool(StakingFundsVault _vault, uint256 _amount) external {
+         _vault.burnLPTokensForETH(_amount);
+-        // @> VULN: idleETH is NEVER incremented here. The ETH the vault just
+-        // paid back is now sitting in this contract's balance, but `idleETH`
+-        // (the only variable `withdrawETH` checks) still reflects the OLD,
+-        // lower value from `depositETHForStakingViaVault`'s `idleETH -= _amount`.
+-        // FIX (per report): `idleETH += _amount;`
++        // FIX: credit the ETH the vault just paid back as idle again.
++        // Stakehouse's post-audit GiantMevAndFeesPool does idleETH += _amounts[i][j]
++        // after burnLPTokensForETH, so withdrawETH can see the returned ETH.
++        idleETH += _amount;
++        // withdrawETH's idleETH gate now matches the ETH sitting in the pool.
+     }
+ 
+     // ============================================================

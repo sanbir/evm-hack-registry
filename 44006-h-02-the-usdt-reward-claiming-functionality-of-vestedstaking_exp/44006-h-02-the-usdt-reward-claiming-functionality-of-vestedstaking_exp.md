@@ -82,6 +82,35 @@ sequenceDiagram
 
 Apply the invariant before mutating state: accrue interest before adding principal; reject duplicate signers; use checked casts and bounded lengths; validate token/target/DAO identities; use `nonReentrant`; enforce slippage and fee equality; and validate the canonical authority or ownership relationship described by the report.
 
+## Fix
+
+**Snapshot the vester USDT balance before measuring the claim.** `claimRewards` now sets `beforeBalance` from `vesterBalance` instead of `contractBalance`. Storage layout and the external interface are unchanged. This is the snapshot CSX shipped in the fixes-review commit ([VestedStaking.sol at 3d1ddc42](https://github.com/csx-protocol/csx-contracts/blob/3d1ddc42ffd920c2fef968e122d641eb31590aa9/contracts/CSX/VestedStaking.sol)): `beforeBalance = IUSDT_TOKEN.balanceOf(msg.sender)`.
+
+```diff
+-contract VestedStaking { uint256 public contractBalance=1001; uint256 public vesterBalance=2; bool public claimBlocked; function claimRewards() external { uint256 beforeBalance=contractBalance; uint256 usdtAmount=1000;
++contract VestedStaking { uint256 public contractBalance=1001; uint256 public vesterBalance=2; bool public claimBlocked; function claimRewards() external { uint256 beforeBalance=vesterBalance; uint256 usdtAmount=1000;
+         // @> usdtAmount = IERC20(usdt).balanceOf(msg.sender) - beforeBalance;
+         if(vesterBalance<beforeBalance) claimBlocked=true; } }
+```
+
+**Why it stops the exploit.** The reduction marks the claim blocked when `vesterBalance` (2) is below `beforeBalance`. With `beforeBalance` taken from the contract's 1001, that check fires. After the fix, `beforeBalance` is 2, `2 < 2` is false, and `claimBlocked` stays false. `Exploit.run()` then hits `require(harmed, "claim not blocked")` and reverts, so no blocked flag is stored.
+
+**Provenance.** Shieldify H-02 recommended fetching `msg.sender`'s USDT balance instead of the contract's ([CSX Security Review](https://github.com/shieldify-security/audits-portfolio-md/blob/main/CSX-Security-Review.md)). The team replied "Fixed as suggested." The report's fixes-review commit `3d1ddc42` ships that sender snapshot. The same commit also reads `usdtAmount` from the contract's post-claim USDT balance and applies the sender snapshot to USDC; this patch adopts only the H-02 snapshot. The reduction has no token, so `vesterBalance` stands in for the claimant's USDT balance.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/44006-h-02-the-usdt-reward-claiming-functionality-of-vestedstaking.sol](patch/src/test/44006-h-02-the-usdt-reward-claiming-functionality-of-vestedstaking.sol); [test/44006-h-02-the-usdt-reward-claiming-functionality-of-vestedstaking_patch.sol](test/44006-h-02-the-usdt-reward-claiming-functionality-of-vestedstaking_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `claimRewards` sets `claimBlocked`; `run()` records `harmed` |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `claim not blocked`; `harmed` stays false; a fresh patched claim with balances 1001 and 2 leaves `claimBlocked` false |
+| `test_patched_claimRewardsStillWorks` (functionality) | PASS: two honest `claimRewards` calls succeed; `claimBlocked` stays false; balances stay 1001 and 2 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed `claimRewards`. "Go to the fix" stops on the `claimRewards` call that now snapshots the vester balance.
+
 ## How to reproduce
 
 ```bash

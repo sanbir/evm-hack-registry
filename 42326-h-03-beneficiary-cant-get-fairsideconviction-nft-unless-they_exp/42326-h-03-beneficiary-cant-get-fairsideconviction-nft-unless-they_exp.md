@@ -107,6 +107,61 @@ forge test -vv
 
 `test_exploit_fully_vested_claim_leaves_nft` asserts the vesting contract still owns NFT 1, the beneficiary owns 0 NFTs, the beneficiary holds 1000 FSD, `totalClaimed` is 1000 FSD, and the follow-up claim reverted. `test_control_mints_nft_to_beneficiary` asserts the fixed check mints NFT 1 to the beneficiary and leaves the vesting contract with 0 NFTs, with the same 1000 FSD paid.
 
+## Fix
+
+**Release the conviction NFT when totalClaimed equals the vest.** `claimVestedTokens` now
+compares `amount` to `totalClaimed` instead of to this call's `tokenClaim`. `totalClaimed`
+already includes the current payout, so a beneficiary who claimed 400 of a 1000 FSD vest
+and then takes the remaining 600 receives NFT 1. Nothing else changes: the storage layout,
+the `onlyBeneficiary` check, the FSD transfer and the interface stay as they were. This is
+the change WatchPug recommended in Code4rena H-03
+([report](https://code4rena.com/reports/2021-11-fairside)).
+
+```diff
+-        // @> VULN: amount is the original vest, tokenClaim is only this claim, so a prior claim never releases the NFT
+-        if (amount == tokenClaim) {
++        // FIX: release the NFT when the original vest equals totalClaimed, which already includes this claim
++        if (amount == totalClaimed) {
+             uint256 tokenId = fsd.tokenizeConviction(0);
+             fairSideConviction.transferFrom(address(this), msg.sender, tokenId);
+```
+
+**Why it stops the exploit.** The run pays the remaining 600 FSD, so `totalClaimed` is
+1000. The old check `1000 == 600` skipped `tokenizeConviction` and left NFT 1 on the vest.
+The new check `1000 == 1000` mints and transfers the NFT to the beneficiary. `run()` then
+requires the NFT to still sit on the vesting contract, so it reverts with
+`nft left the contract` and the whole run is rolled back. Replaying the same remainder
+claim without that require, the beneficiary holds NFT 1, the vest holds 0 NFTs, and
+1000 FSD has been paid.
+
+**Provenance.** WatchPug's H-03 recommendation is `if (amount == totalClaimed)`. FairSide
+confirmed the finding and disagreed with severity. The Code4rena contest repository is no
+longer available, and no later `FSDVesting` with a shipped fix was found, so the patch
+follows the recommendation. The duplicate finding (cmichel, issue 72) suggested
+`amount <= totalClaimed`; after this claim `totalClaimed` cannot exceed `amount`, so the
+H-03 equality is the one applied. The PoC's `FSDVestingFixed` control already uses that
+equality.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/42326-h-03-beneficiary-cant-get-fairsideconviction-nft-unless-they.sol](patch/src/test/42326-h-03-beneficiary-cant-get-fairsideconviction-nft-unless-they.sol);
+[test/42326-h-03-beneficiary-cant-get-fairsideconviction-nft-unless-they_patch.sol](test/42326-h-03-beneficiary-cant-get-fairsideconviction-nft-unless-they_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_fully_vested_claim_leaves_nft` (control, original code) | PASS: NFT 1 stays on the vest, beneficiary holds 0 NFTs and 1000 FSD, `totalClaimed` is 1000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `nft left the contract`; after rollback the same remainder claim gives the beneficiary NFT 1, the vest holds 0 NFTs, and 1000 FSD is paid |
+| `test_patched_remainderClaimMintsNftToBeneficiary` (functionality) | PASS: remainder claim of 600 FSD mints NFT 1 to the beneficiary; a later claim reverts with zero claimable tokens |
+| `test_patched_onlyBeneficiaryCanClaim` (functionality) | PASS: a stranger's claim reverts `FSDVesting::onlyBeneficiary`; NFT 1 stays on the vest and `totalClaimed` stays 400 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vest. "Go to the fix" stops on the `amount == totalClaimed` check
+that now releases NFT 1.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/42326-h-03-beneficiary-cant-get-fairsideconviction-nft-unless-they.md

@@ -1,0 +1,18 @@
+--- a/test/43911-c-02-the-lowest-contributor-of-the-top-contributors-list-can.sol
++++ b/test/43911-c-02-the-lowest-contributor-of-the-top-contributors-list-can.sol
+@@ -73,9 +73,12 @@
+                 bool added = _insert(who, updated);
+                 if (added) _remove(doomed);
+             } else {
+-                _remove(doomed); // @> VULN: lowest is removed even though `who` is already on the list
+-                values[who] = updated;
+-                kicked = doomed;
++                // FIX: set/update first; remove the lowest only when `who` is a new entry
++                bool added = _insert(who, updated);
++                if (added) {
++                    _remove(doomed);
++                    kicked = doomed;
++                }
+             }
+         }
+     }

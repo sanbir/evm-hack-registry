@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Book remaining unpaid principal as the amount due on liquidation",
+  "summary": "`_getAmountOwedForBid` now returns `principal[bidId] - repaidPrincipal[bidId]`. After 80 of a 100 loan is repaid, liquidation adds the remaining 20 to `totalPrincipalTokensRepaid` and sets the difference to `50 - 20 = +30`, so lenders can withdraw all 130 and new borrows no longer underflow.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/teller-protocol/teller-protocol-v2-audit-2024/pull/85",
+    "note": "Sherlock H-3 recommended using remaining principal (`totalPrincipal - repaidPrincipal`). Teller shipped PR #85: `_getAmountOwedForBid` now returns `calculateAmountOwed().principal` (unpaid principal) instead of `getLoanSummary().principalAmount`, and liquidation books that `principalDue`. This reduction has no TellerV2; `repaidPrincipal` is the amount already paid, so remaining is `principal - repaidPrincipal`. The PR's auction-delta rewrite and extra helpers are left out; the PoC already passes settlement as an argument."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44215-h-3-using-original-principal-amount-as-due-amount-inside-liq.sol",
+      "patched": "patch/src/test/44215-h-3-using-original-principal-amount-as-due-amount-inside-liq.sol"
+    }
+  ],
+  "test": "test/44215-h-3-using-original-principal-amount-as-due-amount-inside-liq_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "borrow did not underflow",
+    "label": "Reverts with borrow did not underflow: repaid principal is 100, withdrawable is 130, and nothing stays trapped"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/44215-h-3-using-original-principal-amount-as-due-amount-inside-liq.sol",
+    "line": 65,
+    "title": "Fix: amount due is the remaining 20",
+    "text": "_getAmountOwedForBid subtracts the 80 already in repaidPrincipal from the original 100. Liquidation books 20, not 100, so totalPrincipalTokensRepaid ends at 100 and the difference is +30."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/44215-h-3-using-original-principal-amount-as-due-amount-inside-liq.sol",
+      "line": 148,
+      "title": "Same run: 80 of the 100 principal is repaid",
+      "text": "run() starts as before. After this callback the group holds 80, totalPrincipalTokensRepaid is 80, and 20 of principal is still outstanding."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/44215-h-3-using-original-principal-amount-as-due-amount-inside-liq.sol",
+      "line": 60,
+      "title": "The repayment is added to totalPrincipalTokensRepaid",
+      "text": "This accrual is unchanged. The 80 stays counted; liquidation will add only what is still unpaid."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/44215-h-3-using-original-principal-amount-as-due-amount-inside-liq.sol",
+      "line": 65,
+      "title": "Fix: amount due is the remaining 20",
+      "text": "principal[bidId] - repaidPrincipal[bidId] is 100 - 80 = 20. The original 100 is no longer treated as still due."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/44215-h-3-using-original-principal-amount-as-due-amount-inside-liq.sol",
+      "line": 71,
+      "title": "The remaining 20 is added to repaid principal",
+      "text": "The auction settled at 50 and that 50 was pulled in. totalPrincipalTokensRepaid becomes 100, matching totalPrincipalTokensLended."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/44215-h-3-using-original-principal-amount-as-due-amount-inside-liq.sol",
+      "line": 72,
+      "title": "The difference is 50 minus 20",
+      "text": "tokenDifferenceFromLiquidations becomes +30. Withdrawable is 100 + 30 = 130, the full token balance."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44215-h-3-using-original-principal-amount-as-due-amount-inside-liq.sol",
+      "line": 157,
+      "title": "Nothing is left trapped; the run then reverts",
+      "text": "withdraw pays all 130, so leftInGroup is 0. getPrincipalAmountAvailableToBorrow returned 0, so require(borrowReverted) fails with \"borrow did not underflow\" and the whole run is rolled back."
+    }
+  ]
+}

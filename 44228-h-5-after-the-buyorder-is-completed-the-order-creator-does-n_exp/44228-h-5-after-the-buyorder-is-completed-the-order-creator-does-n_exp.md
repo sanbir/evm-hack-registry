@@ -80,6 +80,54 @@ The creator paid 1000 AERO for a receipt they do not own. The seller was paid. T
 
 Transfer the NFT to `creator` before clearing the order. The control path does that and the creator becomes `ownerOf`.
 
+## Fix
+
+**Transfer the filled receipt NFT to the order creator.** `sellNFT` now calls
+`nft.transferFrom(msg.sender, creator, receiptID)` instead of sending the receipt to
+`address(this)`. The seller is still paid the escrowed AERO and the order is still closed.
+Storage layout and the external interface are unchanged.
+
+```diff
+     function sellNFT(uint256 receiptID) external {
+         require(active, "no order");
+-        nft.transferFrom(msg.sender, address(this), receiptID); // @> VULN: NFT is delivered to the order contract, not the creator
++        nft.transferFrom(msg.sender, creator, receiptID); // FIX: NFT is delivered to the order creator
+         // FIX: nft.transferFrom(msg.sender, creator, receiptID);
+         aero.transfer(msg.sender, price); // @beat:pay
+```
+
+**Why it stops the exploit.** The fill used to leave receipt 1 owned by the order after the
+creator had paid 1000 AERO. With the fix, `ownerOf(1)` is the creator. The run then hits
+`require(nftOwnerAfter == address(order), "NFT stuck in the order")`, which reverts, so the
+whole `run()` is rolled back. Replaying the same fill after that revert, the creator owns the
+receipt and the seller holds 1000 AERO.
+
+**Provenance.** Sherlock issue 890 records that Debita fixed this in
+[DebitaFinance/Debita-V3-Contracts commit d6f3b76](https://github.com/DebitaFinance/Debita-V3-Contracts/commit/d6f3b76c256713f0aa132a015ced6eb60ec389cb).
+That repository now returns 404, so the patched `buyOrder.sol` could not be read. The finding's
+mitigation, and the duplicate reports, is to transfer the NFT to the buyer (`buyInformation.owner`
+in the real contract) instead of `address(this)`. This PoC stores that buyer as `creator`, so the
+patch applies that destination change to `sellNFT`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44228-h-5-after-the-buyorder-is-completed-the-order-creator-does-n.sol](patch/src/test/44228-h-5-after-the-buyorder-is-completed-the-order-creator-does-n.sol);
+[test/44228-h-5-after-the-buyorder-is-completed-the-order-creator-does-n_patch.sol](test/44228-h-5-after-the-buyorder-is-completed-the-order-creator-does-n_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_creator_does_not_receive_nft` (control, original code) | PASS: order owns receipt 1, seller holds 1000 AERO, creator holds 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `NFT stuck in the order`; after replay, creator owns receipt 1 and seller holds 1000 AERO |
+| `test_patched_sellNFTDeliversNftToCreator` (functionality) | PASS: honest fill pays the seller 1000 AERO and the creator owns receipt 7 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed order. "Go to the fix" stops on the `transferFrom` that now delivers
+the receipt to `creator`.
+
 ## How to reproduce
 
 ```bash

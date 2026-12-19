@@ -1,0 +1,45 @@
+--- a/test/42096-erc20spendinglimitpolicy-doesnt-clear-previous-data-cantina.sol
++++ b/test/42096-erc20spendinglimitpolicy-doesnt-clear-previous-data-cantina.sol
+@@ -54,9 +54,11 @@
+ 
+ contract ERC20SpendingLimitPolicy is ISpendPolicy {
+     mapping(address => mapping(address => TokenPolicyData)) internal data_;
++    mapping(address => address[]) internal listed_;
+ 
+     function seed(address account, address token, uint256 limit, uint256 spent) external {
+         TokenPolicyData storage $ = data_[account][token];
++        if ($.spendingLimit == 0 && $.alreadySpent == 0) listed_[account].push(token);
+         $.spendingLimit = limit;
+         $.alreadySpent = spent;
+     }
+@@ -71,14 +73,29 @@
+ 
+     function initializeWithMultiplexer(address account, bytes calldata initData) external {
+         (address[] memory tokens, uint256[] memory limits) = abi.decode(initData, (address[], uint256[]));
++        address[] storage prev = listed_[account];
++        uint256 length_i = prev.length;
++        // if there's some inited tokens, clear storage first
++        if (length_i > 0) {
++            for (uint256 i; i < length_i; i++) {
++                address token = prev[i];
++                TokenPolicyData storage $ = data_[account][token];
++                // clear spent and limit
++                $.alreadySpent = 0; $.spendingLimit = 0;
++            }
++            delete listed_[account];
++        }
++        // set new
+         for (uint256 i; i < tokens.length; i++) {
+             address token = tokens[i];
+             uint256 limit = limits[i];
+             if (token == address(0)) revert InvalidTokenAddress(token);
+             if (limit == 0) revert InvalidLimit(limit);
+             TokenPolicyData storage $ = data_[account][token];
+-            // @> VULN: spendingLimit is replaced and alreadySpent from the previous install is left in place
++            // set limit
+             $.spendingLimit = limit;
++            // mark token as inited
++            listed_[account].push(token);
+         }
+     }
+ 

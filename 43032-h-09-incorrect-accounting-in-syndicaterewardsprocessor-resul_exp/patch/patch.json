@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add each payout to the user's cumulative claimed total",
+  "summary": "`_distributeETHRewardsToUserForToken` now does `claimed[_user][_token] += due` instead of overwriting the ledger with the amount just paid. A later claim subtracts the true lifetime total, so a repeat claim with no new rewards pays zero.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/stakehouse-dev/lsd-contracts/blob/3424bfb20b8802b44ef2b78ac7fc23c59101eabc/contracts/liquid-staking/StakingFundsVault.sol",
+    "note": "Code4rena H-09 recommended claimed[_user][_token] += due. Stakehouse's later lsd-contracts tree replaced the overwrite with _increaseClaimedForUserAndToken, which writes claimed = previous claimed + due (StakingFundsVault and GiantMevAndFeesPool). The contest repo and lsd-arena still assign claimed = due. This reduction has no mint-time baseline, so the patch applies the equivalent one-line increment; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43032-h-09-incorrect-accounting-in-syndicaterewardsprocessor-resul.sol",
+      "patched": "patch/src/test/43032-h-09-incorrect-accounting-in-syndicaterewardsprocessor-resul.sol"
+    }
+  ],
+  "test": "test/43032-h-09-incorrect-accounting-in-syndicaterewardsprocessor-resul_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "repeat claim should have paid out despite no new reward",
+    "label": "Reverts on the third-claim check: userA is paid nothing extra, so run() never records a 0.6 ETH over-extraction"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/43032-h-09-incorrect-accounting-in-syndicaterewardsprocessor-resul.sol",
+    "line": 62,
+    "title": "Fix: due is 0, the extra payout is skipped",
+    "text": "The two setup claims already added each 0.6 ETH payout to claimed[userA], so the ledger holds 1.2 ETH. The third claim computes due = 1.2 - 1.2 = 0, if (due > 0) fails, and nothing is paid."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43032-h-09-incorrect-accounting-in-syndicaterewardsprocessor-resul.sol",
+      "line": 192,
+      "title": "Same attack: userA claims a third time",
+      "text": "Both depositors have deposited, two reward rounds have landed, and userA has already claimed both rounds. Now userA calls claimRewards again with nothing new to distribute."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/43032-h-09-incorrect-accounting-in-syndicaterewardsprocessor-resul.sol",
+      "line": 61,
+      "title": "due is 0 against the cumulative ledger",
+      "text": "claimed[userA] is 1.2 ETH, the true total of the two earlier payouts. due = 1.2 ETH entitlement minus 1.2 ETH already claimed, so due is 0."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/43032-h-09-incorrect-accounting-in-syndicaterewardsprocessor-resul.sol",
+      "line": 62,
+      "title": "Fix: the extra payout is skipped",
+      "text": "if (due > 0) fails. The pool does not send another 0.6 ETH, and claimed[userA] stays at 1.2 ETH."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43032-h-09-incorrect-accounting-in-syndicaterewardsprocessor-resul.sol",
+      "line": 198,
+      "title": "The third-claim check reverts",
+      "text": "run() requires the third claim to pay out. It paid 0, so require(gained > 0) reverts with repeat claim should have paid out despite no new reward. The run is rolled back: userA keeps the fair 1.2 ETH and userB's 1.2 ETH share stays in the pool."
+    }
+  ]
+}

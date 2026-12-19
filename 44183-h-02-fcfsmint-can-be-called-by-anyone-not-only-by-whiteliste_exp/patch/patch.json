@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require whitelist[msg.sender] in FCFSMint",
+  "summary": "`FCFSMint` now reverts unless `whitelist[msg.sender]` is true. A caller who is not on the list cannot mint, even with a valid signer signature and the 0.06 ETH sale price. Storage layout and the rest of the function stay the same.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Vallarok-Security-Review.md",
+    "note": "Shieldify H-02 recommended adding a check that the caller is whitelisted. The team response was Acknowledged, not Fixed. The verified deployed RunaAGI at 0x9d21650745B593A488f8F0D84ADe822889221AB7 still does not read a whitelist mapping in FCFSMint. The original purple-banana/contract-runa repository and the fixes-review commit b737b62ac5c72060442cb81ddc06ddcc22f04a76 are no longer public. The patch applies the audit recommendation to this PoC's whitelist mapping, matching the existing control's require(whitelist[msg.sender], \"not whitelisted\")."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44183-h-02-fcfsmint-can-be-called-by-anyone-not-only-by-whiteliste.sol",
+      "patched": "patch/src/test/44183-h-02-fcfsmint-can-be-called-by-anyone-not-only-by-whiteliste.sol"
+    }
+  ],
+  "test": "test/44183-h-02-fcfsmint-can-be-called-by-anyone-not-only-by-whiteliste_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not whitelisted",
+    "label": "Reverts with not whitelisted: the caller receives no NFT and the contract keeps 0 ETH"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "file": "test/44183-h-02-fcfsmint-can-be-called-by-anyone-not-only-by-whiteliste.sol",
+    "line": 62,
+    "title": "Fix: FCFSMint reverts unless the caller is whitelisted",
+    "text": "FCFSMint now starts with require(whitelist[msg.sender], \"not whitelisted\"). The exploit is not on the list, so the call reverts before the price check, the signer check, or _safeMint. No NFT is minted and the 0.06 ETH is not kept."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/44183-h-02-fcfsmint-can-be-called-by-anyone-not-only-by-whiteliste.sol",
+      "line": 109,
+      "title": "Same attack: this caller is not whitelisted",
+      "text": "run() still checks that the listed holder is on the whitelist and that this caller is not. whitelist[exploit] is false."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44183-h-02-fcfsmint-can-be-called-by-anyone-not-only-by-whiteliste.sol",
+      "line": 110,
+      "title": "FCFSMint is called with 0.06 ETH",
+      "text": "The caller still sends salePrice and the signer signature over (caller, salt), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/44183-h-02-fcfsmint-can-be-called-by-anyone-not-only-by-whiteliste.sol",
+      "line": 62,
+      "title": "Fix: the unlisted caller is rejected",
+      "text": "require(whitelist[msg.sender]) reverts with not whitelisted. The caller holds 0 NFTs, fcfsMinted stays 0, and the contract balance stays 0."
+    }
+  ]
+}

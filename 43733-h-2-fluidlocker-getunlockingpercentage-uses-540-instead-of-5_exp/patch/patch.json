@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Use 540 days in the unlocking-percentage formula",
+  "summary": "`getUnlockingPercentage` uses the formula Superfluid shipped: 20% plus 80% scaled by `sqrt(unlockPeriod) / sqrt(540 days)`. At the PoC's 540-day period the result is 10000 basis points, not 12000, so the percentage stays within 100%.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/superfluid-org/sup-token/commit/f7c91a5fd5104ba7d3250761db69a601a8343388",
+    "note": "Sherlock H-2 recommends using 540 days instead of 540. Superfluid shipped a rewritten `_getUnlockingPercentage` in commit f7c91a5 (PR superfluid-org/sup-token#6): `(2_000 + ((8_000 * Math.sqrt(unlockPeriod * _SCALER)) / Math.sqrt(540 days * _SCALER)))`. That rewrite also drops the extra `_SCALER` division (H-1) and multiplies before dividing. The finding notes that the extra division currently masks H-2, so substituting only `540 days` into the original formula would still return 2000. The patch adopts the shipped formula. The PoC is a reduction that hardcoded 12000; the patched copy computes the shipped formula instead. `_sqrt` is a local integer square root because the model has no OpenZeppelin import."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43733-h-2-fluidlocker-getunlockingpercentage-uses-540-instead-of-5.sol",
+      "patched": "patch/src/test/43733-h-2-fluidlocker-getunlockingpercentage-uses-540-instead-of-5.sol"
+    }
+  ],
+  "test": "test/43733-h-2-fluidlocker-getunlockingpercentage-uses-540-instead-of-5_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "period bounded",
+    "label": "Reverts with period bounded: 540 days unlocks 10000 BP, which is not above 10000"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/43733-h-2-fluidlocker-getunlockingpercentage-uses-540-instead-of-5.sol",
+    "line": 10,
+    "title": "Fix: the formula divides by sqrt(540 days)",
+    "text": "getUnlockingPercentage returns 2000 + 8000 * sqrt(unlockPeriod * 1e18) / sqrt(540 days * 1e18). For the run's 540-day period that is 10000, not the hardcoded 12000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43733-h-2-fluidlocker-getunlockingpercentage-uses-540-instead-of-5.sol",
+      "line": 13,
+      "title": "Same run: unlock period is 540 days",
+      "text": "run() starts as before and sets unlockPeriod to 540 days, the locker's maximum vest period."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43733-h-2-fluidlocker-getunlockingpercentage-uses-540-instead-of-5.sol",
+      "line": 14,
+      "title": "run() asks for the unlocking percentage",
+      "text": "The assignment calls getUnlockingPercentage(540 days) instead of storing the hardcoded 12000."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43733-h-2-fluidlocker-getunlockingpercentage-uses-540-instead-of-5.sol",
+      "line": 10,
+      "title": "Fix: percentage uses 540 days",
+      "text": "The shipped formula divides by sqrt(540 days * 1e18). At 540 days the two square roots cancel and the result is 2000 + 8000 = 10000."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43733-h-2-fluidlocker-getunlockingpercentage-uses-540-instead-of-5.sol",
+      "line": 14,
+      "occurrence": 4,
+      "title": "The run requires a percentage above 100%",
+      "text": "unlockingPercentage is 10000, so harmed is false. require(harmed, \"period bounded\") reverts and the whole run is rolled back: unlockingPercentage stays 0 and harmed stays false."
+    }
+  ]
+}

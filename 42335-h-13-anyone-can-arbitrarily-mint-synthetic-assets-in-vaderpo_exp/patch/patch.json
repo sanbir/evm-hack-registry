@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pull the mintSynth native deposit from msg.sender",
+  "summary": "`mintSynth` still takes `from` so the existing selector is unchanged, but it transfers the native deposit from `msg.sender`. A caller can only spend their own tokens, so passing a victim as `from` no longer drains that victim.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2021-11-vader",
+    "note": "H-13 recommended removing `from` and transferring from `msg.sender`. Vader first disputed the finding, then confirmed on H-14/H-26 that synth and wrapped-token mints should have been `onlyRouter`. The December 2021 contest code still pulled `from`, and `VaderRouterV2` has no `mintSynth` entry point, so `onlyRouter` alone would block honest mints in this PoC. No later shipped rewrite was found. The patch keeps the `from` parameter so the existing selector still enters `mintSynth` (this file's exploit source map does not cover `run()`), and applies the recommended pull from `msg.sender`. `mintFungible` is unchanged (H-14)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42335-h-13-anyone-can-arbitrarily-mint-synthetic-assets-in-vaderpo.sol",
+      "patched": "patch/src/test/42335-h-13-anyone-can-arbitrarily-mint-synthetic-assets-in-vaderpo.sol"
+    }
+  ],
+  "test": "test/42335-h-13-anyone-can-arbitrarily-mint-synthetic-assets-in-vaderpo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts with ERC20: transfer amount exceeds balance: the attacker has 0 VADER, the victim keeps 10 VADER, and no synth is minted"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "lib/openzeppelin-contracts/token/ERC20/utils/SafeERC20.sol",
+    "line": 34,
+    "title": "Fix: safeTransferFrom spends msg.sender, not the victim",
+    "text": "mintSynth now calls safeTransferFrom with msg.sender. The attacker still passed from = victim, but the pull is from the Exploit, which holds 0 VADER, so the token reverts and the victim keeps 10 VADER."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 1319,
+      "title": "Same attack: mintSynth passes the supported-token check",
+      "text": "The attacker still calls mintSynth(USDC, 10e18, victim, attacker). USDC is supported, so execution continues into the native pull."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "lib/openzeppelin-contracts/token/ERC20/utils/SafeERC20.sol",
+      "line": 34,
+      "title": "Fix: the pull is from the attacker",
+      "text": "safeTransferFrom is entered with from = msg.sender. The Exploit has 0 VADER after seeding, so the token reverts with ERC20: transfer amount exceeds balance."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "lib/openzeppelin-contracts/token/ERC20/utils/SafeERC20.sol",
+      "line": 35,
+      "title": "The failed pull unwinds mintSynth",
+      "text": "transferFrom reverts. No synth is minted, the pool still holds the 100 VADER seed, and the victim still has 10 VADER."
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock only the shortfall against the CVX already in the locker",
+  "summary": "`manualRebalance` now treats the target as a CVX amount (`newLockAmount`) and subtracts `balanceInLock`, as Badger shipped. With 800 locked and 200 liquid, a 90 percent rebalance locks 100 and leaves 100 liquid.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/GalloDaSballo/vested-cvx/blob/main/contracts/MyStrategy.sol",
+    "note": "C4 H-01 recommended setting currentLockRatio to balanceInLock. Badger acknowledged the math was wrong and said they rewrote manualRebalance (code-423n4/2021-09-bvecvx-findings#47). The shipped MyStrategy (GalloDaSballo/vested-cvx, and the native.vestedCVX implementation 0xeA563B601C2Ce9c67a1f41222856E06AAB76D1fa) drops the 1e18 currentLockRatio, names the target newLockAmount, and computes cvxToLock = newLockAmount - balanceInLock. The patch applies only that math to this PoC's manualRebalance; leftover-CVX handling and the rest of the production rewrite are out of scope. The PoC's existing manualRebalanceFixed helper is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42292-h-01-vecvxstrategymanualrebalance-has-wrong-logic-code4rena.sol",
+      "patched": "patch/src/test/42292-h-01-vecvxstrategymanualrebalance-has-wrong-logic-code4rena.sol"
+    }
+  ],
+  "test": "test/42292-h-01-vecvxstrategymanualrebalance-has-wrong-logic-code4rena_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ratio gap",
+    "label": "Reverts with ratio gap: lastCvxToLock is 100 CVX, not 899.2, so the run's check of the buggy gap fails and the locker stays at 800"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/42292-h-01-vecvxstrategymanualrebalance-has-wrong-logic-code4rena.sol",
+    "line": 77,
+    "title": "Fix: cvxToLock is the 100 CVX shortfall",
+    "text": "newLockAmount is 900 CVX and balanceInLock is 800, so cvxToLock is 100. The 1e18 currentLockRatio is gone, so 900 is no longer reduced by 0.8e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/42292-h-01-vecvxstrategymanualrebalance-has-wrong-logic-code4rena.sol",
+      "line": 124,
+      "title": "Same start: 200 CVX is liquid",
+      "text": "run() starts as before. 800 is already locked. Total CVX is 1000. Governance asks to lock 90 percent."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42292-h-01-vecvxstrategymanualrebalance-has-wrong-logic-code4rena.sol",
+      "line": 126,
+      "title": "manualRebalance(9000)",
+      "text": "9000 is 90 percent, in bips. The caller is governance, doing the rebalance the function is for."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/42292-h-01-vecvxstrategymanualrebalance-has-wrong-logic-code4rena.sol",
+      "line": 70,
+      "title": "The target is 900 CVX",
+      "text": "newLockAmount is totalCVXBalance * 9000 / 10000 = 900. That is a CVX amount, comparable with the 800 already locked."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/42292-h-01-vecvxstrategymanualrebalance-has-wrong-logic-code4rena.sol",
+      "line": 77,
+      "title": "Fix: the shortfall is 100 CVX",
+      "text": "cvxToLock is 900 - 800 = 100. The old line subtracted 0.8e18 from 900 and asked for 899.2."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/42292-h-01-vecvxstrategymanualrebalance-has-wrong-logic-code4rena.sol",
+      "line": 87,
+      "title": "Only 100 CVX is locked",
+      "text": "100 is below the 200 liquid, so the strategy transfers 100 to the locker and leaves 100 liquid."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42292-h-01-vecvxstrategymanualrebalance-has-wrong-logic-code4rena.sol",
+      "line": 127,
+      "title": "The buggy gap check reverts",
+      "text": "run() requires lastCvxToLock == 900e18 - 0.8e18. The patched value is 100e18, so the require reverts with ratio gap and the whole run is rolled back: the locker still holds 800 and the strategy still holds 200."
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price synth mint and burn from a 30-minute cumulative TWAP",
+  "summary": "`mintSynth` and `burnSynth` still call `VaderMath.calculateSwap`, but the reserve inputs now come from a 30-minute TWAP of the pair's `priceCumulative` values. Same-block or later-timestamp spot reserves can no longer set the mint or redemption rate.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2021-11-vader",
+    "note": "H-02 recommends preventing synth minting or tying the exchange rate to a manipulation-resistant oracle. The sponsor asked for a test and shipped no synth-pricing change; the December 2021 contest still priced mintSynth/burnSynth off spot reserves, and the later vader-protocol-v2 pool dropped synths entirely. The patch keeps mint and burn and prices them from a 30-minute TWAP derived from the pair's existing priceCumulative accumulators. A new observation mapping is appended after queueActive. No external oracle is wired in the audited pool."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain.sol",
+      "patched": "patch/src/test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain.sol"
+    }
+  ],
+  "test": "test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "VaderPoolV2: Synth TWAP not ready",
+    "label": "Reverts in mintSynth: the pool keeps its 1000 native and the attacker extracts nothing"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain.sol",
+    "line": 1512,
+    "occurrence": 1,
+    "title": "Fix: mintSynth prices from the 30-minute TWAP",
+    "text": "mintSynth still pulls the 100 native deposit, then asks for TWAP reserves. The observation is younger than 30 minutes, so the call reverts with Synth TWAP not ready and calculateSwap never prices the spiked pool."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain.sol",
+      "line": 1748,
+      "title": "Same attack: lopsided liquidity still enters mintFungible",
+      "text": "run() starts the same path as before. mintFungible is called with 1 native and 8000 foreign, which updates the pair's live reserves and emits Mint."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain.sol",
+      "line": 1535,
+      "occurrence": 5,
+      "title": "mintSynth still takes the 100 native deposit",
+      "text": "The exploit calls mintSynth with 100 native, expecting the manipulated spot rate. The deposit transfer still runs."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/42333-h-02-redemption-value-of-synths-can-be-manipulated-to-drain.sol",
+      "line": 1512,
+      "occurrence": 1,
+      "title": "Fix: the TWAP window is not ready",
+      "text": "After the deposit, mintSynth asks for 30-minute TWAP reserves. The observation is still inside that window, so the call reverts with Synth TWAP not ready. No synths are minted, burnSynth never runs, and the pool still holds its 1000 native."
+    }
+  ]
+}

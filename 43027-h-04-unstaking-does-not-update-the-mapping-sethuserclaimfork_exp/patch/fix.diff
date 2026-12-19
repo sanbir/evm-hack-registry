@@ -1,0 +1,42 @@
+--- a/src/syndicate/Syndicate.sol
++++ b/src/syndicate/Syndicate.sol
+@@ -7,7 +7,7 @@
+ import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+ import { Ownable } from "@openzeppelin/contracts/access/Ownable.sol";
+ import { ReentrancyGuard } from "@openzeppelin/contracts/security/ReentrancyGuard.sol";
+-import { ISyndicateInit } from "../interfaces/ISyndicateInit.sol";
++import { ISyndicateInit } from "../../../../src/interfaces/ISyndicateInit.sol";
+ import {
+     ZeroAddress,
+     EmptyArray,
+@@ -29,7 +29,7 @@
+     DuplicateArrayElements,
+     KnotIsAlreadyRegistered,
+     KnotHasAlreadyBeenDeRegistered
+-} from "./SyndicateErrors.sol";
++} from "../../../../src/syndicate/SyndicateErrors.sol";
+ 
+ /// @notice Syndicate registry and funds splitter for EIP1559 execution layer transaction tips across SLOT shares
+ /// @dev This contract can be extended to allow lending and borrowing of time slots for borrower to redeem any revenue generated within the specified window
+@@ -271,6 +271,10 @@
+ 
+             sETHTotalStakeForKnot[_blsPubKey] -= _sETHAmount;
+             sETHStakedBalanceForKnot[_blsPubKey][msg.sender] -= _sETHAmount;
++
++            uint256 accumulatedETHPerShare = _getCorrectAccumulatedETHPerFreeFloatingShareForBLSPublicKey(_blsPubKey);
++            sETHUserClaimForKnot[_blsPubKey][msg.sender] =
++            (accumulatedETHPerShare * sETHStakedBalanceForKnot[_blsPubKey][msg.sender]) / PRECISION;
+ 
+             bool transferResult = sETH.transfer(_sETHRecipient, _sETHAmount);
+             if (!transferResult) revert TransferFailed();
+--- a/test/43027-h-04-unstaking-does-not-update-the-mapping-sethuserclaimfork.sol
++++ b/test/43027-h-04-unstaking-does-not-update-the-mapping-sethuserclaimfork.sol
+@@ -5,7 +5,7 @@
+ // The vulnerable reward/unstake accounting is the REAL audited Syndicate.sol
+ // (imported unmodified from the registry `src/`); only the external Stakehouse
+ // core (knot registry + sETH token) is replaced by the audited repo's own mocks.
+-import {Syndicate} from "../src/syndicate/Syndicate.sol";
++import {Syndicate} from "../patch/src/src/syndicate/Syndicate.sol";
+ import {MockERC20} from "../src/testing/MockERC20.sol";
+ import {MockStakeHouseUniverse} from "../src/testing/MockStakeHouseUniverse.sol";
+ import {MockSlotRegistry} from "../src/testing/MockSlotRegistry.sol";

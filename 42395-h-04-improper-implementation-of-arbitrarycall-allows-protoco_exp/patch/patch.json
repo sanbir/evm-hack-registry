@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject arbitraryCall to any token that was ever an incentive",
+  "summary": "createIncentive now sets isIncentiveToken[token] and never clears it. arbitraryCall requires !isIncentiveToken[who], so a claimed incentive token cannot be called with transferFrom even though incentives[token] is 0.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/LockeProtocol/Locke/commit/23c13f263c005d4e3e3e729509cffc7cf117b01c",
+    "note": "Code4rena H-04 recommended a permanent isIncentiveToken mapping. Locke shipped Incentive.flag in commit 23c13f2 (never cleared on claim) and checked it in arbitraryCall. That first commit only enforced the flag until endStream+30 days, and later commits also banned the transferFrom selector. This reduction has no endStream, and a 30-day window would leave the same leftover-allowance drain open, so the patch keeps the flag check permanent. The incentives mapping stays uint256 so Exploit's getter still compiles; the flag is a separate appended mapping."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42395-h-04-improper-implementation-of-arbitrarycall-allows-protoco.sol",
+      "patched": "patch/src/test/42395-h-04-improper-implementation-of-arbitrarycall-allows-protoco.sol"
+    }
+  ],
+  "test": "test/42395-h-04-improper-implementation-of-arbitrarycall-allows-protoco_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "inc",
+    "label": "Reverts with inc: arbitraryCall refuses the claimed USDC incentive token, Alice keeps 5000e6"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/42395-h-04-improper-implementation-of-arbitrarycall-allows-protoco.sol",
+    "line": 111,
+    "title": "Fix: claimed incentive tokens stay blocked",
+    "text": "require(!isIncentiveToken[who]) fails. USDC was marked when Alice created the incentive, and claimIncentive only zeroed incentives[USDC]. arbitraryCall reverts with inc before who.call, so the leftover transferFrom never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/42395-h-04-improper-implementation-of-arbitrarycall-allows-protoco.sol",
+      "line": 177,
+      "title": "Same attack: run() starts",
+      "text": "The constructor already created and claimed the USDC incentive, so incentives[USDC] is 0 and Alice still holds 5000e6 with a leftover approval. run() begins as before."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42395-h-04-improper-implementation-of-arbitrarycall-allows-protoco.sol",
+      "line": 184,
+      "title": "Gov calls arbitraryCall on USDC",
+      "text": "The compromised governor still asks the stream to arbitraryCall USDC with transferFrom(alice, attacker, 5000e6)."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/42395-h-04-improper-implementation-of-arbitrarycall-allows-protoco.sol",
+      "line": 107,
+      "title": "arbitraryCall is entered",
+      "text": "The lock and governor checks pass, as they did on the vulnerable code. The next check is the one that changed."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/42395-h-04-improper-implementation-of-arbitrarycall-allows-protoco.sol",
+      "line": 111,
+      "title": "Fix: the incentive-token check reverts",
+      "text": "isIncentiveToken[USDC] is true, so arbitraryCall reverts with inc. The transferFrom is never executed, Alice keeps 5000e6, and the attacker receives nothing."
+    }
+  ]
+}

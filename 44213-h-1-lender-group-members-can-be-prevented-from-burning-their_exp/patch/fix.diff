@@ -1,0 +1,17 @@
+--- a/test/44213-h-1-lender-group-members-can-be-prevented-from-burning-their.sol
++++ b/test/44213-h-1-lender-group-members-can-be-prevented-from-burning-their.sol
+@@ -74,9 +74,11 @@
+         _afterTokenTransfer(from, to, amount);
+     }
+ 
+-    function _afterTokenTransfer(address from, address, uint256) internal {
+-        poolSharesPreparedToWithdrawForLender[from] = 0;
+-        poolSharesPreparedTimestamp[from] = block.timestamp; // @> VULN: amount 0 still clears the prepared burn and restarts the delay
++    function _afterTokenTransfer(address from, address, uint256 amount) internal {
++        if (amount > 0) { // FIX: skip the reset when no shares moved
++            poolSharesPreparedToWithdrawForLender[from] = 0;
++            poolSharesPreparedTimestamp[from] = block.timestamp;
++        }
+     }
+ 
+     function burn(address burner, uint256 amount) external onlyOwner {

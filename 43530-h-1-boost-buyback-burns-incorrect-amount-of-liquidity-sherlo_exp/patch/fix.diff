@@ -1,0 +1,42 @@
+--- a/test/43530-h-1-boost-buyback-burns-incorrect-amount-of-liquidity-sherlo.sol
++++ b/test/43530-h-1-boost-buyback-burns-incorrect-amount-of-liquidity-sherlo.sol
+@@ -168,19 +168,32 @@
+     }
+ 
+     function unfarmBuyBurn() external returns (uint256 liquidity, uint256 newBoostPrice) {
+-        uint256 totalLiquidity = pool.liquidity();
+-        uint256 boostBalance = boost.balanceOf(address(pool));
+-        uint256 usdBalance = usd.balanceOf(address(pool));
+-        require(boostBalance > usdBalance, "PriceNotInRange");
+-        lastLiquidity = (totalLiquidity * (boostBalance - usdBalance)) / (boostBalance + usdBalance); // @> VULN: balances count out-of-range BOOST, so the burn is not the distance to peg
+-        lastLiquidity = (lastLiquidity * LIQUIDITY_COEFF) / FACTOR;
+-        liquidity = lastLiquidity;
++        uint256 spot = pool.spotPrice();
++        require(spot < 1e18, "PriceNotInRange");
++        uint256 positionLiquidity = pool.activeLiquidity();
++        // Quote the burn from the spot's distance to peg, not from token balances.
++        // After burnAndBuy, price = spot / (1 - f)^2, so remaining fraction sqrt(spot)
++        // lands the buyback on the 1.0 peg. Out-of-range BOOST does not enter this.
++        uint256 remaining = _sqrt(spot * 1e18);
++        liquidity = positionLiquidity - (positionLiquidity * remaining) / 1e18; // FIX: quote to peg
++        if (liquidity > positionLiquidity) liquidity = positionLiquidity;
++        lastLiquidity = liquidity;
+         usd.approve(address(pool), type(uint256).max);
+         newBoostPrice = pool.burnAndBuy(liquidity);
+         lastPrice = newBoostPrice;
+         uint256 got = boost.balanceOf(address(this));
+         if (got != 0) boost.transfer(address(0x000000000000000000000000000000000000dEaD), got);
+     }
++
++    function _sqrt(uint256 x) internal pure returns (uint256 z) {
++        if (x == 0) return 0;
++        z = x;
++        uint256 y = (x + 1) / 2;
++        while (y < z) {
++            z = y;
++            y = (x / y + y) / 2;
++        }
++    }
+ }
+ 
+ contract V3AmoFixed {

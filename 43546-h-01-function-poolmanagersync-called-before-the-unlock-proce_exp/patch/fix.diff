@@ -1,0 +1,25 @@
+--- a/test/43546-h-01-function-poolmanagersync-called-before-the-unlock-proce.sol
++++ b/test/43546-h-01-function-poolmanagersync-called-before-the-unlock-proce.sol
+@@ -88,15 +88,16 @@
+     }
+ 
+     function rebalanceOrderPostHook() external {
+-        poolManager.sync(address(token)); // @> VULN: sync runs before unlock, and sync requires the lock to be open
+-        if (address(token) != address(0)) {
+-            token.transfer(address(poolManager), orderOutputAmount);
+-        }
++        // FIX: unlock first; sync and the transfer run in the callback while the lock is open
+         poolManager.unlock(abi.encode(orderOutputAmount));
+     }
+ 
+-    function unlockCallback(bytes calldata) external {
+-        poolManager.sync(address(token));
++    function unlockCallback(bytes calldata data) external {
++        uint256 amount = abi.decode(data, (uint256));
++        poolManager.sync(address(token)); // FIX: sync while unlocked
++        if (address(token) != address(0)) {
++            token.transfer(address(poolManager), amount);
++        }
+         rebalanced = true;
+     }
+ }

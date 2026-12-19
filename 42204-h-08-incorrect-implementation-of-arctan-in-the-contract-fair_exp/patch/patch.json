@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Use abs(a) in both correction terms of _arctan",
+  "summary": "`_arctan` now takes `abs(a)` in `(a - ONE)` and in `APPROX_B * a`, matching the paper and the Code4rena recommendation. The leading `a * PI_4` stays signed. At capital 1e18, `a` is -0.5e18, so `buy` mints the fair 462161581698724154 FSD instead of 551361581698724154.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2021-05-fairside",
+    "note": "Code4rena H-08 recommends `_arctan` use `a.abs()` in both `(a - ONE)` and `APPROX_B * a`, leaving `a * PI_4` signed (finding https://github.com/code-423n4/2021-05-fairside-findings/issues/73). FairSide confirmed and wrote \"Fixed in PR#4\". The contest repo `code-423n4/2021-05-fairside` and `fairside-core/2021-05-fairside` PR 4 both return 404, so the shipped diff cannot be inspected. The patch applies the report's expression in this PoC's 1e18 `mul` helper. Storage layout and the external interface are unchanged. `_arctanFair` was already the report form and is left as is."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/42204-h-08-incorrect-implementation-of-arctan-in-the-contract-fair.sol",
+      "patched": "patch/src/test/42204-h-08-incorrect-implementation-of-arctan-in-the-contract-fair.sol"
+    }
+  ],
+  "test": "test/42204-h-08-incorrect-implementation-of-arctan-in-the-contract-fair_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid",
+    "label": "Reverts with paid: buy mints the fair 462161581698724154 FSD, so the run's check for the buggy 551361581698724154 fails and the mint is rolled back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/42204-h-08-incorrect-implementation-of-arctan-in-the-contract-fair.sol",
+    "line": 53,
+    "title": "Fix: the correction uses abs(a)",
+    "text": "At capital 1e18, a is -0.5e18. _arctan now multiplies a * (abs(a) - 1) * (APPROX_A + APPROX_B * abs(a)). The signed result is -462161581698724154, the paper value, instead of -551361581698724154."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/42204-h-08-incorrect-implementation-of-arctan-in-the-contract-fair.sol",
+      "line": 97,
+      "title": "Same buy: capital 1e18",
+      "text": "run() still calls buy(1e18). arcInner is 1.5e18, so a = 1e18 - 1.5e18 is negative, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42204-h-08-incorrect-implementation-of-arctan-in-the-contract-fair.sol",
+      "line": 79,
+      "title": "a is negative one half",
+      "text": "a = 1e18 - 1.5e18 = -0.5e18. The missing abs only changes the result on this negative branch."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42204-h-08-incorrect-implementation-of-arctan-in-the-contract-fair.sol",
+      "line": 52,
+      "title": "Fix: abs(a) is taken",
+      "text": "aa = abs(a) = 0.5e18. The leading a * PI_4 stays signed."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42204-h-08-incorrect-implementation-of-arctan-in-the-contract-fair.sol",
+      "line": 53,
+      "title": "Fix: the correction uses abs(a)",
+      "text": "The correction is a * (aa - 1) * (APPROX_A + APPROX_B * aa). _arctan returns -462161581698724154."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/42204-h-08-incorrect-implementation-of-arctan-in-the-contract-fair.sol",
+      "line": 82,
+      "title": "The fair amount is minted",
+      "text": "buy flips the negative delta and mints 462161581698724154 FSD, not the buggy 551361581698724154."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/42204-h-08-incorrect-implementation-of-arctan-in-the-contract-fair.sol",
+      "line": 103,
+      "title": "The buggy-payout check reverts",
+      "text": "run() requires paid == 551361581698724154. The balance is 462161581698724154, so require reverts with paid and the mint is rolled back."
+    }
+  ]
+}

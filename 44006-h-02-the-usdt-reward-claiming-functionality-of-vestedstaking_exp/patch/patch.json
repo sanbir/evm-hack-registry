@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Snapshot the vester USDT balance before measuring the claim",
+  "summary": "`claimRewards` now sets `beforeBalance` from `vesterBalance` instead of `contractBalance`. The later subtraction of the claimant's balance no longer underflows when the contract holds more USDT than the vester, so the claim is not blocked.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/csx-protocol/csx-contracts/blob/3d1ddc42ffd920c2fef968e122d641eb31590aa9/contracts/CSX/VestedStaking.sol",
+    "note": "Shieldify H-02 recommended changing `beforeBalance` from `IUSDT_TOKEN.balanceOf(address(this))` to `balanceOf(msg.sender)`. The team replied \"Fixed as suggested.\" The report's fixes-review commit 3d1ddc42 ships that snapshot: `uint256 beforeBalance = IUSDT_TOKEN.balanceOf(msg.sender);` then `usdtAmount = IUSDT_TOKEN.balanceOf(msg.sender) - beforeBalance`. The same commit also reads `usdtAmount` from the contract's post-claim USDT balance and applies the same sender-balance snapshot to USDC; this patch adopts only the H-02 snapshot. The reduction has no token: `vesterBalance` stands in for the claimant's USDT balance and `contractBalance` for the contract's, so the patched line reads `beforeBalance=vesterBalance`."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44006-h-02-the-usdt-reward-claiming-functionality-of-vestedstaking.sol",
+      "patched": "patch/src/test/44006-h-02-the-usdt-reward-claiming-functionality-of-vestedstaking.sol"
+    }
+  ],
+  "test": "test/44006-h-02-the-usdt-reward-claiming-functionality-of-vestedstaking_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "claim not blocked",
+    "label": "Reverts with claim not blocked: beforeBalance is the vester's 2, so 2 < 2 is false, claimBlocked stays false, and the run's require(harmed) fails"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/44006-h-02-the-usdt-reward-claiming-functionality-of-vestedstaking.sol",
+    "line": 8,
+    "occurrence": 3,
+    "title": "Fix: claimRewards snapshots the vester balance",
+    "text": "run() calls claimRewards on the new VestedStaking. The patched claim reads vesterBalance (2) into beforeBalance instead of contractBalance (1001), so the later 2 < 2 check does not set claimBlocked."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/44006-h-02-the-usdt-reward-claiming-functionality-of-vestedstaking.sol",
+      "line": 7,
+      "title": "Same run: Exploit is live",
+      "text": "The attack call enters Exploit as before. harmed is still false until run() records a blocked claim."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44006-h-02-the-usdt-reward-claiming-functionality-of-vestedstaking.sol",
+      "line": 8,
+      "occurrence": 2,
+      "title": "VestedStaking is deployed with 1001 and 2",
+      "text": "run() still deploys VestedStaking with contractBalance 1001 and vesterBalance 2, the report's larger-contract-balance setup."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44006-h-02-the-usdt-reward-claiming-functionality-of-vestedstaking.sol",
+      "line": 8,
+      "occurrence": 3,
+      "title": "Fix: claimRewards uses the vester snapshot",
+      "text": "claimRewards now snapshots vesterBalance. The contract holding 1001 no longer makes beforeBalance larger than the vester's 2."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44006-h-02-the-usdt-reward-claiming-functionality-of-vestedstaking.sol",
+      "line": 8,
+      "occurrence": 5,
+      "title": "claimBlocked is false",
+      "text": "claimBlocked() returns false, so harmed stays false. The claim is not treated as blocked."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44006-h-02-the-usdt-reward-claiming-functionality-of-vestedstaking.sol",
+      "line": 8,
+      "occurrence": 8,
+      "title": "require(harmed) reverts with claim not blocked",
+      "text": "The run requires harmed to be true. It is false, so require(harmed, \"claim not blocked\") reverts and the whole run is rolled back."
+    }
+  ]
+}

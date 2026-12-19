@@ -64,6 +64,53 @@ flowchart TD
 
 Validate caller-controlled inputs and perform the accounting/state transition atomically before any external effect. Add a regression test for the reported invariant.
 
+## Fix
+
+**Burn only the requested liquidity, not ten times that amount.** `burn` now
+subtracts `requested` from `liquidity` instead of `requested * 10`. Storage
+layout and the external interface are unchanged. This is the intent of the fix
+AXION shipped ([liquidity-amo PR 7](https://github.com/AXION-MONEY/liquidity-amo/pull/7)):
+size the buyback from `quoteSwap` to the target price, then remove only that
+liquidity.
+
+```diff
+-    uint256 public liquidity = 1000; uint256 public spotPrice = 1; function burn(uint256 requested) external { liquidity -= requested * 10; }
++    uint256 public liquidity = 1000; uint256 public spotPrice = 1; function burn(uint256 requested) external { liquidity -= requested; }
+```
+
+**Why it stops the exploit.** `attack()` still calls `burn(10)`. The patched
+victim removes 10, so `liquidity` ends at 990 rather than 900. The success
+check looks for 900 and stays false. An honest `burn(25)` still leaves 975.
+
+**Provenance.** Sherlock H-1
+([issue 114](https://github.com/sherlock-audit/2024-10-axion-judging/issues/114),
+AuditVault 43530) recommended `quoteSwap` until the target price. AXION
+confirmed the issue and shipped that sizing in
+[PR 7](https://github.com/AXION-MONEY/liquidity-amo/pull/7): `_unfarmBuyBurn()`
+quotes the USD needed to reach `targetSqrtPriceX96`, converts that amount to
+liquidity with V3 math, and caps the burn at the position. This reduction has
+no pool or quoter; it models the over-burn as `requested * 10`. The patch
+applies the same intent: burn the requested amount. The Remediation section
+above is generic and does not match the finding or the shipped fix.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/43530-axion-buyback-liquidity.sol](patch/src/test/43530-axion-buyback-liquidity.sol);
+[test/43530-axion-buyback-liquidity_patch.sol](test/43530-axion-buyback-liquidity_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `burn(10)` leaves `liquidity` at 900 and `success` is true |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `burn(10)` leaves `liquidity` at 990 and `success` is false |
+| `test_patched_burnRemovesRequestedAmount` (honest burns) | PASS: `burn(25)` then `burn(75)` leave 975 then 900 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on `attack()`'s `burn(10)` call, which now removes 10.
+
 ## How to reproduce
 
 ```bash

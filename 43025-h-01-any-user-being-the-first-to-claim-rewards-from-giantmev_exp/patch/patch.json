@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add each payout to the user's cumulative claimed total",
+  "summary": "`claimRewards` now does `claimed[user][LP_TOKEN] += due` instead of overwriting the checkpoint with the amount just paid. A later claim subtracts the true lifetime total, so a repeat claimer is paid only the newly accrued share.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2022-11-stakehouse",
+    "note": "Finding 43025 is Code4rena H-01, whose recommended mitigation is to rework accumulatedETHPerLPShare and claimed. The PoC and write-up demonstrate the claimed = due overwrite on SyndicateRewardsProcessor.sol line 63. H-09 in the same report recommends claimed[_user][_token] += due. The sponsor confirmed both findings. No public mitigation commit was found: the contest repo and stakehouse-dev/lsd-arena still assign claimed = due. The patch applies the H-09 one-line increment to this reduction."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43025-h-01-any-user-being-the-first-to-claim-rewards-from-giantmev.sol",
+      "patched": "patch/src/test/43025-h-01-any-user-being-the-first-to-claim-rewards-from-giantmev.sol"
+    }
+  ],
+  "test": "test/43025-h-01-any-user-being-the-first-to-claim-rewards-from-giantmev_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "HARM: A's third claim paid double the fair 5 ETH share",
+    "label": "Reverts on the third-claim check: A is paid the fair 5 ETH, so run() never records a 10 ETH over-extraction"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/43025-h-01-any-user-being-the-first-to-claim-rewards-from-giantmev.sol",
+    "line": 91,
+    "occurrence": 4,
+    "title": "Fix: the second claim adds to the cumulative total",
+    "text": "After cycle 2, A is paid the fair 5 ETH increment. claimed[A] is now increased by that payout, from 5 ETH to 10 ETH, instead of being overwritten with 5 ETH. The next claim therefore subtracts the true lifetime total."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43025-h-01-any-user-being-the-first-to-claim-rewards-from-giantmev.sol",
+      "line": 153,
+      "title": "Same attack: A's first claim is still 5 ETH",
+      "text": "After the first 10 ETH reward cycle, curator A (50% of shares) claims exactly the fair 5 ETH share. This first payout is unchanged: claimed started at 0, so = and += write the same 5 ETH."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43025-h-01-any-user-being-the-first-to-claim-rewards-from-giantmev.sol",
+      "line": 159,
+      "title": "A's second claim is still the fair 5 ETH",
+      "text": "After a second 10 ETH cycle, A claims again and still receives the fair 5 ETH increment. The due amount on this call is the same as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/43025-h-01-any-user-being-the-first-to-claim-rewards-from-giantmev.sol",
+      "line": 91,
+      "occurrence": 4,
+      "title": "Fix: claimed[A] becomes 10 ETH, not 5 ETH",
+      "text": "The patched line adds the 5 ETH just paid to A's previous 5 ETH checkpoint. claimed[A] is now 10 ETH, the true cumulative total after two cycles."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43025-h-01-any-user-being-the-first-to-claim-rewards-from-giantmev.sol",
+      "line": 164,
+      "title": "A's third claim uses the corrected baseline",
+      "text": "After a third 10 ETH cycle, A's due is 15 ETH minus the 10 ETH already claimed, so the pool pays the fair 5 ETH rather than 10 ETH."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43025-h-01-any-user-being-the-first-to-claim-rewards-from-giantmev.sol",
+      "line": 170,
+      "title": "The double-share check reverts",
+      "text": "run() requires the third claim to pay 10 ETH. The patched claim pays 5 ETH, so the require reverts with HARM: A's third claim paid double the fair 5 ETH share. The whole run is rolled back, so A extracts nothing."
+    }
+  ]
+}

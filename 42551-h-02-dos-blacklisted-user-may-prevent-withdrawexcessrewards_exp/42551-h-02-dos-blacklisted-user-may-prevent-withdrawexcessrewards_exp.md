@@ -119,6 +119,74 @@ sequenceDiagram
 + // allow after pool end timestamp, or skip failed recipients via try/catch pull pattern
 ```
 
+## Fix
+
+**Credit a failed withdraw payout instead of reverting the cash-out.** `withdraw` now closes the receipt and decrements `totalDepositsWei` before paying out. A reward or deposit transfer that returns false or reverts is stored in `claimable` instead of reverting the whole call. The `totalDepositsWei == 0` gate on `withdrawExcessRewards` is unchanged; existing selectors stay, and `claimable` is appended after `taxes`.
+
+```diff
+         uint256[] memory rewards = _pendingRewards(receiptId);
+-        bool success = true;
++
++        // Close the receipt before payouts so a failed transfer cannot keep the deposit counted.
++        pool.totalDepositsWei -= receipt.amountDepositedWei;
++        receipt.withdrawn = true;
+ 
+         for (uint256 i = 0; i < rewards.length; i++) {
+             pool.rewardsWeiClaimed[i] += rewards[i];
+             pool.rewardFunding[i] -= rewards[i];
+             uint256 tax = (pool.taxPerCapita * rewards[i]) / 1000;
+             uint256 transferAmount = rewards[i] - tax;
+             taxes[receipt.poolId][i] += tax;
+-            success = success && MockERC20(pool.rewardTokens[i]).transfer(receipt.owner, transferAmount); // @> VULN: failed transfer (blacklist) bricks whole withdraw
++            _payOrCredit(pool.rewardTokens[i], receipt.owner, transferAmount); // FIX: failed payout is credited
+         }
+ 
+-        success = success && MockERC20(pool.depositToken).transfer(receipt.owner, receipt.amountDepositedWei);
+-        require(success, "Token transfer failed");
+-
+-        pool.totalDepositsWei -= receipt.amountDepositedWei;
+-        receipt.withdrawn = true;
++        _payOrCredit(pool.depositToken, receipt.owner, receipt.amountDepositedWei);
++    }
++
++    /// @dev Push the tokens if the recipient can receive them; otherwise credit a later claim.
++    function _payOrCredit(address token, address to, uint256 amount) internal {
++        if (amount == 0) return;
++        bool ok;
++        try MockERC20(token).transfer(to, amount) returns (bool success) {
++            ok = success;
++        } catch {
++            ok = false;
++        }
++        if (!ok) claimable[to][token] += amount;
++    }
++
++    function claim(address token) external {
++        uint256 amount = claimable[msg.sender][token];
++        require(amount > 0, "nothing to claim");
++        claimable[msg.sender][token] = 0;
++        require(MockERC20(token).transfer(msg.sender, amount), "Token transfer failed");
+     }
+```
+
+**Why it stops the exploit.** After the honest user withdraws, the blacklisted attacker still calls `withdraw`. The reward transfer returns false. On the original factory that reverted the cash-out and left `totalDepositsWei` at 1, so `withdrawExcessRewards` stayed closed. With the patch the 2 wei of unpaid rewards are credited, the 1 wei deposit is returned, and `totalDepositsWei` is 0. The exploit's `require(!attackerOk, "attacker withdraw must fail")` then reverts, and a replay of the same steps lets the owner call `withdrawExcessRewards`.
+
+**Provenance.** Code4rena recommended allowing `withdrawExcessRewards` after a timeout. FactoryDAO's [PR 2](https://github.com/code-423n4/2022-05-factorydao/pull/2) (cited on [issue 57](https://github.com/code-423n4/2022-05-factorydao-findings/issues/57) as the resolution) added `withdrawEmergency` and kept the empty-pool gate; `withdraw` still reverted when a transfer paid 0. That PR was never merged, the new function is never called by this PoC's `run()`, and a depositor who simply does not exit still leaves `totalDepositsWei` above 0. The sponsor's first comment was to wrap transfers in try/catch. This PoC's token returns false on blacklist rather than reverting, so the patch checks the return value and credits a pull claim.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/42551-h-02-dos-blacklisted-user-may-prevent-withdrawexcessrewards.sol](patch/src/test/42551-h-02-dos-blacklisted-user-may-prevent-withdrawexcessrewards.sol); [test/42551-h-02-dos-blacklisted-user-may-prevent-withdrawexcessrewards_patch.sol](test/42551-h-02-dos-blacklisted-user-may-prevent-withdrawexcessrewards_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_blacklisted_user_blocks_excess_rewards` (control, original code) | PASS: attacker withdraw reverts, `totalDepositsWei` stays 1, excess rewards stay in the factory |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `attacker withdraw must fail`; replay closes the 1 wei receipt, credits 2 reward wei, and `withdrawExcessRewards` succeeds |
+| `test_patched_honestWithdrawAndClaimStillWork` (honest flow) | PASS: honest user receives 99999999999999999998 reward wei and 50e18 deposit; after unblacklist, `claim` pays the 2 credited wei |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed factory. "Go to the fix" stops on the credit of the attacker's failed reward payout.
+
 ## How to reproduce
 
 ```bash

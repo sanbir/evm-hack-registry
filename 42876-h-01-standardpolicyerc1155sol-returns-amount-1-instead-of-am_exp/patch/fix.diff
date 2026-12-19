@@ -1,0 +1,17 @@
+--- a/test/42876-h-01-standardpolicyerc1155sol-returns-amount-1-instead-of-am.sol
++++ b/test/42876-h-01-standardpolicyerc1155sol-returns-amount-1-instead-of-am.sol
+@@ -88,11 +88,11 @@
+             (makerAsk.collection == takerBid.collection) &&
+             (makerAsk.tokenId == takerBid.tokenId) &&
+             (makerAsk.matchingPolicy == takerBid.matchingPolicy) &&
+-            (makerAsk.price == takerBid.price),
++            (makerAsk.price == takerBid.price) && (makerAsk.amount == takerBid.amount),
+             makerAsk.price,
+             makerAsk.tokenId,
+-            1, // @> VULN: hardcoded amount 1 instead of makerAsk.amount / order.amount
+-            // FIX: return makerAsk.amount (and enforce takerBid.amount match)
++            makerAsk.amount, // FIX: return the order amount instead of hardcoded 1
++            // FIX: maker and taker amounts must match
+             AssetType.ERC1155
+         );
+     }

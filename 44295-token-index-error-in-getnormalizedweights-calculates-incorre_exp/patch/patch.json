@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep tokenIndex at 4 so second-slot multipliers stay at indices 4-7",
+  "summary": "`_getNormalizedWeights` no longer decrements `tokenIndex` before reading the second weight word. Token 4's multiplier stays at `secondFourWeights[4]`, so with weight `0.2e18` and multiplier `0` the normalized weight remains `0.2e18`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/QuantAMMProtocol/QuantAMM-V1/commit/60815f262748579cba99bafb640e7931d6f13c47",
+    "note": "Cyfrin finding H-2 recommended not decrementing tokenIndex by 4 when the pool has more than 4 tokens. QuantAMM shipped that change in commit 60815f2 by deleting `tokenIndex -= 4` in `_getNormalizedWeights`. The same commit also adds a 4-token early return as a gas optimisation; this patch adopts only the index fix. In this PoC the decrement is modelled as `shiftIndex`, so the patched copy skips that call and leaves `tokenIndex` at 4."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44295-token-index-error-in-getnormalizedweights-calculates-incorre.sol",
+      "patched": "patch/src/test/44295-token-index-error-in-getnormalizedweights-calculates-incorre.sol"
+    }
+  ],
+  "test": "test/44295-token-index-error-in-getnormalizedweights-calculates-incorre_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy weight",
+    "label": "Reverts with buggy weight: token 4's normalized weight is 0.2e18, so the run's check for 0.6e18 fails and the pool keeps its 1000e18"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/44295-token-index-error-in-getnormalizedweights-calculates-incorre.sol",
+    "line": 74,
+    "title": "Fix: token 4 is interpolated with the multiplier at index 4",
+    "text": "tokenIndex is still 4, so calculateBlockNormalisedWeight reads secondFourWeights[4], the real multiplier 0. With weight 0.2e18 and 2 blocks elapsed, the normalized weight stays 0.2e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/44295-token-index-error-in-getnormalizedweights-calculates-incorre.sol",
+      "line": 100,
+      "title": "Same withdrawal of token 4 is requested",
+      "text": "run() starts as before. The pool reserve is 1000e18. The stored weight is 0.2e18 and the real multiplier at index 4 is 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/44295-token-index-error-in-getnormalizedweights-calculates-incorre.sol",
+      "line": 79,
+      "title": "Normalized weights are loaded",
+      "text": "totalTokens is 5, so both the first slot and the second slot run. Time since the last update is still fixed at 2."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/44295-token-index-error-in-getnormalizedweights-calculates-incorre.sol",
+      "line": 74,
+      "title": "Fix: token 4 uses the multiplier at index 4",
+      "text": "tokenIndex was left at 4. The multiplier is secondFourWeights[4], which is 0, so the normalized weight stays 0.2e18."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/44295-token-index-error-in-getnormalizedweights-calculates-incorre.sol",
+      "line": 18,
+      "title": "The withdrawal pays the fair 200e18",
+      "text": "out = reserve * weight / 1e18 = 200e18. The pool would keep 800e18. The run then checks for the old buggy 0.6e18 weight."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44295-token-index-error-in-getnormalizedweights-calculates-incorre.sol",
+      "line": 103,
+      "title": "The check for the buggy 0.6e18 weight reverts",
+      "text": "require(buggyWeight == 6e17) fails because the weight is 2e17. The revert rolls the withdrawal back, so the pool keeps its 1000e18."
+    }
+  ]
+}

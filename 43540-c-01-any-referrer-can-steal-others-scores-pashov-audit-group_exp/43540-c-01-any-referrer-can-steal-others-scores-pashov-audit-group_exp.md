@@ -80,6 +80,52 @@ Referrer A can no longer claim. The attacker receives the 100 ether of rewards t
 
 Set the referrer only when the holder does not already have one. Later mints must add score to the stored referrer.
 
+## Fix
+
+**Keep a holder's referrer once it is set.** `_mint` now ignores a later caller-chosen `referrer` when the recipient already has a non-zero one, so the score update and the packed `sstore` both use the stored id. The storage layout, the packed balance word, and the external interface are unchanged. This is the fix Bunni shipped for C-01 ([commit 3694e8c](https://github.com/Bunniapp/bunni-v2/commit/3694e8c64801fafa4b78c30bdc31c57b8669bde7), [PR #41](https://github.com/Bunniapp/bunni-v2/pull/41)).
+
+```diff
+         uint24 oldReferrer = uint24(word);
++        // FIX: once the referrer of an account is set, ignore a later caller-chosen referrer
++        if (oldReferrer != 0) {
++            referrer = oldReferrer;
++        }
+         uint256 oldBalance = (word >> 24) & ((uint256(1) << 231) - 1);
+         uint256 updatedBalance = oldBalance + amount;
+         uint256 updatedToBalance = updatedBalance << 24;
+         if (oldReferrer != referrer) {
+             if (oldBalance > 0) {
+                 scoreOf[oldReferrer] -= oldBalance;
+             }
+             scoreOf[referrer] += updatedBalance;
+         } else {
+             scoreOf[referrer] += amount;
+         }
+-        // @> VULN: the mint stores the caller-chosen referrer over the holder's existing referrer
++        // FIX: the mint stores the holder's existing referrer; a later caller cannot overwrite it
+         assembly {
+             sstore(slot, or(toLocked, or(referrer, updatedToBalance)))
+         }
+```
+
+**Why it stops the exploit.** The 1 wei deposit still mints to the victim, but the victim already has referrer `0xA`, so the mint keeps `0xA` and adds the 1 wei to A's score. Referrer A's score stays `100 ether + 1` instead of falling to 0, and referrer B's score stays 0. `claim(0xB)` pays 0. The run's check that A's score was stolen (`require(scoreAAfter == 0, "stolen")`) reverts, the deposit is rolled back, and the attacker holds 0 reward tokens. The hub still holds the `100 ether + 1` reward pot.
+
+**Provenance.** Pashov recommended that the referrer be set by the user instead of changing on every mint. Bunni's C-01 fix makes the referrer immutable once it is set (`if toReferrer { referrer := toReferrer }` in `ERC20Referrer._mint`). The same PR later added a Hub check that only the recipient may set a first referrer ([commit 418cc71](https://github.com/Bunniapp/bunni-v2/commit/418cc71381334c3da9f7642ceb2d0a7bbda620c6)); this PoC's victim already has referrer A, so the patch applies only the `_mint` change. The real contract packs the referrer in the high 24 bits; this reduction packs it in the low 24 bits. `BunniTokenFixed` in the original file is left as the control.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/43540-c-01-any-referrer-can-steal-others-scores-pashov-audit-group.sol](patch/src/test/43540-c-01-any-referrer-can-steal-others-scores-pashov-audit-group.sol); [test/43540-c-01-any-referrer-can-steal-others-scores-pashov-audit-group_patch.sol](test/43540-c-01-any-referrer-can-steal-others-scores-pashov-audit-group_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_dust_mint_steals_referrer_score` (control, original code) | PASS: A's score goes from 100 ether to 0, attacker is paid 100 ether + 1 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `stolen`; A keeps 100 ether, B's score is 0, attacker paid 0, pot still holds 100 ether + 1 |
+| `test_patched_laterMintKeepsFirstReferrer` (functionality) | PASS: a later mint with referrer B or 0 credits A; A claims 100 ether + 2; B claims 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed token. "Go to the fix" stops on the `_mint` line that keeps the holder's existing referrer.
+
 ## How to reproduce
 
 ```bash

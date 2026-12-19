@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add terminateUnlock to stop the flows and return the buffer",
+  "summary": "Fontaine gains `terminateUnlock()`, the close Superfluid shipped in fluid PR #8. It stops the tax and recipient flows, reclaims the 4-hour deposit buffer, and forwards the leftover to the recipient, so the ~3.2e18 reserved on open is no longer stranded.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/superfluid-finance/fluid/pull/8",
+    "note": "Sherlock H-3 recommended adding a way to stop the flow and receive the deposit back. Superfluid shipped that as `terminateUnlock` in fluid PR #8 (merge ceda835). The first draft paid early-end compensation and could underflow after `endDate`; the later locker Fontaine stops the streams and transfers leftover to the recipient. This reduction has no `unlockPeriod`/`endDate` and MockFluid has no `transfer`, so the patch adds `terminateUnlock` that calls the mock's `stopFlow` (closes both streams and returns the buffer) and a mock `transfer` that sends the leftover to the recipient. The 1-day early-end window is omitted because the model has no end date. `Exploit.run()` never calls a close, so the patched Playground runs that same `run()` and then `terminateUnlock`."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/43734-h-3-fontaine-never-stops-the-flows-to-the-tax-and-recipient.sol",
+      "patched": "patch/src/test/43734-h-3-fontaine-never-stops-the-flows-to-the-tax-and-recipient.sol"
+    }
+  ],
+  "test": "test/43734-h-3-fontaine-never-stops-the-flows-to-the-tax-and-recipient_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "terminateUnlock reclaims the ~3.2e18 buffer; recipient+tax receive the full 10000e18 unlock"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "file": "test/43734-h-3-fontaine-never-stops-the-flows-to-the-tax-and-recipient.sol",
+    "line": 134,
+    "title": "Fix: terminateUnlock stops the flows and reclaims the buffer",
+    "text": "After the same run() as before, terminateUnlock calls FLUID.stopFlow. The mock closes both streams and returns the reserved ~3.2e18 to Fontaine. The leftover is then transferred to the recipient, so lockedBuffer is 0 and recipient+tax hold the full 10000e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/43734-h-3-fontaine-never-stops-the-flows-to-the-tax-and-recipient.sol",
+      "line": 172,
+      "title": "Same unlock: Fontaine is funded with 10000e18",
+      "text": "run() starts exactly as before. 10_000e18 FLUID is minted to the Fontaine, as the Locker would transfer on unlock."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43734-h-3-fontaine-never-stops-the-flows-to-the-tax-and-recipient.sol",
+      "line": 178,
+      "title": "initialize still opens the tax and recipient flows",
+      "text": "Unlock with a non-null period: distributeFlow to the tax pool and createFlow to the recipient. Superfluid still reserves the 4-hour deposit buffer."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "file": "test/43734-h-3-fontaine-never-stops-the-flows-to-the-tax-and-recipient.sol",
+      "line": 124,
+      "title": "createFlow still reserves the deposit buffer",
+      "text": "The recipient flow opens and the 4-hour buffer is reserved from Fontaine's balance. initialize itself is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/43734-h-3-fontaine-never-stops-the-flows-to-the-tax-and-recipient.sol",
+      "line": 190,
+      "title": "The unlock period elapses and the free balance streams out",
+      "text": "settleStream pays recipient+tax the non-buffer balance. After run(), the ~3.2e18 buffer is still locked, as in the original run."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "file": "test/43734-h-3-fontaine-never-stops-the-flows-to-the-tax-and-recipient.sol",
+      "line": 134,
+      "title": "Fix: terminateUnlock stops the flows",
+      "text": "terminateUnlock calls stopFlow. The mock returns the reserved buffer to Fontaine and clears both flow rates."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "file": "test/43734-h-3-fontaine-never-stops-the-flows-to-the-tax-and-recipient.sol",
+      "line": 137,
+      "title": "The leftover buffer is forwarded to the recipient",
+      "text": "Fontaine transfers the reclaimed leftover to the recipient. lockedBuffer is 0 and recipient+tax hold the full 10000e18."
+    }
+  ],
+  "callScript": [
+    {
+      "to": "exploit",
+      "sig": "run()",
+      "record": true
+    },
+    {
+      "caller": "exploit",
+      "to": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "sig": "terminateUnlock()",
+      "record": true
+    }
+  ]
+}

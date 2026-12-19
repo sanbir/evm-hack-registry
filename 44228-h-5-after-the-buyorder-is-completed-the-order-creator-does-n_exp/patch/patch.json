@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Transfer the filled receipt NFT to the order creator",
+  "summary": "`sellNFT` now sends the receipt to `creator` instead of `address(this)`. The seller is still paid the escrowed AERO and the order is still closed, but the buyer who posted the 1000 AERO owns the NFT.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sherlock-audit/2024-10-debita-judging/issues/890",
+    "note": "Sherlock H-5 (issue 890) records that Debita fixed this in DebitaFinance/Debita-V3-Contracts commit d6f3b76c256713f0aa132a015ced6eb60ec389cb. That repository and commit now return 404, so the patched buyOrder.sol could not be read. The finding's mitigation, and every duplicate report (issues 86, 167, 179, 358, 574, 736, 781), is the same destination change: transfer the NFT to the buyer (`buyInformation.owner`) instead of `address(this)`. This PoC stores that buyer as `creator`, so the patch changes `sellNFT`'s `transferFrom` destination from `address(this)` to `creator`. Layout and interface are unchanged; `sellNFTFixed` is left as the PoC wrote it."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44228-h-5-after-the-buyorder-is-completed-the-order-creator-does-n.sol",
+      "patched": "patch/src/test/44228-h-5-after-the-buyorder-is-completed-the-order-creator-does-n.sol"
+    }
+  ],
+  "test": "test/44228-h-5-after-the-buyorder-is-completed-the-order-creator-does-n_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NFT stuck in the order",
+    "label": "Reverts with NFT stuck in the order: the creator owns receipt 1, so the run's check that the order holds it fails and the fill is rolled back"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "file": "test/44228-h-5-after-the-buyorder-is-completed-the-order-creator-does-n.sol",
+    "line": 88,
+    "title": "Fix: the receipt is transferred to the creator",
+    "text": "sellNFT now calls nft.transferFrom(msg.sender, creator, receiptID). The receipt leaves the seller and is owned by the creator who escrowed the 1000 AERO, not by the order contract."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/44228-h-5-after-the-buyorder-is-completed-the-order-creator-does-n.sol",
+      "line": 140,
+      "title": "Same run: the creator escrows 1000 AERO",
+      "text": "run() starts as before. Creator.open approves the order and calls createBuyOrder. The creator's AERO balance becomes zero."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/44228-h-5-after-the-buyorder-is-completed-the-order-creator-does-n.sol",
+      "line": 80,
+      "title": "The order records the creator",
+      "text": "creator is msg.sender, the Creator contract, and the 1000 AERO moves into the order."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "file": "test/44228-h-5-after-the-buyorder-is-completed-the-order-creator-does-n.sol",
+      "line": 116,
+      "title": "The seller calls sellNFT",
+      "text": "The seller approved the receipt. sellNFT is the fill that used to leave the NFT inside the order."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/44228-h-5-after-the-buyorder-is-completed-the-order-creator-does-n.sol",
+      "line": 88,
+      "title": "Fix: the NFT is transferred to the creator",
+      "text": "transferFrom delivers receipt 1 to creator, the buyer stored on the order. The order contract is no longer the recipient."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/44228-h-5-after-the-buyorder-is-completed-the-order-creator-does-n.sol",
+      "line": 90,
+      "title": "The seller is paid the escrowed AERO",
+      "text": "1000 AERO still moves to the seller. That payment is what the creator posted for the NFT, and the creator now holds the receipt."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44228-h-5-after-the-buyorder-is-completed-the-order-creator-does-n.sol",
+      "line": 143,
+      "title": "The stuck-NFT check reverts",
+      "text": "ownerOf(1) is the creator, not the order. require(nftOwnerAfter == address(order)) reverts with NFT stuck in the order, and the whole run is rolled back."
+    }
+  ]
+}

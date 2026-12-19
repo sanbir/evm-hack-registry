@@ -65,6 +65,34 @@ flowchart TD
 
 `pump` cannot run once the quote is scaled by 1e18. The 1000 of input that the contract holds for the swap is not sold, and no ULTI is bought. The protocol's pump step is stuck on a fee the slippage constant does not cover.
 
+## Fix
+
+**Raise pump swap slippage from 99 bps to 132 bps.** `MAX_SWAP_SLIPPAGE_BPS` is the constant `132` instead of `3 * ULTI_NUMBER`. Storage layout and the external interface are unchanged. This is the value the deployed ULTI token uses ([verified source](https://etherscan.io/address/0xf576e1f09e2eb4992d5ffdf68bec4ea489fa417d#code)): `ULTIShared.MAX_SWAP_SLIPPAGE_BPS = 132`.
+
+```diff
+     uint256 public constant ULTI_NUMBER = 33;
+-    uint256 public constant MAX_SWAP_SLIPPAGE_BPS = 3 * ULTI_NUMBER;
++    uint256 public constant MAX_SWAP_SLIPPAGE_BPS = 132; // FIX: 1.32% covers the 1% pool fee
+```
+
+**Why it stops the exploit.** The same `run()` still asks `pump` to swap 1000 of input with a user minimum of 1. Expected output is 1000, so the internal floor is now `1000 * 9868 / 10000 = 986.8`. The mock pool still returns 990 after the 1 percent fee. 990 is above 986.8, so `pump` completes and the pump would hold 990 ULTI. `run()` then requires `MAX_SWAP_SLIPPAGE_BPS == 99`; the cap is 132, so the call reverts with `bps` and the whole run is rolled back. A later honest `pump` on that same patched contract spends the 1000 input and receives 990 ULTI.
+
+**Provenance.** Pashov H-02 recommends a maximum slippage high enough to cover the 1 percent pool fee, TWAP-spot divergence, swap size, and possible future protocol fees ([ULTI November review](https://github.com/pashov/audits/blob/master/team/md/ULTI-security-review-November.md)). The live ULTI contract ships `132`. The GitHub repo `ulti-org/ulti-protocol-contract` is no longer public; the report lists fixes-review commit `f603232cdb5f06bea18ccf2c69f4479d71449871`. The PoC control contract uses 200 bps; this patch uses the shipped 132. The sibling C-01 `1e18` quote is already in this PoC and is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/43913-h-02-dos-on-the-pump-function-due-to-excessively-low-slippag.sol](patch/src/test/43913-h-02-dos-on-the-pump-function-due-to-excessively-low-slippag.sol); [test/43913-h-02-dos-on-the-pump-function-due-to-excessively-low-slippag_patch.sol](test/43913-h-02-dos-on-the-pump-function-due-to-excessively-low-slippag_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_99_bps_rejects_one_percent_fee` (control, original code) | PASS: pump reverts, floor 990.1, 1000 input left, 0 ULTI bought |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `bps`; a following `pump` records floor 986.8, receives 990 ULTI, and spends the 1000 input |
+| `test_patched_pumpAcceptsOnePercentFee` (functionality) | PASS: honest pump of 1000 returns 990; a user minimum of 991 still reverts with `slippage` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed pump. "Go to the fix" stops on the min-out line, which now applies the 132 bps cap.
+
 ## How to reproduce
 
 ```bash

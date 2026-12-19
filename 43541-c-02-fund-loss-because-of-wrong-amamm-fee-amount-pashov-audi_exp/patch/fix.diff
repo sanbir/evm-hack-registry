@@ -1,0 +1,13 @@
+--- a/test/43541-c-02-fund-loss-because-of-wrong-amamm-fee-amount-pashov-audi.sol
++++ b/test/43541-c-02-fund-loss-because-of-wrong-amamm-fee-amount-pashov-audi.sol
+@@ -58,9 +58,9 @@
+     {
+         token.transferFrom(msg.sender, address(this), outputAmount * swapFee / SWAP_FEE_BASE); // S2
+         swapFeeAmount = outputAmount * swapFee / SWAP_FEE_BASE;
+-        amAmmFeeAmount = swapFeeAmount; // @> VULN: S3 snapshot includes the hook fee that is subtracted next
+         hookFeesAmount = swapFeeAmount * hookFeeModifier / MODIFIER_BASE;
+         swapFeeAmount -= hookFeesAmount; // S4
++        amAmmFeeAmount = swapFeeAmount; // FIX: set after the hook fee is deducted
+         token.transfer(manager, amAmmFeeAmount);
+         if (hookFeesAmount != 0) {
+             uint256 referrerRewardAmount = hookFeesAmount * referralRewardModifier / MODIFIER_BASE;

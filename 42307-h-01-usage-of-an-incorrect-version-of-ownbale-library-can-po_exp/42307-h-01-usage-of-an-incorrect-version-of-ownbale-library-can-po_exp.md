@@ -81,6 +81,51 @@ The address that deployed the staking contract cannot withdraw the 1000 CQT rewa
 
 Import `OwnableUpgradeable` and `Initializable` from the upgradeable package, and call `__Ownable_init()` as the first line of `initialize`. Do not rely on the `Ownable` constructor. That is the change Covalent shipped.
 
+## Fix
+
+**Set the proxy owner in initialize instead of Ownable's constructor.** `Ownable` no longer writes `_owner` when the implementation is constructed. `initialize` calls `__Ownable_init()`, which stores `msg.sender` in the owner slot. Because that call runs through the proxy, the proxy's owner is the deployer. Storage layout and the external interface stay the same. This is the fix Covalent shipped ([PR 23](https://github.com/code-423n4/2021-10-covalent/pull/23)): `DelegatedStaking` inherits `OwnableUpgradeable` and `initialize` calls `__Ownable_init()` first.
+
+```diff
+ contract Ownable {
+     address private _owner;
+ 
+-    constructor() {
++    function __Ownable_init() internal {
+         _owner = msg.sender;
+     }
+ 
+     modifier onlyOwner() {
+-        // @> VULN: proxy storage never received the constructor write, so _owner is address(0) and the real owner is rejected
++        // FIX: initialize wrote _owner into proxy storage, so the deployer passes this check
+         require(msg.sender == _owner, "Ownable: caller is not the owner");
+         _;
+     }
+ 
+     function initialize(uint128 minStakedRequired) public initializer {
++        __Ownable_init();
+         validatorMinStakedRequired = minStakedRequired;
+         rewardsLocked = minStakedRequired;
+     }
+```
+
+**Why it stops the exploit.** The stuck 1000 CQT comes from `onlyOwner` reading a proxy owner of `address(0)`. After the fix, `initialize` writes the deployer into that slot, `takeOutRewardTokens` passes `onlyOwner`, and the 1000 CQT are transferred to the owner. The PoC's `run()` then hits `require(implOwner == address(this))`: the implementation no longer receives a constructor owner, so the call reverts with `impl owner is deployer` and the run is rolled back. Replaying the same `initialize` and `takeOutRewardTokens` against that proxy sends the 1000 CQT to the owner and leaves the proxy at 0.
+
+**Provenance.** Covalent merged [PR 23](https://github.com/code-423n4/2021-10-covalent/pull/23) (commit `575d42a`): switch to `OwnableUpgradeable` and call `__Ownable_init()` at the start of `initialize`. The finding's recommendation is the same change. The PoC uses a local `Ownable` stand-in, so the patch drops the constructor owner write and adds the initializer call rather than importing OpenZeppelin.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/42307-h-01-usage-of-an-incorrect-version-of-ownbale-library-can-po.sol](patch/src/test/42307-h-01-usage-of-an-incorrect-version-of-ownbale-library-can-po.sol); [test/42307-h-01-usage-of-an-incorrect-version-of-ownbale-library-can-po_patch.sol](test/42307-h-01-usage-of-an-incorrect-version-of-ownbale-library-can-po_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_owner_takeout_reverts_and_1000_stuck` (control, original code) | PASS: `takeOutRewardTokens` reverts, 1000 CQT stay on the proxy, deployer holds 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `impl owner is deployer`; replaying initialize and takeOut sends 1000 CQT to the owner and empties the proxy |
+| `test_patched_ownerCanTakeOutRewardTokens` (functionality) | PASS: initializer is owner, a non-owner is rejected, owner withdraws 1000 CQT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed staking contract. "Go to the fix" stops on the `_owner = msg.sender` write that `initialize` now performs in proxy storage.
+
 ## How to reproduce
 
 ```bash

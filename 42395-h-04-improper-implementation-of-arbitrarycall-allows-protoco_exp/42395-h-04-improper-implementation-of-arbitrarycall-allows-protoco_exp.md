@@ -60,3 +60,37 @@ After an incentive is claimed, incentives[token]==0 so compromised governance ca
 - [AuditVault finding](https://github.com/Auditware/AuditVault/blob/main/findings/42395-h-04-improper-implementation-of-arbitrarycall-allows-protoco.md)
 - [Code4rena report](https://code4rena.com/reports/2021-11-streaming)
 - Reduced source: synthetic reconstruction of the blamed functions from the contest repo (see finding for verbatim snippets).
+
+## Fix
+
+**Reject arbitraryCall to any token that was ever an incentive.** `createIncentive` now sets `isIncentiveToken[token] = true` and never clears it. `arbitraryCall` requires `!isIncentiveToken[who]`, so a claimed incentive token cannot be called even after `incentives[token]` returns to 0. The `incentives` mapping, storage of the existing fields, and the external interface are otherwise unchanged; the new mapping is appended after `locked`.
+
+```diff
+     bool private locked;
++    mapping(address => bool) public isIncentiveToken; // FIX: stays true after claim
+...
+         incentives[incentiveToken] += amt;
++        isIncentiveToken[incentiveToken] = true;
+...
+-        require(incentives[who] == 0, "inc");
++        require(!isIncentiveToken[who], "inc");
+```
+
+**Why it stops the exploit.** After `claimIncentive`, `incentives[USDC]` is 0, which is why the original check passed. The flag set at `createIncentive` is still true, so `arbitraryCall(USDC, transferFrom(...))` reverts with `inc` before `who.call`. Alice keeps her residual 5000e6 USDC and the attacker receives 0.
+
+**Provenance.** Code4rena H-04 recommends this permanent `isIncentiveToken` mapping ([report](https://code4rena.com/reports/2021-11-streaming)). Locke shipped the same idea as `Incentive.flag`, never cleared on claim ([LockeProtocol/Locke commit 23c13f2](https://github.com/LockeProtocol/Locke/commit/23c13f263c005d4e3e3e729509cffc7cf117b01c)). That first commit only enforced the flag until `endStream + 30 days`, and later revisions also banned the `transferFrom` selector. This reduction has no `endStream`, and a 30-day window would leave the leftover-allowance drain open, so the patch keeps the flag check permanent. The `incentives` getter stays `uint256` so the PoC's `Exploit` still compiles.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/42395-h-04-improper-implementation-of-arbitrarycall-allows-protoco.sol](patch/src/test/42395-h-04-improper-implementation-of-arbitrarycall-allows-protoco.sol); [test/42395-h-04-improper-implementation-of-arbitrarycall-allows-protoco_patch.sol](test/42395-h-04-improper-implementation-of-arbitrarycall-allows-protoco_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: attacker received Alice's residual 5000e6 USDC; Alice drained |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `inc`; Alice keeps 5000e6, attacker holds 0 |
+| `test_patched_incentiveAndAirdropCallStillWork` (functionality) | PASS: create and claim incentive still work; gov can `arbitraryCall` a non-incentive airdrop; USDC stays blocked |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed Locke. "Go to the fix" stops on the `isIncentiveToken` check that now reverts.
+

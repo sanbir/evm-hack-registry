@@ -71,6 +71,36 @@ flowchart TD
 
 Lenders can take only 50 of the 130 tokens the group holds after this repay-and-liquidate. 80 is trapped by the withdraw cap. `totalPrincipalTokensLended - totalPrincipalTokensRepaid` underflows, so the group cannot accept another bid. The report's same root cause also breaks share pricing when the estimated value hits zero.
 
+## Fix
+
+**Book remaining unpaid principal as the amount due on liquidation.** `_getAmountOwedForBid` now returns `principal[bidId] - repaidPrincipal[bidId]` instead of the original principal. Storage layout and the external interface are unchanged. This is the fix Teller shipped ([PR #85](https://github.com/teller-protocol/teller-protocol-v2-audit-2024/pull/85)): `_getAmountOwedForBid` reads `calculateAmountOwed().principal`, the unpaid remainder, and liquidation books that `principalDue`.
+
+```diff
+     function _getAmountOwedForBid(uint256 bidId) internal view returns (uint256 amountDue) {
+-        amountDue = principal[bidId]; // @> VULN: S4 original principal, not principal minus repaidPrincipal
++        amountDue = principal[bidId] - repaidPrincipal[bidId]; // FIX: remaining unpaid principal
+     }
+```
+
+**Why it stops the exploit.** After 80 of the 100 principal is repaid, liquidation used to add 100 again, so `totalPrincipalTokensRepaid` became 180 and the difference was `50 - 100 = -50`. Lenders could withdraw 50 of the 130 held, 80 stayed trapped, and `100 - 180` underflowed. With the remainder of 20, repaid ends at 100, the difference is `50 - 20 = +30`, and withdrawable is 130. The same `Exploit.run()` then fails its own `require(borrowReverted, "borrow did not underflow")` and the run is rolled back.
+
+**Provenance.** Sherlock H-3 recommended remaining principal (`totalPrincipal - repaidPrincipal`). Teller's PR #85 is the shipped form of that change: remaining unpaid principal from `calculateAmountOwed`, not the original `getLoanSummary` principal. This reduction has no TellerV2, so remaining is `principal - repaidPrincipal`. The PR's auction-delta rewrite is left out; the PoC already passes settlement as an argument.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/44215-h-3-using-original-principal-amount-as-due-amount-inside-liq.sol](patch/src/test/44215-h-3-using-original-principal-amount-as-due-amount-inside-liq.sol); [test/44215-h-3-using-original-principal-amount-as-due-amount-inside-liq_patch.sol](test/44215-h-3-using-original-principal-amount-as-due-amount-inside-liq_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_original_principal_traps_80` (control, original code) | PASS: repaid 180, difference -50, 80 left in the group |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `borrow did not underflow`; group balance 0, repaid 0 |
+| `test_patched_partialRepayLiquidationReleasesAll` (same 100/80/50 path) | PASS: repaid 100, difference +30, withdraw 130, leftover 0 |
+| `test_patched_unpaidLoanLiquidationStillWorks` (no partial repay) | PASS: remaining equals original 100, withdraw pays the 50 settlement |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed group. "Go to the fix" stops on `_getAmountOwedForBid` returning the remaining 20.
+
 ## How to reproduce
 
 ```bash
