@@ -1,0 +1,49 @@
+--- a/test/52868-feecollectorclaimfees-lacks-slippage-protection-leading-to-l.sol
++++ b/test/52868-feecollectorclaimfees-lacks-slippage-protection-leading-to-l.sol
+@@ -63,12 +63,15 @@
+         payoutAmount = _payoutAmount;
+     }
+ 
+-    function claimFees(address recipient, address[] calldata feeTokens) external {
++    function claimFees(address recipient, address[] calldata feeTokens, uint256[] calldata minAmounts) external {
++        require(feeTokens.length == minAmounts.length, "length");
++        for (uint256 i; i < feeTokens.length; i++) {
++            require(Erc20(feeTokens[i]).balanceOf(address(this)) >= minAmounts[i], "slippage");
++        }
+         require(payout.transferFrom(msg.sender, rewardReceiver, payoutAmount), "payout");
+         for (uint256 i; i < feeTokens.length; i++) {
+             Erc20 fee = Erc20(feeTokens[i]);
+             uint256 feeTokenAmountToTransfer = fee.balanceOf(address(this));
+-            // @> VULN: the whole fee balance is transferred; the caller cannot set a minimum
+             require(fee.transfer(recipient, feeTokenAmountToTransfer), "fee");
+         }
+     }
+@@ -80,7 +83,7 @@
+     }
+ 
+     function claim(address collector, address[] calldata feeTokens) external {
+-        FeeCollector(collector).claimFees(address(this), feeTokens);
++        IFeeCollectorV1(collector).claimFees(address(this), feeTokens);
+     }
+ 
+     function donate(address token, address to, uint256 amount) external {
+@@ -90,7 +93,7 @@
+     function claimWithMin(address collector, address[] calldata feeTokens, uint256 minOut) external {
+         Erc20 fee = Erc20(feeTokens[0]);
+         uint256 beforeBal = fee.balanceOf(address(this));
+-        FeeCollector(collector).claimFees(address(this), feeTokens);
++        IFeeCollectorV1(collector).claimFees(address(this), feeTokens);
+         require(fee.balanceOf(address(this)) - beforeBal >= minOut, "slippage");
+     }
+ }
+@@ -166,3 +169,10 @@
+         require(harm.balanceOf(SINK) == PAYOUT, "marked");
+     }
+ }
++
++// The pre-fix claimFees entry point. The attacker and the victim keep sending the
++// same calldata (same selector and arguments) as in the vulnerable run; the patched
++// FeeCollector no longer exposes it.
++interface IFeeCollectorV1 {
++    function claimFees(address recipient, address[] calldata feeTokens) external;
++}

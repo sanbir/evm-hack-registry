@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let cage set live back to 1",
+  "summary": "`cage` now takes a `status` and writes `live = status`, as DAM Finance shipped after Halborn HAL-01. The no-argument `cage()` selector is gone, so the recorded pause call reverts and the join never enters the one-way locked state.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/DAM-Finance/dReservoir_EVM/blob/main/solidity/contracts/staking/StakeJoin.sol",
+    "note": "Halborn HAL-01 recommended allowing exit while not live, or adding a way to make the contract live again. DAM Finance shipped the second option: StakeJoin.cage(uint256 status) writes live = status (Halborn report SOLVED 10/10/2022; current source at DAM-Finance/dReservoir_EVM). The original DecentralizedAssetManagement/lmcv repo cited by the finding is gone (404); the first public dReservoir_EVM commit already contains cage(uint256 status). The write-up Remediation toggle live = live == 1 ? 0 : 1 is not the shipped fix. The patch applies cage(uint256 status) to this reduction. Because the patched StakeJoin no longer has cage(), the patched Exploit reaches the old selector through IStakeJoinV1, so it still sends the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/50695-user-funds-may-get-locked-in-join-contracts-halborn-damfinan.sol",
+      "patched": "patch/src/test/50695-user-funds-may-get-locked-in-join-contracts-halborn-damfinan.sol"
+    }
+  ],
+  "test": "test/50695-user-funds-may-get-locked-in-join-contracts-halborn-damfinan_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on cage(): the join stays live, the 1,000 tokens are never locked, and the LOCKED marker is not minted"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 127,
+    "title": "Fix: the no-argument cage call reverts",
+    "text": "The exploit still sends cage() with no arguments. The patched StakeJoin only has cage(uint256 status), so no function matches the selector and the call reverts with empty data. live stays 1, the 1,000 tokens are not locked, and run() reverts with the join."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Same attack: join 1,000 tokens",
+      "text": "run() starts as before. The user joins 1,000 tokens; the join pulls them in and records the stake."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "The join holds 1,000",
+      "text": "The token balance of the join is 1000000000000000000000, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "The same cage() call goes out",
+      "text": "The exploit still calls cage() with no arguments, the same selector as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "Fix: cage() reverts",
+      "text": "StakeJoin no longer has a no-argument cage(). The call reverts with empty data, live stays 1, and the 1,000 tokens are not locked. run() reverts, so the join is rolled back and the LOCKED marker is never minted."
+    }
+  ]
+}

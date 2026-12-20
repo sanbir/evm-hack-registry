@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Burn WHBAR to the caller, then unwrap that amount to the recipient",
+  "summary": "On the WHBAR path, `withdraw` now sends the burned underlying to `msg.sender` and then unwraps that same amount from the caller to `to`. The recipient is paid once, in HBAR, and the caller's wallet WHBAR is left alone.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Bonzo-Labs/bonzo-finance-contracts/commit/9f29c6812e7f962b5f06513c91d7d17123e0650d",
+    "note": "Halborn recommended burning WHBAR to address(this) and unwrapping from the pool. Bonzo instead shipped commit 9f29c68: for WHBAR, AToken.burn pays msg.sender, then IWHBAR.withdraw(msg.sender, to, amount) unwraps that amount to `to`. The patch applies that shipped burn-to-caller change to this PoC's WHBAR-only LendingPool.withdraw. LendingPoolFixed is left as the original control."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/51947-incorrect-asset-handling-during-withdraw-halborn-bonzo-finan.sol",
+      "patched": "patch/src/test/51947-incorrect-asset-handling-during-withdraw-halborn-bonzo-finan.sol"
+    }
+  ],
+  "test": "test/51947-incorrect-asset-handling-during-withdraw-halborn-bonzo-finan_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Recipient gets 100 HBAR and 0 WHBAR; the caller keeps 100 ether of wallet WHBAR"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/51947-incorrect-asset-handling-during-withdraw-halborn-bonzo-finan.sol",
+    "line": 61,
+    "title": "Fix: the burn pays the caller, not the recipient",
+    "text": "withdraw still burns 100 ether of aWHBAR, but the underlying WHBAR now goes to msg.sender. The following unwrap pulls that same 100 WHBAR from the caller and sends 100 HBAR to `to`, so the recipient is not paid a second time."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/51947-incorrect-asset-handling-during-withdraw-halborn-bonzo-finan.sol",
+      "line": 108,
+      "title": "Same withdrawal: 100 ether to another address",
+      "text": "run() still calls withdraw(100 ether, sink). The supplier names a recipient other than themselves, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/51947-incorrect-asset-handling-during-withdraw-halborn-bonzo-finan.sol",
+      "line": 60,
+      "title": "aToken balance is cleared",
+      "text": "aBalance drops by 100 ether. That part is the legitimate burn."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/51947-incorrect-asset-handling-during-withdraw-halborn-bonzo-finan.sol",
+      "line": 61,
+      "title": "Fix: burned WHBAR goes to the caller",
+      "text": "The pool transfers 100 WHBAR to msg.sender instead of to the sink. The recipient has not been paid yet."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/51947-incorrect-asset-handling-during-withdraw-halborn-bonzo-finan.sol",
+      "line": 64,
+      "title": "Unwrap pulls the WHBAR just burned to the caller",
+      "text": "transferFrom takes 100 WHBAR from msg.sender. That is the amount the burn just delivered, so the caller's original 100 ether wallet balance is restored."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/51947-incorrect-asset-handling-during-withdraw-halborn-bonzo-finan.sol",
+      "line": 65,
+      "occurrence": 6,
+      "title": "Recipient is paid once, in HBAR",
+      "text": "The pool sends 100 HBAR to the sink. That is the only payout the recipient receives."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/51947-incorrect-asset-handling-during-withdraw-halborn-bonzo-finan.sol",
+      "line": 66,
+      "title": "The unwrap is recorded; the sink has no extra WHBAR",
+      "text": "extraPaid still records the 100 ether unwrap. Profit is the sink's WHBAR balance, which stays 0 because the burn no longer paid the recipient."
+    }
+  ]
+}

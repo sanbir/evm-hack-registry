@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap minter-role mints with a separate minterRoleMintedAmount tracker",
+  "summary": "`mint` now adds `amount` to `minterRoleMintedAmount` and requires that total to stay within `MINT_LIMIT`. Claims still grow `totalSupply` but no longer consume the minter budget, so a 500 ether airdrop succeeds after claims have filled the 40% cap.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://chiliscan.com/address/0x60F397acBCfB8f4e3234C659A3E10867e6fA6b67/contract/88888/code",
+    "note": "Halborn HAL-01 recommended a separate minterRoleMintedAmount tracker. Pepper shipped that fix: the live Pepper token on Chiliz (0x60F397acBCfB8f4e3234C659A3E10867e6fA6b67, verified Pepper.sol) exposes minterRoleMintedAmount and mint() requires newMinterRoleMintedAmount <= MINT_LIMIT with the reason \"Minting exceeds 40% of total supply for the minter role\", then still checks totalSupply() + amount <= MAX_SUPPLY. Halborn's sample used the shorter reason \"... for minter role\"; the patch uses the shipped string. The PoC's isMinter check, claim path, and storage of existing fields are unchanged; the new tracker is appended after admin."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/52222-minting-limit-calculation-may-prevent-legitimate-claims-halb.sol",
+      "patched": "patch/src/test/52222-minting-limit-calculation-may-prevent-legitimate-claims-halb.sol"
+    }
+  ],
+  "test": "test/52222-minting-limit-calculation-may-prevent-legitimate-claims-halb_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "mint should have reverted",
+    "label": "Reverts with mint should have reverted: the 500 ether airdrop succeeds after claims fill MINT_LIMIT, so the exploit's require(!ok) fails and the run is rolled back"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/52222-minting-limit-calculation-may-prevent-legitimate-claims-halb.sol",
+    "line": 45,
+    "title": "Fix: the 40% cap counts minter-role volume, not totalSupply",
+    "text": "mint() now requires minterRoleMintedAmount + amount <= MINT_LIMIT. Claims already minted 400_000 ether, but the tracker is still 0, so 500 ether fits and the airdrop proceeds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "Same run: claims fill the 40% supply cap",
+      "text": "run() still has the claimant mint CLAIM_AMOUNT == MINT_LIMIT (400_000 ether). totalSupply reaches the old shared cap."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Minter still attempts the 500 ether airdrop",
+      "text": "Exploit, which holds the minter flag, calls mint(address(this), 500 ether) exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/52222-minting-limit-calculation-may-prevent-legitimate-claims-halb.sol",
+      "line": 45,
+      "title": "Fix: the minter budget is still unused",
+      "text": "The check is minterRoleMintedAmount + 500 ether <= MINT_LIMIT. The tracker is 0, so the require passes even though totalSupply is already 400_000 ether."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/52222-minting-limit-calculation-may-prevent-legitimate-claims-halb.sol",
+      "line": 50,
+      "title": "The airdrop mints",
+      "text": "_mint credits 500 ether to the exploit. The mint call returns success."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "The exploit's revert check fails",
+      "text": "run() requires mint to have reverted. It succeeded, so require(!ok) reverts with mint should have reverted and the whole run is rolled back."
+    }
+  ]
+}

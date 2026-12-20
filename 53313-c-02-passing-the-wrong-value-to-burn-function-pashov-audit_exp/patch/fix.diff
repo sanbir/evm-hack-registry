@@ -1,0 +1,13 @@
+--- a/test/53313-c-02-passing-the-wrong-value-to-burn-function-pashov-audit.sol
++++ b/test/53313-c-02-passing-the-wrong-value-to-burn-function-pashov-audit.sol
+@@ -70,8 +70,8 @@
+         record = Record({user: user, shares: shares, open: true});
+         asset.transfer(user, agentBalance);
+         _totalAssets -= agentBalance;
+-        // @> VULN: agentBalance is assets paid out, not the shares that redeem should burn
+-        _burn(address(this), agentBalance);
++        // FIX: burn the escrowed share count, not the asset amount paid out
++        _burn(address(this), record.shares);
+         escrowed[user] = 0;
+         record.open = false;
+     }

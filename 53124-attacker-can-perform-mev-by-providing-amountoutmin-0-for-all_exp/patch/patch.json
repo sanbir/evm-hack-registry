@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the permit-swap caller to be the permit owner",
+  "summary": "`FlashSwapRouter.swapRaforDs` now requires `msg.sender == user` before it consumes the permit. A third party can no longer submit someone else's permit with `amountOutMin = 0`, so the sandwiched swap never runs and the victim keeps the 10 RA.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Cork-Technology/Depeg-swap/commit/60ae32ae897d47198f5d5f3a7c8b1e03dca5193c",
+    "note": "Cantina recommended dropping caller-chosen amountOutMin on third-party permit swaps. Cork instead bound the permit to the caller: commit 60ae32a (RA, 'fix bug - 6 in cantina') and 6d55cca (DS, 'only allow permit owner when selling DS'), both merged in PR 280. Those commits also dropped the `user` argument and used `msg.sender`. This reduction keeps the `user` parameter so the PoC's Attacker still compiles against the same selector, and adds `require(msg.sender == user)`, which is the same authorization rule."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53124-attacker-can-perform-mev-by-providing-amountoutmin-0-for-all.sol",
+      "patched": "patch/src/test/53124-attacker-can-perform-mev-by-providing-amountoutmin-0-for-all.sol"
+    }
+  ],
+  "test": "test/53124-attacker-can-perform-mev-by-providing-amountoutmin-0-for-all_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not permit owner",
+    "label": "Reverts with not permit owner: victim keeps 10 RA, the pool stays 100/100, attacker extracts no DS"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 242,
+    "occurrence": 4,
+    "title": "Fix: the third-party permit swap reverts",
+    "text": "The Attacker is not the permit owner, so the patched router reverts swapRaforDs with not permit owner. The revert returns to run() at this call and unwinds the dump as well: the victim still holds 10 RA, the pool stays 100/100, and the attacker extracts no DS."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 235,
+      "title": "Same attack: victim registers a permit",
+      "text": "run() starts as before. The victim registers a permit intent authorizing the router to pull 10 RA."
+    },
+    {
+      "contract": "exploit",
+      "line": 238,
+      "title": "Fair quote is still about 9.09 DS",
+      "text": "The pre-manipulation quote for 10 RA into the 100/100 pool is 9.0909 DS, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 242,
+      "title": "Attacker starts the dump-and-swap",
+      "text": "run() calls manipulateAndSwap with the victim's permit and amountOutMin = 0, the same attack as before."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 128,
+      "title": "Attacker still dumps 50 RA into the pool",
+      "text": "The dump still runs first and would have left the victim with 4.166 DS on the original router. The dump is not the check that stops the attack."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 133,
+      "title": "Dump pays the attacker DS, then the swap is attempted",
+      "text": "dumpRa sends the attacker 33.333 DS. The Attacker then calls swapRaforDs as a third party."
+    },
+    {
+      "contract": "exploit",
+      "line": 242,
+      "occurrence": 4,
+      "title": "Fix: the call reverts, victim keeps 10 RA",
+      "text": "The router requires msg.sender == user. The Attacker is not the permit owner, so the swap reverts with not permit owner. The dump is rolled back with it: victim RA stays 10, pool stays 100/100, attacker holds no DS."
+    }
+  ]
+}

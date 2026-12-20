@@ -1,0 +1,13 @@
+--- a/test/53800-incorrect-condition-for-post-only-orders-mixbytes-none-xpres.sol
++++ b/test/53800-incorrect-condition-for-post-only-orders-mixbytes-none-xpres.sol
+@@ -60,8 +60,8 @@
+ 
+     function placeOrder(uint256 price_id, uint256 quantity, bool post_only) external returns (uint64) {
+         uint256 best = askTree.best_offer(); // S:best
+-        // @> VULN: inverted. Auditors require `if (price_id <= best) return 0`.
+-        bool reject = price_id >= best; // S:vuln
++        // FIX: reject a post_only bid when price_id <= best, as MixBytes recommended.
++        bool reject = price_id <= best; // S:vuln
+         if (post_only && reject) { // S:gate
+             return 0;
+         }

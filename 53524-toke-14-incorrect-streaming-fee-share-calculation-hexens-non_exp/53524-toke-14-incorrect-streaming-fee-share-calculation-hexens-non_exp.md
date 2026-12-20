@@ -62,6 +62,47 @@ LPs give up about 90 more assets than the 10 the profit fee would take. The fixe
 
 Mint `profit * feeBps * supply / (totalAssets * FEE_DIVISOR - profit * feeBps)`, rounding up.
 
+## Fix
+
+**Price the streaming fee from profit, not total assets.** `_mintStreamingFee` now passes `profit` as the fee base of `_calculateSharesToMintFeeCollection`, and the helper computes `feeAssets` from that amount. Storage layout and the `chargeAndRedeem` interface stay the same. This is the fix Tokemak shipped ([commit a3bc0c6](https://github.com/Tokemak/v2-core-pub/commit/a3bc0c63bc647c13f89474a17c5a4e23c4bb85cc)).
+
+```diff
+-    function _calculateSharesToMintFeeCollection(uint256 feeBps, uint256 assets, uint256 supply)
++    function _calculateSharesToMintFeeCollection(uint256 feeBps, uint256 amountForFee, uint256 assets, uint256 supply)
+         internal
+         pure
+         returns (uint256)
+     {
+-        // @> VULN: fee assets are totalAssets times the fee bps, not the profit
+-        uint256 feeAssets = assets * feeBps / FEE_DIVISOR;
+-        return feeAssets * supply / (assets - feeAssets);
++        // FIX: fee assets are amountForFee (profit) times the fee bps, not totalAssets
++        uint256 feeAssets = amountForFee * feeBps / FEE_DIVISOR;
++        return (feeAssets * supply + (assets - feeAssets) - 1) / (assets - feeAssets);
+     }
+...
+-            streamingFeeShares = _calculateSharesToMintFeeCollection(streamingFeeBps, assets, currentTotalSupply);
++            streamingFeeShares = _calculateSharesToMintFeeCollection(streamingFeeBps, profit, assets, currentTotalSupply);
+```
+
+**Why it stops the exploit.** The same `chargeAndRedeem` still loads 1000 assets and 1000 shares and still takes a 10 percent streaming fee on 100 of profit. `feeAssets` is now 10, so the sink is minted 10101010101010101011 shares that redeem for 10. `run()` then requires the minted amount to be 111111111111111111111, reverts with `shares`, and the payout rolls back. The sink holds 0.
+
+**Provenance.** Hexens recommended replacing the helper call with `Math.mulDiv(fees, currentTotalSupply, (totalAssets * FEE_DIVISOR) - fees, Rounding.Up)` ([Hexens report](https://hexens.io/audit-reports/tokemak-autopilot-core-contracts-may-2024), finding TOKE-14). Tokemak instead kept the helper and changed its fee base in [commit a3bc0c6](https://github.com/Tokemak/v2-core-pub/commit/a3bc0c63bc647c13f89474a17c5a4e23c4bb85cc): `_mintStreamingFee` calls `_calculateSharesToMintFeeCollection(streamingFeeBps, profit, totalAssets, currentTotalSupply)`, and `feeTotalAssets` is `feeBps * amountForFee / FEE_DIVISOR`. The helper already rounded up. The PoC stores unpadded `profit` and uses an unpadded share formula, so the patch passes `profit` as `amountForFee` and keeps the PoC's asset units.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53524-toke-14-incorrect-streaming-fee-share-calculation-hexens-non.sol](patch/src/test/53524-toke-14-incorrect-streaming-fee-share-calculation-hexens-non.sol); [test/53524-toke-14-incorrect-streaming-fee-share-calculation-hexens-non_patch.sol](test/53524-toke-14-incorrect-streaming-fee-share-calculation-hexens-non_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_total_assets_fee_pays_the_sink_99999999999999999999` (control, original code) | PASS: sink paid 99999999999999999999, shares 111111111111111111111 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `shares`; patched charge mints 10101010101010101011 shares and pays 10 |
+| `test_patched_streamingFeeOnProfitStillWorks` (functionality) | PASS: 10 percent of 100 profit pays 10 and leaves 990 in the vault; zero profit pays 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed vault. "Go to the fix" stops on the `feeAssets` line that now uses profit.
+
 ## How to reproduce
 
 ```bash

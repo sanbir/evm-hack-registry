@@ -1,0 +1,33 @@
+--- a/test/52680-no-token-distribution-in-batchrelease-due-to-premature-state.sol
++++ b/test/52680-no-token-distribution-in-batchrelease-due-to-premature-state.sol
+@@ -73,27 +73,19 @@
+         return alloc - already;
+     }
+ 
+-    /// @dev Current (buggy) implementation: two loops — effects then interactions.
++    /// @dev Fixed: one loop credits the cached releasable amount, then transfers it.
+     function batchRelease(bytes32 category, address[] calldata users) external {
+         require(msg.sender == admin, "admin");
+         require(users.length > 0, "Empty users array");
+ 
+-        // First loop: Updates state
++        // Single loop: cache releasable, update state, then transfer that amount.
+         for (uint256 i = 0; i < users.length; i++) {
+             uint256 releasable = getReleasableAmount(users[i], category); // Returns X tokens
+             if (releasable > 0) {
+                 userReleased[users[i]][category] += releasable; // Updates state
+                 categoryVestings[category].released += releasable;
+                 totalReleased += releasable;
+-            }
+-        }
+-
+-        // Second loop: Attempts transfers
+-        for (uint256 i = 0; i < users.length; i++) {
+-            uint256 releasable = getReleasableAmount(users[i], category); // @> VULN: returns 0 because state was updated in loop 1 — transfers never fire
+-            // FIX: transfer inside the first loop (or cache releasable amounts) before/when updating state
+-            if (releasable > 0) {
+-                // This condition is never true after loop 1
++                // FIX: transfer the cached amount; do not re-read getReleasableAmount after the credit
+                 bdagToken.transferFrom(msg.sender, users[i], releasable);
+             }
+         }

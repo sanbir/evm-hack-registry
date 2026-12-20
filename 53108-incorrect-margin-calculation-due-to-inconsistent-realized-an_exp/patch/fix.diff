@@ -1,0 +1,25 @@
+--- a/test/53108-incorrect-margin-calculation-due-to-inconsistent-realized-an.sol
++++ b/test/53108-incorrect-margin-calculation-due-to-inconsistent-realized-an.sol
+@@ -95,13 +95,16 @@
+             perpService.getSubaccountTotalUnrealizedPNLAndFundingFee(subaccount);
+         int256 _unsettledE18 = _totalUPnLE18 - _totalFundingFeeE18 - _borrowingFeeE18;
+ 
+-        // Apply collateral factor if unsettled balance is positive
+-        if (_unsettledE18 > 0) {
+-            _unsettledE18 =
+-                _unsettledE18 * int256(assetService.collateralFactors(settlementToken)) / int256(BPS);
+-        }
+         // FIX: aggregate realized + unrealized BEFORE applying the CF once.
+-        totalMarginWithUnsettledE18 = assetService.getSubaccountTotalMargin(subaccount) + _unsettledE18; // @> VULN: CF only on +unsettled; realized CF'd separately
++        // Realized is read raw so the haircut is not applied twice. CF still
++        // applies only when the aggregated settlement net is positive, matching
++        // AssetService (positive collateral is haircut; debt is not).
++        int256 _netSettlementE18 = assetService.realizedSettlement(subaccount) + _unsettledE18;
++        if (_netSettlementE18 > 0) {
++            _netSettlementE18 =
++                _netSettlementE18 * int256(assetService.collateralFactors(settlementToken)) / int256(BPS);
++        }
++        totalMarginWithUnsettledE18 = _netSettlementE18;
+ 
+         lastMargin = totalMarginWithUnsettledE18;
+         lastWouldLiquidate = totalMarginWithUnsettledE18 < mmrE18;

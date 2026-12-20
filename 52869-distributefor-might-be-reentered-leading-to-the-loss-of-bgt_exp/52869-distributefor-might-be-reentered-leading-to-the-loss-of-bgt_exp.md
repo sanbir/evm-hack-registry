@@ -89,6 +89,42 @@ Increment the actionable block before the BGT transfer and the incentive transfe
 -    nextBlock += 1;
 ```
 
+## Fix
+
+**Increment the actionable block before paying BGT and incentives.** `distributeFor` now writes `nextBlock += 1` after the balance check and before the BGT and incentive transfers. Storage layout and the external interface are unchanged. This is the Checks-Effects-Interactions half of the fix Berachain shipped: Panprog H-2 records that `_incrementBlock` was moved before `_distributeFor`, so a re-entry sees a block that is no longer actionable ([Panprog PoL review](https://github.com/berachain/security-audits/blob/main/20241014-PoL-Panprog.pdf)). Spearbit 5.1.3 had recommended that reorder or a reentrancy guard ([Spearbit PoL review](https://github.com/berachain/security-audits/blob/main/20241122-PoL-Spearbit.pdf)).
+
+```diff
+     function distributeFor() external {
+         require(nextBlock == 1, "block");
+         require(bgt.balanceOf(address(this)) >= PAY, "bgt");
++        nextBlock += 1;
+         require(bgt.transfer(validator, PAY), "pay");
+-        // @> VULN: incentive transfer happens before nextBlock is incremented
++        // FIX: increment before the incentive callback so a reentry is no longer actionable
+         require(hook.transfer(validator, PAY), "incentive");
+-        nextBlock += 1;
+     }
+```
+
+**Why it stops the exploit.** The incentive callback still re-enters `distributeFor`, but `nextBlock` is already 2, so `require(nextBlock == 1, "block")` reverts. The revert unwinds the callback, the incentive transfer, the 100 BGT payment, and `run()`. The validator receives 0 BGT and the distributor keeps its 500 BGT. An honest call with an unarmed hook still pays 100 BGT once and leaves 400 BGT on the distributor.
+
+**Provenance.** Berachain also added `nonReentrant` on `distributeFor` (Panprog H-2 fix review; first public [`Distributor.sol`](https://github.com/berachain/contracts/blob/b984642164283fa002cab5d51268588da7316a45/src/pol/rewards/Distributor.sol) still has that modifier and processes the timestamp before `_distributeFor`). This reduction has no reentrancy-guard base, so the patch applies only the increment-before-payout change. That is enough to stop the reentry. The file's existing `FixedDistributor` control is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/52869-distributefor-might-be-reentered-leading-to-the-loss-of-bgt.sol](patch/src/test/52869-distributefor-might-be-reentered-leading-to-the-loss-of-bgt.sol); [test/52869-distributefor-might-be-reentered-leading-to-the-loss-of-bgt_patch.sol](test/52869-distributefor-might-be-reentered-leading-to-the-loss-of-bgt_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 52869-distributefor-might-be-reentered-leading-to-the-loss-of-bgt_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_reentered_distribute_pays_the_whole_bgt_pool` (control, original code) | PASS: validator drained 500 BGT across 5 payments; control paid 100 BGT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `block`; distributor keeps 500 BGT, validator holds 0 |
+| `test_patched_distributeForPaysOnce` (honest payout) | PASS: one call pays 100 BGT, 400 BGT remains, a second call reverts `block` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed distributor. "Go to the fix" stops on the reentered `require(nextBlock == 1)` that now reverts.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,13 @@
+--- a/test/53523-toke-6-loss-of-reward-from-destinationvaultmainrewarder-if-t.sol
++++ b/test/53523-toke-6-loss-of-reward-from-destinationvaultmainrewarder-if-t.sol
+@@ -127,8 +127,8 @@
+                 rewarder.withdraw(address(this), 0, true);
+                 totalIdle += token.balanceOf(address(this));
+             }
+-            // @> VULN: popped from debt reporting while the rewarder still holds unpaid rewards
+-            debtReportQueue.popAddress(dest);
++            // Audit update: keep dest on debtReportQueue; it may still have unclaimed rewards.
++            // Tokemak TOKE-6: do not pop the destination from the debt queue here.
+             withdrawalQueue.popAddress(dest);
+             if (removalQueue.remove(dest)) {
+                 emit RemovedFromRemovalQueue(dest);

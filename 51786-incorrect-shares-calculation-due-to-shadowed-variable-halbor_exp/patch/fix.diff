@@ -1,0 +1,11 @@
+--- a/test/51786-incorrect-shares-calculation-due-to-shadowed-variable-halbor.sol
++++ b/test/51786-incorrect-shares-calculation-due-to-shadowed-variable-halbor.sol
+@@ -20,7 +20,7 @@
+         uint256 daysSinceLastDeposit = 0;
+         sawElapsed = elapsedDays;
+         if (elapsedDays > 0) {
+-            uint256 daysSinceLastDeposit = elapsedDays > 599 ? 599 : elapsedDays;
++            daysSinceLastDeposit = elapsedDays > 599 ? 599 : elapsedDays;
+             innerDays = daysSinceLastDeposit;
+         }
+         outerDays = daysSinceLastDeposit;

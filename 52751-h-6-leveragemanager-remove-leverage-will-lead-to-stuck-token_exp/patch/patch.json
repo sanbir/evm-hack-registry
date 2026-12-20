@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count the swap output when computing leftover borrowed tokens",
+  "summary": "`_swapPodForBorrowToken` now returns the borrowed tokens the swap actually delivered, and `removeLeverage` adds that amount to `pairedAmtReceived` before computing `borrowAmtRemaining`. A minOut of 95 therefore refunds the 75 surplus instead of leaving it in the manager.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/peapodsfinance/contracts/commit/5289585561405706bf4933dab5a8a7a246b520ec",
+    "note": "Sherlock marked H-6 Will Fix; the sponsor pointed at commit 5289585. In that commit `_swapPodForBorrowToken` returns `_targetReceivedAmt`, `_acquireBorrowTokenForRepayment` returns `_borrowAmtReceived`, and `_removeLeveragePostCallback` does `_pairedAmtReceived += _borrowAmtAcquired` before `_borrowAmtRemaining = _pairedAmtReceived - _repayAmount`. The same commit also dropped `_podSwapAmtOutMin` and switched the swap to `swapV2Single`; the patch keeps the PoC's exact-out + minOut path and applies only the leftover accounting that returns the surplus. The finding's recommendation was to transfer the remaining borrow tokens to the user; the shipped accounting is what this patch follows. LeverageManagerFixed is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/52751-h-6-leveragemanager-remove-leverage-will-lead-to-stuck-token.sol",
+      "patched": "patch/src/test/52751-h-6-leveragemanager-remove-leverage-will-lead-to-stuck-token.sol"
+    }
+  ],
+  "test": "test/52751-h-6-leveragemanager-remove-leverage-will-lead-to-stuck-token_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stuck",
+    "label": "Reverts with stuck: the 75 surplus is returned to the user, so the run's check that 75 stayed in the manager fails"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/52751-h-6-leveragemanager-remove-leverage-will-lead-to-stuck-token.sol",
+    "line": 133,
+    "title": "Fix: leftover borrowed tokens include the swap output",
+    "text": "pairedAmtReceived is now 100 + 95 = 195 after the minOut swap. 195 > 120, so borrowAmtRemaining is 75. The next line transfers those 75 borrowed tokens to the user, and the manager keeps none."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/52751-h-6-leveragemanager-remove-leverage-will-lead-to-stuck-token.sol",
+      "line": 198,
+      "title": "Same call: removeLeverage with minOut 95",
+      "text": "run() still pulls 100 pTKN and 100 borrowed tokens and asks for a swap of 95, as in the vulnerable run. The flash repay is still 120."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/52751-h-6-leveragemanager-remove-leverage-will-lead-to-stuck-token.sol",
+      "line": 109,
+      "title": "The swap still uses minOut 95",
+      "text": "swapV2SingleExactOut is called with the non-zero slippage argument, so the exact output is 95 rather than the 20 token shortfall."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/52751-h-6-leveragemanager-remove-leverage-will-lead-to-stuck-token.sol",
+      "line": 77,
+      "title": "The DEX still sends 95 borrowed tokens",
+      "text": "It pulls 95 pTKN at one-to-one and transfers 95 borrowed tokens to the manager. The manager now holds 195."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/52751-h-6-leveragemanager-remove-leverage-will-lead-to-stuck-token.sol",
+      "line": 111,
+      "title": "Fix: the swap's 95 borrowed tokens are measured",
+      "text": "_borrowReceived is the manager's borrowed-token balance after the swap minus the balance before it: 95. That amount is added to pairedAmtReceived, so the leftover formula sees 195 rather than the pre-swap 100."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/52751-h-6-leveragemanager-remove-leverage-will-lead-to-stuck-token.sol",
+      "line": 134,
+      "title": "The 75 surplus is transferred to the user",
+      "text": "After the 120 repay, borrowAmtRemaining is 75. Those tokens go to the caller. The manager's borrowed balance is 0, so run() reverts on require(stuck == 75 ether)."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/52751-h-6-leveragemanager-remove-leverage-will-lead-to-stuck-token.sol",
+      "line": 201,
+      "title": "The stuck-token check reverts",
+      "text": "stuck is 0, not 75. require(stuck == 75 ether, \"stuck\") fails and the whole run is rolled back."
+    }
+  ]
+}

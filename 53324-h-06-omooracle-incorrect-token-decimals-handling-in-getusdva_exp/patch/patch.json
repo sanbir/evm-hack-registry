@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Divide getUSDValue by 10**token.decimals() as well as the feed decimals",
+  "summary": "`getUSDValue` still normalizes the 8-decimal feed to 1e18, then divides the product by `10**token.decimals()` instead of by `1e18`. A 6-decimal USDC amount is then priced on its own scale, so 1_000_000 USDC is `1e24` USD-wei rather than `1e12`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md",
+    "note": "Pashov H-06 recommends amountUSD = (amountToken * priceTokenToUSD * decimalsUSD) / (decimalsToken * 1e18). Taken literally that treats decimals as the integer 8 or 6; the patch reads those names as 10**feedDecimals and 10**tokenDecimals, which is the same scaling the report's snippet is missing. The PDF marks H-06 Resolved against fixes commit d2e1c2fb65d30591b41fd83771218f1445d1a8ef of omo-protocol/omo-mvp, but that repository returns 404, so the shipped source could not be inspected. convertUSDToToken is named in the finding title and is not in this PoC. OmoOracleFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53324-h-06-omooracle-incorrect-token-decimals-handling-in-getusdva.sol",
+      "patched": "patch/src/test/53324-h-06-omooracle-incorrect-token-decimals-handling-in-getusdva.sol"
+    }
+  ],
+  "test": "test/53324-h-06-omooracle-incorrect-token-decimals-handling-in-getusdva_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "undercollateralized",
+    "label": "Reverts with undercollateralized: 1 DAI is 1e18 USD and 1_000_000 USDC is 1e24, so the lender keeps the USDC"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/53324-h-06-omooracle-incorrect-token-decimals-handling-in-getusdva.sol",
+    "line": 86,
+    "title": "Fix: 1_000_000 USDC is divided by 10**6 and returns 1e24",
+    "text": "getUSDValue reads token.decimals() (6 for USDC) and returns (amount * normalizedPrice) / 10**6. 1e12 raw USDC at a $1 feed is 1e24 USD-wei, one million dollars, instead of the old 1e12."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53324-h-06-omooracle-incorrect-token-decimals-handling-in-getusdva.sol",
+      "line": 195,
+      "title": "Same attack: mint 1 DAI of collateral",
+      "text": "run() starts exactly as before. 1e18 DAI is minted to the attacker. DAI has 18 decimals, so the patched oracle still prices it at 1e18."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53324-h-06-omooracle-incorrect-token-decimals-handling-in-getusdva.sol",
+      "line": 197,
+      "title": "1 DAI is deposited into the lender",
+      "text": "The lender holds 1 DAI as collateral. That is still the whole backing for the borrow that follows."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53324-h-06-omooracle-incorrect-token-decimals-handling-in-getusdva.sol",
+      "line": 198,
+      "title": "Lender is stocked with 1_000_000 USDC",
+      "text": "1_000_000e6 raw USDC sits in the lender, the same liquidity the vulnerable check released."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53324-h-06-omooracle-incorrect-token-decimals-handling-in-getusdva.sol",
+      "line": 199,
+      "title": "Quote the USD value of 1_000_000 USDC",
+      "text": "getUSDValue(USDC, 1e12) is called before the borrow, as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/53324-h-06-omooracle-incorrect-token-decimals-handling-in-getusdva.sol",
+      "line": 86,
+      "title": "Fix: the amount is divided by 10**6",
+      "text": "The patched return divides by 10**token.decimals(). 1_000_000 USDC comes back as 1e24, not 1e12."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53324-h-06-omooracle-incorrect-token-decimals-handling-in-getusdva.sol",
+      "line": 203,
+      "title": "Borrow 1_000_000 USDC against the 1 DAI",
+      "text": "lender.borrow(1e12) asks the patched oracle whether 1 DAI covers 1_000_000 USDC."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "file": "test/53324-h-06-omooracle-incorrect-token-decimals-handling-in-getusdva.sol",
+      "line": 127,
+      "title": "The collateral check reverts",
+      "text": "collateralUsd is 1e18 and debtUsd is 1e24, so collateralUsd >= debtUsd fails with undercollateralized. The borrow is rolled back and the attacker receives no USDC."
+    }
+  ]
+}

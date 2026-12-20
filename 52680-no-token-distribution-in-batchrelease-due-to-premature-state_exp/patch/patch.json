@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit and transfer each user's releasable amount in one loop",
+  "summary": "`batchRelease` now computes `getReleasableAmount`, credits `userReleased` / `totalReleased`, and transfers that cached amount in a single loop. The second loop no longer re-reads releasable after the credit, so user1 receives 1000e18 and user2 receives 2000e18.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://www.halborn.com/audits/blockdag/blockdag---smart-contract-assessment-bc28cf",
+    "note": "Halborn HAL-01 recommends combining the state updates and token transfers into a single loop. The report marks the finding Solved 02/18/2025 and says the suggested mitigation was implemented by the BlockDAG team (AuditVault remediation hash V6). The TreasuryVesting repository is private, so the V6 source is not available; this patch applies that recommended single-loop to the PoC's reduced contract. The recommendation's sample also shadows the state variable `totalReleased` with a local of the same name; the patch keeps the existing state writes and the PoC's `transferFrom`."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/52680-no-token-distribution-in-batchrelease-due-to-premature-state.sol",
+      "patched": "patch/src/test/52680-no-token-distribution-in-batchrelease-due-to-premature-state.sol"
+    }
+  ],
+  "test": "test/52680-no-token-distribution-in-batchrelease-due-to-premature-state_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "user1 got tokens (should not)",
+    "label": "Reverts with user1 got tokens (should not): batchRelease pays 1000e18 and 2000e18, so the run's unpaid-balance check fails"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/52680-no-token-distribution-in-batchrelease-due-to-premature-state.sol",
+    "line": 89,
+    "title": "Fix: the cached releasable amount is transferred",
+    "text": "After crediting userReleased, batchRelease transfers the same releasable value it just cached. user1 receives 1000e18 and user2 receives 2000e18. The old second loop, which re-read getReleasableAmount and saw 0, is gone."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/52680-no-token-distribution-in-batchrelease-due-to-premature-state.sol",
+      "line": 131,
+      "title": "Same run: admin batch-releases two vested users",
+      "text": "run() starts as before. batchRelease(EARLY_BIRD, [user1, user2]) with allocations 1000e18 and 2000e18."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/52680-no-token-distribution-in-batchrelease-due-to-premature-state.sol",
+      "line": 83,
+      "title": "Releasable is read once, before the credit",
+      "text": "getReleasableAmount still returns 1000e18 for user1 and 2000e18 for user2, because userReleased has not been updated yet."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/52680-no-token-distribution-in-batchrelease-due-to-premature-state.sol",
+      "line": 85,
+      "title": "The loop credits the full amounts",
+      "text": "userReleased and totalReleased increase by the cached releasable amounts, as in the original first loop."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/52680-no-token-distribution-in-batchrelease-due-to-premature-state.sol",
+      "line": 89,
+      "title": "Fix: the cached amount is transferred",
+      "text": "transferFrom pays the cached releasable amount. user1 receives 1000e18 and user2 receives 2000e18; totalReleased is 3000e18."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/52680-no-token-distribution-in-batchrelease-due-to-premature-state.sol",
+      "line": 143,
+      "title": "The unpaid-balance check reverts",
+      "text": "run() requires user1 to still hold 0. user1 now holds 1000e18, so require(..., \"user1 got tokens (should not)\") reverts and the whole run is rolled back."
+    }
+  ]
+}

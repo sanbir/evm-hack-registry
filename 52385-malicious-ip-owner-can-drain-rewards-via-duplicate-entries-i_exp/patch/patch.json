@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Score each ip against the debt already recorded in the payout loop",
+  "summary": "`distributeRewards` now computes each entry's share from the current `rewardDebt` and writes that debt before the next entry is scored, as Story shipped in protocol-core-v1. A repeated ip is paid once; later copies see debt equal to the share and get 0.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/storyprotocol/protocol-core-v1/commit/110175ae7e7f078023d9644bcd96f1f8b1498794",
+    "note": "Halborn recommended rejecting duplicate ipIds. Story instead shipped commit 110175ae (PR #297): distributeRewards no longer precomputes every share via _getAvailableReward; it scores each ip inside the payout loop and updates ipRewardDebt immediately, so a later copy of the same ip gets 0. The patch applies that payout-loop change to this model. The commit's _getRewardPerIp helper and the view-only _getAvailableReward refactor are left out; the model's unused _available helper is unchanged. Layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/52385-malicious-ip-owner-can-drain-rewards-via-duplicate-entries-i.sol",
+      "patched": "patch/src/test/52385-malicious-ip-owner-can-drain-rewards-via-duplicate-entries-i.sol"
+    }
+  ],
+  "test": "test/52385-malicious-ip-owner-can-drain-rewards-via-duplicate-entries-i_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "one ip took 15",
+    "label": "Reverts with one ip took 15: the repeated ip is paid 5 once, the pool keeps the other 10"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 59,
+    "occurrence": 11,
+    "title": "Fix: the second copy is scored against the debt just written",
+    "text": "The first copy of the ip was allotted 5 and rewardDebt was raised to 5. The second copy now computes rewardsPerIp - rewardDebt = 5 - 5 = 0, so it is skipped. The third copy is 0 as well. The pool pays 5 once."
+  },
+  "story": [
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 21,
+      "title": "The pool is funded with 15",
+      "text": "run() starts as before. The constructor mints 15 ROYAL to the pool. Three members would each be owed 5."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 118,
+      "title": "claimReward is called with three copies",
+      "text": "The same ip is passed three times, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 59,
+      "occurrence": 1,
+      "title": "The first copy is allotted 5",
+      "text": "rewardsPerIp is 15 / 3 = 5. Debt is still 0, so this copy is allotted 5."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "occurrence": 1,
+      "title": "Debt is written before the next copy",
+      "text": "rewardDebt for that ip is raised by 5 before the loop scores the next entry."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 62,
+      "occurrence": 1,
+      "title": "The ip is paid 5 once",
+      "text": "Only the first copy is transferred. The pool pays 5 and still holds the other 10."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 59,
+      "occurrence": 11,
+      "title": "Fix: the second copy is scored against debt 5",
+      "text": "The same ip is scored again. Debt is already 5, so the share is 0 and the copy is skipped. The third copy is skipped the same way."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "The run's check that one ip took 15 reverts",
+      "text": "Alice holds 5, not 15, so require(balance == 15) reverts with one ip took 15. The whole run is rolled back: the pool is never left empty."
+    }
+  ]
+}

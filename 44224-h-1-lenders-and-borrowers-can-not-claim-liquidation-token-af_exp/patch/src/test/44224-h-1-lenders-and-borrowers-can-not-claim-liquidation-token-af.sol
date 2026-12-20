@@ -81,8 +81,11 @@ contract Receipt {
         uint256 nftID = vaultContract.attached_NFTID();
         uint256 _decimals = token.decimals();
         address manager = vaultContract.managerAddress();
-        // FIX: a burned receipt has owner 0; ownerOf would revert and block the claim
-        address currentOwnerOfReceipt = _owner[receiptID];
+        // FIX: catch ownerOf on a burned receipt so the claim can still read decimals
+        address currentOwnerOfReceipt;
+        try this.ownerOf(receiptID) returns (address owner) {
+            currentOwnerOfReceipt = owner;
+        } catch {}
         return receiptInstance({
             receiptID: receiptID,
             attachedNFT: nftID,

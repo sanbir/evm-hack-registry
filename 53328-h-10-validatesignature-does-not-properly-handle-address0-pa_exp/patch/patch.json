@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a recovered signer of address(0) in _validateSignature",
+  "summary": "`_validateSignature` now returns `SIG_VALIDATION_FAILED` when `ECDSA.recover` yields `address(0)`. A zero signature can no longer match the unset `agents(0)`, so `execute` reverts with `sig` and no USDC is transferred.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md",
+    "note": "Pashov H-10 recommends inserting `if (signer == address(0)) return SIG_VALIDATION_FAILED;` after `ECDSA.recover` in DynamicAccount._validateSignature. The PDF marks H-10 Resolved against fixes commit d2e1c2fb65d30591b41fd83771218f1445d1a8ef of omo-protocol/omo-mvp, but github.com/omo-protocol/omo-mvp (review tree c52b6d39 and the fixes tree) returns 404, so the shipped source could not be inspected. The patch applies that recommendation to this PoC's DynamicAccount. DynamicAccountFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53328-h-10-validatesignature-does-not-properly-handle-address0-pa.sol",
+      "patched": "patch/src/test/53328-h-10-validatesignature-does-not-properly-handle-address0-pa.sol"
+    }
+  ],
+  "test": "test/53328-h-10-validatesignature-does-not-properly-handle-address0-pa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "sig",
+    "label": "Reverts with sig: the zero signature is rejected and no USDC is transferred"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/53328-h-10-validatesignature-does-not-properly-handle-address0-pa.sol",
+    "line": 64,
+    "title": "Fix: address(0) is not accepted as a signer",
+    "text": "ECDSA.recover returned address(0) for the zero signature. The new check returns SIG_VALIDATION_FAILED before lastSigner is written and before agents(0) is compared. execute then requires validationData == 0 and reverts with sig, so the transfer does not run."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53328-h-10-validatesignature-does-not-properly-handle-address0-pa.sol",
+      "line": 126,
+      "title": "Same attack: the account is funded with 1000 USDC",
+      "text": "run() starts as before. 1000 USDC is minted to the dynamic account. agents(0) is still unset."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53328-h-10-validatesignature-does-not-properly-handle-address0-pa.sol",
+      "line": 128,
+      "title": "execute is called with a zero signature",
+      "text": "The signature is r = 0, s = 0, v = 27. The caller is not an admin and not an agent."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53328-h-10-validatesignature-does-not-properly-handle-address0-pa.sol",
+      "line": 78,
+      "title": "execute asks _validateSignature",
+      "text": "The user operation hash is the account, the attacker, and 1000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53328-h-10-validatesignature-does-not-properly-handle-address0-pa.sol",
+      "line": 63,
+      "title": "ECDSA.recover is called on that hash",
+      "text": "The helper hashes the eth-signed message and recovers the signer from the zero signature."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53328-h-10-validatesignature-does-not-properly-handle-address0-pa.sol",
+      "line": 24,
+      "title": "ecrecover returns address(0)",
+      "text": "The precompile returns the zero address for r = 0, s = 0, v = 27."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53328-h-10-validatesignature-does-not-properly-handle-address0-pa.sol",
+      "line": 64,
+      "title": "Fix: the zero signer is rejected",
+      "text": "signer is address(0), so _validateSignature returns SIG_VALIDATION_FAILED. agents(0) is never compared."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53328-h-10-validatesignature-does-not-properly-handle-address0-pa.sol",
+      "line": 79,
+      "occurrence": 2,
+      "title": "execute reverts with sig",
+      "text": "validationData is 1, so require(validationData == 0, \"sig\") reverts. No USDC is transferred."
+    }
+  ]
+}

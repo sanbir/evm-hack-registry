@@ -1,0 +1,10 @@
+--- a/test/53285-h-02-unauthorized-access-to-update-function-pashov-audit-gro.sol
++++ b/test/53285-h-02-unauthorized-access-to-update-function-pashov-audit-gro.sol
+@@ -132,6 +132,7 @@
+         uint256 tokenId,
+         address //auth
+     ) external override {
++        require(msg.sender == address(boundNft), "Incorrect token contract");
+         NameNFT gigaNameNFT = NameNFT(tokenContract);
+         if (gigaNameNFT.exists(tokenId)) {
+             address prevOwner = gigaNameNFT.ownerOf(tokenId);

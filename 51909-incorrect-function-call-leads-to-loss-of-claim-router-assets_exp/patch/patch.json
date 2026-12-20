@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Call repayTokenToClaimRouter instead of requestTokenFromClaimRouter",
+  "summary": "`_repayTokenToClaimRouter` now calls `funds.repayTokenToClaimRouter`, so a 30 WETH debt repay sends the blueprint's 30 WETH to the claim router. The router keeps its reserve and the blueprint is left at 0 instead of holding 60.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/51909-incorrect-function-call-leads-to-loss-of-claim-router-assets.md",
+    "note": "Halborn recommended that FundsRequesterConnector invoke repayTokenToClaimRouter in both _repayTokenToClaimRouter overloads. The finding records that the Concrete team fixed the issue as recommended (Blueprint-Finance/sc_spokes-v1 commit cb3429119651a43f0e189a11cb9c7cdf88495e23). That repository and commit now return 404, so the patch applies the documented call change on this PoC's Connector. ConnectorFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/51909-incorrect-function-call-leads-to-loss-of-claim-router-assets.sol",
+      "patched": "patch/src/test/51909-incorrect-function-call-leads-to-loss-of-claim-router-assets.sol"
+    }
+  ],
+  "test": "test/51909-incorrect-function-call-leads-to-loss-of-claim-router-assets_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not 60",
+    "label": "Reverts with not 60: the repay pushes 30 WETH to the router, the blueprint holds 0, and the sink is never credited"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/51909-incorrect-function-call-leads-to-loss-of-claim-router-assets.sol",
+    "line": 132,
+    "title": "Fix: repay pushes 30 WETH to the claim router",
+    "text": "_repayTokenToClaimRouter now calls funds.repayTokenToClaimRouter. FundsRequester pulls 30 WETH from the blueprint to the router, so the router holds 60 and the blueprint holds 0."
+  },
+  "story": [
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/51909-incorrect-function-call-leads-to-loss-of-claim-router-assets.sol",
+      "line": 115,
+      "title": "The debt is 30 WETH",
+      "text": "owedBefore stores the 30 ether concrete debt. The blueprint already holds the 30 WETH protection payout."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/51909-incorrect-function-call-leads-to-loss-of-claim-router-assets.sol",
+      "line": 122,
+      "title": "The claim router is loaded",
+      "text": "getEarnClaimRouter returns the router that holds the 30 WETH reserve. The debt is already cleared."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/51909-incorrect-function-call-leads-to-loss-of-claim-router-assets.sol",
+      "line": 128,
+      "title": "The repay amount is 30 WETH",
+      "text": "amountWord is the 30 ether that the repay is supposed to send to the router."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/51909-incorrect-function-call-leads-to-loss-of-claim-router-assets.sol",
+      "line": 132,
+      "title": "Fix: repay pushes 30 to the router",
+      "text": "repayTokenToClaimRouter transfers 30 WETH from the blueprint to the claim router. The router is not asked to send tokens out."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/51909-incorrect-function-call-leads-to-loss-of-claim-router-assets.sol",
+      "line": 134,
+      "title": "The blueprint now holds 0 WETH",
+      "text": "heldAfter is 0. The original 30 payout left the blueprint, and the router still holds its reserve plus the repayment."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51909-incorrect-function-call-leads-to-loss-of-claim-router-assets.sol",
+      "line": 200,
+      "title": "The 60 WETH check reverts",
+      "text": "run() requires heldAfter to be 60 ether. It is 0, so require reverts with not 60 and the whole run is rolled back: the sink is never credited."
+    }
+  ]
+}

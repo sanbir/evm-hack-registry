@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mark validatePrices payable so a caller can forward the provider fee",
+  "summary": "`validatePrices` is marked `payable`. A call that attaches 1 wei now enters the body and the victim keeps the fee. `Exploit.success` stays false because the paid call no longer reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://www.halborn.com/audits/rfx-exchange/v21",
+    "note": "Halborn recommended adding payable to validatePrices and setPricesForAtomicAction. The AuditVault finding records SOLVED: Relative Finance added payable, with remediation hash 53b871efdaa63437c8397aa7bae4f3cdb6364ae5 on relative-finance/rfx-contracts. That GitHub repo currently returns 404, so the shipped diff could not be re-read; the finding quotes the patched signatures. This PoC models only validatePrices, so the patch adds payable to that function. The reduced body stays empty: the original model never forwarded a Pyth fee."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/51984-pyth-missing-payable.sol",
+      "patched": "patch/src/test/51984-pyth-missing-payable.sol"
+    }
+  ],
+  "test": "test/51984-pyth-missing-payable_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "The 1 wei call succeeds: validatePrices keeps the fee, Exploit.success is false, and profit is 0"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/51984-pyth-missing-payable.sol",
+    "line": 19,
+    "title": "Fix: the paid validatePrices call succeeds",
+    "text": "attack() still forwards msg.value to validatePrices. The function is payable, so the 1 wei call returns success instead of reverting in the dispatcher."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/51984-pyth-missing-payable.sol",
+      "line": 18,
+      "title": "Same attack: attack() is entered with 1 wei",
+      "text": "The Playground calls attack with 1 wei, the same as the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51984-pyth-missing-payable.sol",
+      "line": 19,
+      "title": "Call validatePrices with the attached wei",
+      "text": "Exploit forwards msg.value to validatePrices, exactly as before."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51984-pyth-missing-payable.sol",
+      "line": 19,
+      "occurrence": 2,
+      "title": "Fix: the payable call returns success",
+      "text": "validatePrices accepts the 1 wei. The low-level call returns ok = true, so the original dispatcher revert does not happen."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51984-pyth-missing-payable.sol",
+      "line": 20,
+      "title": "success is stored as false",
+      "text": "success = !ok writes false. The victim holds the 1 wei and the exploit's ETH profit is 0."
+    }
+  ]
+}

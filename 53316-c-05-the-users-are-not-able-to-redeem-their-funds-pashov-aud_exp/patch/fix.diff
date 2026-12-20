@@ -1,0 +1,13 @@
+--- a/test/53316-c-05-the-users-are-not-able-to-redeem-their-funds-pashov-aud.sol
++++ b/test/53316-c-05-the-users-are-not-able-to-redeem-their-funds-pashov-aud.sol
+@@ -46,8 +46,8 @@
+         OmoAgent agent = OmoAgent(payable(userAccount));
+         uint256 id = useRealId ? agentId : 0;
+         if (!useRealId) {
+-            // @> VULN: only agent id 0 is checked, and that id was never registered
+-            require(agent.agents(0) == msg.sender, "UNAUTHORIZED_AGENT");
++            // FIX: check the agent id the caller passed, not the unused id 0
++            require(agent.agents(agentId) == msg.sender, "UNAUTHORIZED_AGENT");
+         } else {
+             require(agent.agents(id) == msg.sender, "UNAUTHORIZED_AGENT");
+         }

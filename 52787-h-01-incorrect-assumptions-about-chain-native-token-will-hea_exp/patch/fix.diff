@@ -1,0 +1,22 @@
+--- a/test/52787-h-01-incorrect-assumptions-about-chain-native-token-will-hea.sol
++++ b/test/52787-h-01-incorrect-assumptions-about-chain-native-token-will-hea.sol
+@@ -63,8 +63,8 @@
+     function borrow() external payable {
+         require(msg.value == DEFAULT_ANTE, "ante");
+         require(DEFAULT_ANTE <= CONSTRAINT_ANTE_MAX, "cap");
+-        // @> VULN: books the chain native token at the ETH price, so the warn swap cannot clear it
+-        uint256 debt = msg.value * ETH_PRICE / 1e18;
++        // FIX: book the chain native token at its own price, not the ETH price
++        uint256 debt = msg.value * NATIVE_PRICE / 1e18;
+         anteOf[msg.sender] = msg.value;
+         debtOf[msg.sender] = debt;
+         stable.transfer(msg.sender, debt);
+@@ -72,7 +72,7 @@
+ 
+     function warn(address borrower) external {
+         uint256 payout = anteOf[borrower] / 4;
+-        uint256 minStable = payout * ETH_PRICE / 1e18;
++        uint256 minStable = payout * NATIVE_PRICE / 1e18;
+         swapper.swap{value: payout}(minStable);
+     }
+ 

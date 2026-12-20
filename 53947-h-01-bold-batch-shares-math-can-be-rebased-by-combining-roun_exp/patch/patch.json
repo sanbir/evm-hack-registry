@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Round the batch debt-share mint up so a debt increase cannot mint zero shares",
+  "summary": "`increaseDebt` now computes `sharesDelta` with ceiling division, `(currentBatchDebtShares * debtIncrease + batchDebt - 1) / batchDebt`. A 99 increase against 1 share and 100 debt mints 1 share, so the caller owes 99 and the existing share is not rebased from 100 to 199.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/Recon-Fuzz/audits/blob/main/bold-report.md",
+    "note": "Recon H-01 recommended rounding recorded trove debt up, virtual shares, and a minimum trove size. Liquity Bold instead shipped `_requireBelowMaxSharesRatio` with `MAX_BATCH_SHARES_RATIO = 1e9` (ChainSecurity CS-BOLD-001, still on current TroveManager); `_updateBatchShares` still truncates `currentBatchDebtShares * debtIncrease / batchDebt`. On this reduction the batch starts at 1 share and 100 debt, so `1 * 1e9 < 100` is false and the shipped cap would not fire. Rounding the share mint up is the smallest change that removes the truncation this PoC demonstrates; it matches the PoC's own `BatchSharesFixed` control. Recon later judged virtual shares insufficient for the full protocol."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53947-h-01-bold-batch-shares-math-can-be-rebased-by-combining-roun.sol",
+      "patched": "patch/src/test/53947-h-01-bold-batch-shares-math-can-be-rebased-by-combining-roun.sol"
+    }
+  ],
+  "test": "test/53947-h-01-bold-batch-shares-math-can-be-rebased-by-combining-roun_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "shares",
+    "label": "Reverts with shares: the 99 increase mints 1 share, the caller owes 99, the existing share is not rebased to 199"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/53947-h-01-bold-batch-shares-math-can-be-rebased-by-combining-roun.sol",
+    "line": 44,
+    "title": "Fix: the share delta rounds up to 1",
+    "text": "sharesDelta = (1 * 99 + 100 - 1) / 100 = 1. The vulnerable division 1 * 99 / 100 truncated to 0. The caller is credited 1 share, total shares become 2, and recordedDebt of that share is 99."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53947-h-01-bold-batch-shares-math-can-be-rebased-by-combining-roun.sol",
+      "line": 103,
+      "title": "Same attack: the existing share is worth 100 debt",
+      "text": "run() starts as before. One share and 100 batch debt. recordedDebt of that share is 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53947-h-01-bold-batch-shares-math-can-be-rebased-by-combining-roun.sol",
+      "line": 104,
+      "title": "The attacker increases debt by 99",
+      "text": "increaseDebt(99) is supposed to mint shares for that new debt."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53947-h-01-bold-batch-shares-math-can-be-rebased-by-combining-roun.sol",
+      "line": 44,
+      "title": "Fix: 1 * 99 / 100 rounds up to 1 share",
+      "text": "Ceiling division returns 1 instead of 0. The caller cannot take 99 BOLD for zero shares."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53947-h-01-bold-batch-shares-math-can-be-rebased-by-combining-roun.sol",
+      "line": 45,
+      "title": "The attacker is credited 1 share",
+      "text": "sharesOf[attacker] increases by 1. totalDebtShares becomes 2."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53947-h-01-bold-batch-shares-math-can-be-rebased-by-combining-roun.sol",
+      "line": 107,
+      "title": "The original share's debt is read after the mint",
+      "text": "recordedDebt of the existing share is 99, not 199. The 99 increase was charged to the new share instead of rebasing the old one."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53947-h-01-bold-batch-shares-math-can-be-rebased-by-combining-roun.sol",
+      "line": 108,
+      "title": "The zero-share check reverts",
+      "text": "before is still 100, so this check passes. sharesMinted is 1, so the next require reverts with shares. The run is rolled back: the existing share stays at 100 debt and no BOLD is paid out."
+    }
+  ]
+}

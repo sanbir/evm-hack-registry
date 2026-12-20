@@ -1,0 +1,36 @@
+--- a/test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol
++++ b/test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol
+@@ -19,12 +19,32 @@
+ 
+ contract GigaNameNFT {
+     uint256 public nextId;
++    // FIX: the deployer is the manager in this reduction (GameNFT uses MANAGER_ROLE)
++    address public immutable manager;
++    uint256 private _reentrancyStatus;
+ 
++    constructor() {
++        manager = msg.sender;
++        _reentrancyStatus = 1;
++    }
++
+     function mintUsername() external payable {
+         require(msg.value == 1 ether, "fee");
+-        // @> VULN: the mint fee stays here; this contract has no withdraw
++        // FIX: the mint fee stays here until the manager withdraws it
+         nextId += 1;
+     }
++
++    // FIX: manager withdraw. Deployed GameNFT pays msg.sender; this reduction's
++    // deployer is Exploit, which has no receive(), so the recipient is named
++    // the same way the control FixedGameNFT.withdraw already does.
++    function withdraw(uint256 amount, address payable to) external {
++        require(msg.sender == manager, "manager");
++        require(_reentrancyStatus != 2, "ReentrancyGuard: reentrant call");
++        _reentrancyStatus = 2;
++        (bool success, ) = to.call{value: amount}("");
++        require(success, "Transfer failed");
++        _reentrancyStatus = 1;
++    }
+ }
+ 
+ contract FixedGameNFT {

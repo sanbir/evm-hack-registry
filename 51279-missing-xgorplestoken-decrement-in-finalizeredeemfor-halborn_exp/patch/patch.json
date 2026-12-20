@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Decrement xBorpaBalances when finalizeRedeemFor pays a matured redeem",
+  "summary": "`finalizeRedeemFor` now subtracts `_userRedeem.xBorpaAmount` from `xBorpaBalances[_for]` when a redeem is finalized, matching `finalizeRedeem`. After one SYSTEM payout the internal balance is 0, so a second redeem cannot be queued.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Entangle-Protocol/gorples-evm/pull/73/commits/8933586fc324d8e69fbdf00c816817909c50a061",
+    "note": "Halborn recommended adding the missing decrement to finalizeRedeemFor. The finding's remediation plan records SOLVED: the missing decrement line was added, with remediation hash Entangle-Protocol/gorples-evm pull 73 commit 8933586. That GitHub repo currently returns 404, so the shipped line could not be re-read. The patch applies the same assignment form finalizeRedeem already uses (`xBorpaBalances[_for] = xBorpaBalances[_for] - amount`) inside the `if (finalized)` branch, before the queue entry is deleted."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/51279-missing-xgorplestoken-decrement-in-finalizeredeemfor-halborn.sol",
+      "patched": "patch/src/test/51279-missing-xgorplestoken-decrement-in-finalizeredeemfor-halborn.sol"
+    }
+  ],
+  "test": "test/51279-missing-xgorplestoken-decrement-in-finalizeredeemfor-halborn_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "balance should still be inflated",
+    "label": "Reverts with balance should still be inflated: after the first SYSTEM payout xBorpaBalances is 0, so the run cannot redeem a second 1000 Gorples"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/51279-missing-xgorplestoken-decrement-in-finalizeredeemfor-halborn.sol",
+    "line": 104,
+    "title": "Fix: finalizeRedeemFor decrements xBorpaBalances",
+    "text": "The redeem matured and 1000 Gorples were paid. The new line subtracts that 1000 from xBorpaBalances[_for], so the internal balance is 0 instead of remaining 1000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "User converts 1000 Gorples once",
+      "text": "A single convert credits xBorpaBalances[user] = 1000 and locks 1000 Gorples in the vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "User queues a full redeem",
+      "text": "redeem(1000) pushes a RedeemInfo; the internal balance is meant to drop only on finalize."
+    },
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "SYSTEM finalizes for the user",
+      "text": "finalizeRedeemFor pays 1000 Gorples to the user via the SYSTEM path, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/51279-missing-xgorplestoken-decrement-in-finalizeredeemfor-halborn.sol",
+      "line": 104,
+      "title": "Fix: the paid amount is subtracted from xBorpaBalances",
+      "text": "Because the redeem finalized, xBorpaBalances[user] is reduced by 1000. The queue entry is then deleted."
+    },
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "The inflated-balance check reverts",
+      "text": "run() requires xBorpaBalances[user] == 1000 after the first payout. The balance is 0, so it reverts with \"balance should still be inflated\" and the second redeem never runs."
+    }
+  ]
+}

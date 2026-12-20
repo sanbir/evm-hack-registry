@@ -89,6 +89,61 @@ Convert the amount into destination base units before the fee. For an 8-decimal 
 +    amountWithoutFee = normalized - fee;
 ```
 
+## Fix
+
+**Scale the source amount to destination decimals before the fee.** `Adapter.bridge` now divides
+the 8-decimal amount by `10 ** (SRC_DECIMALS - DST_DECIMALS)` and then applies the same
+`feePercent / 1000` formula. Storage layout and the external interface are unchanged.
+`FixedAdapter` is left as the original control path.
+
+```diff
+     function bridge(address to, uint256 amount) external returns (uint256 fee, uint256 amountWithoutFee) {
+-        // @> VULN: fee = rawAmount * feePercent / 1000; decimals are not in the formula
+-        fee = amount * FEE_PERCENT / 1000;
+-        amountWithoutFee = amount - fee;
++        // FIX: scale the 8-decimal source amount down to 6-decimal destination units first
++        uint256 scale = 10 ** (SRC_DECIMALS - DST_DECIMALS);
++        uint256 normalized = amount / scale;
++        fee = normalized * FEE_PERCENT / 1000;
++        amountWithoutFee = normalized - fee;
+         dest.mint(to, amountWithoutFee);
+     }
+```
+
+**Why it stops the exploit.** The run bridges `100000000` (one token at 8 decimals) and then
+requires `buggyFee == 1_000_000` and a destination credit of `99000000`. After the scale, the
+normalized amount is `1000000`, the fee is `10000`, and `amountWithoutFee` is `990000`. The
+`require(..., "fee")` reverts, the mint is rolled back, the destination user holds 0, and the
+excess probe is never minted. Calling the patched adapter afterwards with the same amount
+credits `990000`.
+
+**Provenance.** Halborn finding 7.3 recommends modifying the amount calculation to account for
+decimal places
+([Off-chain Bridge Full Re-Assessment](https://www.halborn.com/audits/RuneMine/off-chain-bridge-full-re-assessment)).
+The report marks the finding SOLVED because RuneMine issued destination tokens whose decimals
+match the runes; it cites no `adapter.go` commit and no remediation hash. This patch applies
+the recommendation to the PoC adapter, using the same scale-then-fee path already present in
+`FixedAdapter`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/51761-decimals-not-ignored-in-amount-calculation-halborn-runemine.sol](patch/src/test/51761-decimals-not-ignored-in-amount-calculation-halborn-runemine.sol);
+[test/51761-decimals-not-ignored-in-amount-calculation-halborn-runemine_patch.sol](test/51761-decimals-not-ignored-in-amount-calculation-halborn-runemine_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_raw_amount_ignores_destination_decimals` (control, original code) | PASS: buggy payout 99000000, control 990000, excess 98010000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `fee`; user balance 0, sink 0; patched `bridge` then pays fee 10000 and 990000 |
+| `test_patched_bridgePaysScaledDestinationUnits` (functionality) | PASS: 1 source token pays 990000; 2 source tokens pay 1980000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed adapter. "Go to the fix" stops on the fee line that now uses the
+scaled amount.
+
 ## How to reproduce
 
 ```bash

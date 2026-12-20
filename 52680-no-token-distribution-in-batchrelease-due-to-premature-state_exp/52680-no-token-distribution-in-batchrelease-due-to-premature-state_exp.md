@@ -86,3 +86,75 @@ Vested tokens never reach users; protocol accounting falsely reports successful 
 
 - [AuditVault finding #52680](https://github.com/Auditware/AuditVault/blob/main/findings/52680-no-token-distribution-in-batchrelease-due-to-premature-state.md)
 - [Halborn report — Treasury Vesting](https://www.halborn.com/audits/blockdag/treasury-vesting)
+
+## Fix
+
+**Credit and transfer each user's releasable amount in one loop.** `batchRelease` now reads
+`getReleasableAmount`, credits `userReleased` / `categoryVestings` / `totalReleased`, and
+transfers that cached amount before moving to the next user. The second loop that re-read
+releasable after the credit is gone. Storage layout and the external interface are unchanged.
+
+```diff
+-    /// @dev Current (buggy) implementation: two loops — effects then interactions.
++    /// @dev Fixed: one loop credits the cached releasable amount, then transfers it.
+     function batchRelease(bytes32 category, address[] calldata users) external {
+         require(msg.sender == admin, "admin");
+         require(users.length > 0, "Empty users array");
+ 
+-        // First loop: Updates state
++        // Single loop: cache releasable, update state, then transfer that amount.
+         for (uint256 i = 0; i < users.length; i++) {
+             uint256 releasable = getReleasableAmount(users[i], category); // Returns X tokens
+             if (releasable > 0) {
+                 userReleased[users[i]][category] += releasable; // Updates state
+                 categoryVestings[category].released += releasable;
+                 totalReleased += releasable;
+-            }
+-        }
+-
+-        // Second loop: Attempts transfers
+-        for (uint256 i = 0; i < users.length; i++) {
+-            uint256 releasable = getReleasableAmount(users[i], category); // @> VULN: returns 0 because state was updated in loop 1 — transfers never fire
+-            // FIX: transfer inside the first loop (or cache releasable amounts) before/when updating state
+-            if (releasable > 0) {
+-                // This condition is never true after loop 1
++                // FIX: transfer the cached amount; do not re-read getReleasableAmount after the credit
+                 bdagToken.transferFrom(msg.sender, users[i], releasable);
+             }
+         }
+```
+
+**Why it stops the exploit.** The harm is that loop 1 credits 1000e18 and 2000e18, then loop 2
+re-reads `getReleasableAmount` and sees 0, so `transferFrom` never runs. With the fix the same
+`batchRelease` pays user1 1000e18 and user2 2000e18 and sets `totalReleased` to 3000e18. The
+run's check that user1 still holds 0 (`require(..., "user1 got tokens (should not)")`) reverts,
+the whole run is rolled back, and both users still hold 0 until a later successful release.
+Re-running `batchRelease` on that same state after the revert pays both users in full.
+
+**Provenance.** Halborn HAL-01 recommends combining the state updates and token transfers into
+a single loop ([Treasury Vesting assessment](https://www.halborn.com/audits/blockdag/blockdag---smart-contract-assessment-bc28cf)).
+The report marks the finding Solved on 02/18/2025 and says the suggested mitigation was
+implemented by the BlockDAG team. The repository is private, so the V6 source is not available;
+this patch applies that recommended single loop to the PoC's reduced contract. The
+recommendation's sample also declares a local `uint256 totalReleased` that would shadow the
+state variable of the same name; the patch keeps the existing state writes and the PoC's
+`transferFrom`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/52680-no-token-distribution-in-batchrelease-due-to-premature-state.sol](patch/src/test/52680-no-token-distribution-in-batchrelease-due-to-premature-state.sol);
+[test/52680-no-token-distribution-in-batchrelease-due-to-premature-state_patch.sol](test/52680-no-token-distribution-in-batchrelease-due-to-premature-state_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `totalReleased` is 3000e18, user1 and user2 still hold 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `user1 got tokens (should not)`; after the revert a second `batchRelease` pays 1000e18 and 2000e18 |
+| `test_patched_batchReleasePaysUsers` (functionality) | PASS: two users receive 1000e18 and 2000e18, a second call pays nothing more, a stranger reverts `admin`, an empty list reverts `Empty users array` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vesting contract. "Go to the fix" stops on the `transferFrom` that
+now pays the cached releasable amount.

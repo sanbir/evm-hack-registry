@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap each user's staked-locks array so a flood cannot grow it",
+  "summary": "`stake` always requires `userLocks[onBehalf].length` to stay below a bound. A constructor `maxLocks` of 0 no longer means unlimited: it is treated as 1, matching this PoC's control. The first dust lock on behalf of the victim reverts with `cap`, so the array never reaches 251 and the gas-capped withdraw is never needed.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_competition_defi_app_february2025.pdf",
+    "note": "Cantina finding 3.1.4 recommends adding an upper bound on StakedLock entries in userLocks. The report records DeFi App as Fixed in commit e040e481. That commit is not in a public repository: github.com/defi-app has no contracts repo, and cantina-competitions/defi-app-contracts is the pre-fix competition snapshot (stakeLogic has no length check). The live staker address was not published in the protocol docs, so the shipped source could not be inspected. The patch applies the recommendation to this reduction. The PoC already modelled the cap behind `if (maxLocks != 0)` and deployed the exploit with maxLocks = 0; the patched stake always enforces a bound and treats 0 as 1, the same cap the PoC's control uses. Layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53446-malicious-user-can-flood-a-user-s-staked-locks-array-and-pre.sol",
+      "patched": "patch/src/test/53446-malicious-user-can-flood-a-user-s-staked-locks-array-and-pre.sol"
+    }
+  ],
+  "test": "test/53446-malicious-user-can-flood-a-user-s-staked-locks-array-and-pre_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "cap",
+    "label": "Reverts with cap: the second stake is rejected, the victim's array stays at 1 lock, and 100 LP is never stuck"
+  },
+  "fix": {
+    "contract": "0xd4580cf3db2f3e79ed2813e06e4b698d8c5a56e2",
+    "file": "test/53446-malicious-user-can-flood-a-user-s-staked-locks-array-and-pre.sol",
+    "line": 76,
+    "occurrence": 2,
+    "title": "Fix: the second stake hits the lock cap and reverts",
+    "text": "After the 100 LP lock, userLocks[victim].length is 1. The first dust stake sees 1 < 1 fail and reverts with cap. The remaining 249 dust stakes never run, the array stays at 1, and run() reverts with the same reason."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53446-malicious-user-can-flood-a-user-s-staked-locks-array-and-pre.sol",
+      "line": 142,
+      "title": "Same attack: 100 LP is staked for the victim",
+      "text": "run() starts exactly as before. stake() still accepts an on-behalf address, and the victim's array is empty, so the first lock is allowed."
+    },
+    {
+      "contract": "0xd4580cf3db2f3e79ed2813e06e4b698d8c5a56e2",
+      "file": "test/53446-malicious-user-can-flood-a-user-s-staked-locks-array-and-pre.sol",
+      "line": 76,
+      "occurrence": 1,
+      "title": "The first lock is under the cap",
+      "text": "The patched check reads length 0 against cap 1 (maxLocks was 0, so the bound is 1). 0 < 1 holds and the 100 LP lock is pushed."
+    },
+    {
+      "contract": "0xd4580cf3db2f3e79ed2813e06e4b698d8c5a56e2",
+      "file": "test/53446-malicious-user-can-flood-a-user-s-staked-locks-array-and-pre.sol",
+      "line": 79,
+      "title": "The principal lock is pushed",
+      "text": "userLocks[victim] now has one entry. On the original code this push was unconditional for every later dust stake as well."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53446-malicious-user-can-flood-a-user-s-staked-locks-array-and-pre.sol",
+      "line": 144,
+      "title": "The flood loop starts the first dust stake",
+      "text": "The loop still calls stake(victim, 1). On the original code this grew the array to 251. Here it is the call the cap stops."
+    },
+    {
+      "contract": "0xd4580cf3db2f3e79ed2813e06e4b698d8c5a56e2",
+      "file": "test/53446-malicious-user-can-flood-a-user-s-staked-locks-array-and-pre.sol",
+      "line": 76,
+      "occurrence": 2,
+      "title": "Fix: length 1 is not below the cap, stake reverts",
+      "text": "require(1 < 1) fails with cap. No second lock is pushed, the 250-iteration flood never finishes, and the victim's withdraw is never gas-starved. The revert rolls the whole run back: MFD holds 0 LP and the victim's array is empty."
+    }
+  ]
+}

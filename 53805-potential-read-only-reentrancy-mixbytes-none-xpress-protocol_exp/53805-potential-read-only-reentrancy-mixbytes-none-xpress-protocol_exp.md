@@ -62,6 +62,55 @@ The lender loses 1000. The trader receives their own 1000 plus that reserve. Upd
 
 Decrease `traderBalance` before the token transfer.
 
+## Fix
+
+**Decrease traderBalance before the token transfer.** `withdraw` now subtracts `amount` from
+`traderBalance` before `token.transfer`. Storage layout and the external interface are unchanged.
+The `updateFirst` control path is left as it was. This is the Checks-Effects-Interactions order
+MixBytes recommended and the client recorded as the fix
+([MixBytes OnchainCLOB report, H-3](https://github.com/mixbytes/audits_public/blob/master/Hanji/OnchainCLOB/README.md)).
+
+```diff
+         }
+-        require(token.transfer(msg.sender, amount), "pay");
+-        // @> VULN: traderBalance is reduced only after the token transfer returns
++        // FIX: decrease traderBalance before the token transfer (CEI)
+         traderBalance[msg.sender] -= amount;
++        require(token.transfer(msg.sender, amount), "pay");
+     }
+```
+
+**Why it stops the exploit.** The attack needs `getTraderBalance` to still return 1000 during the
+token callback. With the debit first, that view returns 0, `Lender.lend` sends nothing, and the
+trader holds only the withdrawn 1000. `run()` then fails `require(balance == 2000)` with `got`.
+Replaying the same setup against the patched LOB, the callback sees 0, the trader holds 1000, and
+the lender keeps its 1000 reserve.
+
+**Provenance.** MixBytes H-3 asked to update the trader's balance before transferring the external
+tokens. The client replied that Checks-Effects-Interactions was used; the report marks the finding
+Fixed in hanji-contracts commit `70b15ec4`. That repository is private, so this patch applies the
+recorded CEI reorder to the PoC's `withdraw`. The same finding is H-3 in the
+[XPress OnchainCLOB PDF](https://github.com/mixbytes/audits_public/blob/master/XPress/OnchainCLOB/XPress%20Protocol%20Security%20Audit%20Report.pdf).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/53805-potential-read-only-reentrancy-mixbytes-none-xpress-protocol.sol](patch/src/test/53805-potential-read-only-reentrancy-mixbytes-none-xpress-protocol.sol);
+[test/53805-potential-read-only-reentrancy-mixbytes-none-xpress-protocol_patch.sol](test/53805-potential-read-only-reentrancy-mixbytes-none-xpress-protocol_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_stale_balance_lends_1000_of_the_reserve` (control, original code) | PASS: lender loss 1000e18, attacker holds 2000e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `got`; callback sees 0, trader holds 1000e18, lender keeps 1000e18 |
+| `test_patched_honestWithdrawStillPays` (functionality) | PASS: honest withdraw pays 1000e18 and clears `traderBalance` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed LOB. "Go to the fix" stops on the `traderBalance` debit that now
+runs before the transfer.
+
 ## How to reproduce
 
 ```bash

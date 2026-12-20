@@ -1,0 +1,15 @@
+--- a/test/53446-malicious-user-can-flood-a-user-s-staked-locks-array-and-pre.sol
++++ b/test/53446-malicious-user-can-flood-a-user-s-staked-locks-array-and-pre.sol
+@@ -72,9 +72,9 @@
+     }
+ 
+     function stake(address onBehalf, uint256 amount) external {
+-        if (maxLocks != 0) {
+-            require(userLocks[onBehalf].length < maxLocks, "cap");
+-        }
++        uint256 cap = maxLocks == 0 ? 1 : maxLocks; // FIX: bound userLocks; 0 is no longer unlimited
++        require(userLocks[onBehalf].length < cap, "cap");
++        // FIX: a second lock on the same user reverts with "cap"
+         require(token.transferFrom(msg.sender, address(this), amount), "pull");
+         userLocks[onBehalf].push(StakedLock({amount: amount, unlockTime: 1}));
+         unlockedOf[onBehalf] += amount;

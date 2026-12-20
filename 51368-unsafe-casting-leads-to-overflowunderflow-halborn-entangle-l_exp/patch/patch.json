@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject withdrawLP amounts that do not fit in int128",
+  "summary": "withdrawLP now applies the SafeCast bound Halborn recommended and Entangle shipped: an amount above `int128.max` reverts with `SafeCast` before the `int128` cast. `uint256.max` can no longer become `-1` and pay out `totalLp`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/51368-unsafe-casting-leads-to-overflowunderflow-halborn-entangle-l.md",
+    "note": "Halborn recommended OpenZeppelin SafeCast. The finding records that Entangle shipped SafeCast (entangle-lsd-protocol commit 5166bd961d55bf9b27c23ef895231263eb771814). That GitHub repo and the Halborn report page are no longer public, so the live finding is the provenance URL. The patch applies the same int128 range check to this PoC's MasterChef.withdrawLP; MasterChefFixed in the original file is left unchanged. The write-up Remediation also says to cap the payout at deposits[msg.sender]; that cap already runs on the non-negative path, and SafeCast is what stops uint256.max from becoming -1 and skipping it."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/51368-unsafe-casting-leads-to-overflowunderflow-halborn-entangle-l.sol",
+      "patched": "patch/src/test/51368-unsafe-casting-leads-to-overflowunderflow-halborn-entangle-l.sol"
+    }
+  ],
+  "test": "test/51368-unsafe-casting-leads-to-overflowunderflow-halborn-entangle-l_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SafeCast",
+    "label": "Reverts with SafeCast: the chef keeps 1001 ether of LP, including the other depositor's 1000 ether"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/51368-unsafe-casting-leads-to-overflowunderflow-halborn-entangle-l.sol",
+    "line": 62,
+    "title": "Fix: uint256.max fails the SafeCast bound and withdrawLP reverts",
+    "text": "withdrawLP now requires amount <= int128.max. The attack passes type(uint256).max, which is larger than 2^127-1, so the call reverts with SafeCast before the int128 cast. lastCast is never written, totalLp stays 1001 ether, and the other depositor's 1000 ether stays in the chef."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/51368-unsafe-casting-leads-to-overflowunderflow-halborn-entangle-l.sol",
+      "line": 128,
+      "title": "Same attack: the caller deposits 1 ether",
+      "text": "run() starts as before. The exploit mints 1 ether of LP and deposits it into the patched MasterChef."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51368-unsafe-casting-leads-to-overflowunderflow-halborn-entangle-l.sol",
+      "line": 129,
+      "title": "The other depositor puts in 1000 ether",
+      "text": "The second depositor still deposits 1000 ether. After both deposits the chef holds 1001 ether of LP."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51368-unsafe-casting-leads-to-overflowunderflow-halborn-entangle-l.sol",
+      "line": 131,
+      "title": "The attack still asks to withdraw uint256.max",
+      "text": "run() still calls withdrawLP with type(uint256).max, the value that cast to -1 on the original chef and paid out the whole pool."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/51368-unsafe-casting-leads-to-overflowunderflow-halborn-entangle-l.sol",
+      "line": 62,
+      "title": "Fix: SafeCast reverts before the int128 cast",
+      "text": "uint256.max is above int128.max, so the new require fails with SafeCast. The withdraw never computes a negative payout, and the chef keeps the other depositor's 1000 ether."
+    }
+  ]
+}

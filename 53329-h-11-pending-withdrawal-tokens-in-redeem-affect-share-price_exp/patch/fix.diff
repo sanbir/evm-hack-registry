@@ -1,0 +1,39 @@
+--- a/test/53329-h-11-pending-withdrawal-tokens-in-redeem-affect-share-price.sol
++++ b/test/53329-h-11-pending-withdrawal-tokens-in-redeem-affect-share-price.sol
+@@ -50,6 +50,7 @@
+     uint256 public totalSupply;
+     mapping(address => uint256) public balanceOf;
+     mapping(address => uint256) public pendingShares;
++    mapping(address => uint256) public pendingAssets;
+ 
+     constructor(Asset _asset) {
+         asset = _asset;
+@@ -63,9 +64,13 @@
+     }
+ 
+     function redeem(address owner, uint256 shares) external {
++        uint256 assetsLocked = shares * totalAssets / totalSupply;
+         balanceOf[owner] -= shares;
+         balanceOf[address(this)] += shares;
+-        pendingShares[owner] += shares; // @> VULN: totalSupply and totalAssets still include this exit
++        pendingShares[owner] += shares;
++        pendingAssets[owner] += assetsLocked;
++        totalSupply -= shares;
++        totalAssets -= assetsLocked; // FIX: pending exit leaves the share price
+     }
+ 
+     function price() public view returns (uint256) {
+@@ -79,11 +84,10 @@
+ 
+     function topOff(address user) external returns (uint256 assetsOut) {
+         uint256 shares = pendingShares[user];
+-        assetsOut = shares * price() / 1e18;
++        assetsOut = pendingAssets[user];
+         pendingShares[user] = 0;
++        pendingAssets[user] = 0;
+         balanceOf[address(this)] -= shares;
+-        totalSupply -= shares;
+-        totalAssets -= assetsOut;
+         asset.transfer(user, assetsOut);
+     }
+ 

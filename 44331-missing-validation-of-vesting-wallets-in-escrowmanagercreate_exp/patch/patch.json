@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject vesting wallets the factory did not issue in createLock",
+  "summary": "`createLock` now reverts `InvalidVestingWallet` unless `factoryValid` is set for the wallet, the stand-in for `WALLET_FACTORY.isValidWallet`. A poisoned wallet is never credited, so the same address cannot be listed twice to inflate a lock.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://arbiscan.io/address/0xdCa5d16ac3708658ECc971d3AeE5d5CD6e5E1faD#code",
+    "note": "MixBytes recommended validating vesting wallets via a whitelist or factory and records the finding Fixed in eywa-dao commit 39fba4bee623a3e60a529416f93d76e73658440d. That GitLab commit is not publicly readable. The verified deployed EscrowManager at 0xdCa5d16ac3708658ECc971d3AeE5d5CD6e5E1faD on Arbitrum inserts `if (!WALLET_FACTORY.isValidWallet(address(m_vestingWallet))) revert InvalidVestingWallet();` after the beneficiary check. This PoC has no WalletFactory; `factoryValid` is the reduction's factory stand-in, already used by `createLockFixed`. The patch adds that check to `createLock`, reading `factoryValid[vestingWallets_[i]]` so via-IR does not merge `createLock` with the identical `createLockFixed` body and hide the patched lines. `setFactoryValid` is left as the PoC's factory helper."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44331-missing-validation-of-vesting-wallets-in-escrowmanagercreate.sol",
+      "patched": "patch/src/test/44331-missing-validation-of-vesting-wallets-in-escrowmanagercreate.sol"
+    }
+  ],
+  "test": "test/44331-missing-validation-of-vesting-wallets-in-escrowmanagercreate_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidVestingWallet",
+    "label": "Reverts with InvalidVestingWallet: the poisoned wallet is not credited, the escrow holds 0 EYWA, and no lock is recorded"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/44331-missing-validation-of-vesting-wallets-in-escrowmanagercreate.sol",
+    "line": 106,
+    "title": "Fix: createLock reverts InvalidVestingWallet for an unissued wallet",
+    "text": "factoryValid is false for the poisoned wallet, so createLock reverts InvalidVestingWallet before balanceOf is added to the lock. The 1000 EYWA stays uncredited and no lock is stored."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/44331-missing-validation-of-vesting-wallets-in-escrowmanagercreate.sol",
+      "line": 163,
+      "title": "Same attack: fund the poisoned wallet with 1000 EYWA",
+      "text": "run() starts as before. The attacker mints 1000 EYWA into a wallet they control. beneficiary() returns the attacker, but the wallet was not issued by the vesting factory."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44331-missing-validation-of-vesting-wallets-in-escrowmanagercreate.sol",
+      "line": 167,
+      "title": "Pass that same wallet to createLock twice",
+      "text": "createLock is called with [poison, poison], the same array as the original run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/44331-missing-validation-of-vesting-wallets-in-escrowmanagercreate.sol",
+      "line": 99,
+      "title": "The loop binds the wallet",
+      "text": "vestingWallets_[i] is still cast to IVestingWallet. The new check runs next, before any balance is credited."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/44331-missing-validation-of-vesting-wallets-in-escrowmanagercreate.sol",
+      "line": 101,
+      "title": "The beneficiary check still passes",
+      "text": "beneficiary() equals msg.sender, so the call continues to the factory check."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/44331-missing-validation-of-vesting-wallets-in-escrowmanagercreate.sol",
+      "line": 106,
+      "title": "Fix: the unissued wallet is rejected",
+      "text": "factoryValid is false for the poisoned wallet, so createLock reverts InvalidVestingWallet. The lock is never credited 2000 EYWA and the escrow never records lastLock."
+    }
+  ]
+}

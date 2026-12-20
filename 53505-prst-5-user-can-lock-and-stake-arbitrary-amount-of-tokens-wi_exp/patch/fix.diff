@@ -1,0 +1,20 @@
+--- a/test/53505-prst-5-user-can-lock-and-stake-arbitrary-amount-of-tokens-wi.sol
++++ b/test/53505-prst-5-user-can-lock-and-stake-arbitrary-amount-of-tokens-wi.sol
+@@ -76,12 +76,13 @@
+                 }
+                 require(lst.transferFrom(user, address(this), asset.amount), "pay");
+                 matched = true;
++            } else {
++                // FIX: must_pay accepts only the locked denom
++                revert InvalidAmount();
+             }
+         }
+-        if (requirePaid) {
+-            if (!matched) revert InvalidAmount();
+-        }
+-        // @> VULN: lock credit increases even when funds contained no matching coin
++        // FIX: credit only after the locked denom was actually pulled
++        if (!matched) revert InvalidAmount();
+         locked_amount = locked_amount + asset.amount;
+         lockAmount[user][key] = locked_amount;
+     }

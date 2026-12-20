@@ -69,6 +69,40 @@ flowchart TD
 
 The first post-genesis deposit replaces a genesis validator and cannot be withdrawn. This run locks 1 ETH.
 
+## Fix
+
+**Seed depositCount from the genesis deposit count.** `deposit` now raises `depositCount` to `genesisCount` before it enqueues. The first post-genesis deposit is stored at the next free index. Storage layout and the external interface are unchanged. This is the genesis initialization Berachain shipped: [mainnet genesis in 3ae16e4b](https://github.com/berachain/beacon-kit/commit/3ae16e4b180a2974f6d032e9223890ca17d2e43b) writes `depositCount` to 39 for 39 genesis deposits, and local networks later run [`set-deposit-storage`](https://github.com/berachain/beacon-kit/pull/2402).
+
+```diff
+     function deposit(bytes32 pubkey, uint256 amount) external {
+         ethToken.transferFrom(msg.sender, address(this), amount);
++        // FIX: genesis already occupies indexes 0..genesisCount-1, so the live
++        // counter must start at genesisCount before the first post-genesis deposit.
++        uint256 genesisCount = store.genesisCount();
++        if (depositCount < genesisCount) depositCount = genesisCount;
+         store.enqueue(depositCount, pubkey, amount);
+         depositCount += 1;
+     }
+```
+
+**Why it stops the exploit.** Genesis already occupies index 0, so `genesisCount` is 1 while `depositCount` is still 0. The patched `deposit` writes `depositCount = 1`, then `enqueue` stores `NEWKEY` at index 1. `deposits(0)` still returns the genesis pubkey, `run()` reverts on `require(pubkey == NEWKEY, "not overwritten")`, and the 1 ETH transfer is rolled back. An honest depositor can still deposit after genesis: the first live key lands at index 1, the second at index 2, and `depositCount` reads 3.
+
+**Provenance.** Cantina recommended setting the Deposit contract's `depositCount` to the next expected index at genesis, and recorded the finding as fixed in commit `3ae16e4b`. That commit's 80094 `eth-genesis.json` writes deposit-contract slot 0 to `0x27` (39). `DepositContract.deposit()` itself was not changed. This PoC seeds genesis after the vault is constructed, so the patched `deposit` applies the same rule on the first live deposit.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53114-first-deposits-will-be-ignored-and-lost-cantina-none-beracha.sol](patch/src/test/53114-first-deposits-will-be-ignored-and-lost-cantina-none-beracha.sol); [test/53114-first-deposits-will-be-ignored-and-lost-cantina-none-beracha_patch.sol](test/53114-first-deposits-will-be-ignored-and-lost-cantina-none-beracha_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 53114-first-deposits-will-be-ignored-and-lost-cantina-none-beracha_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_first_deposit_overwrites_genesis` (control, original code) | PASS: index 0 holds `NEWKEY` and 1 ETH; `depositCount` is 1 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `not overwritten`; genesis index 0 is unchanged and the vault holds 0 ETH |
+| `test_patched_depositAllocatesNextIndex` (functionality) | PASS: two honest deposits after genesis occupy indexes 1 and 2; genesis remains at index 0; `depositCount` is 3 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed deposit contract. "Go to the fix" stops on the `depositCount = genesisCount` write that now runs before enqueue.
+
 ## How to reproduce
 
 ```bash

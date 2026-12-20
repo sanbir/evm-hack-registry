@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Queue empty-window rewards when totalSupply is zero",
+  "summary": "`_updateReward` now keys off `totalSupply()` instead of `rewardPerTokenStored`. When supply is 0 it adds `(lastBlock - lastUpdateBlock) * rewardRate` to `queuedRewards`, advances the cursor, and snapshots the user's paid index, so the 500 from blocks 5 to 10 is queued and paid instead of stranded.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://hexens.io/audit-reports/tokemak-autopilot-core-contracts-may-2024",
+    "note": "Hexens TOKE-4 recommends checking totalSupply() > 0 and, when supply is 0, adding the empty-window rewards to queuedRewards and advancing lastUpdateBlock. Tokemak's public fix (Tokemak/v2-core-pub commit 840e34d3db, 'fix: fix audit issue TOKE4 and TOKE5') instead always writes lastUpdateBlock and adds a one-year recover(); their tests still expect some rewards to remain stuck. That shipped change does not stop this PoC, so the patch follows the recommendation. The sample else-branch omits the userRewardPerTokenPaid snapshot; without it Bob would be paid from index 0. The patch keeps that snapshot, matching the write-up Remediation and the PoC's RewarderFixed. RewarderFixed itself is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53522-toke-4-incorrect-updating-of-lastupdateblock-could-result-in.sol",
+      "patched": "patch/src/test/53522-toke-4-incorrect-updating-of-lastupdateblock-could-result-in.sol"
+    }
+  ],
+  "test": "test/53522-toke-4-incorrect-updating-of-lastupdateblock-could-result-in_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "lost",
+    "label": "Reverts with lost: the empty window is queued and paid, so the rewarder holds 0 rather than the stranded 500"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/53522-toke-4-incorrect-updating-of-lastupdateblock-could-result-in.sol",
+    "line": 118,
+    "occurrence": 5,
+    "title": "Fix: the empty window is added to queuedRewards",
+    "text": "Bob stakes at block 10 while supply is 0. The else branch computes (10 - 5) * 100e18 = 500e18 and adds it to queuedRewards, then moves lastUpdateBlock to 10. Those 500 tokens now have a claimant."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53522-toke-4-incorrect-updating-of-lastupdateblock-could-result-in.sol",
+      "line": 170,
+      "title": "Same run: fund 1500 rewards",
+      "text": "run() starts as before. The rewarder is funded with 15 blocks times a rate of 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53522-toke-4-incorrect-updating-of-lastupdateblock-could-result-in.sol",
+      "line": 172,
+      "title": "Alice stakes at block 0",
+      "text": "Supply is still 0, so the new else branch runs with a zero-length window and queues nothing. Alice then stakes 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53522-toke-4-incorrect-updating-of-lastupdateblock-could-result-in.sol",
+      "line": 174,
+      "title": "Alice exits at block 5",
+      "text": "Supply is 100, so the usual path runs. Alice is owed 500. The stored index becomes 5e18 and lastUpdateBlock becomes 5."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53522-toke-4-incorrect-updating-of-lastupdateblock-could-result-in.sol",
+      "line": 118,
+      "occurrence": 5,
+      "title": "Fix: Bob's stake queues the empty window",
+      "text": "Bob stakes at block 10. Supply is 0, so queuedRewards grows by 500 and lastUpdateBlock moves to 10. The stored index stays 5e18."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53522-toke-4-incorrect-updating-of-lastupdateblock-could-result-in.sol",
+      "line": 180,
+      "title": "The queued 500 is paid out",
+      "text": "Alice and Bob are each paid 500. claimQueued then transfers the queued 500, so the rewarder holds 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53522-toke-4-incorrect-updating-of-lastupdateblock-could-result-in.sol",
+      "line": 189,
+      "title": "The stranded-500 check reverts",
+      "text": "run() requires the rewarder to still hold 500. It holds 0, so require(lost == 500 ether) reverts with lost and the whole run is rolled back."
+    }
+  ]
+}

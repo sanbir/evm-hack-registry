@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Increment the actionable block before paying BGT and incentives",
+  "summary": "`distributeFor` now increments `nextBlock` before the BGT and incentive transfers, as Berachain did when it moved `_incrementBlock` ahead of `_distributeFor`. A callback during the incentive transfer sees a block that is no longer actionable, so the same block cannot pay twice.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/berachain/security-audits/blob/main/20241014-PoL-Panprog.pdf",
+    "note": "Spearbit 5.1.3 recommended either calling _incrementBlock before _distributeFor or adding a reentrancy guard (commit 534a0eba). Panprog H-2 records that Berachain added nonReentrant and also moved _incrementBlock before _distributeFor, so a re-entry reverts because the block is no longer actionable. The first public Distributor (berachain/contracts b984642164283fa002cab5d51268588da7316a45) processes the timestamp before _distributeFor and marks distributeFor nonReentrant. This reduction has no reentrancy-guard base, so the patch applies the CEI half: nextBlock is incremented before the BGT and incentive transfers. That is enough to stop the reentry. FixedDistributor in the same file is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/52869-distributefor-might-be-reentered-leading-to-the-loss-of-bgt.sol",
+      "patched": "patch/src/test/52869-distributefor-might-be-reentered-leading-to-the-loss-of-bgt.sol"
+    }
+  ],
+  "test": "test/52869-distributefor-might-be-reentered-leading-to-the-loss-of-bgt_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "block",
+    "label": "Reverts with block: the validator receives 0 BGT and the distributor keeps its 500 BGT"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 67,
+    "occurrence": 5,
+    "title": "Fix: the reentered distributeFor sees the block already taken",
+    "text": "The outer call already wrote nextBlock = 2. The incentive callback re-enters distributeFor, require(nextBlock == 1) fails with block, and the nested call, the hook transfer, and the outer distributeFor all revert. The 100 BGT paid in the outer call is rolled back and the pool stays at 500 BGT."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Same attack: the pool holds 500 BGT",
+      "text": "run() starts as before. Each successful distributeFor pays 100 BGT, and the distributor is funded with 500."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "The incentive token is still armed",
+      "text": "The hook still calls back into this distributor while its BGT balance can cover another 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "distributeFor is entered",
+      "text": "The same outer call runs. nextBlock is still 1, so the first entry proceeds."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 70,
+      "title": "BGT is paid after the block is consumed",
+      "text": "The outer call sends 100 BGT to the validator. nextBlock was already incremented to 2 before this transfer."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 72,
+      "title": "The incentive transfer still fires the callback",
+      "text": "hook.transfer runs as before and calls distributeFor again. The same block is no longer actionable."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 67,
+      "occurrence": 5,
+      "title": "Fix: the reentered call reverts",
+      "text": "require(nextBlock == 1) fails with block. The revert unwinds the callback, the incentive transfer, the BGT payment, and run() itself. The validator holds 0 BGT and the distributor keeps 500."
+    }
+  ]
+}

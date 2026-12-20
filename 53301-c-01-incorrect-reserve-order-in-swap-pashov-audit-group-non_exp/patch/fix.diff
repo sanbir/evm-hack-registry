@@ -1,0 +1,16 @@
+--- a/test/53301-c-01-incorrect-reserve-order-in-swap-pashov-audit-group-non.sol
++++ b/test/53301-c-01-incorrect-reserve-order-in-swap-pashov-audit-group-non.sol
+@@ -74,9 +74,11 @@
+     }
+ 
+     function swap(uint256 cost) external returns (uint256 maxTokens) {
+-        (uint256 wethReserve, uint256 tokenReserve,) = pair.getReserves();
++        address token0 = pair.token0();
++        (uint256 reserve0, uint256 reserve1,) = pair.getReserves();
++        uint256 wethReserve = token0 == paymentToken ? reserve0 : reserve1;
++        uint256 tokenReserve = token0 == paymentToken ? reserve1 : reserve0;
+         if (wethReserve == 0 || tokenReserve == 0) revert InvalidPair();
+-        // @> VULN: reserve0 is used as the payment reserve even when token0 is the output token
+         maxTokens = getAmountOut(cost, wethReserve, tokenReserve);
+         pair.sendOut(msg.sender, maxTokens);
+     }

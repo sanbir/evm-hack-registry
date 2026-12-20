@@ -79,6 +79,64 @@ The staker cannot withdraw. 100 DLP is frozen on MFDBase while `locked[user]` st
 
 Call `_afterStakeHook` after `stakeLogic` when the bounty is relocked, or skip `_beforeWithdrawExpiredLocks` when the funds are not actually leaving. Defi App fixed this in commit 9ad6caf8.
 
+## Fix
+
+**Unstake from the gauge only when claimBounty is not relocking.** `claimBounty` now reads
+`autoRelockDisabled` first and calls `_beforeWithdrawExpiredLocks` only when the lock is not
+being relocked. Storage layout and the external interface are unchanged. This is the fix on
+Defi App's live Base staker
+([MFDBase implementation](https://basescan.org/address/0xb50411b9cd813db5f992fe910d69f8afc1573101#code)):
+`claimBounty` computes `isRelock` and runs `_beforeWithdrawExpiredLocks` only when `!isRelock`.
+
+```diff
+     function claimBounty(address _user, bool) external returns (uint256 amount) {
+         amount = locked[_user];
+-        _beforeWithdrawExpiredLocks(amount);
+         bool _isRelock = !autoRelockDisabled[_user];
++        // Withdraw from the gauge only when the lock is not being relocked
++        if (!_isRelock) {
++            _beforeWithdrawExpiredLocks(amount);
++        }
+         if (_isRelock) {
+             stakeLogic(amount, _user);
+         }
+```
+
+**Why it stops the exploit.** The harm is the unpaired unstake: `claimBounty` pulled 100 DLP
+out of the gauge, `stakeLogic` wrote `locked[user] = 100` without depositing again, and
+`withdrawExpiredLocks` underflowed on the empty gauge. With the fix the relock path never
+withdraws, so the gauge still holds 100. The same `withdrawExpiredLocks` then succeeds and
+pays the user. The PoC's check that the user is still locked (`require(..., "user still locked")`)
+reverts, `run()` is rolled back, the user still holds the 100 DLP mint, and MFDBase holds 0.
+
+**Provenance.** Cantina's recommendation is to call `_beforeWithdrawExpiredLocks` inside
+`claimBounty` only if the funds are not going to be relocked
+([report](https://cdn.cantina.xyz/reports/cantina_competition_defi_app_february2025.pdf)).
+The report records the team as fixing this in commit `9ad6caf8`; that commit is not in a
+public repository. The verified live implementation matches the recommendation. The
+Remediation section also lists restaking through `_afterStakeHook`; that is the PoC's
+`MFDBaseFixed` control, not the shipped `claimBounty` change. The patch applies only the
+shipped branch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/53445-relocking-through-mfdbaseclaimbounty-leads-to-accounting-err.sol](patch/src/test/53445-relocking-through-mfdbaseclaimbounty-leads-to-accounting-err.sol);
+[test/53445-relocking-through-mfdbaseclaimbounty-leads-to-accounting-err_patch.sol](test/53445-relocking-through-mfdbaseclaimbounty-leads-to-accounting-err_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_relock_locks_lp_tokens` (control, original code) | PASS: withdraw reverts, gauge empty, 100 DLP stuck on the staker, user holds 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `user still locked`; user holds 100 DLP, staker holds 0 |
+| `test_patched_relockKeepsGaugeAndWithdrawWorks` (functionality) | PASS: relock leaves 100 in the gauge and withdraw returns 100 DLP; with auto-relock off, `claimBounty` still unstakes |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed staker. "Go to the fix" stops on the `if (!_isRelock)` check that
+skips the gauge withdraw.
+
 ## How to reproduce
 
 ```bash

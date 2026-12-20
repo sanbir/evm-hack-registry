@@ -1,0 +1,11 @@
+--- a/test/53317-c-06-borrow-should-decrease-totalassets-value-pashov-audit-g.sol
++++ b/test/53317-c-06-borrow-should-decrease-totalassets-value-pashov-audit-g.sol
+@@ -66,7 +66,7 @@
+         address msgSender = msg.sender;
+         require(msgSender == agent, "only agent");
+         require(assets != 0, "ZERO_ASSETS");
+-        // @> VULN: assets leave the vault and totalAssets is not reduced
++        totalAssets -= assets; // FIX: borrowed assets leave the share-price total
+         asset.transfer(receiver, assets);
+     }
+ 

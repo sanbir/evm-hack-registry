@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Decrease traderBalance before the token transfer",
+  "summary": "`withdraw` now subtracts `amount` from `traderBalance` before `token.transfer`. A callback that reads `getTraderBalance` sees the post-debit value, so a lender that sizes a payout from that view sends nothing.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/Hanji/OnchainCLOB/README.md",
+    "note": "MixBytes recommended updating the trader's balance before transferring the external tokens (H-3 Potential Read-Only Reentrancy). The client replied that they used Checks-Effects-Interactions; the report marks the finding Fixed in hanji-contracts commit 70b15ec4. That repository is private, so the patch applies the recorded CEI reorder to this PoC's withdraw(). Storage layout and the external interface are unchanged. The updateFirst control path is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53805-potential-read-only-reentrancy-mixbytes-none-xpress-protocol.sol",
+      "patched": "patch/src/test/53805-potential-read-only-reentrancy-mixbytes-none-xpress-protocol.sol"
+    }
+  ],
+  "test": "test/53805-potential-read-only-reentrancy-mixbytes-none-xpress-protocol_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "got",
+    "label": "Reverts with got: the callback reads 0, the lender keeps 1000, and the trader holds only the withdrawn 1000"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/53805-potential-read-only-reentrancy-mixbytes-none-xpress-protocol.sol",
+    "line": 59,
+    "title": "Fix: traderBalance is reduced before the transfer",
+    "text": "withdraw subtracts amount from traderBalance before token.transfer. When the token callback later calls getTraderBalance, the stored balance is already 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "Same attack: LOB is funded with 1000",
+      "text": "run() starts as before. The 1000 minted to the LOB is the trader's deposit."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "Credit the trader 1000",
+      "text": "traderBalance is 1000 before the withdrawal, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "Withdraw 1000",
+      "text": "The trader calls withdraw(1000). The patched LOB updates the stored balance first."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53805-potential-read-only-reentrancy-mixbytes-none-xpress-protocol.sol",
+      "line": 59,
+      "title": "Fix: the balance is reduced first",
+      "text": "traderBalance becomes 0 before the token leaves the LOB. The later callback cannot observe the pre-debit 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "Callback reads 0, the lender sends nothing",
+      "text": "getTraderBalance returns 0. Lender.lend returns immediately, so the 1000 reserve stays with the lender."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "The 2000 check reverts",
+      "text": "The trader holds only the withdrawn 1000. require(balance == 2000) reverts with got, and the run is rolled back."
+    }
+  ]
+}

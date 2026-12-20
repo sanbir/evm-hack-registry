@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require recipient approval before crediting a wrapped deposit",
+  "summary": "`WrappedERC20.deposit` now always requires `approvedRecipient[recipient]` before crediting `balanceOf`. An unsolicited wrap onto a bidder reverts with `approval`, so the 5000 cash bid still collects.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sigp/public-audits/blob/master/reports/derive/review-round2.pdf",
+    "note": "Sigma Prime DRV2-01 recommended extending the approval system to wrapped token deposits. Derive closed the finding without a code change ('wrapper contracts can be created to atomically create new accounts with cash only and then bidding'). Current v2-core WrappedERC20Asset.deposit still credits any recipientAccount, and SubAccounts.assetAdjustment still discards the needAllowance flag that _transferAsset honours. The patch applies the recommendation to this PoC's WrappedERC20.deposit using the file's existing approvedRecipient mapping."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53724-bids-can-be-blocked-by-depositing-tokens-to-liquidator-sigma.sol",
+      "patched": "patch/src/test/53724-bids-can-be-blocked-by-depositing-tokens-to-liquidator-sigma.sol"
+    }
+  ],
+  "test": "test/53724-bids-can-be-blocked-by-depositing-tokens-to-liquidator-sigma_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "approval",
+    "label": "Reverts with approval: the unsolicited wrap is rejected, the bidder stays cash-only, and no 5000 shortfall is booked"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/53724-bids-can-be-blocked-by-depositing-tokens-to-liquidator-sigma.sol",
+    "line": 58,
+    "title": "Fix: deposit requires the recipient's approval",
+    "text": "deposit now always checks approvedRecipient[recipient]. The bidder never called approveDeposit, so the wrap of 1 reverts with approval and balanceOf stays 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53724-bids-can-be-blocked-by-depositing-tokens-to-liquidator-sigma.sol",
+      "line": 117,
+      "title": "Same attack: mint 1 of the underlying",
+      "text": "run() starts as before. The exploit mints 1 of the non-cash token it will try to wrap onto the bidder."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53724-bids-can-be-blocked-by-depositing-tokens-to-liquidator-sigma.sol",
+      "line": 118,
+      "title": "Approve the wrapper to pull the underlying",
+      "text": "The ERC20 allowance to WrappedERC20 is unchanged. What changes is the recipient-side check inside deposit."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53724-bids-can-be-blocked-by-depositing-tokens-to-liquidator-sigma.sol",
+      "line": 119,
+      "title": "Deposit onto the bidder is attempted",
+      "text": "The same unsolicited wrap is submitted. The bidder has not approved wrapped deposits."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/53724-bids-can-be-blocked-by-depositing-tokens-to-liquidator-sigma.sol",
+      "line": 58,
+      "title": "Fix: the unapproved deposit reverts",
+      "text": "require(approvedRecipient[recipient]) fails with approval. The wrap never credits balanceOf, the 5000 bid is never blocked, and settleUnbid never books the shortfall."
+    }
+  ]
+}

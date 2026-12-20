@@ -1,0 +1,36 @@
+--- a/test/52751-h-6-leveragemanager-remove-leverage-will-lead-to-stuck-token.sol
++++ b/test/52751-h-6-leveragemanager-remove-leverage-will-lead-to-stuck-token.sol
+@@ -100,13 +100,15 @@
+         uint256 _podAmt,
+         uint256 _targetNeededAmt,
+         uint256 _podSwapAmtOutMin
+-    ) internal returns (uint256 _podRemainingAmt) {
++    ) internal returns (uint256 _podRemainingAmt, uint256 _borrowReceived) {
+         IDexAdapter _dexAdapter = IDexAdapter(IDecentralizedIndex(_pod).DEX_HANDLER());
+         uint256 _balBefore = IERC20Like(_pod).balanceOf(address(this));
++        uint256 _borrowBefore = IERC20Like(_targetToken).balanceOf(address(this));
+         IERC20Like(_pod).safeIncreaseAllowance(address(_dexAdapter), _podAmt);
+         _dexAdapter.swapV2SingleExactOut(
+             _pod, _targetToken, _podAmt, _podSwapAmtOutMin == 0 ? _targetNeededAmt : _podSwapAmtOutMin, address(this)
+         );
++        _borrowReceived = IERC20Like(_targetToken).balanceOf(address(this)) - _borrowBefore;
+         _podRemainingAmt = _podAmt - (_balBefore - IERC20Like(_pod).balanceOf(address(this)));
+     }
+ 
+@@ -120,12 +122,14 @@
+         require(pod.transferFrom(msg.sender, address(this), podAmt), "pod");
+         require(borrowToken.transferFrom(msg.sender, address(this), pairedAmtReceived), "paired");
+         if (pairedAmtReceived < repayAmount) {
+-            podAmtRemaining = _swapPodForBorrowToken(
++            uint256 borrowReceived;
++            (podAmtRemaining, borrowReceived) = _swapPodForBorrowToken(
+                 address(pod), address(borrowToken), podAmt, repayAmount - pairedAmtReceived, podSwapAmtOutMin
+             );
++            pairedAmtReceived += borrowReceived;
+         }
+         require(borrowToken.transfer(flashSource, repayAmount), "repay");
+-        // @> VULN: surplus borrowed tokens from the slippage swap are not included, so they stay in the manager
++        // FIX: leftover includes the swap output, so surplus borrowed tokens return to the user
+         borrowAmtRemaining = pairedAmtReceived > repayAmount ? pairedAmtReceived - repayAmount : 0;
+         if (borrowAmtRemaining > 0) require(borrowToken.transfer(msg.sender, borrowAmtRemaining), "dust");
+         if (podAmtRemaining > 0) require(pod.transfer(msg.sender, podAmtRemaining), "pods");

@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Key topOff's agent lookup on the redeem owner",
+  "summary": "`topOff` now reads `userToAccount[record.owner]` instead of `userToAccount[record.receiver]`. The owner's registered agent can finish a redeem that pays a different receiver, so the 1000 OUSD is transferred out of the vault.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md",
+    "note": "Pashov C-04 recommends changing `userToAccount[record.receiver]` to `userToAccount[record.owner]` in OmoVault.topOff. The PDF marks C-04 Resolved against fixes commit d2e1c2fb65d30591b41fd83771218f1445d1a8ef in omo-protocol/omo-mvp (review commit c52b6d39ec34f640533c4fd30310e1fba31f5f39). That repository returns 404, so the shipped source cannot be inspected. The patch applies the report's one-line recommendation to this PoC's OmoVault and leaves OmoVaultFixed, storage layout, and the external interface unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53315-c-04-funds-get-locked-in-the-vault-pashov-audit-group-none-o.sol",
+      "patched": "patch/src/test/53315-c-04-funds-get-locked-in-the-vault-pashov-audit-group-none-o.sol"
+    }
+  ],
+  "test": "test/53315-c-04-funds-get-locked-in-the-vault-pashov-audit-group-none-o_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "topOff did not revert",
+    "label": "Reverts with topOff did not revert: the owner-keyed lookup lets the agent pay 1000 OUSD to the receiver, so the exploit's lock assertion fails"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/53315-c-04-funds-get-locked-in-the-vault-pashov-audit-group-none-o.sol",
+    "line": 88,
+    "title": "Fix: the registered-account check now passes",
+    "text": "topOff loaded userToAccount[record.owner], the owner's registered Dynamic Account. require(userAccount != address(0)) passes. On the original code this check used record.receiver and reverted NO_REGISTERED_ACCOUNT."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53315-c-04-funds-get-locked-in-the-vault-pashov-audit-group-none-o.sol",
+      "line": 184,
+      "title": "Same run: the owner is minted 1000 OUSD",
+      "text": "run() starts as before. 1000 OUSD is minted to the redeem owner."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53315-c-04-funds-get-locked-in-the-vault-pashov-audit-group-none-o.sol",
+      "line": 185,
+      "title": "The owner deposits and names another receiver",
+      "text": "fund deposits 1000 and sets the redeem receiver to a second account that has no Dynamic Account."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/53315-c-04-funds-get-locked-in-the-vault-pashov-audit-group-none-o.sol",
+      "line": 88,
+      "title": "Fix: the owner account is registered",
+      "text": "The lookup used record.owner, so userAccount is the registered agent. The NO_REGISTERED_ACCOUNT require passes instead of reverting."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/53315-c-04-funds-get-locked-in-the-vault-pashov-audit-group-none-o.sol",
+      "line": 93,
+      "title": "The 1000 OUSD is paid to the receiver",
+      "text": "asset.transfer sends record.assets to record.receiver. The vault balance goes to 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53315-c-04-funds-get-locked-in-the-vault-pashov-audit-group-none-o.sol",
+      "line": 188,
+      "title": "topOff succeeded, so the revert flag stays false",
+      "text": "The low-level call returned true. topOffReverted is false. The later require that topOff reverted will fail."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53315-c-04-funds-get-locked-in-the-vault-pashov-audit-group-none-o.sol",
+      "line": 192,
+      "title": "The receiver holds the 1000 OUSD, then the run reverts",
+      "text": "receiverBal is 1000 and the vault is empty. run() still requires topOffReverted, so it reverts with topOff did not revert and the whole run is rolled back."
+    }
+  ]
+}

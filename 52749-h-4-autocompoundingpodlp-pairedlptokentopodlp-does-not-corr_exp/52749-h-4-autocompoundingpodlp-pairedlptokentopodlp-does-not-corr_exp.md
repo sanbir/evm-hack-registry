@@ -80,6 +80,63 @@ flowchart TD
 
 Before swapping, pair any pTKN already held with an equal value of paired tokens and add that liquidity. Swap only the paired amount that is still unmatched.
 
+## Fix
+
+**Pair leftover pTKN with matching paired tokens before swapping.** `_pairedLpTokenToPodLp` now reads the pTKN balance first. If any pTKN is already held, it adds LP with an equal amount of paired tokens, then swaps only the unmatched paired remainder. Storage layout and the external interface are unchanged. This is the mitigation Sherlock issue 442 recommends; Peapods did not ship it.
+
+```diff
+     function _pairedLpTokenToPodLp(uint256 _amountIn, uint256 _deadline) internal returns (uint256 _amountOut) {
+         address _pairedLpToken = address(paired);
++        // FIX: pair leftover pTKN with matching paired and add that LP before swapping.
++        uint256 _podLeftover = pod.balanceOf(address(this));
++        if (_podLeftover > 0) {
++            uint256 _pairedBal = paired.balanceOf(address(this));
++            uint256 _pairedAvail = _pairedBal > _protocolFees ? _pairedBal - _protocolFees : 0;
++            uint256 _pairAmt = _podLeftover < _pairedAvail ? _podLeftover : _pairedAvail;
++            if (_pairAmt > 0) {
++                pod.approve(address(indexUtils), _pairAmt);
++                paired.approve(address(indexUtils), _pairAmt);
++                try indexUtils.addLPAndStake(
++                    address(pod), _pairAmt, _pairedLpToken, _pairAmt, _pairAmt, lpSlippage, _deadline
++                ) returns (uint256 _lpPaired) {
++                    _amountOut = _lpPaired;
++                } catch {
++                    addFailed = true;
++                    return _amountOut;
++                }
++            }
++            _pairedBal = paired.balanceOf(address(this));
++            _amountIn = _pairedBal > _protocolFees ? _pairedBal - _protocolFees : 0;
++            if (_amountIn == 0) return _amountOut;
++        }
+         uint256 _pairedSwapAmt = _getSwapAmt(_pairedLpToken, address(pod), _pairedLpToken, _amountIn);
+-        // @> VULN: the swap size ignores pTKN already in the contract, so a leftover makes the next add more unbalanced
+         uint256 _pairedRemaining = _amountIn - _pairedSwapAmt;
+...
+             try indexUtils.addLPAndStake(address(pod), _podAmountOut, _pairedLpToken, _pairedRemaining, _pairedRemaining, lpSlippage, _deadline)
+             returns (uint256 _lpTknOut) {
+-                _amountOut = _lpTknOut;
++                _amountOut += _lpTknOut;
+```
+
+**Why it stops the exploit.** The run still leaves 10,000 pTKN on the compounder and then compounds 10,000 paired. The patched function pairs those equal amounts first, `addLPAndStake` mints 10,000 LP, and both balances go to 0. `_getSwapAmt` never runs, `addFailed` stays false, and `run()` reverts on `require(compounder.addFailed(), "add")`. An honest compound with no leftover pTKN still swaps and mints 2,925.820234006285946425 LP.
+
+**Provenance.** The recommendation is from [Sherlock issue 442](https://github.com/sherlock-audit/2025-01-peapods-finance-judging/issues/442): before swapping, calculate the paired amount that can be paired with leftover pTKN and add that liquidity. The live `peapodsfinance/contracts` `AutoCompoundingPodLp.sol` still sizes `_getSwapAmt` from `_amountIn` only. Commit `61c8762` changed protocol-fee accounting and token ordering in `_getSwapAmt`, not leftover pairing. The patch applies the recommendation to this PoC's 1:1 `addLPAndStake` mock.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/52749-h-4-autocompoundingpodlp-pairedlptokentopodlp-does-not-corr.sol](patch/src/test/52749-h-4-autocompoundingpodlp-pairedlptokentopodlp-does-not-corr.sol); [test/52749-h-4-autocompoundingpodlp-pairedlptokentopodlp-does-not-corr_patch.sol](test/52749-h-4-autocompoundingpodlp-pairedlptokentopodlp-does-not-corr_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 52749-h-4-autocompoundingpodlp-pairedlptokentopodlp-does-not-corr_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_unbalanced_add_sticks_ptkn` (control, original code) | PASS: LP out is 0; 12,925.820234006285946425 pTKN and 5,851.640468012571892851 paired stay in the compounder |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `add`; the same donation then mints 10,000 LP and both balances are 0 |
+| `test_patched_compoundWithoutLeftoverStillMintsLp` (functionality) | PASS: with no leftover pTKN, compound still mints 2,925.820234006285946425 LP and consumes the pTKN |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed compounder. "Go to the fix" stops on the leftover `addLPAndStake` that now runs before any swap.
+
 ## How to reproduce
 
 ```bash

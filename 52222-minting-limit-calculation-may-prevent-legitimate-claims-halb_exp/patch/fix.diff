@@ -1,0 +1,26 @@
+--- a/test/52222-minting-limit-calculation-may-prevent-legitimate-claims-halb.sol
++++ b/test/52222-minting-limit-calculation-may-prevent-legitimate-claims-halb.sol
+@@ -19,6 +19,7 @@
+     mapping(address => bool) public isMinter;
+     mapping(address => bool) public hasClaimed;
+     address public admin;
++    uint256 public minterRoleMintedAmount;
+ 
+     constructor() {
+         admin = msg.sender;
+@@ -40,10 +41,11 @@
+     /// @dev MINTER_ROLE airdrop path — intended to have its own 40% budget.
+     function mint(address to, uint256 amount) public {
+         require(isMinter[msg.sender], "Must have minter role to mint");
+-        uint256 _amount = totalSupply + amount;
+-        require(_amount <= MINT_LIMIT, "Minting exceeds 40% of total supply"); // @> VULN: limit keyed off totalSupply, so claims consume the minter budget
+-        // FIX: track minterRoleMintedAmount separately; require(minterRoleMintedAmount + amount <= MINT_LIMIT)
+-        require(_amount <= MAX_SUPPLY, "Max supply reached");
++        uint256 newMinterRoleMintedAmount = minterRoleMintedAmount + amount;
++        require(newMinterRoleMintedAmount <= MINT_LIMIT, "Minting exceeds 40% of total supply for the minter role");
++        uint256 newTotalSupply = totalSupply + amount;
++        require(newTotalSupply <= MAX_SUPPLY, "Max supply reached");
++        minterRoleMintedAmount = newMinterRoleMintedAmount;
+ 
+         _mint(to, amount);
+     }

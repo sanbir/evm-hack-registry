@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pass the deposited WNT into the subaccount top-up on order update",
+  "summary": "`updateOrder` now calls `_autoTopUp(receivedWnt)` instead of `_autoTopUp(0)`. `nativeTokensUsed` is the 0.001 WNT gas term plus the 0.3 WNT just deposited, so the refund is 0.301 WNT and the subaccount is not left short the execution fee. The 0.5 WNT cap, storage layout, and interface are unchanged.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/51986-execution-fee-might-not-be-refunded-to-subaccounts-when-upda.md",
+    "note": "Halborn recommends including the current execution fee when topping up subaccounts during order updates, using the wrapped native the subaccount deposited (`receivedWnt` from `orderVault.recordTransferIn`). The finding records that RFX solved this in relative-finance/rfx-contracts commit 86f5e9398e3e2fbfb7ff21ed8dbd9fbdaa176170 (PR 50); that repository and commit now return 404, and the Halborn report URLs return 404, so the shipped diff could not be inspected. The patch applies the recommendation as a one-argument change on this reduction: `_autoTopUp(receivedWnt)`. Passing the post-update order `executionFee` would over-refund leftover fee from an earlier deposit; `receivedWnt` is the amount paid in this update, matching `createOrder`'s use of the fee paid in that call. FixedRouter in the same file is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/51986-execution-fee-might-not-be-refunded-to-subaccounts-when-upda.sol",
+      "patched": "patch/src/test/51986-execution-fee-might-not-be-refunded-to-subaccounts-when-upda.sol"
+    }
+  ],
+  "test": "test/51986-execution-fee-might-not-be-refunded-to-subaccounts-when-upda_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "gas only",
+    "label": "Reverts with gas only: the patched refund is 0.301 WNT, so the run's check that the refund is only the 0.001 gas term fails and the 0.3 WNT is not marked unrefunded"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "file": "test/51986-execution-fee-might-not-be-refunded-to-subaccounts-when-upda.sol",
+    "line": 82,
+    "occurrence": 2,
+    "title": "Fix: the refund includes the 0.3 WNT deposit",
+    "text": "via-IR inlines _autoTopUp into updateOrder, so the patched call is attributed here. nativeTokensUsed is 0.001 + 0.3 = 0.301 WNT, below the 0.5 WNT cap, so refunded is 0.301 WNT and that amount is sent back to the subaccount."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/51986-execution-fee-might-not-be-refunded-to-subaccounts-when-upda.sol",
+      "line": 150,
+      "title": "Same run: the subaccount starts with 1 WNT",
+      "text": "run() starts as before. The subaccount balance is 1000000000000000000."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51986-execution-fee-might-not-be-refunded-to-subaccounts-when-upda.sol",
+      "line": 151,
+      "title": "The update still deposits 0.3 WNT",
+      "text": "buggy.updateOrder(0.3 ether) pulls 0.3 WNT from the subaccount and records it on the order, as on the original router."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/51986-execution-fee-might-not-be-refunded-to-subaccounts-when-upda.sol",
+      "line": 82,
+      "occurrence": 2,
+      "title": "Fix: the refund is 0.301 WNT",
+      "text": "The inlined top-up now adds the 0.3 WNT deposit to the 0.001 gas term. The cap is 0.5, so refunded is 0.301 WNT and that amount is sent back to the subaccount."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51986-execution-fee-might-not-be-refunded-to-subaccounts-when-upda.sol",
+      "line": 154,
+      "title": "refunded is 0.301, not the gas term alone",
+      "text": "buggy.refunded() is 301000000000000000. The original run stored 1000000000000000 here."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51986-execution-fee-might-not-be-refunded-to-subaccounts-when-upda.sol",
+      "line": 155,
+      "title": "The gas-only check reverts",
+      "text": "require(buggyRefund == 0.001 ether, \"gas only\") fails because the refund is 0.301 WNT. The run reverts, the sink is not minted 0.3 UNREFUNDED, and the subaccount is not left short the deposit."
+    }
+  ]
+}

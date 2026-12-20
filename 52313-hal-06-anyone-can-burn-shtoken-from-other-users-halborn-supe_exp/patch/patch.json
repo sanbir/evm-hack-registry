@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restrict SHToken.burn to the product's BURNER_ROLE",
+  "summary": "`burn` now carries `onlyRole(BURNER_ROLE)`, the fix SuperHedge shipped in v1-core commit 120bb62. The constructor grants that role to a named `PRODUCT` constant, matching the real token's grant to its `product` argument, so a caller without the role cannot destroy another account's balance.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/superhedge-finance/v1-core/commit/120bb6214c2bdf89be1a005f7c1de2478fb08643",
+    "note": "Halborn HAL-06 recommended onlyRole() or an equivalent access modifier on burn. SuperHedge marked the finding SOLVED and shipped commit 120bb62 ('fix 7.1'): SHToken adds BURNER_ROLE, grants it to the constructor's product argument, and puts onlyRole(BURNER_ROLE) on burn. The patch adopts that change. This reduction has no AccessControl import, so onlyRole is a local modifier that reverts with \"missing role\". Model adjustment: the PoC's SHToken sets owner = msg.sender and Exploit deploys the token, so granting the role to the deployer (or adding onlyOwner) would leave the attacker as the burner. The real constructor takes an explicit product address and never grants burn rights to whoever deploys; Exploit's new SHToken() passes no product and is left unchanged, so the patched token grants BURNER_ROLE to a named PRODUCT constant (0xBEEF). mint stays unrestricted: that is not this finding. SHTokenFixed is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/52313-hal-06-anyone-can-burn-shtoken-from-other-users-halborn-supe.sol",
+      "patched": "patch/src/test/52313-hal-06-anyone-can-burn-shtoken-from-other-users-halborn-supe.sol"
+    }
+  ],
+  "test": "test/52313-hal-06-anyone-can-burn-shtoken-from-other-users-halborn-supe_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "missing role",
+    "label": "Reverts with \"missing role\": Alice keeps 10 SHToken and the BURNED marker is never minted"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "file": "test/52313-hal-06-anyone-can-burn-shtoken-from-other-users-halborn-supe.sol",
+    "line": 35,
+    "title": "Fix: burn now requires BURNER_ROLE",
+    "text": "onlyRole(BURNER_ROLE) runs before the balance updates. The caller is the Exploit contract, which does not hold the role, so the require reverts with \"missing role\". Alice's balance stays 10 and burned is never incremented."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/52313-hal-06-anyone-can-burn-shtoken-from-other-users-halborn-supe.sol",
+      "line": 94,
+      "title": "Same attack: Alice is minted 10",
+      "text": "run() deploys SHToken and mints 10 to Alice, exactly as in the vulnerable run. mint is unchanged."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/52313-hal-06-anyone-can-burn-shtoken-from-other-users-halborn-supe.sol",
+      "line": 31,
+      "title": "Alice's balance is 10",
+      "text": "The mint writes Alice's balance. She holds 10 SHToken."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/52313-hal-06-anyone-can-burn-shtoken-from-other-users-halborn-supe.sol",
+      "line": 95,
+      "title": "The exploit calls burn(Alice, 10)",
+      "text": "The same call as in the vulnerable run. The Exploit is not PRODUCT and does not hold BURNER_ROLE."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/52313-hal-06-anyone-can-burn-shtoken-from-other-users-halborn-supe.sol",
+      "line": 35,
+      "title": "Fix: the role check reverts",
+      "text": "burn now runs onlyRole(BURNER_ROLE) first. The Exploit does not hold the role, so the require fails with \"missing role\". Alice still holds 10, burned stays 0, and run() reverts before the BURNED marker is minted."
+    }
+  ]
+}

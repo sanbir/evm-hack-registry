@@ -93,6 +93,58 @@ The lock owner has 10000e18 votes instead of 100e18, a 100x increase, while boos
 
 Update coverage before the NFT transfer, reject duplicate ids, and guard `deboost`, `createLock`, and `withdraw` against reentrancy. Prefer a transfer that does not call the receiver.
 
+## Fix
+
+**Reject a booster that deboost already removed from the lock.** `deboost` is now `nonReentrant`, and each booster id is recorded as removed from that lock after it is transferred. A second use of the same id reverts `removed` instead of subtracting coverage again. Storage of the original fields is unchanged: the guard status and the removed-id map are appended after `boosterValue`. The external `deboost(uint256,uint256[])` signature is unchanged.
+
+This is the fix EYWA shipped. MixBytes marks the finding Fixed in [`eywa-dao` commit `4f2b045c`](https://github.com/mixbytes/audits_public/blob/master/EYWA/DAO/README.md#4-reentrancy-in-escrowmanager). The deployed [`EscrowManager` on Arbitrum](https://arbiscan.io/address/0xdca5d16ac3708658ecc971d3aee5d5cd6e5e1fad#code) shows `deboost` as `nonReentrant`, a pre-check that each id is still in `_s_boostersByTokenId`, and `_modifyBoost` removing the id after the transfer (`NonExistentToken` if the remove fails).
+
+```diff
+     mapping(uint256 => uint256) public boosterValue;
++    uint256 private _reentrancyStatus;
++    mapping(uint256 => mapping(uint256 => bool)) private _boosterRemoved;
+@@
++    modifier nonReentrant() {
++        require(_reentrancyStatus == 0, "reentrant");
++        _reentrancyStatus = 1;
++        _;
++        _reentrancyStatus = 0;
++    }
+@@
+-    function deboost(uint256 escrowId, uint256[] calldata collectionTokenIds) external {
++    function deboost(uint256 escrowId, uint256[] calldata collectionTokenIds) external nonReentrant {
+         Lock storage L = locks[escrowId];
+         require(msg.sender == L.owner, "owner");
+         for (uint256 i = 0; i < collectionTokenIds.length; i++) {
+             uint256 id = collectionTokenIds[i];
+             uint256 boost = boosterValue[id];
+-            // @> VULN: safeTransferFrom callbacks before this id is removed from coverage, so a duplicate id is counted again
++            // FIX: a booster already removed from this lock cannot be counted again
++            require(!_boosterRemoved[escrowId][id], "removed");
+             collection.safeTransferFrom(address(this), L.owner, id);
++            _boosterRemoved[escrowId][id] = true;
+             if (L.coverage >= boost) {
+                 L.coverage -= boost;
+```
+
+**Why it stops the exploit.** The attack calls `deboost(1, [1, 1, 1, 1])`. The first pass still transfers booster 1, the holder still sends it back, and coverage falls from 100 to 75. The second pass then hits `require(!_boosterRemoved[1][1])` and reverts `removed`. The whole `deboost` unwinds: coverage stays 100, votes stay 100e18, and booster 1 stays in the escrow. A single honest deboost of one id still drops coverage from 100 to 75 and leaves the NFT with the holder.
+
+**Provenance.** MixBytes recommended Checks-Effects-Interactions, a reentrancy guard, and transfers that skip the receiver callback. The protocol shipped `nonReentrant` on `deboost` and membership removal in `_modifyBoost`. The reduction has no booster set, so the patch adds the guard and a per-lock removed flag that plays the same role as a failed `EnumerableSet.remove`. Checks-Effects-Interactions alone would not stop this run: subtracting coverage before the transfer still lets a duplicate id be counted on the next pass.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/44334-reentrancy-in-escrowmanager-mixbytes-none-eywa-markdown.sol](patch/src/test/44334-reentrancy-in-escrowmanager-mixbytes-none-eywa-markdown.sol); [test/44334-reentrancy-in-escrowmanager-mixbytes-none-eywa-markdown_patch.sol](test/44334-reentrancy-in-escrowmanager-mixbytes-none-eywa-markdown_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_duplicate_deboost_inflates_votes` (control, original code) | PASS: votes 100e18 → 10000e18, coverage 0, NFT back in the escrow |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `removed`; coverage stays 100, votes stay 100e18, NFT stays in the escrow |
+| `test_patched_singleDeboostStillWorks` (honest deboost) | PASS: one id removed, coverage 75, NFT left the escrow, votes stay under 200e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `deboost`. "Go to the fix" stops on the second pass of booster 1, where the removed-id check reverts.
+
 ## How to reproduce
 
 ```bash

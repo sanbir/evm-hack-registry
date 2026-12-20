@@ -84,6 +84,37 @@ After `DecodeTokenMintAndSwap`, mint `amount` to the recipient and perform the s
 +    token.mint(recipient, credited);
 ```
 
+## Fix
+
+**Mint the decoded TokenMintAndSwap amount to the recipient.** `HandleTokenMintAndSwap` now sets `credited` to the decoded `amount` and calls `token.mint(recipient, credited)`. Storage layout and the external interface are unchanged. `FixedSpotter` in the same file already performed this mint as the control.
+
+```diff
+         seenUser = recipient;
+         seenAmount = amount;
+-        // @> VULN: TokenMintAndSwap is decoded and then dropped
+-        credited = token.balanceOf(recipient);
++        credited = amount; // FIX: credit the decoded TokenMintAndSwap amount
++        token.mint(recipient, credited);
+```
+
+**Why it stops the exploit.** `run()` still sends a payload that names the user and 1,000 tokens. The patched handler mints those 1,000 tokens and returns `credited = 1000000000000000000000`. The PoC's `require(credited == 0, "credited")` then reverts, so the dropped-mint marker is never written to the sink. Called without that assertion, the same handler credits the recipient.
+
+**Provenance.** Halborn recommended implementing the missing `TokenMintAndSwap` handler after the decode ([Entangle Trillion assessment](https://www.halborn.com/audits/entangle-labs/entangle-trillion)). Entangle marked the finding Not Applicable because the related codebase was deprecated; no shipped fix commit was found, and `Entangle-Protocol/entangle-lsd-protocol` currently returns 404. This reduction models the event as `(recipient, amount)` and the missing action as a mint; the swap named in the event is not in this model. The write-up Remediation snippet shows `credited = 0`; the PoC source returns `token.balanceOf(recipient)`, which is 0 until the mint runs.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/51373-incomplete-implementation-of-handletokenmintandswap-in-maste.sol](patch/src/test/51373-incomplete-implementation-of-handletokenmintandswap-in-maste.sol); [test/51373-incomplete-implementation-of-handletokenmintandswap-in-maste_patch.sol](test/51373-incomplete-implementation-of-handletokenmintandswap-in-maste_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_mint_and_swap_is_decoded_and_dropped` (control, original code) | PASS: credited 0, user balance 0, control minted 1000000000000000000000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `credited`; after the revert the sink holds 0; a direct patched call then mints 1000000000000000000000 to the user |
+| `test_patched_mintAndSwapCreditsRecipient` (handler still works) | PASS: first payload mints 1000 ether to the named recipient; a second payload raises that balance to 2000 ether; another user stays at 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed handler. "Go to the fix" stops on the `token.mint` that credits the recipient.
+
 ## How to reproduce
 
 ```bash

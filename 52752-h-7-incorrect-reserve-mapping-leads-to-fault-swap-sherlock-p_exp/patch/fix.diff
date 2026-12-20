@@ -1,0 +1,16 @@
+--- a/test/52752-h-7-incorrect-reserve-mapping-leads-to-fault-swap-sherlock-p.sol
++++ b/test/52752-h-7-incorrect-reserve-mapping-leads-to-fault-swap-sherlock-p.sol
+@@ -83,11 +83,10 @@
+     }
+ 
+     function _getSwapAmt(address _t0, address _t1, address _swapT, uint256 _fullAmt) public view returns (uint256) {
++        (_t0, _t1) = _t0 < _t1 ? (_t0, _t1) : (_t1, _t0); // FIX: sort so _t0 is token0, matching getReserves
+         (uint112 _r0, uint112 _r1,) = pair.getReserves();
+-        _t1;
+         uint112 _r = _swapT == _t0 ? _r0 : _r1;
+-        return (_sqrt(uint256(_r) * (_fullAmt * 3988000 + uint256(_r) * 3988009)) - (uint256(_r) * 1997)) / 1994; // @> VULN: [S3] _r0 is the lower address's reserve, not _t0.
+-        // FIX: (address token0,) = sortTokens(_t0, _t1); (_r0, _r1) = _t0 == token0 ? (_r0, _r1) : (_r1, _r0);
++        return (_sqrt(uint256(_r) * (_fullAmt * 3988000 + uint256(_r) * 3988009)) - (uint256(_r) * 1997)) / 1994;
+     }
+ 
+     function fairSwapAmt() public view returns (uint256) {

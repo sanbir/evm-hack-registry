@@ -78,6 +78,35 @@ The treasury receives 0 VYPER. It should have received 50 VYPER, which is half o
 
 Uncomment `vyper.transfer(address(vyper.treasury()), wmul(vyperAmount, uint256(0.5e18)))` and call it before `burnVyper`, which is the fix the report recommended and the team applied. `burnVyper` then burns only what remains.
 
+## Fix
+
+**Send 50 percent of swapped VYPER to the treasury before burning.** `swapDragonXToVyperAndBurn` now runs the previously commented transfer of `wmul(vyperAmount, 0.5e18)` to `vyper.treasury()` after the 8 percent liquidity transfer and before `burnVyper()`. Storage layout and the external interface are unchanged. The live `VyperBoostBuyAndBurn` at [`0xF5DCc34159077f9Ad45F50Bc019F770e1E7Fd049`](https://etherscan.io/address/0xF5DCc34159077f9Ad45F50Bc019F770e1E7Fd049#code) performs the same 50 percent treasury transfer before `burnVyper()`.
+
+```diff
+             vyper.transfer(liquidity, wmul(vyperAmount, uint256(0.08e18)));
+-            // vyper.transfer(address(vyper.treasury()), wmul(vyperAmount, uint256(0.5e18)));
++            vyper.transfer(address(vyper.treasury()), wmul(vyperAmount, uint256(0.5e18)));
+             burnVyper();
+```
+
+**Why it stops the exploit.** The swap still mints 100 VYPER and 8 VYPER still goes to the liquidity wallet. The restored transfer then sends 50 VYPER to the treasury, so `burnVyper` burns the remaining 42 VYPER instead of 92. The PoC's `require(vyper.balanceOf(treasury) == 0, "treasury 0")` fails, `run()` reverts, and the demonstration is rolled back.
+
+**Provenance.** Shieldify H-01 recommended uncommenting the treasury transfer; the team marked the finding Fixed, and the report names fixes-review commit `ac39d48`. The GitHub repository `De-centraX/vyper-boost-contracts` is no longer public, so that commit could not be read. The verified live contract sends `wmul(vyperAmount, 0.5e18)` to its own `treasury` field rather than `address(vyper.treasury())`. This PoC keeps the commented line's destination, because the synthetic `BuyAndBurn` has no `treasury` storage; the 8 / 50 / remainder split is the same.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/44320-h-01-vyper-is-not-sent-to-the-treasury-in-buyandburnswapdrag.sol](patch/src/test/44320-h-01-vyper-is-not-sent-to-the-treasury-in-buyandburnswapdrag.sol); [test/44320-h-01-vyper-is-not-sent-to-the-treasury-in-buyandburnswapdrag_patch.sol](test/44320-h-01-vyper-is-not-sent-to-the-treasury-in-buyandburnswapdrag_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_treasury_gets_zero_and_92_is_burned` (control, original code) | PASS: treasury 0, liquidity 8 VYPER, 92 VYPER burned |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `treasury 0`; after a fresh call the treasury holds 50 VYPER and 42 VYPER is burned |
+| `test_patched_treasuryReceivesHalfAndRestIsBurned` (functionality) | PASS: treasury 50, liquidity 8, burned 42, caller incentive 10 DragonX |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed `BuyAndBurn`. "Go to the fix" stops on the restored treasury transfer.
+
 ## How to reproduce
 
 ```bash

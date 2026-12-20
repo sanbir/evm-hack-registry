@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bind Uniswap V2 reserves by token0 before quoting the swap",
+  "summary": "`swap` now reads `token0` and assigns `wethReserve` from `reserve0` only when `token0` is the payment token. With the ticket as token0 the quote uses payment reserve 1000 and ticket reserve 100, so `getAmountOut(10, 1000, 100)` pays 0.987 instead of 90.661.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Gacha-security-review_2025-01-27.md",
+    "note": "Pashov C-01 recommends fetching token0 and mapping getReserves() onto payment/token by address order. The PDF marks C-01 Resolved at fixes-review commit fae67e9381765e7774ad14921579354846b5e444 of sleekcore/gacha, but that repository is not public, so the shipped source could not be inspected. The patch applies the finding's recommended reserve sort to the PoC GachaTickets.swap."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53301-c-01-incorrect-reserve-order-in-swap-pashov-audit-group-non.sol",
+      "patched": "patch/src/test/53301-c-01-incorrect-reserve-order-in-swap-pashov-audit-group-non.sol"
+    }
+  ],
+  "test": "test/53301-c-01-incorrect-reserve-order-in-swap-pashov-audit-group-non_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "wrong out",
+    "label": "Reverts with wrong out: swap pays the fair 0.987 TIX, so the PoC's require(paid == 90.661) fails and the pair keeps its 100 TIX"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/53301-c-01-incorrect-reserve-order-in-swap-pashov-audit-group-non.sol",
+    "line": 79,
+    "title": "Fix: reserves are bound by token0, not by slot order",
+    "text": "token0 is the ticket, so wethReserve is taken from reserve1 (1000 payment) and tokenReserve from reserve0 (100 tickets). getAmountOut then uses those sorted reserves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53301-c-01-incorrect-reserve-order-in-swap-pashov-audit-group-non.sol",
+      "line": 123,
+      "title": "Same setup: token0 is the ticket, not the payment token",
+      "text": "run() still checks that the pair's token0 is not the payment token. Uniswap V2 order is unchanged: getReserves returns ticket then payment."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53301-c-01-incorrect-reserve-order-in-swap-pashov-audit-group-non.sol",
+      "line": 124,
+      "title": "Swap 10 payment in",
+      "text": "The buyer still asks swap for the output of 10 payment tokens against a pool of 1000 payment and 100 tickets."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/53301-c-01-incorrect-reserve-order-in-swap-pashov-audit-group-non.sol",
+      "line": 77,
+      "title": "Fix: swap reads token0 before naming the reserves",
+      "text": "swap now loads pair.token0() first. That address is the ticket, so the next assignments cannot treat reserve0 as the payment reserve."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/53301-c-01-incorrect-reserve-order-in-swap-pashov-audit-group-non.sol",
+      "line": 79,
+      "title": "Payment reserve is reserve1 (1000)",
+      "text": "token0 != paymentToken, so wethReserve = reserve1 = 1000e18 and tokenReserve = reserve0 = 100e18."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/53301-c-01-incorrect-reserve-order-in-swap-pashov-audit-group-non.sol",
+      "line": 82,
+      "title": "The quote uses the sorted reserves",
+      "text": "getAmountOut(10e18, 1000e18, 100e18) returns 987158034397061298, the fair constant-product output."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/53301-c-01-incorrect-reserve-order-in-swap-pashov-audit-group-non.sol",
+      "line": 83,
+      "title": "The pair sends the fair 0.987 tickets",
+      "text": "sendOut transfers 0.987 TIX to the buyer. The inverted 90.661 payout never happens."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53301-c-01-incorrect-reserve-order-in-swap-pashov-audit-group-non.sol",
+      "line": 126,
+      "title": "The PoC's buggy-output check reverts",
+      "text": "paid is 0.987, not 90.661, so require(paid == WRONG) reverts with wrong out. The whole run rolls back and the pair still holds 100 TIX."
+    }
+  ]
+}

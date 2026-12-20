@@ -1,0 +1,26 @@
+--- a/test/52006-signature-does-not-take-all-parameters-into-account-and-can.sol
++++ b/test/52006-signature-does-not-take-all-parameters-into-account-and-can.sol
+@@ -51,6 +51,7 @@
+     }
+ 
+     string public constant DEPOSIT_STRUCT = "Deposit(bytes32 multicall)";
++    address public constant FUND_MANAGER = address(0xF00D); // FIX: named fund manager (RFX: FUND_MANAGER_ROLE), not whoever deploys
+     MockToken public immutable token;
+     address public immutable market;
+     mapping(address => bool) public approvedSigner;
+@@ -66,12 +67,10 @@
+     }
+ 
+     function allocateFunds(uint256 amount, Signature calldata sig) external {
+-        // ONLY the deposit payload is hashed — NOT sig.expiry / sig.nonce.
+-        bytes32 input = keccak256(abi.encode(keccak256(bytes(DEPOSIT_STRUCT)), amount)); // @> VULN: signed digest omits nonce and expiry — signature is reusable across nonces
+-        // FIX: input = keccak256(abi.encode(keccak256(bytes(DEPOSIT_STRUCT)), amount, sig.nonce, sig.expiry));
++        // FIX: RFX dropped signature auth and gated allocateFunds with FUND_MANAGER_ROLE.
++        require(msg.sender == FUND_MANAGER, "Unauthorized");
++        // Signature stays in the ABI so the Exploit still sends the same call; it no longer authorizes.
+ 
+-        checkReport(sig, input, orderNonce);
+-
+         orderNonce += 1;
+         token.transfer(market, amount);
+     }

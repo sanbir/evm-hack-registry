@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refund the excess Pyth update fee to the caller",
+  "summary": "After `pyth.updatePriceFeeds{value: updateFee}`, `setPricesFromPriceFeeds` computes `excess = msg.value - updateFee` and, when it is positive, sends that ETH back to `msg.sender`. An overpaying caller pays only the fee; the surplus is no longer trapped on the oracle module.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/NLX-Protocol/nlx-synthetics/commit/a2f22a08fa824131d9f88fdff1e23684ad84b0db",
+    "note": "Halborn recommended refunding msg.value - updateFee. NLX added that refund in Oracle._setPricesFromPriceFeeds in commit a2f22a08 (fix for HAL-01). The finding's cited hash c385344 later moved the same refund to the end of the function, after the price-store loop. This PoC's reduction has no price-store loop, so the refund sits immediately after updatePriceFeeds, matching a2f22a08. The refund uses the protocol's msg.sender.call / require(success, \"Refund failed\") form. Layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/50881-non-refunded-excess-fee-in-setpricesfrompricefeed-function.sol",
+      "patched": "patch/src/test/50881-non-refunded-excess-fee-in-setpricesfrompricefeed-function.sol"
+    }
+  ],
+  "test": "test/50881-non-refunded-excess-fee-in-setpricesfrompricefeed-function_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "caller should lose full SENT (no refund)",
+    "label": "Reverts with caller should lose full SENT (no refund): the 0.01 ETH excess is returned, the oracle keeps 0, and the rolled-back run traps nothing"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/50881-non-refunded-excess-fee-in-setpricesfrompricefeed-function.sol",
+    "line": 48,
+    "title": "Fix: the excess fee is sent back to the caller",
+    "text": "excess is 0.01 ETH, so the module calls msg.sender with that value. The caller receives the surplus; the oracle keeps none of the overpay."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/50881-non-refunded-excess-fee-in-setpricesfrompricefeed-function.sol",
+      "line": 81,
+      "title": "Same overpay: 0.02 ETH for a 0.01 ETH fee",
+      "text": "run() still calls setPricesFromPriceFeeds with 0.02 ETH while the Pyth fee is 0.01 ETH."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/50881-non-refunded-excess-fee-in-setpricesfrompricefeed-function.sol",
+      "line": 42,
+      "title": "The fee check still allows an overpay",
+      "text": "updateFee is 0.01 ETH and msg.value is 0.02 ETH, so require(updateFee <= msg.value) passes as before."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/50881-non-refunded-excess-fee-in-setpricesfrompricefeed-function.sol",
+      "line": 44,
+      "title": "Pyth still receives only the update fee",
+      "text": "pyth.updatePriceFeeds{value: updateFee} forwards 0.01 ETH. The remaining 0.01 ETH is still on the module at this point."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/50881-non-refunded-excess-fee-in-setpricesfrompricefeed-function.sol",
+      "line": 48,
+      "title": "Fix: the 0.01 ETH surplus is refunded",
+      "text": "excess = msg.value - updateFee is 0.01 ETH, so the module sends it back to the caller. The oracle balance returns to 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/50881-non-refunded-excess-fee-in-setpricesfrompricefeed-function.sol",
+      "line": 87,
+      "title": "The no-refund assertion fails",
+      "text": "The caller lost only the 0.01 ETH fee, not the full 0.02 ETH. require(selfBefore - selfAfter == SENT) reverts with caller should lose full SENT (no refund), and the run is rolled back."
+    }
+  ]
+}

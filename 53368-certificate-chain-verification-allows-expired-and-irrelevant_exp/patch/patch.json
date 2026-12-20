@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a CRL whose expiry is before block.timestamp",
+  "summary": "`PccsRouter._getPcsAttestationData` now reads `pcsDao.crlExpiry(ca)` and reverts `CrlExpiredOrNotFound` when the stored CRL is outside its validity window. DCAP PR #19 added the router expiry check and reverted `CrlExpired` (empty CRL bytes still revert `CrlNotFound`); this reduction uses the model's `crlExpiry` mapping and the later router error name. The expired platform CRL (expiry 0, timestamp 1) is no longer returned, so `verifyCertChain` reverts and the escrow keeps its 5 tokens.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/automata-network/automata-dcap-attestation/pull/19",
+    "note": "Trail of Bits TOB-AUT-5 asked for CRLs to be checked for expiry and issuer match. Automata shipped the expiry half in DCAP PR #19: PCCSRouter loads a collateral only inside its validity window, reverts CrlExpired when that window fails, and still reverts CrlNotFound for empty bytes. Later PCCSRouter (commit 5eb2d3b2 and current evm/contracts/PCCSRouter.sol) reverts CrlExpiredOrNotFound for a missing or out-of-window CRL; this reduction keeps that later error name. The issuer half is DCAP PR #20 (CRL authorityKeyIdentifier must match the issuer certificate subjectKeyIdentifier); this PoC's Cert has no key identifiers, so that check is not applied. The patch adds the expiry check to the reduced PccsRouter using the model's crlExpiry mapping. PccsRouterFixed in the same file is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53368-certificate-chain-verification-allows-expired-and-irrelevant.sol",
+      "patched": "patch/src/test/53368-certificate-chain-verification-allows-expired-and-irrelevant.sol"
+    }
+  ],
+  "test": "test/53368-certificate-chain-verification-allows-expired-and-irrelevant_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CrlExpiredOrNotFound",
+    "label": "Reverts with CrlExpiredOrNotFound: the expired platform CRL is not returned, and the escrow keeps its 5 tokens"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/53368-certificate-chain-verification-allows-expired-and-irrelevant.sol",
+    "line": 105,
+    "title": "Fix: the expired platform CRL is rejected",
+    "text": "getCrl(1) loads the stored platform CRL, which is nonempty, then checks crlExpiry. Expiry is 0 and block.timestamp is 1, so the router reverts CrlExpiredOrNotFound instead of returning the stale list. verifyCertChain never returns true and the escrow is not paid."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53368-certificate-chain-verification-allows-expired-and-irrelevant.sol",
+      "line": 239,
+      "title": "Same attack: a new platform certificate is upserted",
+      "text": "run() starts as before. upsertPcsCertificates replaces the certificate and leaves the previous CRL in storage."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53368-certificate-chain-verification-allows-expired-and-irrelevant.sol",
+      "line": 240,
+      "title": "The stored platform CRL is already expired",
+      "text": "crlExpiry is 0. The chain timestamp is 1. The patched router now reads that expiry."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53368-certificate-chain-verification-allows-expired-and-irrelevant.sol",
+      "line": 247,
+      "title": "verifyCertChain is called with the revoked platform cert",
+      "text": "The platform issuer name selects the platform CRL, as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/53368-certificate-chain-verification-allows-expired-and-irrelevant.sol",
+      "line": 95,
+      "title": "The stored CRL is still nonempty",
+      "text": "ret.length > 0 still holds: the bytes listing serials 1 and 2 are present. That is no longer enough to accept the CRL."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/53368-certificate-chain-verification-allows-expired-and-irrelevant.sol",
+      "line": 105,
+      "title": "Fix: the expired CRL reverts",
+      "text": "crlExpiry is 0, which is before timestamp 1, so getCrl reverts CrlExpiredOrNotFound. The revert unwinds verifyCertChain and run(); the escrow keeps its 5 tokens."
+    }
+  ]
+}

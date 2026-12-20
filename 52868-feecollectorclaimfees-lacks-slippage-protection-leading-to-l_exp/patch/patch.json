@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require per-token minAmounts on claimFees before taking payout",
+  "summary": "`claimFees` now takes a `minAmounts` array and reverts with `slippage` when a fee-token balance is below the caller's minimum, before `payoutAmount` is pulled. The original two-argument selector is gone, so the same attack calldata reverts on the first claim and the victim never pays 1,000 for 1 wei of fees.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/berachain/security-audits/blob/main/20241122-PoL-Spearbit.pdf",
+    "note": "Spearbit (Berachain POL, finding 5.1.2) recommended letting callers specify minimum amounts per fee token as an array, matching Uniswap's Factory Owner pattern. Berachain acknowledged and documented that callers must check on their side; IFeeCollector.claimFees still says the function does not implement slippage protection, and the live two-argument claimFees is unchanged. The patch applies the recommended minAmounts check on this PoC's FeeCollector, and checks the minima before transferFrom as the write-up's Remediation asks. The Exploit reaches the old selector through IFeeCollectorV1 so it still sends the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/52868-feecollectorclaimfees-lacks-slippage-protection-leading-to-l.sol",
+      "patched": "patch/src/test/52868-feecollectorclaimfees-lacks-slippage-protection-leading-to-l.sol"
+    }
+  ],
+  "test": "test/52868-feecollectorclaimfees-lacks-slippage-protection-leading-to-l_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the first claimFees call: the collector still holds 1,000 fee tokens and the victim keeps 1,000 payout"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 148,
+    "title": "Fix: the two-argument claimFees call reverts",
+    "text": "attacker.claim still sends claimFees(recipient, feeTokens), the same selector and arguments as in the vulnerable run. The patched FeeCollector only has claimFees(recipient, feeTokens, minAmounts), so the call reverts with empty data. The first claim never pulls payoutAmount and never pays out the 1,000 fee tokens."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "Same attack: run() starts",
+      "text": "The exploit builds the fee-token list exactly as before. payoutAmount is 1,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "The collector still holds 1,000 fee tokens",
+      "text": "The stock check passes: the fee balance is 1,000, the same starting inventory as the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Fix: the old claimFees selector reverts",
+      "text": "attacker.claim still calls the two-argument claimFees, with no minAmounts. The patched collector has no function for that selector, so the call reverts with empty data. The collector keeps the 1,000 fee tokens and the victim still holds 1,000 payout."
+    }
+  ]
+}

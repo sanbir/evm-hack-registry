@@ -86,6 +86,39 @@ The caller receives 10 bounty tokens and is recorded as attested. The timestamp 
 
 Read the timestamp in the 72-byte region and reject the output unless it falls in a window the contract derives from the current CRL, as the review's short-term recommendation describes. V4's `verifyZkOutput` skips the same region and needs the same check.
 
+## Fix
+
+**Reject a zk output whose timestamp is before the current CRL issue date.** `verifyZkOutput` now reads the timestamp word at `offset` and returns `(false, "stale timestamp")` when that value is before `CRL_ISSUED_AT`. The collateral-hash check still runs for a timestamp inside the current CRL window. Storage layout and the external interface are unchanged. This is the on-chain form of the CRL `last_update` check Automata shipped in [dcap-rs PR #13](https://github.com/automata-network/dcap-rs/pull/13).
+
+```diff
+     function verifyZkOutput(bytes calldata outputBytes) external view returns (bool success, bytes memory output) {
+         uint256 offset = 2 + uint16(bytes2(outputBytes[0:2]));
+-        // @> VULN: the 72-byte timestamp region at `offset` is never compared to CRL_ISSUED_AT or CERT_NOT_AFTER
++        uint256 timestamp = uint256(bytes32(outputBytes[offset:offset + 32]));
++        if (timestamp < CRL_ISSUED_AT) {
++            return (false, bytes("stale timestamp"));
++        }
+         success = checkCollateralHashes(offset + 72, outputBytes);
+```
+
+**Why it stops the exploit.** The attack output carries timestamp 500 and the current CRL hash. `500 < CRL_ISSUED_AT` (2000), so `verifyZkOutput` returns false before the hash match can succeed. `submit` then reverts with `collateral`. The caller is not marked attested, the attacker receives 0 bounty tokens, and the entrypoint keeps its 10.
+
+**Provenance.** Trail of Bits marked TOB-AUT-7 resolved in dcap-rs PR #13. Commit `4338550` made `verify_crl` reject a CRL when `current_time < crl.last_update()` or `current_time > crl.next_update()`. This PoC has no dcap-rs crate and no CRL `nextUpdate`, so the patch applies that lower bound on the parser the PoC runs: the timestamp word `embeddedTimestamp` already reads. DCAP PR #19 later passed the zk timestamp into on-chain collateral lookups; the report's fix log records that work under TOB-AUT-5. The review's short-term note asked for a validity window on zkVM inputs; the shipped CRL issue-date check is the part that rejects timestamp 500 against a CRL issued at 2000.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53370-risc0-and-sp1-based-attestation-may-accept-expired-certifica.sol](patch/src/test/53370-risc0-and-sp1-based-attestation-may-accept-expired-certifica.sol); [test/53370-risc0-and-sp1-based-attestation-may-accept-expired-certifica_patch.sol](test/53370-risc0-and-sp1-based-attestation-may-accept-expired-certifica_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_expired_timestamp_still_pays_bounty` (control, original code) | PASS: timestamp 500, attestation accepted, 10 bounty tokens paid, entrypoint empty |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `collateral`; caller not attested; attacker balance 0; entrypoint keeps 10 ether |
+| `test_patched_freshTimestampStillPaysBounty` (functionality) | PASS: timestamp 2000 with the current CRL hash is accepted and pays 10 ether; timestamp 500 returns `stale timestamp`; a mismatched hash is still rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed verifier. "Go to the fix" stops on the `timestamp < CRL_ISSUED_AT` check that rejects 500.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,29 @@
+--- a/test/51950-price-inflation-in-atoken-halborn-bonzo-finance-contracts-ma.sol
++++ b/test/51950-price-inflation-in-atoken-halborn-bonzo-finance-contracts-ma.sol
+@@ -52,11 +52,15 @@
+         uint256 supply = totalSupply; // S:supply
+         uint256 pool = underlying.balanceOf(address(this)); // @@readpool
+         if (supply == 0) {
+-            shares = amount; // S:first
++            require(amount > MINIMUM_LIQUIDITY, "INSUFFICIENT_FIRST_DEPOSIT"); // FIX: first deposit must cover the locked shares
++            shares = amount - MINIMUM_LIQUIDITY; // FIX: first depositor pays for the 1000 dead shares
++            balanceOf[address(0)] += MINIMUM_LIQUIDITY; // FIX: lock 1000 shares at address(0)
++            supply = MINIMUM_LIQUIDITY; // dead shares stay in totalSupply
+         } else {
+             // @> VULN: rounds to 0 when pool has been donated above the victim's deposit
+             shares = amount * supply / pool; // S:vuln
+         }
++        require(shares != 0, "zero shares minted"); // FIX: Halborn, refuse a mint of 0 shares
+         underlying.transferFrom(msg.sender, address(this), amount); // S:pull
+         totalSupply = supply + shares; // S:sup
+         balanceOf[msg.sender] += shares; // @@credit
+@@ -69,6 +73,9 @@
+         balanceOf[msg.sender] -= sharesOut; // @@debit
+         underlying.transfer(msg.sender, amount); // S:wsend
+     }
++
++    // FIX: Halborn's 1,000-share initial mint to the zero address (constant, no storage).
++    uint256 public constant MINIMUM_LIQUIDITY = 1000;
+ }
+ 
+ contract ATokenFixed {

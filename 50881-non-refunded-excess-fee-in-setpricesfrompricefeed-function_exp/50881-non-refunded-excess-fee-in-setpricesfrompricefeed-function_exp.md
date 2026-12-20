@@ -89,3 +89,55 @@ Users/keepers who overpay the Pyth fee permanently lose the surplus. At scale th
 - [AuditVault finding #50881](https://github.com/Auditware/AuditVault/blob/main/findings/50881-non-refunded-excess-fee-in-setpricesfrompricefeed-function.md)
 - [Halborn report — CoreDAO NLX](https://www.halborn.com/audits/coredao/nlx)
 - Remediation: [NLX-Protocol/nlx-synthetics@c385344](https://github.com/NLX-Protocol/nlx-synthetics/commit/c3853446a41e2e963e087f1c55ac935bfaeaa1a3)
+
+## Fix
+
+**Refund the excess Pyth update fee to the caller.** After `pyth.updatePriceFeeds{value: updateFee}`,
+`setPricesFromPriceFeeds` computes `excess = msg.value - updateFee` and, when it is positive,
+sends that ETH back to `msg.sender`. Nothing else changes: same storage layout, same function
+signature. This is the refund NLX shipped
+([a2f22a08](https://github.com/NLX-Protocol/nlx-synthetics/commit/a2f22a08fa824131d9f88fdff1e23684ad84b0db)).
+
+```diff
+         pyth.updatePriceFeeds{value: updateFee}(pythUpdateData);
+ 
++        uint excess = msg.value - updateFee;
++        if (excess > 0) {
++            (bool success, ) = msg.sender.call{value: excess}("");
++            require(success, "Refund failed");
++        }
+```
+
+**Why it stops the exploit.** The overpay still reaches the module: 0.02 ETH is sent and 0.01 ETH
+is forwarded to Pyth. The new refund then returns the remaining 0.01 ETH to the caller, so the
+oracle holds 0. The exploit's own `require(selfBefore - selfAfter == SENT, "caller should lose
+full SENT (no refund)")` fails, the run reverts, and the rolled-back state traps nothing.
+
+**Provenance.** Halborn recommended refunding the surplus. NLX added that refund in
+`_setPricesFromPriceFeeds` in
+[a2f22a08](https://github.com/NLX-Protocol/nlx-synthetics/commit/a2f22a08fa824131d9f88fdff1e23684ad84b0db)
+("fix for HAL-01 & HAL-03 vulnerabilities"). The finding's cited hash
+[c385344](https://github.com/NLX-Protocol/nlx-synthetics/commit/c3853446a41e2e963e087f1c55ac935bfaeaa1a3)
+only moved the same refund to the end of the function, after the price-store loop. This PoC's
+reduction has no price-store loop, so the refund sits immediately after `updatePriceFeeds`,
+matching a2f22a08. The call uses the protocol's `msg.sender.call` / `require(success, "Refund failed")`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/50881-non-refunded-excess-fee-in-setpricesfrompricefeed-function.sol](patch/src/test/50881-non-refunded-excess-fee-in-setpricesfrompricefeed-function.sol);
+[test/50881-non-refunded-excess-fee-in-setpricesfrompricefeed-function_patch.sol](test/50881-non-refunded-excess-fee-in-setpricesfrompricefeed-function_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` / `test_excessTrapped_standalone` (control, original code) | PASS: caller sends 0.02 ETH, Pyth holds 0.01 ETH, 0.01 ETH trapped on the oracle |
+| `test_patched_exploitBlocked` (same overpay, patched code) | PASS: `run()` reverts with `caller should lose full SENT (no refund)`; oracle balance 0, caller still holds 0.02 ETH |
+| `test_patched_overpayRefundsExcess` (honest overpay) | PASS: caller pays only 0.01 ETH, excess returned, oracle holds 0, Pyth holds the fee |
+| `test_patched_exactFeeStillUpdates` (exact fee) | PASS: 0.01 ETH forwarded to Pyth, no refund due, update count 1 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same overpay against the fixed module. "Go to the fix" stops on the refund call that returns the
+0.01 ETH surplus.

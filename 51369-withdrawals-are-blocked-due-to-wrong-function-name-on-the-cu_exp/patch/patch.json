@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Call Convex withdraw instead of the misspelled witdraw",
+  "summary": "The Convex interface and `withdrawLP` now call `withdraw(uint256,uint256)`, matching Convex Booster. The chef can pull the 100 LP out of Convex and forward it to MasterChef, so the LP is no longer frozen by a missing selector.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/51369-withdrawals-are-blocked-due-to-wrong-function-name-on-the-cu.md",
+    "note": "Halborn recommended renaming the Convex interface member to withdraw(uint256 pid, uint256 amount). The finding records that Entangle solved it by correcting the function name (commit 2de2bc00ca464abb1dfd3dd519134ac96cb959ce). The Entangle-Protocol/entangle-lsd-protocol repository and that commit now return 404, so the patch applies the documented rename on this PoC's interface and withdrawLP call. The original PoC minted the 100 LP onto the chef because Convex was never successfully called; the patched Exploit mints it onto RealConvex so a successful withdraw can return it, matching a completed deposit."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/51369-withdrawals-are-blocked-due-to-wrong-function-name-on-the-cu.sol",
+      "patched": "patch/src/test/51369-withdrawals-are-blocked-due-to-wrong-function-name-on-the-cu.sol"
+    }
+  ],
+  "test": "test/51369-withdrawals-are-blocked-due-to-wrong-function-name-on-the-cu_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "wrong selector unexpectedly succeeded",
+    "label": "Reverts with wrong selector unexpectedly succeeded: withdrawLP returns the 100 LP to MasterChef, so the PoC's stuck-LP check fails"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "file": "test/51369-withdrawals-are-blocked-due-to-wrong-function-name-on-the-cu.sol",
+    "line": 42,
+    "title": "Fix: withdrawLP calls Convex withdraw",
+    "text": "withdrawLP now calls convex.withdraw(pool.convexID, lpAmount). RealConvex implements that selector, returns the 100 LP to the chef, and the chef forwards it to MasterChef."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/51369-withdrawals-are-blocked-due-to-wrong-function-name-on-the-cu.sol",
+      "line": 64,
+      "title": "Same run: Master attempts LP withdrawal",
+      "text": "run() starts as before. The master calls withdrawLP for 100 LP. In the patched setup those 100 LP sit on RealConvex, as they would after a deposit."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/51369-withdrawals-are-blocked-due-to-wrong-function-name-on-the-cu.sol",
+      "line": 41,
+      "title": "Load Curve/Convex pool",
+      "text": "The configured Convex pool and LP asset are selected, unchanged."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/51369-withdrawals-are-blocked-due-to-wrong-function-name-on-the-cu.sol",
+      "line": 42,
+      "title": "Fix: Convex withdraw succeeds",
+      "text": "The call uses withdraw rather than witdraw. RealConvex accepts the selector and transfers 100 LP to the chef."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/51369-withdrawals-are-blocked-due-to-wrong-function-name-on-the-cu.sol",
+      "line": 45,
+      "title": "Chef forwards the LP to MasterChef",
+      "text": "After Convex returns the LP, the chef transfers 100 LP to MasterChef. The withdrawal is no longer frozen."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51369-withdrawals-are-blocked-due-to-wrong-function-name-on-the-cu.sol",
+      "line": 65,
+      "title": "The stuck-LP check reverts",
+      "text": "withdrawLP succeeded, so withdrawalBlocked is false. require(withdrawalBlocked) reverts with wrong selector unexpectedly succeeded, and the run is rolled back."
+    }
+  ]
+}

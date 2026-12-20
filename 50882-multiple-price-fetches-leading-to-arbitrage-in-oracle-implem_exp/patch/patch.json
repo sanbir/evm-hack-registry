@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cache the first Pyth price fetched for a token in each block",
+  "summary": "`_getPriceFeedPrice` now stores the Pyth print on the first read of a token in a block and returns that cached print on later reads in the same block, as NLX shipped in commit `a2f22a0`. A second `setPrices` in the same transaction can no longer apply a newer valid price.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/NLX-Protocol/nlx-synthetics/commit/a2f22a08fa824131d9f88fdff1e23684ad84b0db",
+    "note": "Halborn recommended bounding in-block price deviation. NLX shipped a per-block cache instead: lastPriceUpdateBlock and blockPriceCache, returning the cached PythStructs.Price on a later read in the same block (commit a2f22a0). The shipped test is lastPriceUpdateBlock[token] == block.number. This Playground records block 0, and an unset mapping is also 0, so that verbatim check treats the first fetch as a cache hit and returns price 0 (InvalidFeedPrice). The patch stores block.number + 1 so 0 means unset; the cache behavior is otherwise the shipped one. The same commit also refunds unused Pyth update ETH; that refund is unrelated and is not included. The patched Oracle copy re-points relative imports at the unchanged originals so it compiles from patch/src. The Playground exploit copy re-points its imports so Exploit deploys the patched Oracle."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "src/nlx/contracts/oracle/Oracle.sol",
+      "patched": "patch/src/src/nlx/contracts/oracle/Oracle.sol",
+      "exploitContractName": "Oracle"
+    },
+    {
+      "kind": "synthetic",
+      "file": "test/50882-multiple-price-fetches-leading-to-arbitrage-in-oracle-implem.sol",
+      "patched": "patch/src/test/50882-multiple-price-fetches-leading-to-arbitrage-in-oracle-implem.sol"
+    }
+  ],
+  "test": "test/50882-multiple-price-fetches-leading-to-arbitrage-in-oracle-implem_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "leg2 price",
+    "label": "Reverts with leg2 price: the second setPrices records the cached 226,646,416,525, so the PoC check for 226,649,088,828 fails and the LP keeps 1e24 USD"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/50882-multiple-price-fetches-leading-to-arbitrage-in-oracle-implem.sol",
+    "line": 154,
+    "title": "Fix: the second setPrices reuses the cached first price",
+    "text": "Leg 2 still submits Pyth blob B (226,649,088,828). _getPriceFeedPrice sees the cache stamp for this block and returns the cached print from leg 1, so the recorded primary price stays 226,646,416,525."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/50882-multiple-price-fetches-leading-to-arbitrage-in-oracle-implem.sol",
+      "line": 148,
+      "title": "Same attack: leg 1 prices at valid Pyth print A",
+      "text": "The keeper calls Oracle.setPrices with blob A. This is the first fetch of the token in the block, so the patched Oracle records 226,646,416,525 and caches that Pyth print."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/50882-multiple-price-fetches-leading-to-arbitrage-in-oracle-implem.sol",
+      "line": 150,
+      "title": "The long still opens at price A",
+      "text": "openLong reads the recorded primary price. It is still 226,646,416,525, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/50882-multiple-price-fetches-leading-to-arbitrage-in-oracle-implem.sol",
+      "line": 154,
+      "title": "Fix: leg 2 cannot apply a second in-block price",
+      "text": "setPrices is called again with blob B. Pyth is updated, but _getPriceFeedPrice returns the cached first print, so the primary price stays 226,646,416,525."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/50882-multiple-price-fetches-leading-to-arbitrage-in-oracle-implem.sol",
+      "line": 156,
+      "title": "Close at the same price pays 0",
+      "text": "closeLong sees exit == entry, so size * (B - A) is 0 and the LP reserve is not paid out."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/50882-multiple-price-fetches-leading-to-arbitrage-in-oracle-implem.sol",
+      "line": 159,
+      "title": "run() reverts on the second-price check",
+      "text": "The Playground run still requires pxB == 226,649,088,828. The cached price is 226,646,416,525, so require(..., \"leg2 price\") reverts and the 2,672,303,000,000 USD drain never happens."
+    }
+  ]
+}

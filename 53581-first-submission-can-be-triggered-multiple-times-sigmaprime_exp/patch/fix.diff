@@ -1,0 +1,11 @@
+--- a/test/53581-first-submission-can-be-triggered-multiple-times-sigmaprime.sol
++++ b/test/53581-first-submission-can-be-triggered-multiple-times-sigmaprime.sol
+@@ -74,7 +74,7 @@
+         require(block.timestamp >= lastPress + cooldown, "cooldown");
+         lastPress = block.timestamp;
+         (uint256 amountsToUse0, bool firstBranch) = generator.generateHopperActions();
+-        if (trackFirst && firstBranch) {
++        if (firstBranch) { // FIX: remember the catch-up on every hopper, not only when trackFirst is set
+             require(!firstDone, "already submitted");
+             firstDone = true;
+         }

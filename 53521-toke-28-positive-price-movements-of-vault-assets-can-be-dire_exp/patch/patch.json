@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Recoup unsynced positive price moves on Autopool withdraw",
+  "summary": "After `withdrawBaseAsset`, Autopool prices the burned dvA at the live price, keeps any unsynced gain in the pool, and reverts `too few assets` if the withdrawer cannot be paid. DestinationVault still swaps with `minAmountOut` 0.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Tokemak/v2-core-pub/commit/72a9482351469843a65c90bfbab7426318e6f6bf",
+    "note": "Hexens marked TOKE-28 Fixed and named Tokemak tree 7e29c07 as the audit fix. That commit only drops an unused return on DestinationVault.setRecoupMaxCredit. The withdraw change is the parent commit 72a9482, \"withdraw edge cases and positive price recoup\": AutopoolDebt._withdrawAssets prices the burned tokens with the live oracle, recoups an unsynced positive move into idle, and reverts PositivePriceRecoupNotCovered or TooFewAssets if the recoup cannot be covered. DestinationVault still calls swapForQuote with minAmountOut 0. Hexens had recommended a non-zero minAmountOut or async withdrawals; this patch applies the shipped recoup to the PoC Autopool. recoupMaxCredit (default 150 bps) is omitted: a 100% unsynced move still recoups far more than that credit. The PoC uses dest.truePrice() as the live valuation in place of rootPriceOracle.getPriceInEth."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53521-toke-28-positive-price-movements-of-vault-assets-can-be-dire.sol",
+      "patched": "patch/src/test/53521-toke-28-positive-price-movements-of-vault-assets-can-be-dire.sol"
+    }
+  ],
+  "test": "test/53521-toke-28-positive-price-movements-of-vault-assets-can-be-dire_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "too few assets",
+    "label": "Reverts with too few assets: the 100 ether skim rolls back and the vault keeps 200 ether"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 104,
+    "title": "Fix: recoup leaves the withdrawer short, so withdraw reverts",
+    "text": "The live price of the 100 burned dvA is 200 ether and the cached debt is 100 ether, so recoup takes the 100 ether fill. got is then 0, require(got >= assets) fails with too few assets, and the skim to the sink is rolled back."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 85,
+      "title": "Debt price is still 1 ether",
+      "text": "cachedPrice of asset A is still 1 ether even though the true price is 2 ether. Withdrawal sizing is unchanged."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 86,
+      "title": "100 dvA shares are selected",
+      "text": "assets 100 ether divided by the stale 1 ether price still burns every dvA share the pool holds."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 88,
+      "title": "The destination swap still runs with minAmountOut 0",
+      "text": "withdrawBaseAsset is still called with 0. The sandwiched fill still pays only the cached 100 ether."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 58,
+      "title": "The swap still pays only the cached 100 ether",
+      "text": "paid is 100 ether at the cached price. The destination vault still computes a 100 ether skim."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 102,
+      "title": "Recoup takes the 100 ether fill",
+      "text": "liveValue is 200 ether and cachedValue is 100 ether, so recoup is 100 ether. got falls from 100 ether to 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 104,
+      "title": "Fix: withdraw reverts with too few assets",
+      "text": "got is 0 and the caller asked for 100 ether. The revert unwinds the destination burn, the 100 ether payout, and the skim. The vault still holds 200 ether."
+    }
+  ]
+}

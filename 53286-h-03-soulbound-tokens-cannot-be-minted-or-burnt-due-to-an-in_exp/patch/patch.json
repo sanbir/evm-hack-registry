@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Allow soulbound mint and burn in GameNFT._update",
+  "summary": "`_update` now reverts `GameNFT: Token is soulbound` only on an owner-to-owner transfer (`prevOwner != 0` and `to != 0`). A soulbound mint (`prevOwner == 0`) and a soulbound burn (`to == 0`) complete, matching the deployed GameNFT check.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://explorer.mainnet.abs.xyz/address/0x8C98B3a36C0d9e7893Eb848FDf5b4658aDFe0732",
+    "note": "Pashov H-03 recommends skipping the soulbound revert on mint (prevOwner == 0) and burn (to == 0). The PDF marks H-03 Resolved against fixes commit e9cf5c47deb344a0e3dc770208502db8d4a10e31. The reviewed GitHub trees (0xgarnish/gigaverse-contracts) are not publicly reachable. The later verified GigaNoobNFT GameNFT uses `require(!getTableBoolValue(IS_SOULBOUND_CID) || from == address(0) || to == address(0), \"GameNFT: Token is soulbound\")` in `_beforeTokenTransfer`. GameItems uses the same mint/burn exception on the per-token flag. This patch applies that condition to the PoC's per-token `_update` check and leaves the rest of the reduction unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53286-h-03-soulbound-tokens-cannot-be-minted-or-burnt-due-to-an-in.sol",
+      "patched": "patch/src/test/53286-h-03-soulbound-tokens-cannot-be-minted-or-burnt-due-to-an-in.sol"
+    }
+  ],
+  "test": "test/53286-h-03-soulbound-tokens-cannot-be-minted-or-burnt-due-to-an-in_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "soulbound token must not exist",
+    "label": "Reverts with soulbound token must not exist: token 2 mints, so the DoS assertion fails and the sink holds 0 SBLCK"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "file": "test/53286-h-03-soulbound-tokens-cannot-be-minted-or-burnt-due-to-an-in.sol",
+    "line": 129,
+    "occurrence": 2,
+    "title": "Fix: the soulbound mint is allowed through _update",
+    "text": "The second visit to the check is mintSoulbound of token 2. isSoulbound is true, but prevOwner is address(0), so the require passes and the mint completes. The old blanket require reverted here."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53286-h-03-soulbound-tokens-cannot-be-minted-or-burnt-due-to-an-in.sol",
+      "line": 206,
+      "title": "Same run: a normal token still mints",
+      "text": "run() starts as before. mintNormal(USER, 1) succeeds because token 1 is not soulbound."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/53286-h-03-soulbound-tokens-cannot-be-minted-or-burnt-due-to-an-in.sol",
+      "line": 129,
+      "occurrence": 1,
+      "title": "The first check still passes for a normal mint",
+      "text": "Token 1 is not soulbound, so the require passes on this first visit, as it did on the original code."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53286-h-03-soulbound-tokens-cannot-be-minted-or-burnt-due-to-an-in.sol",
+      "line": 211,
+      "title": "The soulbound mint is attempted",
+      "text": "mintSoulbound sets token 2's IS_SOULBOUND flag, then calls _mint. On the original code this mint reverted."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/53286-h-03-soulbound-tokens-cannot-be-minted-or-burnt-due-to-an-in.sol",
+      "line": 129,
+      "occurrence": 2,
+      "title": "Fix: mint is not treated as a transfer",
+      "text": "prevOwner is address(0), so the patched require lets the soulbound mint through. Token 2 is owned by USER."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53286-h-03-soulbound-tokens-cannot-be-minted-or-burnt-due-to-an-in.sol",
+      "line": 217,
+      "title": "The DoS assertion fails and the run reverts",
+      "text": "The exploit still requires rawOwnerOf(2) == address(0). Token 2 exists, so run() reverts with soulbound token must not exist. The sink holds 0 SBLCK."
+    }
+  ]
+}

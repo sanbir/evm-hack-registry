@@ -1,0 +1,37 @@
+--- a/test/52313-hal-06-anyone-can-burn-shtoken-from-other-users-halborn-supe.sol
++++ b/test/52313-hal-06-anyone-can-burn-shtoken-from-other-users-halborn-supe.sol
+@@ -18,23 +18,32 @@
+     address public lastFrom;
+     uint256 public lastAmount;
+     address public lastCaller;
++    bytes32 public constant BURNER_ROLE = keccak256("BURNER_ROLE");
++    address public constant PRODUCT = address(0xBEEF); // FIX: product is named, not the deployer (SuperHedge: constructor product)
++    mapping(bytes32 => mapping(address => bool)) internal _roles;
+ 
+     constructor() {
+         owner = msg.sender;
++        _roles[BURNER_ROLE][PRODUCT] = true;
+     }
+ 
+     function mint(address to, uint256 amount) external {
+         _balance[to] += amount;
+     }
+ 
+-    function burn(address account, uint256 amount) external {
++    modifier onlyRole(bytes32 role) {
++        require(_roles[role][msg.sender], "missing role");
++        _;
++    }
++
++    function burn(address account, uint256 amount) external onlyRole(BURNER_ROLE) {
+         lastCaller = msg.sender;
+         require(amount > 0, "Amount must be greater than zero");
+         require(balanceOf(account) >= amount, "Insufficient balance");
+         _balance[account] -= amount;
+         lastFrom = account;
+         lastAmount = amount;
+-        burned += amount; // @> VULN: any caller can burn another account's balance
++        burned += amount;
+     }
+ }
+ 

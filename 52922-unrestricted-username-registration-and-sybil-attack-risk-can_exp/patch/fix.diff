@@ -1,0 +1,42 @@
+--- a/test/52922-unrestricted-username-registration-and-sybil-attack-risk-can.sol
++++ b/test/52922-unrestricted-username-registration-and-sybil-attack-risk-can.sol
+@@ -12,14 +12,37 @@
+     mapping(string => address) public ownerOf;
+     mapping(address => uint256) public registrationCount;
+     bool public lastAgeFlag;
++    mapping(address => bool) public hasRegistered;
++    // Reduction stand-in for the protocol's KYC backend key. A constant, not
++    // msg.sender: Exploit deploys Riskiit, so a constructor-set signer would be the attacker.
++    address public constant AGE_SIGNER = 0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf;
+ 
+-    function registerPlayer(string calldata username, bool isOldEnough, bytes calldata) external {
++    function registerPlayer(string calldata username, bool isOldEnough, bytes calldata ageSig) external {
+         require(bytes(username).length != 0, "empty");
++        require(_ageSignerOf(msg.sender, ageSig) == AGE_SIGNER, "age sig");
++        require(!hasRegistered[msg.sender], "one name");
+         require(ownerOf[username] == address(0), "taken");
+         lastAgeFlag = isOldEnough;
+-        ownerOf[username] = msg.sender; // @> VULN: no per-sender cap; one address registers every free name
++        ownerOf[username] = msg.sender;
++        hasRegistered[msg.sender] = true;
+         registrationCount[msg.sender] += 1;
+     }
++
++    function _ageSignerOf(address player, bytes calldata sig) internal pure returns (address) {
++        if (sig.length != 65) return address(0);
++        bytes32 r;
++        bytes32 s;
++        uint8 v;
++        assembly {
++            r := calldataload(sig.offset)
++            s := calldataload(add(sig.offset, 32))
++            v := byte(0, calldataload(add(sig.offset, 64)))
++        }
++        if (v < 27) v += 27;
++        bytes32 digest =
++            keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", keccak256(abi.encodePacked(player))));
++        return ecrecover(digest, v, r, s);
++    }
+ }
+ 
+ contract RiskiitFixed {

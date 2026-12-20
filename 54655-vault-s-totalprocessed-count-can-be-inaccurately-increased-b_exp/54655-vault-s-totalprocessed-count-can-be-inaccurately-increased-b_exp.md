@@ -148,6 +148,57 @@ require(success, "FeeVault: ETH transfer failed");
 
 Applying `require(success)` makes the PoC revert — confirming the fix.
 
+## Fix
+
+**Revert withdraw when the L2 fee recipient call fails.** `withdraw()` now sends L2 fees with
+`RECIPIENT.call{value: value}(hex"")` and requires success. A failed transfer reverts the whole
+call, so the premature `totalProcessed` credit is rolled back with it. Storage layout and the
+external interface are unchanged. This is the fix Optimism shipped
+([PR 6565](https://github.com/ethereum-optimism/optimism/pull/6565), commit
+[fd1c3d0](https://github.com/ethereum-optimism/optimism/commit/fd1c3d05f9b582aaa7f1b66b36d54cfc5b490308)).
+
+```diff
+         if (WITHDRAWAL_NETWORK == WithdrawalNetwork.L2) {
+-            SafeCall.send(RECIPIENT, gasleft(), value); // @> unchecked return: failure is swallowed
++            (bool success, ) = RECIPIENT.call{ value: value }(hex""); // FIX: L2 send as in Optimism PR 6565
++            require(success, "FeeVault: failed to send ETH to L2 fee recipient");
+         } else {
+```
+
+**Why it stops the exploit.** The attack calls `withdraw{gas: 1_000_000}()` so the gas-heavy
+recipient runs out of gas and the ETH transfer is rolled back. On the original code that failure
+was ignored: `totalProcessed` became 10 ETH while the vault still held 10 ETH and the recipient
+held 0. With the fix the same call returns false, `require(success)` reverts with
+`FeeVault: failed to send ETH to L2 fee recipient`, and `run()` reverts with it. `totalProcessed`
+stays 0 and no PHANTOM is minted. Replaying the limited-gas withdraw against a vault funded with
+10 ETH leaves `totalProcessed` at 0 and the 10 ETH in the vault.
+
+**Provenance.** Cantina recommended checking `SafeCall.send`'s return
+(`bool success = SafeCall.send(...); require(success);`). Optimism instead replaced the
+`SafeCall.send` with `RECIPIENT.call` and required success, with the revert string
+`FeeVault: failed to send ETH to L2 fee recipient`. The patch applies that shipped change.
+Later FeeVault code restored `SafeCall.send` while keeping the same require; either form
+reverts a failed L2 send.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/54655-vault-s-totalprocessed-count-can-be-inaccurately-increased-b.sol](patch/src/test/54655-vault-s-totalprocessed-count-can-be-inaccurately-increased-b.sol);
+[test/54655-vault-s-totalprocessed-count-can-be-inaccurately-increased-b_patch.sol](test/54655-vault-s-totalprocessed-count-can-be-inaccurately-increased-b_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_totalProcessedInflatedWithoutSendingFunds` (control, original code) | PASS: `totalProcessed` 10 ETH, vault still holds 10 ETH, recipient 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `FeeVault: failed to send ETH to L2 fee recipient`; `totalProcessed` 0, no PHANTOM; a funded vault keeps 10 ETH after the same limited-gas withdraw |
+| `test_patched_withdrawSendsBalanceAndCountsIt` (functionality) | PASS: honest withdraw sends 10 ETH to the recipient and sets `totalProcessed` to 10 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the `require(success)` that now
+reverts the failed send.
+
 ## How to reproduce
 
 ```bash

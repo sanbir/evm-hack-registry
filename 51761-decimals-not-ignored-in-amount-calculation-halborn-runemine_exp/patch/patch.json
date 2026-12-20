@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the source amount to destination decimals before the fee",
+  "summary": "Adapter.bridge now divides the 8-decimal amount by 10 ** (SRC_DECIMALS - DST_DECIMALS) before fee and amountWithoutFee. One source token then mints 990,000 six-decimal units instead of 99,000,000.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://www.halborn.com/audits/RuneMine/off-chain-bridge-full-re-assessment",
+    "note": "Halborn finding 7.3 recommends modifying the amount calculation to account for decimal places. The report marks the finding SOLVED because RuneMine issued destination tokens whose decimals match the runes; it cites no adapter.go commit and no remediation hash. The patch applies the recommendation to this PoC's Adapter.bridge, using the same scale-then-fee path already present in FixedAdapter."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/51761-decimals-not-ignored-in-amount-calculation-halborn-runemine.sol",
+      "patched": "patch/src/test/51761-decimals-not-ignored-in-amount-calculation-halborn-runemine.sol"
+    }
+  ],
+  "test": "test/51761-decimals-not-ignored-in-amount-calculation-halborn-runemine_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fee",
+    "label": "Reverts with fee: Adapter pays 990,000 six-decimal units, the run still requires the old 1,000,000 fee, and the destination user is left with 0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/51761-decimals-not-ignored-in-amount-calculation-halborn-runemine.sol",
+    "line": 50,
+    "title": "Fix: the fee uses the scaled destination amount",
+    "text": "fee = normalized * FEE_PERCENT / 1000, with normalized = amount / 100. The 100000000 source units become 1000000 destination units first, so the fee is 10000 rather than 1000000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/51761-decimals-not-ignored-in-amount-calculation-halborn-runemine.sol",
+      "line": 101,
+      "title": "Same run: destination token has 6 decimals",
+      "text": "run() starts as before. dest.decimals() is 6."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51761-decimals-not-ignored-in-amount-calculation-halborn-runemine.sol",
+      "line": 102,
+      "title": "Source amount is still 8 decimals",
+      "text": "The bridged amount is 100000000, one whole token at 8 decimals."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51761-decimals-not-ignored-in-amount-calculation-halborn-runemine.sol",
+      "line": 103,
+      "title": "Bridge is called with the raw source amount",
+      "text": "run() calls Adapter.bridge with 100000000, the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/51761-decimals-not-ignored-in-amount-calculation-halborn-runemine.sol",
+      "line": 50,
+      "title": "Fix: the fee is 1% of the scaled amount",
+      "text": "The source amount is first divided by 100, so this line computes 1% of 1000000. fee is 10000 and amountWithoutFee is 990000."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51761-decimals-not-ignored-in-amount-calculation-halborn-runemine.sol",
+      "line": 104,
+      "title": "The old 1,000,000 fee check reverts",
+      "text": "require(buggyFee == 1_000_000) fails because the patched fee is 10000. The whole run reverts, so the destination user keeps 0 and the excess probe is never minted."
+    }
+  ]
+}

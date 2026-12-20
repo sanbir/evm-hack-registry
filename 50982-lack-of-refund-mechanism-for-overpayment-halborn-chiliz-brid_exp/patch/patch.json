@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refund the ERC20 deposit's native overpayment to the depositor",
+  "summary": "`Bridge.deposit` now forwards `msg.value - FEE` as call value on `handler.deposit`, and `ERC20Handler.deposit` refunds that `msg.value` to the depositer. A 5 ether deposit against a 1 ether fee returns the 4 ether excess; the handler no longer keeps it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://gitlab.mediarex.com/mediarex/blockchain/bridge-contracts/-/commit/369bb8ba9926ad704e8aebd2692f03d9f343021e",
+    "note": "Halborn HAL-07 recommended refunding excess native value in deposit. The Chiliz team shipped a refund in the handler (commit 369bb8ba9926ad704e8aebd2692f03d9f343021e). The live Ethereum ERC20Handler at 0x2F1d2754393356AEA6334180DA04BAB84412D580 makes deposit payable and, when msg.value != 0, calls depositer with that value. The live Bridge at 0xc94c4Ec62a59fCF4964873cC6529559Cc7717388 forwards the excess as depositHandler.deposit{value: msg.value - _fee} rather than a separate transfer. This PoC applies that pair to the reduced Bridge and ERC20Handler. BridgeFixed is left as the original control. The live handler does not check the refund call's success; this patch keeps that form. GitLab timed out during research; the shipped code was confirmed from the verified live contracts and the Halborn report PDF."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/50982-lack-of-refund-mechanism-for-overpayment-halborn-chiliz-brid.sol",
+      "patched": "patch/src/test/50982-lack-of-refund-mechanism-for-overpayment-halborn-chiliz-brid.sol"
+    }
+  ],
+  "test": "test/50982-lack-of-refund-mechanism-for-overpayment-halborn-chiliz-brid_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Handler balance is 0: the 4 ether excess is refunded, the marker mints 0, and the bridge keeps only the 1 ether fee"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "file": "test/50982-lack-of-refund-mechanism-for-overpayment-halborn-chiliz-brid.sol",
+    "line": 14,
+    "title": "Fix: the handler refunds the 4 ether excess to the depositor",
+    "text": "handler.deposit receives 4 ether as call value. msg.value != 0, so the handler sends that 4 ether back to the depositer. The handler balance returns to 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/50982-lack-of-refund-mechanism-for-overpayment-halborn-chiliz-brid.sol",
+      "line": 72,
+      "title": "Same overpay: 5 ether against a 1 ether fee",
+      "text": "run() still requires msg.value == 5 ether and forwards that value into Bridge.deposit."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/50982-lack-of-refund-mechanism-for-overpayment-halborn-chiliz-brid.sol",
+      "line": 77,
+      "title": "Bridge.deposit is invoked with the 5 ether",
+      "text": "The fee check still only requires value >= fee, so the overpay is accepted as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/50982-lack-of-refund-mechanism-for-overpayment-halborn-chiliz-brid.sol",
+      "line": 38,
+      "title": "Fee check passes",
+      "text": "5 ether >= 1 ether. The call is accepted."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/50982-lack-of-refund-mechanism-for-overpayment-halborn-chiliz-brid.sol",
+      "line": 41,
+      "title": "Excess is forwarded as deposit call value",
+      "text": "valueToSend is 4 ether. Bridge no longer transfers that ETH with a bare transfer; it calls handler.deposit with the 4 ether attached."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/50982-lack-of-refund-mechanism-for-overpayment-halborn-chiliz-brid.sol",
+      "line": 14,
+      "title": "Fix: the 4 ether is refunded to the depositor",
+      "text": "ERC20Handler.deposit sees msg.value of 4 ether and sends it back to the depositer. The handler keeps 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/50982-lack-of-refund-mechanism-for-overpayment-halborn-chiliz-brid.sol",
+      "line": 78,
+      "title": "Handler balance is 0",
+      "text": "locked = address(handler).balance is 0. The marker mints 0 stuck ETH, and the caller holds the refunded 4 ether."
+    }
+  ]
+}

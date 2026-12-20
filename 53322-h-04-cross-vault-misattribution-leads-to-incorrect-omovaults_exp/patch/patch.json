@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count only this vault's positions in totalAssets",
+  "summary": "`totalAssets` now adds `agent.valueFor(1)` instead of `getPositionValue`. The agent still holds 100 of positions, but 60 of those belong to another vault, so this vault reports 140 rather than 200.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md",
+    "note": "Pashov H-04 recommends tracking each agent position by vaultId and having OmoVault.totalAssets count only positions opened with that vault's assets. The PDF marks H-04 Resolved against fixes commit d2e1c2fb65d30591b41fd83771218f1445d1a8ef, but github.com/omo-protocol/omo-mvp (review tree c52b6d39 and the fixes tree) returns 404, so the shipped source cannot be inspected. This PoC already models the tracking as Agent.valueFor(vaultId); the patch applies the recommendation on the vault side by reading valueFor(1), matching the finding's control path."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53322-h-04-cross-vault-misattribution-leads-to-incorrect-omovaults.sol",
+      "patched": "patch/src/test/53322-h-04-cross-vault-misattribution-leads-to-incorrect-omovaults.sol"
+    }
+  ],
+  "test": "test/53322-h-04-cross-vault-misattribution-leads-to-incorrect-omovaults_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reports 200",
+    "label": "Reverts with reports 200: totalAssets returns 140, so the 60 over-value marker is never minted"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/53322-h-04-cross-vault-misattribution-leads-to-incorrect-omovaults.sol",
+    "line": 38,
+    "title": "Fix: totalAssets asks for this vault's 40, not the agent's 100",
+    "text": "accountHoldings is valueFor(1), which is 40. The other vault's 60 stays on the agent and is not added to this vault's total."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53322-h-04-cross-vault-misattribution-leads-to-incorrect-omovaults.sol",
+      "line": 81,
+      "title": "Same attack: the reader asks for totalAssets",
+      "text": "run() starts as before. The vault still holds 100 of cash, and the agent still reports 100 of positions across both vaults."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53322-h-04-cross-vault-misattribution-leads-to-incorrect-omovaults.sol",
+      "line": 37,
+      "title": "Cash holdings are 100",
+      "text": "vaultHoldings is the 100 sitting in this vault, unchanged by the fix."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53322-h-04-cross-vault-misattribution-leads-to-incorrect-omovaults.sol",
+      "line": 38,
+      "title": "Fix: only this vault's 40 is counted",
+      "text": "The vault asks valueFor(1) instead of getPositionValue. The agent returns 40. The other vault's 60 is left out."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53322-h-04-cross-vault-misattribution-leads-to-incorrect-omovaults.sol",
+      "line": 42,
+      "title": "The stored total is 140",
+      "text": "reported is 140: 100 of cash plus this vault's 40. The unfiltered 200 is no longer written."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53322-h-04-cross-vault-misattribution-leads-to-incorrect-omovaults.sol",
+      "line": 82,
+      "title": "The run requires the overstated 200",
+      "text": "quoted is 140, so require(quoted == 200 ether) reverts with reports 200. The 60 over-value marker is never minted."
+    }
+  ]
+}

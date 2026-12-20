@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pair leftover pTKN with matching paired tokens before swapping",
+  "summary": "`_pairedLpTokenToPodLp` now adds LP from any pTKN already held and an equal amount of paired tokens, then swaps only the unmatched paired remainder. A 10,000 pTKN leftover plus 10,000 new paired tokens mints 10,000 LP and leaves both balances at 0.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-01-peapods-finance-judging/issues/442",
+    "note": "Sherlock H-4 / issue 442 recommends: if leftover pTKNs exist, calculate the paired amount that can be paired with them and add liquidity before swapping. Peapods did not ship that change: peapodsfinance/contracts AutoCompoundingPodLp.sol on main still sizes `_getSwapAmt` from `_amountIn` only. Post-audit commit 61c8762 changed protocol-fee accounting and token ordering in `_getSwapAmt`, not leftover pairing. The patch applies the recommendation to this PoC's 1:1 addLPAndStake mock: pair min(leftover pTKN, available paired) at equal amounts, then run the original swap on the unmatched paired remainder. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/52749-h-4-autocompoundingpodlp-pairedlptokentopodlp-does-not-corr.sol",
+      "patched": "patch/src/test/52749-h-4-autocompoundingpodlp-pairedlptokentopodlp-does-not-corr.sol"
+    }
+  ],
+  "test": "test/52749-h-4-autocompoundingpodlp-pairedlptokentopodlp-does-not-corr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "add",
+    "label": "Reverts with add: leftover 10,000 pTKN is paired first, 10,000 LP is minted, and run() requires addFailed"
+  },
+  "fix": {
+    "contract": "0x8851def095fa64d31d8ce2ff53ae8f86be7bbcb4",
+    "file": "test/52749-h-4-autocompoundingpodlp-pairedlptokentopodlp-does-not-corr.sol",
+    "line": 154,
+    "title": "Fix: leftover pTKN is added as LP before any swap",
+    "text": "The compounder holds 10,000 pTKN and 10,000 paired. It pairs those equal amounts and calls addLPAndStake before `_getSwapAmt`. The add succeeds, both balances go to 0, and 10,000 LP is minted, so the later swap never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 255,
+      "title": "Same run: 10,000 leftover pTKN is already in the compounder",
+      "text": "run() still mints 10,000 pTKN onto the compounder, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 256,
+      "title": "10,000 new paired tokens arrive",
+      "text": "The compounder now holds 10,000 pTKN and 10,000 paired. Those amounts match the 1:1 pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 257,
+      "title": "compound calls _pairedLpTokenToPodLp with 10,000",
+      "text": "compound() still passes the new paired inflow. The patched function reads the pTKN balance first."
+    },
+    {
+      "contract": "0x8851def095fa64d31d8ce2ff53ae8f86be7bbcb4",
+      "file": "test/52749-h-4-autocompoundingpodlp-pairedlptokentopodlp-does-not-corr.sol",
+      "line": 154,
+      "title": "Fix: leftover pTKN is added as LP with matching paired",
+      "text": "addLPAndStake takes 10,000 pTKN and 10,000 paired. The 50% slippage floors are met, 10,000 LP is minted, and both token balances are 0. `_getSwapAmt` is not reached."
+    },
+    {
+      "contract": "exploit",
+      "line": 260,
+      "title": "run() requires addFailed and reverts",
+      "text": "The add succeeded, so addFailed is false. require(compounder.addFailed(), \"add\") reverts and the donation is rolled back with the rest of run()."
+    }
+  ]
+}

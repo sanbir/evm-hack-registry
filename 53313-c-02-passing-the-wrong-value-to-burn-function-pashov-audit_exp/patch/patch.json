@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Burn record.shares in topOff instead of the asset payout",
+  "summary": "`topOff` now burns `record.shares`, the escrowed share count, instead of `agentBalance`, the asset amount paid out. At a share price of 2, Alice's 100-share redeem burns 100 shares, Bob's 100 shares stay on the vault, and his later `topOff` can still pay him 200.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md",
+    "note": "Pashov C-02 recommends replacing `_burn(address(this), agentBalance)` with `_burn(address(this), record.shares)`. The PDF report marks C-02 Resolved against omo-protocol/omo-mvp commit d2e1c2fb65d30591b41fd83771218f1445d1a8ef, but that repository is no longer publicly available, so the shipped source could not be inspected. The patch applies the report's recommended burn change to this PoC's `OmoVault.topOff`. Layout and interface are unchanged. `OmoVaultFixed` in the same file is left as the original control."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53313-c-02-passing-the-wrong-value-to-burn-function-pashov-audit.sol",
+      "patched": "patch/src/test/53313-c-02-passing-the-wrong-value-to-burn-function-pashov-audit.sol"
+    }
+  ],
+  "test": "test/53313-c-02-passing-the-wrong-value-to-burn-function-pashov-audit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bob shares burned",
+    "label": "Reverts with bob shares burned: Alice's topOff burns 100 shares, Bob's 100 remain, and his 200 USDC can still be paid"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/53313-c-02-passing-the-wrong-value-to-burn-function-pashov-audit.sol",
+    "line": 74,
+    "title": "Fix: topOff burns Alice's 100 escrowed shares",
+    "text": "Alice escrowed 100 shares. topOff pays her 200 assets at price 2, then _burn(address(this), record.shares) burns those 100 shares. Bob's 100 shares stay on the vault, so his later topOff can still price and pay him."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53313-c-02-passing-the-wrong-value-to-burn-function-pashov-audit.sol",
+      "line": 118,
+      "title": "Same run: Alice escrows 100 shares",
+      "text": "run() starts as before. 100 shares are minted to the vault for Alice. At a price of 2 assets per share her redeem pays 200."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53313-c-02-passing-the-wrong-value-to-burn-function-pashov-audit.sol",
+      "line": 119,
+      "title": "Bob escrows 100 shares",
+      "text": "Bob's 100 shares are minted to the same vault balance. The vault now holds 200 shares against 400 assets."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53313-c-02-passing-the-wrong-value-to-burn-function-pashov-audit.sol",
+      "line": 121,
+      "title": "The agent calls topOff for Alice",
+      "text": "topOff prices Alice's 100 shares at 200 assets and pays her that amount, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53313-c-02-passing-the-wrong-value-to-burn-function-pashov-audit.sol",
+      "line": 71,
+      "title": "Alice is paid 200 assets",
+      "text": "The transfer is still the correct asset amount for her shares. What changes is the burn that follows."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53313-c-02-passing-the-wrong-value-to-burn-function-pashov-audit.sol",
+      "line": 74,
+      "title": "Fix: the burn uses record.shares",
+      "text": "_burn(address(this), record.shares) burns 100 shares. Bob's 100 shares remain on the vault, and total supply is 100 rather than 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53313-c-02-passing-the-wrong-value-to-burn-function-pashov-audit.sol",
+      "line": 123,
+      "title": "The vault still holds Bob's 100 shares",
+      "text": "vaultShares reads 100. Alice's 100 shares were burned; Bob's 100 remain, so his later topOff can still pay him."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53313-c-02-passing-the-wrong-value-to-burn-function-pashov-audit.sol",
+      "line": 128,
+      "title": "The run reverts because Bob's shares were not burned",
+      "text": "Bob's topOff succeeded and paid him 200. vaultShares is 100, not 0, so the run reverts with bob shares burned. The whole run is rolled back: Alice holds 0, Bob holds 0, and the vault is empty."
+    }
+  ]
+}

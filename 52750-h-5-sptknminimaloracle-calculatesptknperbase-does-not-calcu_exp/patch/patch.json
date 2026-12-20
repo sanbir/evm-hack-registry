@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Apply the Fraxlend share ratio before inverting the LP price",
+  "summary": "`_calculateSpTknPerBase` reads `convertToAssets(1e18)` first, divides that ratio into the LP square-root, scales `_basePerSpTkn18`, and only then inverts. With a share worth 2 assets the quote is about 0.707 instead of 2, so 100 spTKN cannot borrow 150 BASE.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-01-peapods-finance-judging/issues/445",
+    "note": "Sherlock H-5 / issue 445 recommends computing cbr first, dividing it into the sqrt argument, scaling `_basePerSpTkn18` by cbr, then inverting. The sample leaves `cbr` unset when neither BASE_IS_POD nor BASE_IS_FRAX_PAIR; the patch defaults cbr to 1e18. The PoC's BASE_IS_POD branch is an identity stub, so that arm keeps cbr at 1e18. Peapods later added `_k = convertToAssets(_k)` when pairedLpTkn != BASE_TOKEN (commit d6540b53) and left `convertToAssets` after the inversion on the BASE_IS_FRAX_PAIR path this PoC takes. That later change needs a pod and PAIRED_LP_TOKEN, which this model does not have, so the patch follows the finding. SpOracleFixed is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/52750-h-5-sptknminimaloracle-calculatesptknperbase-does-not-calcu.sol",
+      "patched": "patch/src/test/52750-h-5-sptknminimaloracle-calculatesptknperbase-does-not-calcu.sol"
+    }
+  ],
+  "test": "test/52750-h-5-sptknminimaloracle-calculatesptknperbase-does-not-calcu_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "price",
+    "label": "Reverts with price: lastPrice is about 0.707 ether, run() still requires 2 ether, and the lender keeps its 150 BASE"
+  },
+  "fix": {
+    "contract": "0xb065ca0364c182e1c3feff7747eaaa2edfee9acf",
+    "file": "test/52750-h-5-sptknminimaloracle-calculatesptknperbase-does-not-calcu.sol",
+    "line": 84,
+    "title": "Fix: the LP price is scaled by the share ratio before the inversion",
+    "text": "cbr is 2e18. After the square-root adjustment, _basePerSpTkn18 is about 0.707e18 and the scale makes it about 1.414e18. The inversion then returns about 0.707e18, not the buggy 2e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/52750-h-5-sptknminimaloracle-calculatesptknperbase-does-not-calcu.sol",
+      "line": 160,
+      "title": "Same attack: borrow() prices 100 spTKN of collateral",
+      "text": "run() starts as before. The lender asks the oracle for spTKN per 1 base."
+    },
+    {
+      "contract": "0xb065ca0364c182e1c3feff7747eaaa2edfee9acf",
+      "file": "test/52750-h-5-sptknminimaloracle-calculatesptknperbase-does-not-calcu.sol",
+      "line": 77,
+      "title": "The share ratio is read first",
+      "text": "BASE_IS_FRAX_PAIR is true, so cbr = convertToAssets(1e18) = 2e18. The ratio is no longer applied after the inversion."
+    },
+    {
+      "contract": "0xb065ca0364c182e1c3feff7747eaaa2edfee9acf",
+      "file": "test/52750-h-5-sptknminimaloracle-calculatesptknperbase-does-not-calcu.sol",
+      "line": 79,
+      "title": "getReserves returns the two 1e18 reserves",
+      "text": "Reserves are still 1e18 and 1e18. LP supply is 2e18. The pTKN price in base is 1."
+    },
+    {
+      "contract": "0xb065ca0364c182e1c3feff7747eaaa2edfee9acf",
+      "file": "test/52750-h-5-sptknminimaloracle-calculatesptknperbase-does-not-calcu.sol",
+      "line": 84,
+      "title": "Fix: the LP price is scaled, then inverted",
+      "text": "_basePerSpTkn18 is multiplied by cbr / 1e18 before 1e36 / _basePerSpTkn18. The returned price is about 0.707e18."
+    },
+    {
+      "contract": "0x548f3a691a30ccb537d8717fc6dd35c27df4c31a",
+      "file": "test/52750-h-5-sptknminimaloracle-calculatesptknperbase-does-not-calcu.sol",
+      "line": 136,
+      "title": "The lender pays the corrected borrow, not 150",
+      "text": "Collateral value is about 70.71 BASE. At 75 percent LTV the transfer is about 53.03 BASE."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/52750-h-5-sptknminimaloracle-calculatesptknperbase-does-not-calcu.sol",
+      "line": 163,
+      "title": "run() still requires the buggy price of 2 ether",
+      "text": "lastPrice is about 0.707 ether, so require(price == 2 ether) reverts with price. The borrow is rolled back and the lender keeps 150 BASE."
+    }
+  ]
+}

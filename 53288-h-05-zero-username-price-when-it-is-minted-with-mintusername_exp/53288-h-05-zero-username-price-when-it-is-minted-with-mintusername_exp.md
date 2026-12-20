@@ -121,6 +121,50 @@ The protocol sells usernames for a manager-set ETH price and also exposes a mint
 
 Make `mintUsername` read `AccountSystem.mintPrice()` — the same cell `setMintPrice` writes — or remove the public mint and leave minting to `mintWithEth` after that check.
 
+## Fix
+
+**Refuse mintUsername while the name-table price is unset.** `mintUsername` now reads `getMintPrice()` and reverts with `Mint price not set` when that value is 0, then requires `msg.value` to cover the name-table price. `setMintPrice` writes `ETH_MINT_PRICE_CID` on the GigaNameNFT table so a later mint can succeed. Storage layout of the existing fields and the `mintUsername(address,string)` interface stay the same. This is the price guard the deployed GigaNameNFT uses ([verified source](https://explorer.mainnet.abs.xyz/address/0x57E8994e2Ac2e49974b0aE685C15b468d1C09259?tab=contract)): `require(price > 0, "Mint price not set")` after `getMintPrice()`.
+
+```diff
+     function mintUsername(address to, string memory username) external payable {
+-        // @> VULN: price is read from the GigaNameNFT table, which stays 0; AccountSystem's ETH_MINT_PRICE is never consulted
+-        require(msg.value >= getTableUint256Value(ETH_MINT_PRICE_CID), "Insufficient payment");
++        // FIX: refuse an unset name-table price, then charge that price (deployed GigaNameNFT)
++        uint256 price = getMintPrice();
++        require(price > 0, "Mint price not set");
++        require(msg.value >= price, "Insufficient payment");
+         confirmMint(to, username);
+     }
++
++    /// @dev Writes this contract's own table, matching the deployed GigaNameNFT.setMintPrice.
++    /// The reduction has no MANAGER_ROLE, so the setter is unrestricted like AccountSystem.setMintPrice.
++    function setMintPrice(uint256 price) external {
++        dataStore.setUint256(NAME_TABLE, ETH_MINT_PRICE_CID, price);
++    }
++
++    function getMintPrice() public view returns (uint256) {
++        return getTableUint256Value(ETH_MINT_PRICE_CID);
++    }
+```
+
+**Why it stops the exploit.** The attack's key step is `mintUsername(attacker, "alice")` with `msg.value == 0` while the name-table cell is still 0. The patched function reads that cell, sees 0, and reverts with `Mint price not set` before `confirmMint`. `run()` reverts, `nextId` stays 0, the attacker holds no NAME, and both contracts keep 0 wei. After `setMintPrice(0.005 ether)`, a caller who pays 0.005 ETH still receives the name, and a 0-value call reverts with `Insufficient payment`.
+
+**Provenance.** Pashov recommended that both contracts read the AccountSystem table ([H-05](https://github.com/pashov/audits/blob/master/team/md/Gigaverse-security-review_2025-01-18.md)). The PDF marks H-05 Resolved against fixes commit `e9cf5c47`; the GitHub trees named in the report are not publicly reachable. The deployed GigaNameNFT did not switch the read to AccountSystem. It still reads its own table, added `setMintPrice` / `getMintPrice`, and refuses a zero price. Live reads at the time of this patch: `GigaNameNFT.getMintPrice()` is 0 and `AccountSystem.mintPrice()` is `5000000000000000` wei, so the zero-price guard is what currently blocks a free public mint. The patch applies that guard and the name-table setter. The deployed `mintUsername` also takes a signature and refunds excess ETH; those later interface changes are left out so this PoC's `Exploit` still compiles. The reduction has no `MANAGER_ROLE`, so `setMintPrice` is unrestricted like `AccountSystem.setMintPrice`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53288-h-05-zero-username-price-when-it-is-minted-with-mintusername.sol](patch/src/test/53288-h-05-zero-username-price-when-it-is-minted-with-mintusername.sol); [test/53288-h-05-zero-username-price-when-it-is-minted-with-mintusername_patch.sol](test/53288-h-05-zero-username-price-when-it-is-minted-with-mintusername_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 53288-h-05-zero-username-price-when-it-is-minted-with-mintusername_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_mintUsername_costsZeroAndAttackerReceivesAlice` (control, original code) | PASS: listed price 5000000000000000, name-table price 0, alice minted for 0, protocol fees 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Mint price not set`; no token minted, attacker holds no NAME |
+| `test_patched_mintUsernameChargesSetPrice` (functionality) | PASS: after `setMintPrice(0.005 ether)`, paying 0.005 ETH mints `bob`; a 0-value call reverts; `mintWithEth` still charges |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed name NFT. "Go to the fix" stops on the `price > 0` check that now reverts.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/53288-h-05-zero-username-price-when-it-is-minted-with-mintusername.md

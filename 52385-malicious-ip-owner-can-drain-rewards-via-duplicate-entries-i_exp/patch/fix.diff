@@ -1,0 +1,29 @@
+--- a/test/52385-malicious-ip-owner-can-drain-rewards-via-duplicate-entries-i.sol
++++ b/test/52385-malicious-ip-owner-can-drain-rewards-via-duplicate-entries-i.sol
+@@ -47,19 +47,19 @@
+         token.mint(address(this), 15 ether);
+     }
+ 
+-    // Quoted distributeRewards. The debt write is after every share is known.
++    // Quoted distributeRewards. Each copy is scored against the debt already recorded.
+     function distributeRewards(address[] calldata ipIds) external returns (uint256[] memory rewards) {
+-        rewards = _available(ipIds);
+-        uint256 sum = 0;
+-        for (uint256 i = 0; i < ipIds.length; i++) {
+-            sum += rewards[i];
+-        }
++        rewards = new uint256[](ipIds.length);
++        uint256 rewardsPerIp = poolBalance / totalIps;
++        rewardPerIpStored = rewardsPerIp;
++        uint256 sum = rewardsPerIp * ipIds.length;
+         totalRewards = sum;
+         if (sum == 0) return rewards;
+         for (uint256 i = 0; i < ipIds.length; i++) {
++            rewards[i] = rewardsPerIp - rewardDebt[ipIds[i]]; // FIX: a later copy sees the debt just written
+             if (rewards[i] == 0) continue;
+             rewardDebt[ipIds[i]] += rewards[i];
+-            token.transfer(ipIds[i], rewards[i]); // @> VULN: a repeated ip was allotted a full share before debt moved
++            token.transfer(ipIds[i], rewards[i]);
+             paidIp = ipIds[i];
+             paidEach = rewards[i];
+             totalPaid += rewards[i];

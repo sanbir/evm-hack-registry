@@ -1,0 +1,20 @@
+--- a/test/53330-h-12-getpositionvalue-does-not-consider-accumulated-fees-pas.sol
++++ b/test/53330-h-12-getpositionvalue-does-not-consider-accumulated-fees-pas.sol
+@@ -96,13 +96,13 @@
+         view
+         returns (uint256)
+     {
+-        // @> VULN: positions() is read without tokensOwed0 and tokensOwed1, so fees never enter the value
+-        (,, address token0, address token1,,,, uint128 liquidity,,,,) = INonfungiblePositionManager(positionManager).positions(tokenId);
++        // FIX: tokensOwed0 and tokensOwed1 are uncollected fees and belong in the position value
++        (,, address token0, address token1,,,, uint128 liquidity,,, uint128 tokensOwed0, uint128 tokensOwed1) = INonfungiblePositionManager(positionManager).positions(tokenId);
+ 
+         (uint256 amount0, uint256 amount1) = getLiquidityAmounts(positionManager, tokenId, liquidity);
+ 
+-        uint256 value0 = convertTokenValue(token0, amount0, quoteToken);
+-        uint256 value1 = convertTokenValue(token1, amount1, quoteToken);
++        uint256 value0 = convertTokenValue(token0, amount0 + uint256(tokensOwed0), quoteToken);
++        uint256 value1 = convertTokenValue(token1, amount1 + uint256(tokensOwed1), quoteToken);
+ 
+         return value0 + value1;
+     }

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Send 50 percent of swapped VYPER to the treasury before burning",
+  "summary": "`swapDragonXToVyperAndBurn` now transfers `wmul(vyperAmount, 0.5e18)` to `vyper.treasury()` after the 8 percent liquidity transfer and before `burnVyper()`. On a 100 VYPER swap the treasury receives 50 VYPER and 42 VYPER is burned.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xF5DCc34159077f9Ad45F50Bc019F770e1E7Fd049#code",
+    "note": "Shieldify recommended uncommenting the 50 percent treasury transfer (H-01, team response Fixed; report names fixes-review commit ac39d48). The GitHub repo De-centraX/vyper-boost-contracts is no longer public. The live VyperBoostBuyAndBurn at 0xF5DCc34159077f9Ad45F50Bc019F770e1E7Fd049 (verified 2025-01-08) sends 50 percent to its treasury field before burnVyper(). This PoC keeps the commented line's destination, address(vyper.treasury()), because the synthetic BuyAndBurn has no treasury storage; the allocation is the same 8 / 50 / remainder split."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44320-h-01-vyper-is-not-sent-to-the-treasury-in-buyandburnswapdrag.sol",
+      "patched": "patch/src/test/44320-h-01-vyper-is-not-sent-to-the-treasury-in-buyandburnswapdrag.sol"
+    }
+  ],
+  "test": "test/44320-h-01-vyper-is-not-sent-to-the-treasury-in-buyandburnswapdrag_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "treasury 0",
+    "label": "Reverts with treasury 0: the treasury received 50 VYPER, so the PoC check that the treasury is empty fails"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 95,
+    "title": "Fix: 50 VYPER is sent to the treasury",
+    "text": "After 8 VYPER goes to the liquidity wallet, the restored transfer sends wmul(100 VYPER, 0.5e18) = 50 VYPER to vyper.treasury(). burnVyper then burns only the remaining 42 VYPER."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Same run: BuyAndBurn is funded with 1000 DragonX",
+      "text": "run() starts as before. The interval will allocate this 1000 DragonX. One percent is the caller incentive."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "swapDragonXToVyperAndBurn is called",
+      "text": "The swap mock still returns 100 VYPER. Eight percent goes to liquidity, then the restored treasury transfer runs."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 94,
+      "title": "8 VYPER is sent to the liquidity wallet",
+      "text": "wmul(100 VYPER, 0.08) is 8 VYPER, unchanged. The next line is no longer a comment."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 95,
+      "title": "Fix: 50 VYPER is sent to the treasury",
+      "text": "vyper.transfer(address(vyper.treasury()), wmul(100 VYPER, 0.5e18)) sends 50 VYPER to the treasury. That half is no longer left in the contract for burnVyper."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 86,
+      "title": "burnVyper burns the remaining 42 VYPER",
+      "text": "After the liquidity and treasury transfers the contract holds 42 VYPER. burnVyper sends that remainder to the dead address."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "The treasury-is-empty check reverts",
+      "text": "run() requires vyper.balanceOf(treasury) == 0. The treasury holds 50 VYPER, so the require reverts with treasury 0 and the demonstration is rolled back."
+    }
+  ]
+}

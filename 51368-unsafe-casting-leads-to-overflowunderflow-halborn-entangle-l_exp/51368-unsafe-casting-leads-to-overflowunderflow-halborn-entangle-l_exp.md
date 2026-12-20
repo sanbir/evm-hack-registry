@@ -70,6 +70,37 @@ The other depositor's 1,000 ether of LP is transferred to the caller. Their depo
 
 Use OpenZeppelin `SafeCast` (the note's fix) so a value above `int128` max reverts before the payout is computed. Cap the payout at `deposits[msg.sender]`.
 
+## Fix
+
+**Reject withdrawLP amounts that do not fit in int128.** `withdrawLP` now requires `amount <= int128.max` before the `int128` cast. Storage layout and the external interface are unchanged. This is the SafeCast check Halborn recommended and Entangle shipped ([AuditVault finding 51368](https://github.com/Auditware/AuditVault/blob/main/findings/51368-unsafe-casting-leads-to-overflowunderflow-halborn-entangle-l.md); remediation commit `5166bd961d55bf9b27c23ef895231263eb771814`).
+
+```diff
+         uint256 poolBefore = totalLp; // S:before
+-        // @> VULN: uint256.max truncates through int256 to int128(-1)
+-        int256 casted = int256(int128(int256(amount))); // S:vuln
++        // FIX: SafeCast - amounts above int128.max revert instead of wrapping to a negative
++        require(amount <= uint256(uint128(type(int128).max)), "SafeCast");
++        int256 casted = int256(int128(int256(amount))); // S:cast
+```
+
+**Why it stops the exploit.** The attack calls `withdrawLP(type(uint256).max, ...)`. That value is larger than `int128.max` (`2^127-1`), so the new check reverts with `SafeCast` before the cast can produce `-1`. The negative-amount branch never runs, `totalLp` stays 1,001 ether, and the other depositor's 1,000 ether stays in the chef. A withdraw of 2 ether after a 5 ether deposit still pays 2 ether and leaves 3 ether recorded.
+
+**Provenance.** Halborn recommended OpenZeppelin `SafeCast`. The finding records that Entangle solved the issue by using SafeCast on the codebase. The GitHub repository named in the remediation hash and the Halborn report page are no longer public, so the live finding is the source for that shipped fix. The patch inlines the same `int128` bound rather than importing the library, matching the PoC's existing `MasterChefFixed` control, which was left unchanged. The write-up Remediation also says to cap the payout at `deposits[msg.sender]`; that cap already runs when the cast is non-negative, and SafeCast is what stops `uint256.max` from becoming `-1` and skipping it.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/51368-unsafe-casting-leads-to-overflowunderflow-halborn-entangle-l.sol](patch/src/test/51368-unsafe-casting-leads-to-overflowunderflow-halborn-entangle-l.sol); [test/51368-unsafe-casting-leads-to-overflowunderflow-halborn-entangle-l_patch.sol](test/51368-unsafe-casting-leads-to-overflowunderflow-halborn-entangle-l_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_maxUintCastPaysTheWholePool` (control, original code) | PASS: `uint256.max` casts to `-1`, chef `totalLp` is 0, 1,000 ether of victim LP goes to the sink |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `SafeCast`; chef still holds 1,001 ether, victim deposit 1,000 ether, sink 0 |
+| `test_patched_honestWithdrawReturnsOwnLp` (withdraw still works) | PASS: 5 ether deposited, 2 ether withdrawn, 3 ether remains, victim's 1,000 ether untouched |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed chef. "Go to the fix" stops on the SafeCast check that now reverts.
+
 ## How to reproduce
 
 ```bash

@@ -76,6 +76,51 @@ A revoked platform certificate is accepted. The caller collects the 5 token boun
 
 Reject a CRL whose expiry is before `block.timestamp`, and require the CRL's issuer to match the certificate currently stored for that CA. Include the published revocation serial before returning success.
 
+## Fix
+
+**Reject a CRL whose expiry is before `block.timestamp`.** `_getPcsAttestationData` still requires nonempty bytes, then reads `pcsDao.crlExpiry(ca)` and reverts `CrlExpiredOrNotFound` when the expiry is 0 or already past. Storage layout and the `getCrl` interface are unchanged. Automata shipped the expiry check in [DCAP PR #19](https://github.com/automata-network/automata-dcap-attestation/pull/19): `PCCSRouter` loads a collateral only inside its validity window, reverts `CrlExpired` when that window fails, and still reverts `CrlNotFound` for empty bytes. This reduction uses the model's `crlExpiry` mapping; the `CrlExpiredOrNotFound` name is from the later router ([commit 5eb2d3b2](https://github.com/automata-network/automata-dcap-attestation/commit/5eb2d3b2bd4a6e6ceca388cc6f8b2fdc09c452c6), now `evm/contracts/PCCSRouter.sol`).
+
+```diff
+     error CrlNotFound(uint8 ca);
+     error CertNotFound(uint8 ca);
++    error CrlExpiredOrNotFound(uint8 ca);
+
+-        // @> VULN: a CRL is accepted whenever the bytes are nonempty; expiry and issuer are never checked
++        // FIX: nonempty bytes are not enough; the CRL must still be inside its validity window
+         valid = ret.length > 0;
+         if (!valid) {
+             if (crl) {
+                 revert CrlNotFound(ca);
+             } else {
+                 revert CertNotFound(ca);
+             }
+         }
++        // FIX: PCCSRouter PR #19: reject a CRL whose expiry is before block.timestamp
++        if (crl && (pcsDao.crlExpiry(ca) == 0 || block.timestamp > pcsDao.crlExpiry(ca))) {
++            revert CrlExpiredOrNotFound(ca);
++        }
+```
+
+**Why it stops the exploit.** `verifyCertChain` asks `getCrl(1)` for the platform CRL. The stored list is nonempty, so the old length check passed. Expiry is 0 and `block.timestamp` is 1, so the new check reverts `CrlExpiredOrNotFound`. The revert unwinds `verifyCertChain` and `run()`; the escrow keeps its 5 tokens and the caller holds 0. A current CRL (expiry 100) is still returned, an unlisted serial still verifies, and a listed serial is still rejected.
+
+**Provenance.** Trail of Bits TOB-AUT-5 recommended checking that CRLs are up to date and match the issuer certificate ([report](https://github.com/trailofbits/publications/blob/master/reviews/2025-02-automata-dcap-attestation-onchain-pccs-securityreview.pdf)). Automata resolved the finding in PCCS PR #22, PCCS PR #23, [DCAP PR #19](https://github.com/automata-network/automata-dcap-attestation/pull/19) and [DCAP PR #20](https://github.com/automata-network/automata-dcap-attestation/pull/20). PR #19 is the router expiry check applied here, using this model's `crlExpiry` mapping. That merge reverts `CrlExpired` and still reverts `CrlNotFound` for empty bytes; this reduction reverts `CrlExpiredOrNotFound`, the later router name. PR #20 binds a CRL to its issuer by matching the CRL `authorityKeyIdentifier` to the issuer certificate `subjectKeyIdentifier`; this PoC's `Cert` has no key identifiers, so that half is not applied. The write-up Remediation also says to return the published revocation serial; that is the PoC control's shortcut, not the protocol fix. The protocol still returns the stored CRL once it is current.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53368-certificate-chain-verification-allows-expired-and-irrelevant.sol](patch/src/test/53368-certificate-chain-verification-allows-expired-and-irrelevant.sol); [test/53368-certificate-chain-verification-allows-expired-and-irrelevant_patch.sol](test/53368-certificate-chain-verification-allows-expired-and-irrelevant_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 53368-certificate-chain-verification-allows-expired-and-irrelevant_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_expired_crl_pays_revoked_cert` (control, original code) | PASS: verification succeeds and the caller holds 5 tokens |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `CrlExpiredOrNotFound(1)`; the escrow keeps 5 tokens and the caller holds 0 |
+| `test_patched_currentCrlStillPaysHonestCert` (functionality) | PASS: a current CRL is returned, serial 42 verifies, and the caller is paid 5 tokens |
+| `test_patched_revokedAndExpiredCrlStillRejected` (functionality) | PASS: serial 1 on a current CRL is rejected; `getCrl(1)` reverts once that CRL expires |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed router. "Go to the fix" stops on the `CrlExpiredOrNotFound` revert in `_getPcsAttestationData`.
+
 ## How to reproduce
 
 ```bash

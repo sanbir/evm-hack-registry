@@ -1,0 +1,11 @@
+--- a/test/44320-h-01-vyper-is-not-sent-to-the-treasury-in-buyandburnswapdrag.sol
++++ b/test/44320-h-01-vyper-is-not-sent-to-the-treasury-in-buyandburnswapdrag.sol
+@@ -92,7 +92,7 @@
+         uint256 vyperAmount = swapExactInput(address(dragonX), address(vyper), dragonXToSwapAndBurn, 0, _deadline);
+         {
+             vyper.transfer(liquidity, wmul(vyperAmount, uint256(0.08e18)));
+-            // vyper.transfer(address(vyper.treasury()), wmul(vyperAmount, uint256(0.5e18)));
++            vyper.transfer(address(vyper.treasury()), wmul(vyperAmount, uint256(0.5e18)));
+             burnVyper();
+         }
+         dragonX.transfer(msg.sender, incentive);

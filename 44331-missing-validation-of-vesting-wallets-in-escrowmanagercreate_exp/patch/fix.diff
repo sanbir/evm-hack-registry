@@ -1,0 +1,16 @@
+--- a/test/44331-missing-validation-of-vesting-wallets-in-escrowmanagercreate.sol
++++ b/test/44331-missing-validation-of-vesting-wallets-in-escrowmanagercreate.sol
+@@ -101,9 +101,11 @@
+             if (m_vestingWallet.beneficiary() != msg.sender) {
+                 revert InvalidBeneficiary();
+             }
+-            // @> VULN: no factory/whitelist check; balance is credited even when transfer() moves nothing
++            // FIX: reject any wallet the factory did not issue (WALLET_FACTORY.isValidWallet)
++            if (!factoryValid[vestingWallets_[i]]) {
++                revert InvalidVestingWallet();
++            }
+             m_lockAmount += EYWA.balanceOf(address(m_vestingWallet));
+-            // FIX: if (!factoryValid[address(m_vestingWallet)]) revert InvalidVestingWallet();
+             m_vestingWallet.transfer(address(this));
+         }
+         _recordLock(m_lockAmount, lockDuration_, recipient_);

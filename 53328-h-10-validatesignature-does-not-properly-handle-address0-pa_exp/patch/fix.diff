@@ -1,0 +1,10 @@
+--- a/test/53328-h-10-validatesignature-does-not-properly-handle-address0-pa.sol
++++ b/test/53328-h-10-validatesignature-does-not-properly-handle-address0-pa.sol
+@@ -61,6 +61,7 @@
+     function _validateSignature(bytes32 userOpHash, bytes memory signature) public returns (uint256 validationData) {
+         bytes32 hash = ECDSA.toEthSignedMessageHash(userOpHash);
+         address signer = ECDSA.recover(hash, signature);
++        if (signer == address(0)) return SIG_VALIDATION_FAILED; // FIX: a zero recovery is not a signer
+         lastSigner = signer;
+ 
+         if (isAdmin(signer)) return 0;

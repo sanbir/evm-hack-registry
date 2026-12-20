@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Unstake from the gauge only when claimBounty is not relocking",
+  "summary": "`claimBounty` now calls `_beforeWithdrawExpiredLocks` only when auto-relock is off, as Defi App shipped on the live Base staker. A relock leaves the 100 DLP in the gauge, so `withdrawExpiredLocks` can still pull it and pay the user.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://basescan.org/address/0xb50411b9cd813db5f992fe910d69f8afc1573101#code",
+    "note": "Cantina recommended calling `_beforeWithdrawExpiredLocks` in `claimBounty` only when the funds are not going to be relocked; the report records Defi App as fixing this in commit 9ad6caf8, which is not in a public repository. The live Base implementation `MFDBase` at 0xb50411b9cd813db5f992fe910d69f8afc1573101 (proxy 0xc9714f8f036087d801f38c4105194e150d3a1864, stakeToken HOME) computes `isRelock` first and runs `_beforeWithdrawExpiredLocks` only when `!isRelock`. The patch applies that same branch to this PoC's reduced `claimBounty`. Storage layout and the external interface are unchanged. The PoC's existing `MFDBaseFixed` control contract is left as written."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53445-relocking-through-mfdbaseclaimbounty-leads-to-accounting-err.sol",
+      "patched": "patch/src/test/53445-relocking-through-mfdbaseclaimbounty-leads-to-accounting-err.sol"
+    }
+  ],
+  "test": "test/53445-relocking-through-mfdbaseclaimbounty-leads-to-accounting-err_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "user still locked",
+    "label": "Reverts with user still locked: the withdraw succeeds, the user holds the 100 DLP, and nothing stays frozen on MFDBase"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/53445-relocking-through-mfdbaseclaimbounty-leads-to-accounting-err.sol",
+    "line": 100,
+    "title": "Fix: the gauge withdraw is skipped while the lock is being relocked",
+    "text": "claimBounty reads auto-relock first. `_isRelock` is true, so `_beforeWithdrawExpiredLocks` is not called. The gauge still holds the 100 DLP and `locked[user]` stays 100, matching the gauge."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "Same attack: 100 DLP is staked into the gauge",
+      "text": "run() stakes 100 DLP exactly as before. `_afterStakeHook` deposits them for the staker, so the gauge balance and `locked[user]` are both 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "Auto-relock stays enabled",
+      "text": "setAutoRelock(true) clears autoRelockDisabled, so claimBounty will take the relock branch."
+    },
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "claimBounty is called for the staker",
+      "text": "The same claimBounty call as in the vulnerable run. The difference is inside: the gauge withdraw now depends on whether the lock is being relocked."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/53445-relocking-through-mfdbaseclaimbounty-leads-to-accounting-err.sol",
+      "line": 100,
+      "title": "Fix: relock skips the gauge withdraw",
+      "text": "`_isRelock` is true, so the `if (!_isRelock)` check fails and `_beforeWithdrawExpiredLocks` does not run. The 100 DLP stays in the gauge."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/53445-relocking-through-mfdbaseclaimbounty-leads-to-accounting-err.sol",
+      "line": 93,
+      "title": "stakeLogic writes the lock against tokens still in the gauge",
+      "text": "stakeLogic sets locked[user] back to 100. The gauge still holds 100, so the user accounting and the gauge agree."
+    },
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "withdrawExpiredLocks now succeeds",
+      "text": "The later withdraw pulls 100 from the gauge and pays the user. The catch is not taken."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "The run's stuck-lock check reverts",
+      "text": "After a successful withdraw, locked[user] is 0, so require(..., \"user still locked\") reverts. The whole run is rolled back: the user still holds the 100 DLP mint and MFDBase holds 0."
+    }
+  ]
+}

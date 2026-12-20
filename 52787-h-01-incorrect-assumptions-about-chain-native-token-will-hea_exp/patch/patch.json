@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price the chain native token at its own rate in borrow and warn",
+  "summary": "`borrow` books debt as `msg.value * NATIVE_PRICE / 1e18` and `warn` sets `minStable` from the same native price. Posting 0.01 native now releases 0.0629 stable, and the warn swap asks for 0.0025 * 6.29, which the pool can fill. Storage layout and the external interface are unchanged.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/StackingSalmon-Security-Review.md",
+    "note": "Shieldify H-01 recommends a governance function for the ante and max ante instead of hardcoding new ETH-sized values. The PDF records Fixes Review Commit Hash 7360ac5340e328736944902f599d78bd2b35b364 and team response Fixed, but cryptovash/sammin-core returns 404 and has no Wayback copy, so the shipped source could not be retrieved. This reduction has no Factory: Exploit deploys Borrower, so a constructor governor would be the attacker, and run() never updates ante. Adding unused setters would leave the ETH-priced quotes in place and the same attack would still book 23.71 stable. The patch adopts the recommendation's intent — stop treating the chain native token as ETH — by pricing borrow and warn with NATIVE_PRICE (6.29), which this file already defines. DEFAULT_ANTE and CONSTRAINT_ANTE_MAX stay 0.01 ether and 0.5 ether."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/52787-h-01-incorrect-assumptions-about-chain-native-token-will-hea.sol",
+      "patched": "patch/src/test/52787-h-01-incorrect-assumptions-about-chain-native-token-will-hea.sol"
+    }
+  ],
+  "test": "test/52787-h-01-incorrect-assumptions-about-chain-native-token-will-hea_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "debt",
+    "label": "Reverts with debt: 0.01 native books 0.0629 stable, so the run's check that it borrowed 23.71 fails and the pool is not drained"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/52787-h-01-incorrect-assumptions-about-chain-native-token-will-hea.sol",
+    "line": 67,
+    "title": "Fix: debt is booked at the native price 6.29",
+    "text": "borrow multiplies the 0.01 ante by NATIVE_PRICE (629e16) instead of ETH_PRICE (2371e18). The booked debt is 62900000000000000, not 23710000000000000000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/52787-h-01-incorrect-assumptions-about-chain-native-token-will-hea.sol",
+      "line": 113,
+      "title": "Same run: two antes are funded",
+      "text": "run() is paid 0.02 native, as before. One ante is for borrow; the other is the control swap."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/52787-h-01-incorrect-assumptions-about-chain-native-token-will-hea.sol",
+      "line": 114,
+      "title": "Post the 0.01 default ante",
+      "text": "borrow still requires DEFAULT_ANTE of 0.01 ether. The ante size is unchanged."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/52787-h-01-incorrect-assumptions-about-chain-native-token-will-hea.sol",
+      "line": 67,
+      "title": "Fix: debt is booked at 6.29 per native token",
+      "text": "0.01 * 6.29 = 0.0629 stable. The ETH price of 2371 is no longer used."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/52787-h-01-incorrect-assumptions-about-chain-native-token-will-hea.sol",
+      "line": 70,
+      "title": "0.0629 stable leaves the pool",
+      "text": "The borrower transfers the native-priced debt. The pool is not asked for 23.71."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/52787-h-01-incorrect-assumptions-about-chain-native-token-will-hea.sol",
+      "line": 116,
+      "title": "The 23.71 check reverts",
+      "text": "debtTaken is 62900000000000000. require(debtTaken == N, \"debt\") fails, the run is rolled back, and the borrower pool still holds the 23.71 it was minted."
+    }
+  ]
+}

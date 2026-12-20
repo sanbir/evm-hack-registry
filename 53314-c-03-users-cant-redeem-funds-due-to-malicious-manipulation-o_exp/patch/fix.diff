@@ -1,0 +1,19 @@
+--- a/test/53314-c-03-users-cant-redeem-funds-due-to-malicious-manipulation-o.sol
++++ b/test/53314-c-03-users-cant-redeem-funds-due-to-malicious-manipulation-o.sol
+@@ -86,11 +86,11 @@
+         OmoAgent agentAccount = account;
+         require(agentAccount.agents(0) == msg.sender, "UNAUTHORIZED_AGENT");
+         if (!useRecord) {
+-            uint256 agentBalance = asset.balanceOf(msg.sender);
+-            // @> VULN: the whole agent balance, donation included, is swept and subtracted
+-            asset.transferFrom(msg.sender, address(this), agentBalance);
+-            asset.transfer(record.receiver, agentBalance);
+-            totalAssets -= agentBalance;
++            // FIX: a donation to the agent must not change the amount pulled or subtracted
++            uint256 assets = record.assets;
++            asset.transferFrom(msg.sender, address(this), assets);
++            asset.transfer(record.receiver, assets);
++            totalAssets -= assets;
+         } else {
+             asset.transferFrom(msg.sender, address(this), record.assets);
+             asset.transfer(record.receiver, record.assets);

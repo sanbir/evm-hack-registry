@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reduce remain only after a successful whitelist send",
+  "summary": "`receiveRewards` now subtracts the member share from `remain` only when the send succeeds, as CoreDAO shipped in commit `340eca9`. A member that rejects ETH leaves `remain` at 100, so the failed share stays accounted.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/coredao-org/core-genesis-contract/commit/340eca9db07a93024501b5fe116bacada8ba0220",
+    "note": "Halborn recommended adjusting remain only after a successful transfer. CoreDAO shipped that change in SystemReward.receiveRewards at commit 340eca9: remain -= toWhiteListValue moved from before send() into the success branch. The patch applies that reorder to this PoC's Rewards model. The same commit also adds a whitelist decode length check, which is unrelated and is not included."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/50856-unaccounted-funds-in-rewards-distribution-logic-halborn-core.sol",
+      "patched": "patch/src/test/50856-unaccounted-funds-in-rewards-distribution-logic-halborn-core.sol"
+    }
+  ],
+  "test": "test/50856-unaccounted-funds-in-rewards-distribution-logic-halborn-core_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "remain already spent",
+    "label": "Reverts with remain already spent: remain stays 100 after the failed send, so the 100 is still accounted"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/50856-unaccounted-funds-in-rewards-distribution-logic-halborn-core.sol",
+    "line": 37,
+    "title": "Fix: remain is reduced only if the send succeeded",
+    "text": "The member rejects ETH, so ok is false and remain -= share is skipped. remain stays 100, matching the 100 still held by the contract."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/50856-unaccounted-funds-in-rewards-distribution-logic-halborn-core.sol",
+      "line": 32,
+      "title": "The deposit is 100",
+      "text": "receiveRewards is called with 100, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/50856-unaccounted-funds-in-rewards-distribution-logic-halborn-core.sol",
+      "line": 33,
+      "title": "remain starts at 100",
+      "text": "The whole value is available to assign. remain is not reduced before the send."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/50856-unaccounted-funds-in-rewards-distribution-logic-halborn-core.sol",
+      "line": 36,
+      "title": "The send fails",
+      "text": "The member rejects ETH. The 100 never leaves the contract."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/50856-unaccounted-funds-in-rewards-distribution-logic-halborn-core.sol",
+      "line": 37,
+      "title": "Fix: remain is left at 100",
+      "text": "ok is false, so the share is not subtracted. remain still holds the 100 that the failed send left in the contract."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/50856-unaccounted-funds-in-rewards-distribution-logic-halborn-core.sol",
+      "line": 42,
+      "title": "The contract still holds 100, and remain still says 100",
+      "text": "stuck records the balance of 100. Unlike the vulnerable run, remain was never cleared, so the 100 is still assigned."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/50856-unaccounted-funds-in-rewards-distribution-logic-halborn-core.sol",
+      "line": 20,
+      "title": "remain() returns 100 and run() reverts",
+      "text": "The run reads remain() and requires it to be 0. The getter returns 100, so require(remain == 0, \"remain already spent\") reverts and nothing is marked as stuck."
+    }
+  ]
+}

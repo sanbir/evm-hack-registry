@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add a manager withdraw so the mint fee can leave GigaNameNFT",
+  "summary": "`GigaNameNFT` gains a manager-only `withdraw(uint256,address)`. The mint still collects 1 ETH, and the manager can send that fee out, matching the `GameNFT.withdraw` the deployed collection now inherits.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://explorer.mainnet.abs.xyz/address/0x57E8994e2Ac2e49974b0aE685C15b468d1C09259",
+    "note": "Pashov H-04 recommends a withdrawal mechanism on GigaNameNFT. The PDF marks H-04 Resolved against fixes commit e9cf5c47deb344a0e3dc770208502db8d4a10e31. The GitHub repo 0xgarnish/gigaverse-contracts is no longer public. The verified GigaNameNFT at 0x57E8994e2Ac2e49974b0aE685C15b468d1C09259 inherits GameNFT.withdraw(uint256 amount) external nonReentrant onlyRole(MANAGER_ROLE), which pays msg.sender. This reduction has no AccessControl, so the deployer is the manager. The deployer in the recorded run is Exploit, which has no receive(), so withdraw takes the recipient the control FixedGameNFT.withdraw already uses. FixedGameNFT is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
+      "patched": "patch/src/test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol"
+    }
+  ],
+  "test": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "The manager withdraws the 1 ETH mint fee, so GigaNameNFT holds 0 and the fee is not locked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
+    "line": 40,
+    "title": "Fix: the manager can withdraw the collected mint fee",
+    "text": "withdraw is manager-only and sends the requested amount to the named recipient. After mintUsername the 1 ETH is still on the NFT until that call; the fee is no longer locked."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
+      "line": 88,
+      "title": "Same run: the call carries 2 ETH",
+      "text": "run() starts as before. One ETH is paid to the patched NFT and one ETH to the control NFT."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
+      "line": 91,
+      "title": "mintUsername still takes 1 ETH",
+      "text": "The patched mint still requires 1 ETH and increments the id. Collection is unchanged."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
+      "line": 34,
+      "title": "The fee is held until withdraw",
+      "text": "nextId becomes 1. The 1 ETH stays on the NFT, and withdraw can now move it."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53287-h-04-stuck-eth-in-giganamenft-contract-pashov-audit-group-no.sol",
+      "line": 94,
+      "title": "The contract balance is still 1 ETH after mint",
+      "text": "stuck reads 1000000000000000000. The fee is collected; it is not locked, because the manager can withdraw it."
+    }
+  ]
+}

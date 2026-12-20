@@ -86,6 +86,68 @@ forge test -vv
 
 `test_exploit_zero_shares_and_99_assets` asserts 0 shares, 99 assets, 0 debt for the caller, and 199 debt on the original share. `test_control_rounds_shares_up_and_does_not_rebase` asserts 1 share is minted, the caller owes 99, and the original share is not rebased upward.
 
+## Fix
+
+**Round the batch debt-share mint up so a debt increase cannot mint zero shares.**
+`increaseDebt` computes `sharesDelta` with ceiling division,
+`(currentBatchDebtShares * debtIncrease + batchDebt - 1) / batchDebt`, instead of
+truncating `currentBatchDebtShares * debtIncrease / batchDebt`. Storage layout,
+the external interface, and `recordedDebt` are unchanged. `BatchSharesFixed` in
+the same file already used this formula for the control test and is left as is.
+
+```diff
+     function increaseDebt(uint256 debtIncrease) external returns (uint256 sharesDelta) {
+         uint256 currentBatchDebtShares = totalDebtShares;
+         uint256 _batchDebt = batchDebt;
+-        // @> VULN: batchDebtSharesDelta truncates, so this debt increase mints zero shares
+-        sharesDelta = currentBatchDebtShares * debtIncrease / _batchDebt;
++        // FIX: round the new shares up so the debt cannot be minted for zero shares
++        sharesDelta = (currentBatchDebtShares * debtIncrease + _batchDebt - 1) / _batchDebt;
+         sharesOf[msg.sender] += sharesDelta;
+         totalDebtShares += sharesDelta;
+         batchDebt = _batchDebt + debtIncrease;
+         bold.mint(msg.sender, debtIncrease);
+     }
+```
+
+**Why it stops the exploit.** The attack needs `1 * 99 / 100` to mint 0 shares
+while 99 BOLD is still issued. With the fix, `(1 * 99 + 100 - 1) / 100` is 1, so
+the caller is credited 1 share, total shares become 2, and `recordedDebt` of
+that share is 99. The exploit's `require(sharesMinted == 0, "shares")` reverts,
+the run is rolled back, the existing share stays at 100 debt, and no BOLD is
+paid out. An honest increase of 100 still mints 1 share and records 100 debt
+for the caller.
+
+**Provenance.** Recon's H-01 mitigation asked to round recorded trove debt up,
+add virtual shares, and enforce a minimum trove size
+([Recon Bold report](https://github.com/Recon-Fuzz/audits/blob/main/bold-report.md)).
+Liquity Bold instead shipped `_requireBelowMaxSharesRatio` with
+`MAX_BATCH_SHARES_RATIO = 1e9` (ChainSecurity CS-BOLD-001); current
+`TroveManager._updateBatchShares` still truncates
+`currentBatchDebtShares * debtIncrease / batchDebt`. On this reduction the
+batch starts at 1 share and 100 debt, so `1 * 1e9 < 100` is false and that cap
+would not fire. The patch therefore rounds the share mint up, which is the
+smallest change that removes the truncation this PoC shows, and matches the
+PoC's own `BatchSharesFixed` control.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/53947-h-01-bold-batch-shares-math-can-be-rebased-by-combining-roun.sol](patch/src/test/53947-h-01-bold-batch-shares-math-can-be-rebased-by-combining-roun.sol);
+[test/53947-h-01-bold-batch-shares-math-can-be-rebased-by-combining-roun_patch.sol](test/53947-h-01-bold-batch-shares-math-can-be-rebased-by-combining-roun_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_zero_shares_and_99_assets` (control, original code) | PASS: 0 shares, 99 BOLD, caller owes 0, existing share rebased 100 to 199 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `shares`; batch stays at 1 share and 100 debt; a 99 increase then mints 1 share, caller owes 99, existing share records 99 |
+| `test_patched_increaseDebtMintsFairShares` (functionality) | PASS: increase of 100 mints 1 share, 100 BOLD, caller owes 100, existing share still 100 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed batch. "Go to the fix" stops on the share calculation that now rounds up.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/53947-h-01-bold-batch-shares-math-can-be-rebased-by-combining-roun.md

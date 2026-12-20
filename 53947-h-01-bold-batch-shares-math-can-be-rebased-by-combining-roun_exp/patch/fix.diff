@@ -1,0 +1,13 @@
+--- a/test/53947-h-01-bold-batch-shares-math-can-be-rebased-by-combining-roun.sol
++++ b/test/53947-h-01-bold-batch-shares-math-can-be-rebased-by-combining-roun.sol
+@@ -40,8 +40,8 @@
+     function increaseDebt(uint256 debtIncrease) external returns (uint256 sharesDelta) {
+         uint256 currentBatchDebtShares = totalDebtShares;
+         uint256 _batchDebt = batchDebt;
+-        // @> VULN: batchDebtSharesDelta truncates, so this debt increase mints zero shares
+-        sharesDelta = currentBatchDebtShares * debtIncrease / _batchDebt;
++        // FIX: round the new shares up so the debt cannot be minted for zero shares
++        sharesDelta = (currentBatchDebtShares * debtIncrease + _batchDebt - 1) / _batchDebt;
+         sharesOf[msg.sender] += sharesDelta;
+         totalDebtShares += sharesDelta;
+         batchDebt = _batchDebt + debtIncrease;

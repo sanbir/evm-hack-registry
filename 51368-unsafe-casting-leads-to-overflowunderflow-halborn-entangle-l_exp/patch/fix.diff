@@ -1,0 +1,14 @@
+--- a/test/51368-unsafe-casting-leads-to-overflowunderflow-halborn-entangle-l.sol
++++ b/test/51368-unsafe-casting-leads-to-overflowunderflow-halborn-entangle-l.sol
+@@ -58,8 +58,9 @@
+ 
+     function withdrawLP(uint256 amount, address to) external {
+         uint256 poolBefore = totalLp; // S:before
+-        // @> VULN: uint256.max truncates through int256 to int128(-1)
+-        int256 casted = int256(int128(int256(amount))); // S:vuln
++        // FIX: SafeCast - amounts above int128.max revert instead of wrapping to a negative
++        require(amount <= uint256(uint128(type(int128).max)), "SafeCast");
++        int256 casted = int256(int128(int256(amount))); // S:cast
+         lastCast = casted; // S:store
+         uint256 pay = casted < 0 ? poolBefore : uint256(casted); // S:pay
+         if (casted >= 0) {

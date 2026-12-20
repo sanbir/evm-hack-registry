@@ -1,0 +1,23 @@
+--- a/test/53284-h-01-not-updating-mint-count-cid-and-burn-count-cid-pashov-a.sol
++++ b/test/53284-h-01-not-updating-mint-count-cid-and-burn-count-cid-pashov-a.sol
+@@ -100,9 +100,8 @@
+ 
+     function _mintBatch(address to, uint256[] memory ids, uint256[] memory amounts, bytes memory) internal {
+         for (uint256 i = 0; i < ids.length; ++i) {
+-            // @> VULN: batch mint credits balances but never writes MINT_COUNT_CID
+-            _credit(to, ids[i], amounts[i]);
+-            // FIX: docs[ids[i]][MINT_COUNT_CID] += amounts[i];
++            // FIX: same maxSupply check and MINT_COUNT_CID write as the single-mint path
++            _safeMint(to, ids[i], amounts[i]);
+         }
+     }
+ 
+@@ -119,7 +118,7 @@
+     function _burnBatch(address from, uint256[] memory ids, uint256[] memory amounts) internal {
+         for (uint256 i = 0; i < ids.length; ++i) {
+             balanceOf[ids[i]][from] -= amounts[i];
+-            // BURN_COUNT_CID is intentionally not updated, matching the finding.
++            docs[ids[i]][BURN_COUNT_CID] += amounts[i];
+         }
+     }
+ 

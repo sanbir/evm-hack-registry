@@ -94,3 +94,31 @@ cd 53286-h-03-soulbound-tokens-cannot-be-minted-or-burnt-due-to-an-in_exp && for
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **a normal token mints fine, but the soulbound mint and the soulbound burn both revert on the `require(!isSoulbound)` guard — 2 tokens permanently bricked**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Allow soulbound mint and burn in GameNFT._update.** `_update` now reverts `"GameNFT: Token is soulbound"` only when `prevOwner != address(0)` and `to != address(0)`. A mint (`prevOwner == address(0)`) and a burn (`to == address(0)`) complete. Storage layout and the rest of the reduction stay the same. This is the condition the deployed GigaNoobNFT `GameNFT` uses ([verified source](https://explorer.mainnet.abs.xyz/address/0x8C98B3a36C0d9e7893Eb848FDf5b4658aDFe0732)): `require(!getTableBoolValue(IS_SOULBOUND_CID) || from == address(0) || to == address(0), "GameNFT: Token is soulbound")`.
+
+```diff
+         bool isSoulbound = getDocBoolValue(tokenId, IS_SOULBOUND_CID);
+-        require(!isSoulbound, "GameNFT: Token is soulbound"); // @> VULN: fires on mint (prevOwner==0) and burn (to==0) too, not only transfers -> soulbound tokens can never be minted or burnt
++        require(!isSoulbound || prevOwner == address(0) || to == address(0), "GameNFT: Token is soulbound"); // FIX: soulbound blocks transfers only; mint (prevOwner==0) and burn (to==0) still pass
+```
+
+**Why it stops the exploit.** The run still calls `mintSoulbound(USER, 2)`. On the patched check, `isSoulbound` is true but `prevOwner` is `address(0)`, so the mint completes and `rawOwnerOf(2) == USER`. The exploit then requires `rawOwnerOf(2) == address(0)` and `run()` reverts with `soulbound token must not exist`. The SBLCK marker at the sink stays 0. After that failed run, the same NFT can mint token 2 as soulbound and burn it.
+
+**Provenance.** Pashov H-03 recommends skipping the soulbound revert on mint and burn ([report](https://github.com/pashov/audits/blob/master/team/md/Gigaverse-security-review_2025-01-18.md)). The PDF marks H-03 Resolved against fixes commit `e9cf5c47deb344a0e3dc770208502db8d4a10e31`. The reviewed GitHub trees are not publicly reachable. The later verified GameNFT applies the mint/burn exception on a table-level flag inside `_beforeTokenTransfer`; GameItems applies the same exception to the per-token flag. The patch applies that condition to this reduction's per-token `_update` check.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53286-h-03-soulbound-tokens-cannot-be-minted-or-burnt-due-to-an-in.sol](patch/src/test/53286-h-03-soulbound-tokens-cannot-be-minted-or-burnt-due-to-an-in.sol); [test/53286-h-03-soulbound-tokens-cannot-be-minted-or-burnt-due-to-an-in_patch.sol](test/53286-h-03-soulbound-tokens-cannot-be-minted-or-burnt-due-to-an-in_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 53286-h-03-soulbound-tokens-cannot-be-minted-or-burnt-due-to-an-in_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_soulboundMintAndBurnBricked` (control, original code) | PASS: soulbound mint and burn revert; sink holds 2 SBLCK |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `soulbound token must not exist`; sink holds 0 SBLCK; token 2 can then be minted and burnt |
+| `test_patched_soulboundMintBurnAndTransferStillWork` (functionality) | PASS: soulbound mint and burn succeed; a soulbound transfer still reverts; a normal token still transfers |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed `_update`. "Go to the fix" stops on the soulbound mint check that now lets token 2 through.

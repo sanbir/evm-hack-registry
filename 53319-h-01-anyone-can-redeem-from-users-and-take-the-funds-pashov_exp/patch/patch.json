@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Redeem only the caller's own vault shares",
+  "summary": "`OmoRouter.redeem` drops the caller-supplied `owner` and pulls shares from `msg.sender`, as Pashov H-01 recommends. A stranger who sends the original four-argument call hits no function, so the victim keeps 1000 shares and the vault keeps 1000 assets.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md",
+    "note": "Pashov H-01 recommends that owner be only msg.sender and drops the owner argument. The report's sample diff swaps the minus and plus transferFrom lines; the live code uses owner, so the patch uses msg.sender. The PDF marks H-01 Resolved against fixes commit d2e1c2fb65d30591b41fd83771218f1445d1a8ef of omo-protocol/omo-mvp, but that repository returns 404, so the shipped source could not be inspected. The patch applies the recommendation to this PoC's OmoRouter. OmoRouterFixed is left as the original control. Because the patched redeem has a different selector, the patched Exploit reaches the old four-argument selector through IOmoRouterV1, so it still sends the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53319-h-01-anyone-can-redeem-from-users-and-take-the-funds-pashov.sol",
+      "patched": "patch/src/test/53319-h-01-anyone-can-redeem-from-users-and-take-the-funds-pashov.sol"
+    }
+  ],
+  "test": "test/53319-h-01-anyone-can-redeem-from-users-and-take-the-funds-pashov_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the four-argument redeem: the victim keeps 1000 shares and the vault keeps 1000 assets"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/53319-h-01-anyone-can-redeem-from-users-and-take-the-funds-pashov.sol",
+    "line": 170,
+    "occurrence": 4,
+    "title": "Fix: the four-argument redeem no longer exists",
+    "text": "The exploit still calls redeem(1, 1000e18, attacker, victim). The patched OmoRouter only has redeem(vaultId, shares, receiver), so that selector matches no function and the call reverts with empty data. The victim's 1000 shares stay put and the vault keeps its 1000 assets."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53319-h-01-anyone-can-redeem-from-users-and-take-the-funds-pashov.sol",
+      "line": 166,
+      "title": "Same attack: the victim is funded with 1000 assets",
+      "text": "run() starts exactly as before. The victim receives 1000e18 of the vault asset. The attacker holds 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53319-h-01-anyone-can-redeem-from-users-and-take-the-funds-pashov.sol",
+      "line": 167,
+      "title": "The victim deposits and approves the router",
+      "text": "The victim deposits 1000 assets, receives 1000 shares, and approves the router, the approval a user sets so they can redeem."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53319-h-01-anyone-can-redeem-from-users-and-take-the-funds-pashov.sol",
+      "line": 168,
+      "title": "The victim holds 1000 shares",
+      "text": "balanceOf(victim) is 1000e18. Those shares are the position the attacker tries to redeem."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53319-h-01-anyone-can-redeem-from-users-and-take-the-funds-pashov.sol",
+      "line": 169,
+      "title": "The attacker asset balance is 0",
+      "text": "Before the call the attacker's asset balance is 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53319-h-01-anyone-can-redeem-from-users-and-take-the-funds-pashov.sol",
+      "line": 170,
+      "title": "The attacker still sends the four-argument redeem",
+      "text": "redeem(1, 1000e18, attacker, victim). The caller is not the owner. receiver is the attacker. This is the same calldata as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53319-h-01-anyone-can-redeem-from-users-and-take-the-funds-pashov.sol",
+      "line": 170,
+      "occurrence": 4,
+      "title": "Fix: the call reverts",
+      "text": "The patched router has no four-argument redeem and no fallback, so the call reverts with empty data. The victim still holds 1000 shares and the vault still holds 1000 assets."
+    }
+  ]
+}

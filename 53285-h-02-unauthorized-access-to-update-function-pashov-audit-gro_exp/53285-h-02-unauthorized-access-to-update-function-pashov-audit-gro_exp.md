@@ -92,6 +92,34 @@ The account row is the claim on the escrow collected when the name was minted. A
 
 Require `msg.sender == GigaNameNFT` at the start of `GigaNameNFTBeforeUpdateHandler.update`, and the same check on `GigaNoobNFTBeforeUpdateHandler.update` against `GigaNoobNFT`.
 
+## Fix
+
+**Require update() to be called by the bound name NFT.** `GigaNameNFTBeforeUpdateHandler.update` now starts with `require(msg.sender == address(boundNft), "Incorrect token contract")`. Storage layout and the four-argument interface stay the same. This is the caller check the deployed Gigaverse handler uses ([verified source](https://explorer.mainnet.abs.xyz/address/0x0f7BFD5A98c6E42F5375261bA9B235E7bE9D7B8E)): `require(registeredSystem == msg.sender, "Incorrect token contract")`, with `boundNft` standing in for the registry lookup in this reduction.
+
+```diff
+     ) external override {
++        require(msg.sender == address(boundNft), "Incorrect token contract");
+         NameNFT gigaNameNFT = NameNFT(tokenContract);
+```
+
+**Why it stops the exploit.** The attack's key step is the exploit calling `update(nameNft, exploit, 7, address(0))`. The caller is not `boundNft`, so the patched function reverts with `Incorrect token contract` before `removeUsername`. `run()` reverts with it, the victim's escrow is never moved, and the attacker withdraws 0. After an explicit seed of the same 100 ACCT, a stranger's `update` still reverts and `escrow(victim)` stays 100.
+
+**Provenance.** Pashov recommended restricting `update()` to `GigaNameNFT` ([H-02](https://github.com/pashov/audits/blob/master/team/md/Gigaverse-security-review_2025-01-18.md)). The reviewed GitHub trees named in that report are not publicly reachable. The later verified handler requires the registered GigaNameNFT as `msg.sender`; the patch applies that check. The live handler also dropped the unused `auth` argument and the `tokenContract` parameter; those interface changes are left out so this PoC's `Exploit` still compiles.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53285-h-02-unauthorized-access-to-update-function-pashov-audit-gro.sol](patch/src/test/53285-h-02-unauthorized-access-to-update-function-pashov-audit-gro.sol); [test/53285-h-02-unauthorized-access-to-update-function-pashov-audit-gro_patch.sol](test/53285-h-02-unauthorized-access-to-update-function-pashov-audit-gro_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 53285-h-02-unauthorized-access-to-update-function-pashov-audit-gro_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_takes_the_escrow` (control, original code) | PASS: victim escrow 100 → 0, attacker withdraws 100 ACCT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Incorrect token contract`; attacker holds 0; after a fresh seed the victim still has 100 |
+| `test_patched_nameNftUpdateStillMovesEscrow` (functionality) | PASS: a call from the name NFT still moves the 100 to the recipient, who withdraws it |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed handler. "Go to the fix" stops on the `msg.sender` check that now reverts.
+
 ## How to reproduce
 
 ```bash

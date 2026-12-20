@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Resolve the position pool with factory.getPool before reading slot0",
+  "summary": "`getLiquidityAmounts` reads `token0`, `token1` and `fee` from `positions(tokenId)`, calls `IUniswapV3Factory(nftManager.factory()).getPool(token0, token1, fee)`, and reads `slot0` on that pool. The factory's own `slot0` is no longer treated as the price, so a 1e18 liquidity borrow quotes 1e18 and the PoC reverts on `price is not the factory's 100`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md",
+    "note": "Pashov H-07 recommends catching token0, token1 and fee from nftManager.positions(tokenId) and calling IUniswapV3Factory(nftManager.factory()).getPool(token0, token1, fee) before slot0. The PDF marks H-07 Resolved against fixes commit d2e1c2fb65d30591b41fd83771218f1445d1a8ef of omo-protocol/omo-mvp, but that repository returns 404, so the shipped source could not be inspected. This PoC already unpacks token0, token1 and fee; the patch applies the recommended getPool lookup. OracleFixed in the original test file is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53325-h-07-omooracle-wrong-use-of-uniswap-interface-to-get-pool-ad.sol",
+      "patched": "patch/src/test/53325-h-07-omooracle-wrong-use-of-uniswap-interface-to-get-pool-ad.sol"
+    }
+  ],
+  "test": "test/53325-h-07-omooracle-wrong-use-of-uniswap-interface-to-get-pool-ad_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "price is not the factory's 100",
+    "label": "Reverts with price is not the factory's 100: the quote is 1e18 from the real pool, so the 100e18 borrow is rolled back"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "file": "test/53325-h-07-omooracle-wrong-use-of-uniswap-interface-to-get-pool-ad.sol",
+    "line": 195,
+    "title": "Fix: getLiquidityAmounts resolves the pool with getPool",
+    "text": "nftManager.factory() is used as the factory. getPool(token0, token1, fee) returns the position's pool, whose slot0 sqrt price is 1<<96, a price of 1e18."
+  },
+  "story": [
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/53325-h-07-omooracle-wrong-use-of-uniswap-interface-to-get-pool-ad.sol",
+      "line": 207,
+      "title": "Same attack: borrow asks getLiquidityAmounts",
+      "text": "borrow(tokenId 1, liquidity 1e18) still reads the position value from getLiquidityAmounts and will transfer that many USD."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/53325-h-07-omooracle-wrong-use-of-uniswap-interface-to-get-pool-ad.sol",
+      "line": 195,
+      "title": "Fix: getPool returns the position's pool",
+      "text": "The patched line calls getPool(token0, token1, fee) on the factory. The returned address is the real pool, not the factory."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/53325-h-07-omooracle-wrong-use-of-uniswap-interface-to-get-pool-ad.sol",
+      "line": 197,
+      "title": "slot0 returns the real pool price",
+      "text": "The pool's sqrtPriceX96 is 1<<96. Squared and scaled, that is a price of 1e18, not the factory's 100e18."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/53325-h-07-omooracle-wrong-use-of-uniswap-interface-to-get-pool-ad.sol",
+      "line": 198,
+      "title": "The quoted amount is 1e18",
+      "text": "getAmountsForLiquidity multiplies that price by the 1e18 of liquidity. amount1 is 1e18."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/53325-h-07-omooracle-wrong-use-of-uniswap-interface-to-get-pool-ad.sol",
+      "line": 212,
+      "title": "borrow pays 1 USD, not 100",
+      "text": "debt is amount1, so the oracle transfers 1e18 USD. The factory quote of 100e18 is never used."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53325-h-07-omooracle-wrong-use-of-uniswap-interface-to-get-pool-ad.sol",
+      "line": 260,
+      "title": "The factory-price check reverts",
+      "text": "quoted is 1 ether, so require(quoted == 100 ether) reverts with price is not the factory's 100. The run rolls back and the attacker receives 0 USD."
+    }
+  ]
+}

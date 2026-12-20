@@ -78,6 +78,77 @@ The position owner is short 75 borrowed tokens that the swap produced above the 
 
 After the repay, transfer `borrowToken.balanceOf(address(this))` to the position owner. Do not derive the refund only from the pre-swap paired amount.
 
+## Fix
+
+**Count the swap output when computing leftover borrowed tokens.** `_swapPodForBorrowToken`
+now returns the borrowed tokens the swap actually delivered, and `removeLeverage` adds that
+amount to `pairedAmtReceived` before computing `borrowAmtRemaining`. Storage layout and the
+external `removeLeverage` interface are unchanged. This is the leftover accounting Peapods
+shipped ([commit 5289585](https://github.com/peapodsfinance/contracts/commit/5289585561405706bf4933dab5a8a7a246b520ec)).
+
+```diff
+-    ) internal returns (uint256 _podRemainingAmt) {
++    ) internal returns (uint256 _podRemainingAmt, uint256 _borrowReceived) {
+         IDexAdapter _dexAdapter = IDexAdapter(IDecentralizedIndex(_pod).DEX_HANDLER());
+         uint256 _balBefore = IERC20Like(_pod).balanceOf(address(this));
++        uint256 _borrowBefore = IERC20Like(_targetToken).balanceOf(address(this));
+         IERC20Like(_pod).safeIncreaseAllowance(address(_dexAdapter), _podAmt);
+         _dexAdapter.swapV2SingleExactOut(
+             _pod, _targetToken, _podAmt, _podSwapAmtOutMin == 0 ? _targetNeededAmt : _podSwapAmtOutMin, address(this)
+         );
++        _borrowReceived = IERC20Like(_targetToken).balanceOf(address(this)) - _borrowBefore;
+         _podRemainingAmt = _podAmt - (_balBefore - IERC20Like(_pod).balanceOf(address(this)));
+     }
+ ...
+         if (pairedAmtReceived < repayAmount) {
+-            podAmtRemaining = _swapPodForBorrowToken(
++            uint256 borrowReceived;
++            (podAmtRemaining, borrowReceived) = _swapPodForBorrowToken(
+                 address(pod), address(borrowToken), podAmt, repayAmount - pairedAmtReceived, podSwapAmtOutMin
+             );
++            pairedAmtReceived += borrowReceived;
+         }
+         require(borrowToken.transfer(flashSource, repayAmount), "repay");
+-        // @> VULN: surplus borrowed tokens from the slippage swap are not included, so they stay in the manager
++        // FIX: leftover includes the swap output, so surplus borrowed tokens return to the user
+         borrowAmtRemaining = pairedAmtReceived > repayAmount ? pairedAmtReceived - repayAmount : 0;
+```
+
+**Why it stops the exploit.** The minOut-95 swap still delivers 95 borrowed tokens, so the
+manager holds 195 before the repay. `pairedAmtReceived` is now 195 rather than the pre-swap
+100, so after the 120 repay `borrowAmtRemaining` is 75 and those tokens go to the caller. The
+manager keeps 0. The run's `require(stuck == 75 ether, "stuck")` then reverts, and the same
+`removeLeverage` call against the patched manager returns 75 to the user.
+
+**Provenance.** Sherlock marked H-6 Will Fix; the sponsor pointed at
+[commit 5289585](https://github.com/peapodsfinance/contracts/commit/5289585561405706bf4933dab5a8a7a246b520ec).
+In that commit `_swapPodForBorrowToken` returns `_targetReceivedAmt`,
+`_acquireBorrowTokenForRepayment` returns `_borrowAmtReceived`, and
+`_removeLeveragePostCallback` does `_pairedAmtReceived += _borrowAmtAcquired` before
+`_borrowAmtRemaining = _pairedAmtReceived - _repayAmount`. The same commit also dropped
+`_podSwapAmtOutMin` and switched the swap to `swapV2Single`; this patch keeps the PoC's
+exact-out + minOut path and applies only the leftover accounting. The finding's
+recommendation was to transfer the remaining borrow tokens to the user.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/52751-h-6-leveragemanager-remove-leverage-will-lead-to-stuck-token.sol](patch/src/test/52751-h-6-leveragemanager-remove-leverage-will-lead-to-stuck-token.sol);
+[test/52751-h-6-leveragemanager-remove-leverage-will-lead-to-stuck-token_patch.sol](test/52751-h-6-leveragemanager-remove-leverage-will-lead-to-stuck-token_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_75_borrow_tokens_stuck` (control, original code) | PASS: 75 stuck in the manager, user received 0, flash repaid 120 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `stuck`; replayed `removeLeverage` returns 75, manager holds 0, flash repaid 120 |
+| `test_patched_removeLeverageReturnsLeftoverAndPods` (functionality) | PASS: minOut 0 swaps the 20 shortfall and returns 80 unused pods; minOut 95 returns 75 borrowed tokens and 5 unused pods |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed manager. "Go to the fix" stops on the leftover calculation that
+now sees the 195 paired total and returns 75.
+
 ## How to reproduce
 
 ```bash

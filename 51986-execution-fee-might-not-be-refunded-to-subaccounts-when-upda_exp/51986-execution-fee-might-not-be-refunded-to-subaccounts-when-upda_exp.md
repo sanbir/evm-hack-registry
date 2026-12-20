@@ -90,6 +90,45 @@ Pass the wrapped native just deposited, `receivedWnt`, into the top-up instead o
 +    _autoTopUp(receivedWnt);
 ```
 
+## Fix
+
+**Pass the deposited WNT into the subaccount top-up on order update.** `updateOrder` now calls `_autoTopUp(receivedWnt)` instead of `_autoTopUp(0)`. `nativeTokensUsed` is the 0.001 WNT gas term plus the 0.3 WNT just deposited, so the refund is 0.301 WNT. Nothing else changes: the 0.5 WNT cap, storage layout, and interface stay the same. `FixedRouter` in the same file is unchanged.
+
+```diff
+         executionFee += receivedWnt;
+-        // top-up is called with executionFee 0, so the new deposit is not refunded
+-        _autoTopUp(0);
++        // FIX: pass the wrapped native just deposited so the top-up refunds it
++        _autoTopUp(receivedWnt);
+     }
+ 
+     function _autoTopUp(uint256 executionFeeArg) internal {
+         uint256 nativeTokensUsed = GAS_SPENT + executionFeeArg;
+         uint256 amount = CAP;
+         if (nativeTokensUsed < amount) amount = nativeTokensUsed;
+-        // @> VULN: executionFee argument is 0, so the refund omits the deposit
++        // FIX: executionFeeArg is the deposit, so the refund includes it
+         refunded = amount; require(wnt.transfer(sub, amount), "refund");
+```
+
+**Why it stops the exploit.** The run deposits 0.3 WNT, then requires the refund to be only the 0.001 WNT gas term. With the deposit included, the patched router refunds 0.301 WNT, `require(buggyRefund == 0.001 ether, "gas only")` reverts, and the sink is not minted 0.3 UNREFUNDED. After the revert the subaccount still holds its starting 1 WNT.
+
+**Provenance.** Halborn's recommendation is to include the execution fee when topping up subaccounts during order updates, using the wrapped native the subaccount deposited. The finding records that RFX solved this in `relative-finance/rfx-contracts` commit `86f5e9398e3e2fbfb7ff21ed8dbd9fbdaa176170`; that repository and commit now return 404, so the shipped diff could not be inspected. The patch applies the recommendation on this reduction. Passing `receivedWnt` refunds the amount paid in this update; passing the post-update order `executionFee` would also refund leftover fee from an earlier deposit.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/51986-execution-fee-might-not-be-refunded-to-subaccounts-when-upda.sol](patch/src/test/51986-execution-fee-might-not-be-refunded-to-subaccounts-when-upda.sol); [test/51986-execution-fee-might-not-be-refunded-to-subaccounts-when-upda_patch.sol](test/51986-execution-fee-might-not-be-refunded-to-subaccounts-when-upda_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_execution_fee_is_not_refunded_on_update` (control, original code) | PASS: fee recorded 0.3 WNT, buggy refund 0.001 WNT, missing refund 0.3 WNT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `gas only`; subaccount still holds 1 WNT; sink UNREFUNDED is 0 |
+| `test_patched_updateRefundsDepositAndGas` (functionality) | PASS: a 0.3 WNT update refunds 0.301 WNT; a zero-deposit update refunds 0.001 WNT; a 0.6 WNT deposit is capped at 0.5 WNT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed router. "Go to the fix" stops on the refund write that now stores 0.301 WNT.
+
 ## How to reproduce
 
 ```bash

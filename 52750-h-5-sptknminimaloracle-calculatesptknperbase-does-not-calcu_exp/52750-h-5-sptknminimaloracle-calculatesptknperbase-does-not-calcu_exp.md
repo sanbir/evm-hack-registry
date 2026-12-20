@@ -82,6 +82,83 @@ The attacker posts 100 spTKN and receives 150 BASE. The same position at the cor
 
 Read `convertToAssets(1e18)` first. Scale `_basePerSpTkn18` by that ratio, then invert. That is the order in the issue 445 mitigation. The same order applies to the pod CBR branch.
 
+## Fix
+
+**Apply the Fraxlend share ratio before inverting the LP price.** `_calculateSpTknPerBase`
+reads `convertToAssets(1e18)` first, divides that ratio into the LP square-root, scales
+`_basePerSpTkn18` by the ratio, and only then inverts. Storage layout and the external
+interface stay the same. `SpOracleFixed` is unchanged.
+
+```diff
+     function _calculateSpTknPerBase(uint256 _price18) public returns (uint256 _spTknBasePrice18) {
+         uint256 _priceBasePerPTkn18 = _price18;
++        // FIX: read the asset/share ratio first. Default 1e18 when neither flag is set;
++        // the issue 445 sample leaves cbr unset in that case.
++        uint256 cbr = 1e18;
++        if (BASE_IS_POD) {
++            cbr = 1e18;
++        } else if (BASE_IS_FRAX_PAIR) {
++            cbr = frax.convertToAssets(1e18);
++        }
+         (uint112 _reserve0, uint112 _reserve1) = pair.getReserves();
+         uint256 _k = uint256(_reserve0) * uint256(_reserve1);
+         uint256 _kDec = 10 ** 18 * 10 ** 18;
+-        uint256 _avgBaseAssetInLp18 = _sqrt((_priceBasePerPTkn18 * _k) / _kDec) * 10 ** (18 / 2);
++        uint256 _avgBaseAssetInLp18 = _sqrt((_priceBasePerPTkn18 * _k * 1e18) / _kDec / cbr) * 10 ** (18 / 2);
+         uint256 _basePerSpTkn18 = (2 * _avgBaseAssetInLp18 * 10 ** pair.decimals()) / pair.totalSupply();
++        _basePerSpTkn18 = _basePerSpTkn18 * cbr / 1e18;
+         require(_basePerSpTkn18 > 0, "V2R");
+         _spTknBasePrice18 = 10 ** (18 * 2) / _basePerSpTkn18;
+-        if (BASE_IS_POD) {
+-            _spTknBasePrice18 = _spTknBasePrice18;
+-        } else if (BASE_IS_FRAX_PAIR) {
+-            // @> VULN: convertToAssets is applied after the inversion, so the share ratio scales spTKN per base instead of the LP fair price
+-            _spTknBasePrice18 = frax.convertToAssets(_spTknBasePrice18);
+-        }
+         lastPrice = _spTknBasePrice18;
+     }
+```
+
+**Why it stops the exploit.** The attack needs `convertToAssets` to run on the already
+inverted price, which turns 1 ether into 2 ether and lets 100 spTKN borrow 150 BASE. With
+the fix, `cbr` is 2e18, the scaled LP price inverts to `707106781373095048`, and `run()`
+still requires `price == 2 ether`. That check reverts with `price`, the borrow is rolled
+back, the lender keeps 150 BASE, and the attacker holds 0. An honest `borrow(100 ether)`
+against the patched oracle pays `53033008602982128600` BASE.
+
+**Provenance.** Sherlock issue 445's recommended mitigation: compute `cbr` first, divide
+it into the square-root argument, scale `_basePerSpTkn18`, then invert
+([issue 445](https://github.com/sherlock-audit/2025-01-peapods-finance-judging/issues/445)).
+The sample leaves `cbr` unset when neither flag is set; the patch defaults `cbr` to `1e18`.
+The PoC's `BASE_IS_POD` arm is an identity stub, so that arm keeps `cbr` at `1e18`. The
+Remediation paragraph above describes only the reorder (`0.5 ether` / `37.5` BASE), which
+is what `SpOracleFixed` does; the finding's sample also adjusts the square-root, and that
+is the formula this patch applies. Peapods later converted `_k` when `pairedLpTkn !=
+BASE_TOKEN` ([commit d6540b53](https://github.com/peapodsfinance/contracts/commit/d6540b530f60b1780020a127559f471cf36d27a5))
+and left `convertToAssets` after the inversion on the `BASE_IS_FRAX_PAIR` path this PoC
+takes. That later change needs a pod and `PAIRED_LP_TOKEN`, which this model does not
+have.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/52750-h-5-sptknminimaloracle-calculatesptknperbase-does-not-calcu.sol](patch/src/test/52750-h-5-sptknminimaloracle-calculatesptknperbase-does-not-calcu.sol);
+[test/52750-h-5-sptknminimaloracle-calculatesptknperbase-does-not-calcu_patch.sol](test/52750-h-5-sptknminimaloracle-calculatesptknperbase-does-not-calcu_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 52750-h-5-sptknminimaloracle-calculatesptknperbase-does-not-calcu_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_fraxlend_ratio_after_invert_borrows_150` (control, original code) | PASS: price 2 ether, borrow 150 BASE |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `price`; patched quote `707106781373095048`; lender keeps 150 BASE |
+| `test_patched_honestBorrowPaysCorrectedAmount` (functionality) | PASS: honest borrow pays `53033008602982128600` BASE at the patched quote |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed oracle. "Go to the fix" stops on the line that scales
+`_basePerSpTkn18` by the share ratio before the inversion.
+
 ## How to reproduce
 
 ```bash

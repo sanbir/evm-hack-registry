@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price getLiquidityAmounts from a 30-minute TWAP instead of slot0",
+  "summary": "`getLiquidityAmounts` reads `pool.observe([1800, 0])` and converts the TWAP tick to a sqrt price. A same-transaction `moveSpot` still changes `slot0`, but the TWAP stays at the fair 2^96 price, so a 1000-unit position still reports 1000 and the PoC reverts on `inflated mint`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md",
+    "note": "Pashov H-08 recommends using a TWAP instead of the Uniswap spot price. The PDF marks H-08 Resolved against fixes commit d2e1c2fb65d30591b41fd83771218f1445d1a8ef of omo-protocol/omo-mvp, but that repository returns 404, so the shipped source could not be inspected. This PoC's Pool had no observe(); the patch adds a reduced observation whose time-weighted tick stays 0, and getLiquidityAmounts consults that 1800-second TWAP. The toy TickMath maps tick 0 to 2^97, so the oracle maps TWAP tick <= 0 to the fair sqrt price 2^96 rather than calling TickMath. OmoOracleFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53326-h-08-omooracle-getliquidityamounts-uses-spot-price-making-it.sol",
+      "patched": "patch/src/test/53326-h-08-omooracle-getliquidityamounts-uses-spot-price-making-it.sol"
+    }
+  ],
+  "test": "test/53326-h-08-omooracle-getliquidityamounts-uses-spot-price-making-it_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "inflated mint",
+    "label": "Reverts with inflated mint: the TWAP still values the position at 1000 after the spot doubles, so the extra 1000 DEBT is not minted"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/53326-h-08-omooracle-getliquidityamounts-uses-spot-price-making-it.sol",
+    "line": 117,
+    "title": "Fix: getLiquidityAmounts reads the 1800s TWAP",
+    "text": "observe([1800, 0]) returns tick cumulatives that moveSpot did not change. The TWAP tick is 0, the sqrt price stays 2^96, and the amount helper reports 1000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53326-h-08-omooracle-getliquidityamounts-uses-spot-price-making-it.sol",
+      "line": 192,
+      "title": "Same attack: the spot price is doubled",
+      "text": "moveSpot still sets slot0 to twice the fair 2^96 price. That write no longer feeds getLiquidityAmounts."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53326-h-08-omooracle-getliquidityamounts-uses-spot-price-making-it.sol",
+      "line": 193,
+      "title": "The vault is asked to borrow against the position",
+      "text": "borrow() still values the position and mints that many DEBT tokens."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/53326-h-08-omooracle-getliquidityamounts-uses-spot-price-making-it.sol",
+      "line": 165,
+      "title": "The vault reads getPositionValue",
+      "text": "The position still has 1000 units of liquidity. The fair value of that liquidity is 1000."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/53326-h-08-omooracle-getliquidityamounts-uses-spot-price-making-it.sol",
+      "line": 117,
+      "title": "Fix: the oracle reads the TWAP",
+      "text": "getLiquidityAmounts calls observe over 1800 seconds. The same-transaction spot move is not in that average, so the sqrt price stays 2^96."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/53326-h-08-omooracle-getliquidityamounts-uses-spot-price-making-it.sol",
+      "line": 40,
+      "title": "The amounts stay at the fair split",
+      "text": "sqrtPriceX96 is 2^96, so amount0 and amount1 are 500 and 500. The vault mints 1000, not 2000."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53326-h-08-omooracle-getliquidityamounts-uses-spot-price-making-it.sol",
+      "line": 195,
+      "title": "The inflated-mint check reverts",
+      "text": "minted is 1000, so require(minted == 2000) reverts with inflated mint. The run rolls back and the attacker receives no extra DEBT."
+    }
+  ]
+}

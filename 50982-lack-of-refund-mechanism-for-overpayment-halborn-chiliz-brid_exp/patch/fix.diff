@@ -1,0 +1,30 @@
+--- a/test/50982-lack-of-refund-mechanism-for-overpayment-halborn-chiliz-brid.sol
++++ b/test/50982-lack-of-refund-mechanism-for-overpayment-halborn-chiliz-brid.sol
+@@ -8,8 +8,11 @@
+ contract ERC20Handler {
+     receive() external payable {}
+ 
+-    function deposit(bytes32, uint8, uint64, address, bytes calldata) external {
+-        // ERC20 deposit does not refund the native value Bridge forwarded.
++    function deposit(bytes32, uint8, uint64, address depositer, bytes calldata) external payable {
++        // FIX: refund native value forwarded with the deposit (Chiliz ERC20Handler)
++        if (msg.value != 0) {
++            depositer.call{value: msg.value}("");
++        }
+     }
+ }
+ 
+@@ -34,11 +37,8 @@
+     function deposit(uint8 destinationChainID, bytes32 resourceID, bytes calldata data) external payable {
+         require(msg.value >= FEE, "invalid value"); // S:fee
+         uint256 valueToSend = msg.value - FEE; // S:excess
+-        if (valueToSend > 0) { // S:if
+-            // @> VULN: excess native value is forwarded and never refunded
+-            payable(address(handler)).transfer(valueToSend); // S:vuln
+-        }
+-        handler.deposit(resourceID, destinationChainID, 1, msg.sender, data); // S:dep
++        // FIX: forward the excess as call value; ERC20Handler.deposit refunds it
++        handler.deposit{value: valueToSend}(resourceID, destinationChainID, 1, msg.sender, data); // S:dep
+     }
+ }
+ 

@@ -61,3 +61,70 @@ Incorrect liquidations (or incorrectly spared accounts) purely from how much PnL
 - [AuditVault finding #53108](https://github.com/Auditware/AuditVault/blob/main/findings/53108-incorrect-margin-calculation-due-to-inconsistent-realized-an.md)
 - [Cantina HMX Jan 2025 report](https://cdn.cantina.xyz/reports/cantina_competition_hmx_january2025.pdf)
 - Reduced from LiquidationHandler margin math quoted in the finding (DESK/HMX audit scope)
+
+## Fix
+
+**Aggregate realized and unrealized settlement before applying the collateral factor.**
+`evaluateLiquidation` reads the raw realized settlement balance, adds unsettled PnL, and
+applies the settlement collateral factor once to that net, and only when the net is
+positive. Storage layout and the external interface are unchanged. This is the
+recommendation in the Cantina HMX / DESK report (finding 3.1.1).
+
+```diff
+         int256 _unsettledE18 = _totalUPnLE18 - _totalFundingFeeE18 - _borrowingFeeE18;
+ 
+-        // Apply collateral factor if unsettled balance is positive
+-        if (_unsettledE18 > 0) {
+-            _unsettledE18 =
+-                _unsettledE18 * int256(assetService.collateralFactors(settlementToken)) / int256(BPS);
+-        }
+         // FIX: aggregate realized + unrealized BEFORE applying the CF once.
+-        totalMarginWithUnsettledE18 = assetService.getSubaccountTotalMargin(subaccount) + _unsettledE18; // @> VULN: CF only on +unsettled; realized CF'd separately
++        // Realized is read raw so the haircut is not applied twice. CF still
++        // applies only when the aggregated settlement net is positive, matching
++        // AssetService (positive collateral is haircut; debt is not).
++        int256 _netSettlementE18 = assetService.realizedSettlement(subaccount) + _unsettledE18;
++        if (_netSettlementE18 > 0) {
++            _netSettlementE18 =
++                _netSettlementE18 * int256(assetService.collateralFactors(settlementToken)) / int256(BPS);
++        }
++        totalMarginWithUnsettledE18 = _netSettlementE18;
+```
+
+**Why it stops the exploit.** The harm is that two splits of the same +100 net report
+different margins: realized 600 / uPnL −500 yields 40, realized 500 / uPnL −400 yields 50,
+so MMR 45 liquidates only the first. After the fix both nets are +100, both margins are
+90, and neither account is flagged. `run()` still requires the two margins to differ, so
+it reverts with `margins should differ due to bug`. Replaying the two splits on the
+patched handler returns 90 and 90, and `lastWouldLiquidate` is false for both.
+
+**Provenance.** Cantina finding 3.1.1 (Tripathi) recommends aggregating realized and
+unrealized balances before applying collateral factors
+([report](https://cdn.cantina.xyz/reports/cantina_competition_hmx_january2025.pdf)).
+The report has no fix log or sponsor response. Public mirrors of `hmx-orderbook` still
+show the vulnerable `LiquidationHandler`; `TradeOnDESK/v2-evm` has no such handler; the
+official orderbook repo is private, so no shipped fix was found. The patch reads the
+PoC's raw `realizedSettlement` mapping (the reduction of `collaterals[subaccount][settlementToken]`),
+adds unsettled, and applies CF only when the net is positive, matching AssetService's
+rule that a haircut applies to positive collateral and not to debt. This reduction has
+only the settlement token; a production handler would keep other collateral legs from
+`getSubaccountTotalMargin`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/53108-incorrect-margin-calculation-due-to-inconsistent-realized-an.sol](patch/src/test/53108-incorrect-margin-calculation-due-to-inconsistent-realized-an.sol);
+[test/53108-incorrect-margin-calculation-due-to-inconsistent-realized-an_patch.sol](test/53108-incorrect-margin-calculation-due-to-inconsistent-realized-an_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: scenario 1 margin 40, scenario 2 margin 50; MMR 45 liquidates only scenario 1 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `margins should differ due to bug`; both splits then report margin 90 and neither is liquidatable |
+| `test_patched_evaluateLiquidationStillWorks` (functionality) | PASS: healthy net 250 haircuts to 225; realizing profit or loss leaves the margin unchanged; underwater net −10 is not haircut and is liquidatable |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay
+the same run against the fixed handler. "Go to the fix" stops on the assignment that
+stores the once-haircut net margin.

@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Approve Stargate staking to pull LP before depositLP",
+  "summary": "`depositLP` now calls `pool.LPToken.approve(address(lpStaking), lpAmount)` before `lpStaking.deposit`. The staking contract can `transferFrom` the chef's LP, so a deposit from the zero-allowance start state succeeds and the 100 LP leave the chef for the farm.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Entangle-Protocol/entangle-lsd-protocol/commit/5f18e6300960b56ca262cb6569120824c203853d",
+    "note": "Halborn recommended checking allowance and approving before deposit. The finding records that Entangle solved it by calling approve (remediation hash 5f18e630). The GitHub repo and that commit currently return 404, so the verbatim diff could not be retrieved. The Halborn text also says approve the Stargate router; LPStaking.deposit pulls from msg.sender, so the spender is lpStaking, matching the finding's remediation plan and the PoC's own FIX comment. The patch adds that approve on the reduced depositLP; layout and the rest of the interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/51370-broken-stargate-deposit-flow-due-to-missing-allowance-halbor.sol",
+      "patched": "patch/src/test/51370-broken-stargate-deposit-flow-due-to-missing-allowance-halbor.sol"
+    }
+  ],
+  "test": "test/51370-broken-stargate-deposit-flow-due-to-missing-allowance-halbor_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "missing allowance did not block",
+    "label": "Reverts with missing allowance did not block: depositLP succeeds, so the PoC's blocked-path check fails and the run is rolled back"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "file": "test/51370-broken-stargate-deposit-flow-due-to-missing-allowance-halbor.sol",
+    "line": 11,
+    "occurrence": 4,
+    "title": "Fix: depositLP approves lpStaking before the pull",
+    "text": "depositLP calls pool.LPToken.approve(lpStaking, 100). The LP token records allowance[chef][staking] = 100, so the later transferFrom can pull the chef's LP."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/51370-broken-stargate-deposit-flow-due-to-missing-allowance-halbor.sol",
+      "line": 15,
+      "title": "Same run: master calls depositLP with 100 LP",
+      "text": "run() starts as before. The chef holds 100 LP and allowance[chef][staking] is still 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51370-broken-stargate-deposit-flow-due-to-missing-allowance-halbor.sol",
+      "line": 15,
+      "occurrence": 2,
+      "title": "The same depositLP(1, 100) call goes out",
+      "text": "run() encodes depositLP for pool 1 and 100 LP and calls the chef, as in the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/51370-broken-stargate-deposit-flow-due-to-missing-allowance-halbor.sol",
+      "line": 11,
+      "occurrence": 4,
+      "title": "Fix: the chef approves staking for 100 LP",
+      "text": "depositLP approves lpStaking for 100 before calling deposit. The LP token's approve succeeds."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/51370-broken-stargate-deposit-flow-due-to-missing-allowance-halbor.sol",
+      "line": 11,
+      "occurrence": 7,
+      "title": "Staking pulls the 100 LP",
+      "text": "lpStaking.deposit runs with a 100 allowance. transferFrom moves 100 LP from the chef to staking, and depositLP returns."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51370-broken-stargate-deposit-flow-due-to-missing-allowance-halbor.sol",
+      "line": 15,
+      "occurrence": 4,
+      "title": "The blocked-path check reverts",
+      "text": "depositLP did not revert, so depositBlocked is false. require(depositBlocked, \"missing allowance did not block\") reverts and the successful deposit is rolled back with run()."
+    }
+  ]
+}

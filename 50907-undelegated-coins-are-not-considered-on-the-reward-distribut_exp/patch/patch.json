@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Account for undelegated coin rewards and send them to the system",
+  "summary": "`distributePowerReward` still pays the miner from delegated `rsCoin`, then computes the undelegated share as `totalReward * undelegatedCoin / score`, subtracts both amounts from `remainReward`, and transfers the undelegated share to `SYSTEM_REWARD`. The 50 CORE that used to sit unaccounted in the agent now leaves for the system, so the run's `stuck share` check reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/coredao-org/core-genesis-contract/commit/d2dfe1155f0ef462bf1598331afd1ffbe4d5341a",
+    "note": "Halborn HAL-01 asked that undelegated coin rewards be handled by the system. CoreDAO shipped that in PledgeAgent.distributePowerReward at commit d2dfe11: miner pay still uses rs.coin; undelegateCoinReward = totalReward * (a.coin - r.coin) * rs.power / score is added to the remainReward check, subtracted from remainReward, and sent to SystemReward. The PoC has no rs.power, so the patch uses totalReward * undelegatedCoin / score, which is 50 CORE with these seeds. The write-up Remediation that adds undelegated coins into the miner product is not what the protocol shipped and is not applied. FixedAgent in the synthetic file is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/50907-undelegated-coins-are-not-considered-on-the-reward-distribut.sol",
+      "patched": "patch/src/test/50907-undelegated-coins-are-not-considered-on-the-reward-distribut.sol"
+    }
+  ],
+  "test": "test/50907-undelegated-coins-are-not-considered-on-the-reward-distribut_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stuck share",
+    "label": "Reverts with stuck share: 50 CORE of undelegated reward goes to SYSTEM_REWARD, so the agent holds 850 CORE rather than 900"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/50907-undelegated-coins-are-not-considered-on-the-reward-distribut.sol",
+    "line": 77,
+    "title": "Fix: undelegated coins produce a separate system reward",
+    "text": "undelegatedCoin is 50, so undelegateCoinReward = 1000 ether * 50 / 1000 = 50 ether. That amount is reserved in remainReward and later sent to SYSTEM_REWARD. The miner product still uses rsCoin 100."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/50907-undelegated-coins-are-not-considered-on-the-reward-distribut.sol",
+      "line": 154,
+      "title": "Same run: 50 coins are undelegated",
+      "text": "run() starts as before. The round still has 100 delegated coins and 50 undelegated coins."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/50907-undelegated-coins-are-not-considered-on-the-reward-distribut.sol",
+      "line": 155,
+      "title": "Delegated coin is 100",
+      "text": "rsCoin is 100. The miner product still reads only this delegated amount."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/50907-undelegated-coins-are-not-considered-on-the-reward-distribut.sol",
+      "line": 156,
+      "title": "Distribute the power reward",
+      "text": "distributePowerReward runs for one miner, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/50907-undelegated-coins-are-not-considered-on-the-reward-distribut.sol",
+      "line": 70,
+      "title": "Miner reward still uses the 100 delegated coins",
+      "text": "reward = rsCoin * POWER_BLOCK_FACTOR * powerFactor / 10000 * totalReward / score. The miner is still paid 100 CORE."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/50907-undelegated-coins-are-not-considered-on-the-reward-distribut.sol",
+      "line": 77,
+      "title": "Fix: the 50 undelegated coins are accounted",
+      "text": "undelegateCoinReward is 50 ether. remainReward must cover the 100 CORE miner payment plus this 50 CORE system share."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/50907-undelegated-coins-are-not-considered-on-the-reward-distribut.sol",
+      "line": 84,
+      "title": "The 50 CORE goes to SYSTEM_REWARD",
+      "text": "The agent transfers 50 CORE to SYSTEM_REWARD. The miner holds 100 CORE and the agent holds 850 CORE."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/50907-undelegated-coins-are-not-considered-on-the-reward-distribut.sol",
+      "line": 160,
+      "title": "The stuck-share check reverts",
+      "text": "leftInAgent is 850 ether, so require(leftInAgent == 900 ether, \"stuck share\") reverts. No SHORT is marked and the 50 CORE shortfall is not recorded."
+    }
+  ]
+}

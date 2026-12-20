@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Update mint and burn counters on the batch paths",
+  "summary": "`_mintBatch` now calls `_safeMint` for each id, so it checks `maxSupply` and writes `MINT_COUNT_CID` the same way `mint` does. `_burnBatch` writes `BURN_COUNT_CID`. After a batch of 10 against a cap of 10, a later `mint` of 10 sees the counter and reverts `NotEnoughSupply`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://explorer.mainnet.abs.xyz/address/0x7619a1716bA419A8440fEcF98068A15457634c60?tab=contract",
+    "note": "Pashov recommended adding MINT_COUNT_CID and BURN_COUNT_CID updates to the batch paths; the PDF marks H-01 Resolved against fixes commit e9cf5c47deb344a0e3dc770208502db8d4a10e31. The GitHub repo 0xgarnish/gigaverse-contracts is no longer public. The deployed GameItems source routes mintBatch through _confirmMintBatch, which loops _safeMint (maxSupply check plus MINT_COUNT_CID increment), and burnBatch through _confirmBurn, which increments BURN_COUNT_CID. This patch applies that same accounting to the PoC's _mintBatch and _burnBatch. mintBatchFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53284-h-01-not-updating-mint-count-cid-and-burn-count-cid-pashov-a.sol",
+      "patched": "patch/src/test/53284-h-01-not-updating-mint-count-cid-and-burn-count-cid-pashov-a.sol"
+    }
+  ],
+  "test": "test/53284-h-01-not-updating-mint-count-cid-and-burn-count-cid-pashov-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NotEnoughSupply",
+    "label": "Reverts with NotEnoughSupply(20, 10): the later mint is refused and the holder is not left with 20 against a cap of 10"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/53284-h-01-not-updating-mint-count-cid-and-burn-count-cid-pashov-a.sol",
+    "line": 96,
+    "occurrence": 2,
+    "title": "Fix: the later mint sees MINT_COUNT 10 and reverts",
+    "text": "The batch already wrote MINT_COUNT_CID to 10. The later mint of 10 computes needed = 10 + 10, which is above maxSupply 10, so _safeMint reverts NotEnoughSupply(20, 10). The whole run rolls back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53284-h-01-not-updating-mint-count-cid-and-burn-count-cid-pashov-a.sol",
+      "line": 149,
+      "title": "Same attack: batch amount is the full cap of 10",
+      "text": "maxSupply for id 1 is 10. The batch still asks for that whole cap."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53284-h-01-not-updating-mint-count-cid-and-burn-count-cid-pashov-a.sol",
+      "line": 150,
+      "title": "mintBatch of 10 still runs",
+      "text": "mintBatch forwards to _mintBatch. The patched loop now calls _safeMint for the id."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53284-h-01-not-updating-mint-count-cid-and-burn-count-cid-pashov-a.sol",
+      "line": 151,
+      "title": "minted() is 10, not 0",
+      "text": "The counter the supply check reads now matches the batch that just ran."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53284-h-01-not-updating-mint-count-cid-and-burn-count-cid-pashov-a.sol",
+      "line": 73,
+      "title": "A later mint of another 10 is attempted",
+      "text": "run() still asks mint for 10 more of id 1, the same call that succeeded on the original code."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53284-h-01-not-updating-mint-count-cid-and-burn-count-cid-pashov-a.sol",
+      "line": 96,
+      "occurrence": 2,
+      "title": "Fix: needed 20 exceeds maxSupply 10",
+      "text": "_safeMint reverts NotEnoughSupply(20, 10). The later mint never pays a second cap, and the run rolls back."
+    }
+  ]
+}

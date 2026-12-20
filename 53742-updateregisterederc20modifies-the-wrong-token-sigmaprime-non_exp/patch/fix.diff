@@ -1,0 +1,19 @@
+--- a/test/53742-updateregisterederc20modifies-the-wrong-token-sigmaprime-non.sol
++++ b/test/53742-updateregisterederc20modifies-the-wrong-token-sigmaprime-non.sol
+@@ -72,12 +72,11 @@
+         address oracle_address,
+         uint256 liquidationIncentive
+     ) external override onlyOwner virtual {
+-        token_address;
+         liquidationIncentive;
+-        // SigP: Note _tokensRegistered is used below, instead of token_address passed in as a parameter to this function.
+-        // @> VULN: both writes use the last registered id, so GOLD's update lands on DUST.
+-        _tokenId_oracleAddress[_tokensRegistered] = oracle_address;
+-        _tokenId_tokenLTV[_tokensRegistered] = LTV;
++        // FIX: look up the id of token_address (Interest Protocol c48442e).
++        uint256 id = tokenIdOf[token_address];
++        _tokenId_oracleAddress[id] = oracle_address;
++        _tokenId_tokenLTV[id] = LTV;
+     }
+ 
+     function borrow(address collateral, uint256 amount) external returns (uint256 out) {

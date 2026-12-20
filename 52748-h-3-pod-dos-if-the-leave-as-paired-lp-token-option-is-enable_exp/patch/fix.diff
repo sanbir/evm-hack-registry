@@ -1,0 +1,14 @@
+--- a/test/52748-h-3-pod-dos-if-the-leave-as-paired-lp-token-option-is-enable.sol
++++ b/test/52748-h-3-pod-dos-if-the-leave-as-paired-lp-token-option-is-enable.sol
+@@ -195,10 +195,7 @@
+             _allRewardsTokens.push(_token);
+         }
+         if (totalShares == 0) {
+-            if (!burnWhenNoStakers) {
+-                // @> VULN: paired-lp fees revert while nobody is staked, so debond cannot finish
+-                require(_token == rewardsToken, "R");
+-            }
++            // FIX: burn any token when nobody is staked (Peapods dropped require(_token == rewardsToken, "R"))
+             if (_token == rewardsToken) {
+                 _burnRewards(_amountTotal);
+             } else {

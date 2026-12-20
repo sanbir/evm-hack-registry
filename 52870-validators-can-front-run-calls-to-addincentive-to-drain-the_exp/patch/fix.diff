@@ -1,0 +1,46 @@
+--- a/test/52870-validators-can-front-run-calls-to-addincentive-to-drain-the.sol
++++ b/test/52870-validators-can-front-run-calls-to-addincentive-to-drain-the.sol
+@@ -1,15 +1,15 @@
+ // SPDX-License-Identifier: MIT
+ pragma solidity 0.8.27;
+ 
+-/*  Berachain RewardsVault.addIncentive lets the caller set incentiveRate when
+-    amountRemaining <= minIncentiveRate (Spearbit, Oct 2024).
+-    SYNTHETIC, cheatcode-free, one transaction. The two adds are the sandwich
+-    the report describes, applied in that order.
+-    minIncentiveRate = 100 tokens. Attacker deposits 101 tokens at MAX rate.
+-    Victim then deposits 100,000 tokens at 100 tokens per BGT. The rate stays
+-    at MAX because remaining is already 101. One block of 0.5 BGT pays
+-    min(100,101e18, 0.5e18 * 1e36 / 1e18) = 100,101 tokens.
+-    Control: the victim sets the rate first. The same 0.5 BGT pays 50 tokens. */
++/*  Patched RewardsVault.addIncentive: while amountRemaining is not 0, the
++    caller must pass the stored incentiveRate. Any other rate, including an
++    increase, reverts with "rate". The rate is reset only when remaining is 0
++    and the new rate is at least MIN_INCENTIVE_RATE. addIncentive stays
++    permissionless. A 101-token pin at MAX still stores that rate, but the
++    later 100,000-token deposit at rate 100 then reverts, so one 0.5 BGT
++    block cannot pay 100,101. An honest first deposit at rate 100 still
++    stores that rate, and a later caller cannot raise it while tokens remain.
++    Control path: the same 0.5 BGT pays 50 tokens at rate 100. */
+ 
+ contract Incentive {
+     string public symbol = "INC";
+@@ -55,9 +55,16 @@
+     function addIncentive(uint256 amount, uint256 incentiveRate) external {
+         require(incentiveRate <= MAX_RATE, "max");
+         require(token.transferFrom(msg.sender, address(this), amount), "pull");
+-        // @> VULN: any caller can pin the rate while remaining is at or below the minimum
+-        if (amountRemaining <= MIN_INCENTIVE_RATE && incentiveRate >= MIN_INCENTIVE_RATE) {
++        // FIX: reset the rate only when remaining is 0. While inventory remains,
++        // only the stored rate is accepted; any other rate reverts with "rate".
++        if (amountRemaining == 0) {
++            if (incentiveRate >= MIN_INCENTIVE_RATE) {
++                incentiveRateStored = incentiveRate;
++            }
++        } else if (incentiveRate == incentiveRateStored) {
+             incentiveRateStored = incentiveRate;
++        } else {
++            revert("rate");
+         }
+         amountRemaining += amount;
+     }

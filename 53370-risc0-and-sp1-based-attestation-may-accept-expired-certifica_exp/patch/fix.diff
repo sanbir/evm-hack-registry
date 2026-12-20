@@ -1,0 +1,14 @@
+--- a/test/53370-risc0-and-sp1-based-attestation-may-accept-expired-certifica.sol
++++ b/test/53370-risc0-and-sp1-based-attestation-may-accept-expired-certifica.sol
+@@ -41,7 +41,10 @@
+ 
+     function verifyZkOutput(bytes calldata outputBytes) external view returns (bool success, bytes memory output) {
+         uint256 offset = 2 + uint16(bytes2(outputBytes[0:2]));
+-        // @> VULN: the 72-byte timestamp region at `offset` is never compared to CRL_ISSUED_AT or CERT_NOT_AFTER
++        uint256 timestamp = uint256(bytes32(outputBytes[offset:offset + 32]));
++        if (timestamp < CRL_ISSUED_AT) {
++            return (false, bytes("stale timestamp"));
++        }
+         success = checkCollateralHashes(offset + 72, outputBytes);
+         if (success) {
+             output = outputBytes[2:offset];

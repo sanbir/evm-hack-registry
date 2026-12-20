@@ -1,0 +1,16 @@
+--- a/test/51947-incorrect-asset-handling-during-withdraw-halborn-bonzo-finan.sol
++++ b/test/51947-incorrect-asset-handling-during-withdraw-halborn-bonzo-finan.sol
+@@ -58,10 +58,10 @@
+     function withdraw(uint256 amount, address to) external {
+         uint256 underlyingOut = amount; // S:out
+         aBalance[msg.sender] -= underlyingOut; // S:debt
+-        whbar.transfer(to, underlyingOut); // S:burn
++        whbar.transfer(msg.sender, underlyingOut); // S:burn  // FIX: pay the caller, not `to`
+         uint256 second = amount; // S:second
+-        // @> VULN: unwrap pulls a second `amount` from the caller and pays `to` again
+-        whbar.transferFrom(msg.sender, address(this), second); // S:vuln
++        // FIX: unwrap the WHBAR just burned to msg.sender; HBAR goes to `to`
++        whbar.transferFrom(msg.sender, address(this), second); // S:unwrap
+         hbar.transfer(to, second); // S:hbar
+         extraPaid += second; // S:extra
+     }

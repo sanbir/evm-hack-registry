@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Floor CT and DS on redeemEarlyLv, not only RA",
+  "summary": "`redeemEarlyLv` now also reverts `InsufficientOutputAmount` when CT or DS is below the caller's `ctAmountOutMin` / `dsAmountOutMin`. After the RA/CT pool is skewed, the user's fair CT floor fails and the worse basket is not paid.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Cork-Technology/Depeg-swap/commit/70d4d0253d476c34fea3377e67911cf05aa3de7b",
+    "note": "Cantina finding 53126 recommended min-out params for CT, DS and PA; the report marks the issue Fixed in PR 280. Cork shipped that in commit 70d4d02: RedeemEarlyParams gained ctAmountOutMin, dsAmountOutMin and paAmountOutMin, and VaultLib.redeemEarly reverts InsufficientOutputAmount when those legs are short. This reduction has no PA or vault-held CT, so the patch adds the CT and DS checks (and the unused paAmountOutMin field). The PoC user previously could only pass an RA floor; the patched User.redeem now forwards the fair CT and DS floors so the recorded run actually uses the new checks."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53126-insufficient-slippage-protection-in-redeemearlylv-leads-to-m.sol",
+      "patched": "patch/src/test/53126-insufficient-slippage-protection-in-redeemearlylv-leads-to-m.sol"
+    }
+  ],
+  "test": "test/53126-insufficient-slippage-protection-in-redeemearlylv-leads-to-m_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InsufficientOutputAmount",
+    "label": "Reverts with InsufficientOutputAmount: the user keeps 1 LV and is not paid the skewed CT basket"
+  },
+  "fix": {
+    "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+    "file": "test/53126-insufficient-slippage-protection-in-redeemearlylv-leads-to-m.sol",
+    "line": 155,
+    "title": "Fix: CT below the fair floor reverts the redeem",
+    "text": "After the RA floor passes, redeemEarlyLv requires ctReceivedFromAmm >= ctAmountOutMin. The skewed pool returns about 0.667 CT against the user's 1 CT floor, so the call reverts with InsufficientOutputAmount and the LV burn and AMM withdrawal roll back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53126-insufficient-slippage-protection-in-redeemearlylv-leads-to-m.sol",
+      "line": 233,
+      "title": "Same attack: skew the RA/CT pool",
+      "text": "run() still dumps 50 RA for CT. The pool moves from 100/100 to 150 RA and about 66.67 CT."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53126-insufficient-slippage-protection-in-redeemearlylv-leads-to-m.sol",
+      "line": 239,
+      "title": "The user redeems with RA and CT floors",
+      "text": "user.redeem now passes the fair 1 RA floor and the fair 1 CT floor. On the unskewed pool both would clear."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "file": "test/53126-insufficient-slippage-protection-in-redeemearlylv-leads-to-m.sol",
+      "line": 152,
+      "title": "The RA floor still passes",
+      "text": "The skewed withdrawal returns 1.5 RA, which is above the 1 RA minimum, so the original RA check does not revert."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "file": "test/53126-insufficient-slippage-protection-in-redeemearlylv-leads-to-m.sol",
+      "line": 155,
+      "title": "Fix: the CT floor fails",
+      "text": "CT received is about 0.667, below the 1 CT floor. redeemEarlyLv reverts with InsufficientOutputAmount. The user keeps 1 LV and receives neither RA nor CT."
+    }
+  ]
+}

@@ -62,3 +62,52 @@ Material value extraction from any user who issues a permit for the flash-swap r
 - [AuditVault #53124](https://github.com/Auditware/AuditVault/blob/main/findings/53124-attacker-can-perform-mev-by-providing-amountoutmin-0-for-all.md)
 - [Cantina Cork Dec 2024](https://cdn.cantina.xyz/reports/cantina_competition_cork_december2024.pdf)
 - Reduced FlashSwapRouter permit path from the finding quote (Cork PR 280 fixed)
+
+## Fix
+
+**Require the permit-swap caller to be the permit owner.** `FlashSwapRouter.swapRaforDs` now
+checks `msg.sender == user` before it consumes the permit. Storage layout and the rest of the
+reduction are unchanged. Cork shipped the same rule by dropping the `user` argument and
+binding the permit to `msg.sender`
+([commit 60ae32a](https://github.com/Cork-Technology/Depeg-swap/commit/60ae32ae897d47198f5d5f3a7c8b1e03dca5193c)
+for RA, [commit 6d55cca](https://github.com/Cork-Technology/Depeg-swap/commit/6d55ccab2073d4d91dbcc557c64b96544f9189f2)
+for DS, both in [PR 280](https://github.com/Cork-Technology/Depeg-swap/pull/280)).
+
+```diff
+     ) external returns (uint256 amountOut) {
+-        // Permit pulls allowance from user to this router.
++        require(msg.sender == user, "not permit owner"); // FIX: only the permit owner may submit
+         ra.permit(user, address(this), amount, deadline, rawRaPermitSig);
+         ra.transferFrom(user, address(this), amount);
+```
+
+**Why it stops the exploit.** The attack needs a third party to submit the victim's permit
+with `amountOutMin = 0` after dumping 50 RA. On the original router that swap clears and the
+victim receives 4.166 DS against a fair quote of 9.090 DS. With the fix the Attacker is not
+the permit owner, so `swapRaforDs` reverts with `not permit owner`. The revert unwinds the
+dump as well: the victim keeps 10 RA, the pool stays 100/100, and the attacker extracts no DS.
+The permit owner can still swap and still set `amountOutMin`.
+
+**Provenance.** Cantina recommended not allowing `amountOutMin` when any party can submit a
+permit swap. Cork instead required the caller to be the permit owner and kept `amountOutMin`.
+The Key info "Fix" row above describes the auditor's recommendation; the shipped change is
+the caller check. This reduction keeps the `user` parameter so the PoC's Attacker still
+compiles against the same selector, and adds `require(msg.sender == user)`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/53124-attacker-can-perform-mev-by-providing-amountoutmin-0-for-all.sol](patch/src/test/53124-attacker-can-perform-mev-by-providing-amountoutmin-0-for-all.sol);
+[test/53124-attacker-can-perform-mev-by-providing-amountoutmin-0-for-all_patch.sol](test/53124-attacker-can-perform-mev-by-providing-amountoutmin-0-for-all_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: victim RA taken; DS out 4.166 vs fair 9.090 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `not permit owner`; victim keeps 10 RA, pool stays 100/100 |
+| `test_patched_ownerPermitSwapStillWorks` (functionality) | PASS: owner receives the fair 9.090 DS; a min above the quote still reverts `InsufficientOutputAmount` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the `run()` call that now reverts.

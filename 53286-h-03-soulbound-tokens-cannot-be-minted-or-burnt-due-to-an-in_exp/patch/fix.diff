@@ -1,0 +1,11 @@
+--- a/test/53286-h-03-soulbound-tokens-cannot-be-minted-or-burnt-due-to-an-in.sol
++++ b/test/53286-h-03-soulbound-tokens-cannot-be-minted-or-burnt-due-to-an-in.sol
+@@ -126,7 +126,7 @@
+ 
+         //...
+         bool isSoulbound = getDocBoolValue(tokenId, IS_SOULBOUND_CID);
+-        require(!isSoulbound, "GameNFT: Token is soulbound"); // @> VULN: fires on mint (prevOwner==0) and burn (to==0) too, not only transfers -> soulbound tokens can never be minted or burnt
++        require(!isSoulbound || prevOwner == address(0) || to == address(0), "GameNFT: Token is soulbound"); // FIX: soulbound blocks transfers only; mint (prevOwner==0) and burn (to==0) still pass
+         //...
+ 
+         return super._update(to, tokenId, auth);

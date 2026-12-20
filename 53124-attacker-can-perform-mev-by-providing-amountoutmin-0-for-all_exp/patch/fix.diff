@@ -1,0 +1,11 @@
+--- a/test/53124-attacker-can-perform-mev-by-providing-amountoutmin-0-for-all.sol
++++ b/test/53124-attacker-can-perform-mev-by-providing-amountoutmin-0-for-all.sol
+@@ -155,7 +155,7 @@
+         bytes calldata rawRaPermitSig,
+         uint256 deadline
+     ) external returns (uint256 amountOut) {
+-        // Permit pulls allowance from user to this router.
++        require(msg.sender == user, "not permit owner"); // FIX: only the permit owner may submit
+         ra.permit(user, address(this), amount, deadline, rawRaPermitSig);
+         ra.transferFrom(user, address(this), amount);
+         ra.approve(address(amm), amount);

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mint the factory's minimum shares to address(0xdead)",
+  "summary": "`_depositMin` now deposits `minimumDepositAtCreation` with receiver `address(0xdead)`, as Peapods shipped. Those 1000 shares cannot be withdrawn, so the inflation loop never reaches 2 assets and 1 share.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/peapodsfinance/contracts/commit/b40bcd694175e3bbe9a4aadeadc08a308093aadd",
+    "note": "Sherlock H-2 recommended minting the minimum deposit to address(0xdead) instead of _msgSender(). Peapods shipped that change in AutoCompoundingPodLpFactory._depositMin (commit b40bcd6). The patch applies the same receiver change to the PoC Factory; _depositMinFixed is left as the original control helper."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/52747-h-2-vault-inflation-attack-in-autocompoundingpodlp-is-possib.sol",
+      "patched": "patch/src/test/52747-h-2-vault-inflation-attack-in-autocompoundingpodlp-is-possib.sol"
+    }
+  ],
+  "test": "test/52747-h-2-vault-inflation-attack-in-autocompoundingpodlp-is-possib_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with Panic(0x11): the 1000 minimum shares sit at 0xdead, the attacker holds 0 shares, and withdrawing 999 assets underflows"
+  },
+  "fix": {
+    "contract": "0x4f508453ef6c76a05208774dc81cb404fb400765",
+    "file": "test/52747-h-2-vault-inflation-attack-in-autocompoundingpodlp-is-possib.sol",
+    "line": 99,
+    "title": "Fix: the minimum shares are minted to 0xdead",
+    "text": "_depositMin still pulls 1000 assets from the caller, but deposit credits address(0xdead). The attacker receives 0 shares, so the later withdraw of 999 assets underflows and the inflation never starts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/52747-h-2-vault-inflation-attack-in-autocompoundingpodlp-is-possib.sol",
+      "line": 149,
+      "title": "Same attack: the factory minimum deposit is invoked",
+      "text": "run() starts as before. The attacker approves 1000 assets and calls _depositMin."
+    },
+    {
+      "contract": "0x4f508453ef6c76a05208774dc81cb404fb400765",
+      "file": "test/52747-h-2-vault-inflation-attack-in-autocompoundingpodlp-is-possib.sol",
+      "line": 99,
+      "title": "Fix: deposit credits 0xdead",
+      "text": "The 1000 shares are minted to address(0xdead). The attacker is not the receiver, so those shares cannot be withdrawn."
+    },
+    {
+      "contract": "0x11d3cd386ccaa6da4247d33eb54ccc2db9801c39",
+      "file": "test/52747-h-2-vault-inflation-attack-in-autocompoundingpodlp-is-possib.sol",
+      "line": 52,
+      "title": "The first deposit still mints 1000 shares 1:1",
+      "text": "totalSupply is 0, so shares equal the 1000 assets. They are credited to 0xdead, and the vault holds 1000 assets and 1000 shares."
+    },
+    {
+      "contract": "0x11d3cd386ccaa6da4247d33eb54ccc2db9801c39",
+      "file": "test/52747-h-2-vault-inflation-attack-in-autocompoundingpodlp-is-possib.sol",
+      "line": 77,
+      "title": "The 1-asset donation still raises totalAssets",
+      "text": "increase() plus the 1 asset transfer still run. totalAssets is 1001 and totalSupply is still 1000, because the dead shares were never withdrawn."
+    },
+    {
+      "contract": "0x11d3cd386ccaa6da4247d33eb54ccc2db9801c39",
+      "file": "test/52747-h-2-vault-inflation-attack-in-autocompoundingpodlp-is-possib.sol",
+      "line": 61,
+      "title": "Withdrawing 999 assets reverts",
+      "text": "The attacker asks to withdraw 999 assets as owner. balanceOf[attacker] is 0, so subtracting the 999 shares underflows with Panic(0x11). The vault keeps the 1000 dead shares and the victim is never deposited against."
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check the agent id the caller passes, not the unused id 0",
+  "summary": "`topOff` now requires `agent.agents(agentId) == msg.sender`. The registered agent at id 1 can redeem, so the 1000 AST leaves the vault and the PoC's `require(redeemReverted)` path is never taken.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md",
+    "note": "Pashov C-05 recommends passing the agent ID instead of the zero value. The PDF marks C-05 Resolved against fixes commit d2e1c2fb65d30591b41fd83771218f1445d1a8ef, but omo-protocol/omo-mvp is not public (GitHub 404), so the shipped topOff body could not be read. This patch applies the recommendation to the reduction: the vulnerable branch checks agents(agentId). Storage layout and the topOff(address,uint256) interface are unchanged. The control vault's useRealId path is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53316-c-05-the-users-are-not-able-to-redeem-their-funds-pashov-aud.sol",
+      "patched": "patch/src/test/53316-c-05-the-users-are-not-able-to-redeem-their-funds-pashov-aud.sol"
+    }
+  ],
+  "test": "test/53316-c-05-the-users-are-not-able-to-redeem-their-funds-pashov-aud_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "redeemed",
+    "label": "Reverts with redeemed: topOff pays the registered agent 1000 AST, so the PoC's expected UNAUTHORIZED_AGENT revert never happens"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/53316-c-05-the-users-are-not-able-to-redeem-their-funds-pashov-aud.sol",
+    "line": 50,
+    "title": "Fix: topOff checks agents(agentId)",
+    "text": "The vault is constructed with useRealId false, so this is the branch that used to read agents(0). It now reads agents(agentId). The caller passed 1, agents(1) is the caller, and the require succeeds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "Same setup: agent id 0 was never registered",
+      "text": "run() starts as before. agents(0) is the zero address and the caller is stored at id 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "1000 AST is deposited for the user",
+      "text": "The vault now holds the 1000 AST the registered agent is supposed to be able to redeem."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "The registered agent calls topOff with id 1",
+      "text": "The caller is agents(1). The patched vault uses that id instead of the constant 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/53316-c-05-the-users-are-not-able-to-redeem-their-funds-pashov-aud.sol",
+      "line": 50,
+      "title": "Fix: agents(1) is the caller",
+      "text": "require(agent.agents(agentId) == msg.sender) passes. The unused id 0 is no longer consulted."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/53316-c-05-the-users-are-not-able-to-redeem-their-funds-pashov-aud.sol",
+      "line": 55,
+      "title": "The vault pays the 1000 AST",
+      "text": "topOff transfers the vault's AST balance to the registered agent. The redeem the PoC expected to fail has succeeded."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "The PoC reverts because the redeem succeeded",
+      "text": "run() treats a successful topOff as revert(\"redeemed\"). The whole call is rolled back, so the 1000 AST is not left stuck in the vault."
+    }
+  ]
+}

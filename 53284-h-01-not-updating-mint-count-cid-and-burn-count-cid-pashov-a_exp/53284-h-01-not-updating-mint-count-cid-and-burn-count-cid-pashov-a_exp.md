@@ -94,3 +94,45 @@ In `_mintBatch` and `_burnBatch`, apply the same counter update the single-item 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/53284-h-01-not-updating-mint-count-cid-and-burn-count-cid-pashov-a.md
 - Pashov report: https://github.com/pashov/audits/blob/master/team/md/Gigaverse-security-review_2025-01-18.md
 - Audited commit named by the report: `0xgarnish/gigaverse-contracts@9ab59658213f842741f3451265659eee39138dcf` (`GameItems.sol`)
+
+## Fix
+
+**Update mint and burn counters on the batch paths.** `_mintBatch` now calls `_safeMint` for each id, so a batch runs the same `maxSupply` check and `MINT_COUNT_CID` write as `mint`. `_burnBatch` writes `BURN_COUNT_CID`. Storage layout, the external interface, and the PoC's `mintBatchFixed` helper are unchanged. This is the accounting the deployed `GameItems` uses: `mintBatch` goes through `_confirmMintBatch` → `_safeMint`, and `burnBatch` goes through `_confirmBurn` ([verified source](https://explorer.mainnet.abs.xyz/address/0x7619a1716bA419A8440fEcF98068A15457634c60?tab=contract)).
+
+```diff
+     function _mintBatch(address to, uint256[] memory ids, uint256[] memory amounts, bytes memory) internal {
+         for (uint256 i = 0; i < ids.length; ++i) {
+-            // @> VULN: batch mint credits balances but never writes MINT_COUNT_CID
+-            _credit(to, ids[i], amounts[i]);
+-            // FIX: docs[ids[i]][MINT_COUNT_CID] += amounts[i];
++            // FIX: same maxSupply check and MINT_COUNT_CID write as the single-mint path
++            _safeMint(to, ids[i], amounts[i]);
+         }
+     }
+
+     function _burnBatch(address from, uint256[] memory ids, uint256[] memory amounts) internal {
+         for (uint256 i = 0; i < ids.length; ++i) {
+             balanceOf[ids[i]][from] -= amounts[i];
+-            // BURN_COUNT_CID is intentionally not updated, matching the finding.
++            docs[ids[i]][BURN_COUNT_CID] += amounts[i];
+         }
+     }
+```
+
+**Why it stops the exploit.** `run()` still batch-mints 10 of id 1 against a cap of 10. The patched `_mintBatch` writes `MINT_COUNT_CID` to 10, so `minted()` returns 10. The later `mint` of 10 then computes `needed = 20`, which is above `maxSupply` 10, and reverts `NotEnoughSupply(20, 10)`. The whole `run()` rolls back: the holder has 0 items and 0 ITEM tokens, and the counter stays 0. On the original code the same run left the holder with 20 items and 20 ITEM tokens.
+
+**Provenance.** Pashov recommended adding `MINT_COUNT_CID` and `BURN_COUNT_CID` updates to the batch paths. The [report PDF](https://github.com/pashov/audits/blob/master/team/pdf/Gigaverse-security-review_2025-01-18.pdf) marks H-01 Resolved against fixes commit `e9cf5c47deb344a0e3dc770208502db8d4a10e31`. The GitHub repo `0xgarnish/gigaverse-contracts` is no longer public, so the patch follows the verified deployed `GameItems`: batch mint reuses `_safeMint`, and batch burn increments `BURN_COUNT_CID`. Routing through `_safeMint` also applies the `maxSupply` check that finding M-06 asked for.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53284-h-01-not-updating-mint-count-cid-and-burn-count-cid-pashov-a.sol](patch/src/test/53284-h-01-not-updating-mint-count-cid-and-burn-count-cid-pashov-a.sol); [test/53284-h-01-not-updating-mint-count-cid-and-burn-count-cid-pashov-a_patch.sol](test/53284-h-01-not-updating-mint-count-cid-and-burn-count-cid-pashov-a_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_stale_mint_count_lets_a_second_cap_through` (control, original code) | PASS: `mintBatch` leaves `MINT_COUNT` at 0; holder has 20 items and 20 ITEM tokens against a cap of 10 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `NotEnoughSupply(20, 10)`; holder has 0 items and 0 ITEM tokens |
+| `test_patched_batchMintAndBurnUpdateCounters` (functionality) | PASS: batch of 6 writes `MINT_COUNT` 6; a following mint of 4 fills the cap; mint or batch of 1 more reverts; `burnBatch` of 3 writes `BURN_COUNT` 3 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed `GameItems`. "Go to the fix" stops on the `_safeMint` supply check that now reverts the later mint.

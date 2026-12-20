@@ -115,6 +115,48 @@ The victim loses the assets behind every share they approved to the router. In t
 
 Redeem only for `msg.sender`, or require `msg.sender == owner` before `transferFrom`. Do not let the caller choose both the share owner and the asset receiver.
 
+## Fix
+
+**Redeem only the caller's own vault shares.** `OmoRouter.redeem` drops the caller-supplied `owner` and pulls shares from `msg.sender`. Storage layout is unchanged. The three-argument `redeem` is the interface honest users call; the four-argument selector is gone. `OmoRouterFixed` is left as the original control.
+
+```diff
+-    function redeem(uint256 vaultId, uint256 shares, address receiver, address owner) external returns (uint256 assets) {
++    function redeem(uint256 vaultId, uint256 shares, address receiver) external returns (uint256 assets) {
+         address vault = vaultOf[vaultId];
+         // Transfer shares from owner to router first
+-        // @> VULN: spends the router's allowance on `owner`; the caller does not have to be owner
+-        IOmoVault(vault).transferFrom(owner, address(this), shares);
++        // FIX: owner is the caller, so a stranger cannot spend another user's allowance
++        IOmoVault(vault).transferFrom(msg.sender, address(this), shares);
+         assets = IOmoVault(vault).release(shares, receiver);
+     }
+```
+
+The patched copy of the PoC's `Exploit` still sends the same four-argument `redeem` calldata. It goes through a one-function interface, because the patched router no longer declares that function:
+
+```diff
+-        assetsOut = router.redeem(VAULT_ID, VICTIM_ASSETS, msg.sender, address(victim));
++        assetsOut = IOmoRouterV1(address(router)).redeem(VAULT_ID, VICTIM_ASSETS, msg.sender, address(victim));
+```
+
+**Why it stops the exploit.** The attack needs `redeem` to accept a victim as `owner` and spend that victim's allowance. With the fix, the router has no function for the four-argument selector and no fallback. `run()` reverts with empty data. After the same victim setup is replayed, the victim still holds `1000e18` shares, the vault still holds `1000e18` assets, and the attacker still holds `0`. The owner can still call `redeem(1, 1000e18, owner)` and receive the `1000e18` assets.
+
+**Provenance.** Pashov H-01 recommends that `owner` be only `msg.sender` and drops the `owner` argument ([report](https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md)). The report's sample diff swaps the minus and plus `transferFrom` lines; the live code uses `owner`, so the patch uses `msg.sender`. The PDF marks H-01 Resolved against fixes commit `d2e1c2fb65d30591b41fd83771218f1445d1a8ef` of `omo-protocol/omo-mvp` (review commit `c52b6d39ec34f640533c4fd30310e1fba31f5f39`). That repository returns 404, so the shipped source cannot be inspected. The write-up Sources line says the audited Omo repository commit was not published with the finding; the report names both commits.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53319-h-01-anyone-can-redeem-from-users-and-take-the-funds-pashov.sol](patch/src/test/53319-h-01-anyone-can-redeem-from-users-and-take-the-funds-pashov.sol); [test/53319-h-01-anyone-can-redeem-from-users-and-take-the-funds-pashov_patch.sol](test/53319-h-01-anyone-can-redeem-from-users-and-take-the-funds-pashov_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_strangerRedeemsVictimShares` (control, original code) | PASS: attacker assets `0` → `1000e18`, victim shares `1000e18` → `0`, vault assets `0` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; after the same setup the four-argument call fails, victim shares stay `1000e18`, vault assets stay `1000e18`, attacker assets stay `0` |
+| `test_patched_ownerRedeemsOwnShares` (functionality) | PASS: a stranger's three-argument `redeem` fails and the shares stay; the owner then redeems `1000e18` assets |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed router. "Go to the fix" stops on the four-argument `redeem` call, which now reverts.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/53319-h-01-anyone-can-redeem-from-users-and-take-the-funds-pashov.md

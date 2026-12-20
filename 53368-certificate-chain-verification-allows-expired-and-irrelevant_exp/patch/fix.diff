@@ -1,0 +1,43 @@
+--- a/test/53368-certificate-chain-verification-allows-expired-and-irrelevant.sol
++++ b/test/53368-certificate-chain-verification-allows-expired-and-irrelevant.sol
+@@ -2,9 +2,9 @@
+ pragma solidity ^0.8.24;
+ 
+ /*  Automata DCAP X509ChainBase — Trail of Bits, February 2025.
+-    getCrl accepts any nonempty CRL. An expired platform CRL that does not
+-    list serial 0xDEAD still lets verifyCertChain return true, and the
+-    escrow pays 5 ETH. A current CRL that lists 0xDEAD pays nothing.
++    getCrl rejects a CRL whose crlExpiry is 0 or before block.timestamp.
++    A current CRL that lists 0xDEAD still fails, and the escrow pays
++    nothing. An unlisted serial on a current CRL still pays 5 ETH.
+ */
+ 
+ contract Usd {
+@@ -79,6 +79,7 @@
+     PcsDao public pcsDao;
+     error CrlNotFound(uint8 ca);
+     error CertNotFound(uint8 ca);
++    error CrlExpiredOrNotFound(uint8 ca);
+ 
+     constructor(PcsDao dao) {
+         pcsDao = dao;
+@@ -90,7 +91,7 @@
+ 
+     function _getPcsAttestationData(uint8 ca, bool crl) private view returns (bool valid, bytes memory ret) {
+         ret = pcsDao.getAttestedData(pcsDao.PCS_KEY(ca, crl));
+-        // @> VULN: a CRL is accepted whenever the bytes are nonempty; expiry and issuer are never checked
++        // FIX: nonempty bytes are not enough; the CRL must still be inside its validity window
+         valid = ret.length > 0;
+         if (!valid) {
+             if (crl) {
+@@ -99,6 +100,10 @@
+                 revert CertNotFound(ca);
+             }
+         }
++        // FIX: PCCSRouter PR #19: reject a CRL whose expiry is before block.timestamp
++        if (crl && (pcsDao.crlExpiry(ca) == 0 || block.timestamp > pcsDao.crlExpiry(ca))) {
++            revert CrlExpiredOrNotFound(ca);
++        }
+     }
+ }
+ 

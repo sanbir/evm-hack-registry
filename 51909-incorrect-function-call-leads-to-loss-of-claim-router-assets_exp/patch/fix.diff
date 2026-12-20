@@ -1,0 +1,13 @@
+--- a/test/51909-incorrect-function-call-leads-to-loss-of-claim-router-assets.sol
++++ b/test/51909-incorrect-function-call-leads-to-loss-of-claim-router-assets.sol
+@@ -128,8 +128,8 @@
+         amountWord = amount;
+         _increaseAllowanceIfNecessary(claimRouter, asset, amount);
+         allowanceWord = token.allowance(address(this), claimRouter);
+-        // @> VULN: repay calls request and pulls assets out of the claim router
+-        funds.requestTokenFromClaimRouter(asset, amount);
++        // FIX: repay pushes the blueprint's tokens to the claim router
++        funds.repayTokenToClaimRouter(asset, amount);
+         pulledWord = amount;
+         heldAfter = token.balanceOf(address(this));
+         routerLeft = token.balanceOf(claimRouter);

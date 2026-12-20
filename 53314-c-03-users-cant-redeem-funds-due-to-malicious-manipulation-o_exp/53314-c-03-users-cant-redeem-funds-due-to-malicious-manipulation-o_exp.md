@@ -67,6 +67,43 @@ Bob receives 40 after donating 20, so he keeps 20 that was not his redeem. `_tot
 
 Pull and forward `record.assets`, and subtract that amount from `_totalAssets`, as the report's diff shows.
 
+## Fix
+
+**Pull, pay, and subtract `record.assets` in `topOff`.** The vulnerable branch of `topOff` now uses the recorded redeem amount for the pull, the payout, and the `_totalAssets` subtraction. Storage layout and the external interface are unchanged. The control branch already used `record.assets`.
+
+```diff
+         if (!useRecord) {
+-            uint256 agentBalance = asset.balanceOf(msg.sender);
+-            // @> VULN: the whole agent balance, donation included, is swept and subtracted
+-            asset.transferFrom(msg.sender, address(this), agentBalance);
+-            asset.transfer(record.receiver, agentBalance);
+-            totalAssets -= agentBalance;
++            // FIX: a donation to the agent must not change the amount pulled or subtracted
++            uint256 assets = record.assets;
++            asset.transferFrom(msg.sender, address(this), assets);
++            asset.transfer(record.receiver, assets);
++            totalAssets -= assets;
+         } else {
+```
+
+**Why it stops the exploit.** Bob donates 20 onto the 20 the agent already holds, so the agent balance is 40. Patched `topOff` still pulls 20, pays Bob 20, and leaves `_totalAssets` at 20. The run then hits `require(bobReceived == 40 ether)` and reverts with `bob was not paid 40`. After the revert the vault still holds Alice's 20 and `_totalAssets` is still 40, so Alice can redeem.
+
+**Provenance.** Pashov C-03 recommends replacing `agentBalance` with `record.assets` on the two transfer lines ([report](https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md)). The PDF marks C-03 Resolved against fixes commit `d2e1c2fb65d30591b41fd83771218f1445d1a8ef`, but the GitHub trees named in the report return 404, so the shipped source cannot be inspected. The sample diff leaves `_totalAssets -= agentBalance` unchanged; taken literally that would still subtract the donated balance. The patch adopts the recommendation's intent and also subtracts `record.assets`. The write-up Remediation says the report's diff already subtracts that amount from `_totalAssets`; the report's C-03 diff does not show that line.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53314-c-03-users-cant-redeem-funds-due-to-malicious-manipulation-o.sol](patch/src/test/53314-c-03-users-cant-redeem-funds-due-to-malicious-manipulation-o.sol); [test/53314-c-03-users-cant-redeem-funds-due-to-malicious-manipulation-o_patch.sol](test/53314-c-03-users-cant-redeem-funds-due-to-malicious-manipulation-o_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: Bob paid 40, `_totalAssets` wiped, Alice's redeem reverts, 20 stays in the vault |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `bob was not paid 40`; vault still holds 20, `_totalAssets` still 40, Alice then redeems 20 |
+| `test_patched_topOffPaysRecordAndRedeemStillWorks` (functionality) | PASS: donation stays with the agent, Bob is paid 20, Alice redeems the remaining 20 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed vault. "Go to the fix" stops on the `transferFrom` that now pulls `record.assets`.
+
 ## How to reproduce
 
 ```bash

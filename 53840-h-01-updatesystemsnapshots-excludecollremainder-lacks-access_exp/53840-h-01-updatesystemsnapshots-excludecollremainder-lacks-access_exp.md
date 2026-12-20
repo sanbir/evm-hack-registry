@@ -67,6 +67,35 @@ Any address can change the collateral snapshot and then open a trove whose stake
 
 Require `msg.sender == liquidationOperations` before writing the snapshot.
 
+## Fix
+
+**Require LiquidationOperations to update the stake snapshot.** `updateSystemSnapshots_excludeCollRemainder` now reverts unless `msg.sender` is `liquidationOperations`. Storage layout and the external interface are unchanged. This is the access check Apollon's later TroveManager added ([df43ce19](https://github.com/blkswnStudio/ap/blob/df43ce19f126cdfcebdec6e6e699f3a0dc5fe93e/packages/contracts/contracts/TroveManager.sol)): the function starts with `_requireCallerIsBorrowerOpsOrRedemptionOpsOrLiquidationOps()`. This reduction models only `liquidationOperations`, which is the sole caller in `LiquidationOperations.batchLiquidateTroves`.
+
+```diff
+     function updateSystemSnapshots_excludeCollRemainder(CollRem[] calldata remainders) external {
+-        if (gated) require(msg.sender == liquidationOperations, "not liquidation");
++        require(msg.sender == liquidationOperations, "not liquidation");
+         uint256 excluded;
+```
+
+**Why it stops the exploit.** The stranger's first call is `mgr.updateSystemSnapshots_excludeCollRemainder` with remainder 99. The caller is the Exploit, not `liquidationOperations` (`0x1111`), so the new require reverts with `not liquidation` before the snapshot is written. Snapshot collateral stays 100, `openTrove` never runs, the stranger is paid 0, and the manager still holds the 1100 reward pot. On the original code the same run paid 1000 against a fair 100.
+
+**Provenance.** Recon H-01 recommended restricting the caller to LiquidationOperations ([finding](https://github.com/Auditware/AuditVault/blob/main/findings/53840-h-01-updatesystemsnapshots-excludecollremainder-lacks-access.md), [report](https://github.com/Recon-Fuzz/audits/blob/main/Apollon_Report.md)). The audited commit `9f2b059` left the function ungated. Apollon's later public source added the operations-caller helper already used by neighboring TroveManager functions. The protocol helper also allows BorrowerOperations and RedemptionOperations; those roles are not in this model, so the patch requires `liquidationOperations`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53840-h-01-updatesystemsnapshots-excludecollremainder-lacks-access.sol](patch/src/test/53840-h-01-updatesystemsnapshots-excludecollremainder-lacks-access.sol); [test/53840-h-01-updatesystemsnapshots-excludecollremainder-lacks-access_patch.sol](test/53840-h-01-updatesystemsnapshots-excludecollremainder-lacks-access_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_stranger_excludes_collateral_and_extracts` (control, original code) | PASS: paid 1000, fair 100, extra 900 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `not liquidation`; snapshot stays 100, stranger paid 0, pot still 1100 |
+| `test_patched_liquidationCanUpdateSnapshotsAndFairStakePays` (functionality) | PASS: a stranger still reverts; LiquidationOperations can refresh the snapshot; `openTrove(10)` stakes 10 and `claim` pays 100 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed manager. "Go to the fix" stops on the caller check that now reverts.
+
 ## How to reproduce
 
 ```bash

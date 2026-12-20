@@ -1,0 +1,32 @@
+--- a/test/53325-h-07-omooracle-wrong-use-of-uniswap-interface-to-get-pool-ad.sol
++++ b/test/53325-h-07-omooracle-wrong-use-of-uniswap-interface-to-get-pool-ad.sol
+@@ -1,12 +1,12 @@
+ // SPDX-License-Identifier: MIT
+ pragma solidity ^0.8.24;
+ 
+-/*  Omo — OmoOracle.getLiquidityAmounts reads the factory as the pool
++/*  Omo — patched OmoOracle.getLiquidityAmounts resolves the pool
+     (Pashov Audit Group, Omo 2025-01-25, H-07).
+-    SYNTHETIC, cheatcode-free. The blamed lines are copied from the report.
+-    Decimals are 18 on both sides. The factory answers slot0() with
+-    sqrtPrice 10<<96 (price 100e18). The position's real pool answers
+-    1<<96 (price 1e18). A borrow of the quoted amount pays 100e18. */
++    SYNTHETIC, cheatcode-free. getLiquidityAmounts calls
++    factory.getPool(token0, token1, fee) then slot0 on that pool.
++    The real pool answers 1<<96 (price 1e18). The factory still
++    answers 10<<96, but it is no longer used as the price. */
+ 
+ interface INonfungiblePositionManager {
+     function factory() external view returns (address);
+@@ -191,8 +191,9 @@
+             ,
+         ) = nftManager.positions(tokenId);
+         if (token0 == token1 && fee == 0) return (0, 0);
+-        // @> VULN: factory() is the factory, not the position's pool, so slot0 is the wrong price.
+-        IUniswapV3Pool pool = IUniswapV3Pool(nftManager.factory()); //Wrong pool address
++        // FIX: resolve the position's pool from token0, token1 and fee
++        address poolAddress = IUniswapV3Factory(nftManager.factory()).getPool(token0, token1, fee);
++        IUniswapV3Pool pool = IUniswapV3Pool(poolAddress);
+         (uint160 sqrtPriceX96,,,,,,) = pool.slot0();
+         (amount0, amount1) = LiquidityAmounts.getAmountsForLiquidity(
+             sqrtPriceX96,

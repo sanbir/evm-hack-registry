@@ -1,0 +1,63 @@
+--- a/test/53126-insufficient-slippage-protection-in-redeemearlylv-leads-to-m.sol
++++ b/test/53126-insufficient-slippage-protection-in-redeemearlylv-leads-to-m.sol
+@@ -106,7 +106,10 @@
+ 
+ struct RedeemEarlyParams {
+     uint256 amount; // LV to redeem
+-    uint256 amountOutMin; // ONLY protects RA
++    uint256 amountOutMin; // protects RA
++    uint256 ctAmountOutMin;
++    uint256 dsAmountOutMin;
++    uint256 paAmountOutMin;
+ }
+ 
+ struct RedeemEarlyResult {
+@@ -146,10 +149,15 @@
+         result.ctReceivedFromAmm = ctOut;
+         result.dsReceived = (DS_PER_LV * redeemParams.amount) / 1e18;
+ 
+-        // FIX: also require ctOut >= ctAmountOutMin (and DS/PA mins).
+-        if (result.raReceivedFromAmm < redeemParams.amountOutMin) { // @> VULN: only RA checked; CT/DS have no min
++        if (result.raReceivedFromAmm < redeemParams.amountOutMin) {
+             revert("InsufficientOutputAmount");
+         }
++        if (result.ctReceivedFromAmm < redeemParams.ctAmountOutMin) {
++            revert("InsufficientOutputAmount");
++        }
++        if (result.dsReceived < redeemParams.dsAmountOutMin) {
++            revert("InsufficientOutputAmount");
++        }
+ 
+         // Deliver assets to redeemer.
+         ra.transfer(msg.sender, result.raReceivedFromAmm);
+@@ -159,11 +167,19 @@
+ }
+ 
+ contract User {
+-    function redeem(VaultCore vault, uint256 amount, uint256 raMin)
++    function redeem(VaultCore vault, uint256 amount, uint256 raMin, uint256 ctMin, uint256 dsMin)
+         external
+         returns (RedeemEarlyResult memory)
+     {
+-        return vault.redeemEarlyLv(RedeemEarlyParams({amount: amount, amountOutMin: raMin}));
++        return vault.redeemEarlyLv(
++            RedeemEarlyParams({
++                amount: amount,
++                amountOutMin: raMin,
++                ctAmountOutMin: ctMin,
++                dsAmountOutMin: dsMin,
++                paAmountOutMin: 0
++            })
++        );
+     }
+ }
+ 
+@@ -220,7 +236,7 @@
+         // actually HIGHER than fair) — RA check passes, but CT is worse.
+         // Mirrors the report: ra still meets min while CT ratio is unfavorable.
+         uint256 raMin = 1 ether; // still meets fair RA floor (actually gets more)
+-        RedeemEarlyResult memory result = user.redeem(vault, 1 ether, raMin);
++        RedeemEarlyResult memory result = user.redeem(vault, 1 ether, raMin, fairCt, 1 ether);
+ 
+         actualRa = result.raReceivedFromAmm;
+         actualCt = result.ctReceivedFromAmm;

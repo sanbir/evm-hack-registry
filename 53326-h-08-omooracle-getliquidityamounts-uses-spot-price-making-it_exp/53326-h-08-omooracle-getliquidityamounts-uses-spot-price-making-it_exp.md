@@ -98,3 +98,40 @@ forge test -vv
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/53326-h-08-omooracle-getliquidityamounts-uses-spot-price-making-it.md
 - Pashov report (Omo, 2025-01-25): https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md
 - Quoted source: `OmoOracle.getLiquidityAmounts` as printed in that report. The client repository is not linked from the report; this file is the reduced synthetic.
+
+## Fix
+
+**Price `getLiquidityAmounts` from a 30-minute TWAP instead of `slot0`.** The oracle now calls `pool.observe([1800, 0])`, converts the TWAP tick to a sqrt price, and feeds that price to `LiquidityAmounts.getAmountsForLiquidity`. `getLiquidityAmounts` stays `view`, and `getPositionValue` still returns `amount0 + amount1`. This PoC's `Pool` had no `observe()`, so the patched copy adds a reduced observation whose time-weighted tick stays 0. This is the change Pashov H-08 recommended ([Omo security review](https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md)).
+
+```diff
+         IUniswapV3Pool pool = IUniswapV3Pool(nftManager.factory());
+-        // @> VULN: slot0 is the spot price, so a same-transaction swap changes the amounts
+-        (uint160 sqrtPriceX96,,,,,,) = pool.slot0();
++        // FIX: TWAP sqrt price over 1800s; a same-transaction swap cannot move it
++        uint32[] memory secondsAgos = new uint32[](2);
++        secondsAgos[0] = 1800;
++        secondsAgos[1] = 0;
++        (int56[] memory tickCumulatives,) = pool.observe(secondsAgos);
++        int24 twapTick = int24((tickCumulatives[1] - tickCumulatives[0]) / int56(1800));
++        // This reduction maps TWAP tick <= 0 to the fair sqrt price 2^96.
++        uint160 sqrtPriceX96 = twapTick <= 0 ? uint160(1 << 96) : uint160(uint256(1 << 96) * 2);
+         (amount0, amount1) = LiquidityAmounts.getAmountsForLiquidity(
+```
+
+**Why it stops the exploit.** The same `run()` still doubles `slot0` and asks the vault to borrow. The patched oracle ignores that spot write and prices the 1000-unit position from the TWAP, which stays at 2^96. The amount helper returns 500 and 500, the vault would mint 1000, and `require(minted == 2000, "inflated mint")` reverts. The run rolls back. The attacker receives 0 extra DEBT. An honest borrow at the fair price still mints 1000, and after the same spot move the patched `getPositionValue` still returns 1000.
+
+**Provenance.** Pashov H-08 recommends using a Time-Weighted Average Price instead of the Uniswap spot price. The [PDF](https://github.com/pashov/audits/blob/master/team/pdf/Omo-security-review_2025-01-25.pdf) marks H-08 Resolved against fixes commit `d2e1c2fb65d30591b41fd83771218f1445d1a8ef` of `omo-protocol/omo-mvp`. That repository returns 404, so the shipped source could not be inspected. The patch applies the recommendation to this reduction. The toy `TickMath` maps tick 0 to 2^97, so the oracle maps TWAP tick `<= 0` to the fair sqrt price 2^96 rather than calling `TickMath.getSqrtRatioAtTick`. `OmoOracleFixed` is left unchanged. The write-up Sources line says the client repository is not linked from the report; the report names both the review commit `c52b6d39ec34f640533c4fd30310e1fba31f5f39` and the fixes commit above. The write-up's illustrated constant sqrt price is this PoC's control path, not the finding's TWAP recommendation.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53326-h-08-omooracle-getliquidityamounts-uses-spot-price-making-it.sol](patch/src/test/53326-h-08-omooracle-getliquidityamounts-uses-spot-price-making-it.sol); [test/53326-h-08-omooracle-getliquidityamounts-uses-spot-price-making-it_patch.sol](test/53326-h-08-omooracle-getliquidityamounts-uses-spot-price-making-it_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_spot_price_mints_extra_debt` (control, original code) | PASS: mint 2000, extra 1000, caller received 1000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `inflated mint`; attacker DEBT 0; TWAP value after the spot double is 1000 |
+| `test_patched_honestBorrowStillMintsFairValue` (functionality) | PASS: fair amounts 500 and 500, honest mint 1000, value after the spot move still 1000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed oracle. "Go to the fix" stops on the `observe` call that now supplies the TWAP sqrt price.

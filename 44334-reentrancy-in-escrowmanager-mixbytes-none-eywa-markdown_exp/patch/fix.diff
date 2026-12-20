@@ -1,0 +1,42 @@
+--- a/test/44334-reentrancy-in-escrowmanager-mixbytes-none-eywa-markdown.sol
++++ b/test/44334-reentrancy-in-escrowmanager-mixbytes-none-eywa-markdown.sol
+@@ -46,11 +46,20 @@
+     mapping(uint256 => Lock) public locks;
+     mapping(address => uint256) public lockOf;
+     mapping(uint256 => uint256) public boosterValue;
++    uint256 private _reentrancyStatus;
++    mapping(uint256 => mapping(uint256 => bool)) private _boosterRemoved;
+ 
+     constructor(Collection _collection) {
+         collection = _collection;
+     }
+ 
++    modifier nonReentrant() {
++        require(_reentrancyStatus == 0, "reentrant");
++        _reentrancyStatus = 1;
++        _;
++        _reentrancyStatus = 0;
++    }
++
+     function openLock(address owner, uint256 escrowId, uint256 amount, uint256 coverage) external {
+         locks[escrowId] = Lock(amount, coverage, owner);
+         lockOf[owner] = escrowId;
+@@ -66,14 +75,16 @@
+         return L.amount * 100 / L.coverage;
+     }
+ 
+-    function deboost(uint256 escrowId, uint256[] calldata collectionTokenIds) external {
++    function deboost(uint256 escrowId, uint256[] calldata collectionTokenIds) external nonReentrant {
+         Lock storage L = locks[escrowId];
+         require(msg.sender == L.owner, "owner");
+         for (uint256 i = 0; i < collectionTokenIds.length; i++) {
+             uint256 id = collectionTokenIds[i];
+             uint256 boost = boosterValue[id];
+-            // @> VULN: safeTransferFrom callbacks before this id is removed from coverage, so a duplicate id is counted again
++            // FIX: a booster already removed from this lock cannot be counted again
++            require(!_boosterRemoved[escrowId][id], "removed");
+             collection.safeTransferFrom(address(this), L.owner, id);
++            _boosterRemoved[escrowId][id] = true;
+             if (L.coverage >= boost) {
+                 L.coverage -= boost;
+             } else {

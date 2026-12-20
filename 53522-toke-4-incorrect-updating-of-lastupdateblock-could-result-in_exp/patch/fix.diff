@@ -1,0 +1,26 @@
+--- a/test/53522-toke-4-incorrect-updating-of-lastupdateblock-could-result-in.sol
++++ b/test/53522-toke-4-incorrect-updating-of-lastupdateblock-could-result-in.sol
+@@ -105,14 +105,21 @@
+     function _updateReward(address account) internal override {
+         uint256 earnedRewards = 0;
+         rewardPerTokenStored = rewardPerToken();
+-        // @> VULN: lastUpdateBlock moves whenever rewardPerTokenStored > 0, even if totalSupply() is 0
+-        if (rewardPerTokenStored > 0) {
++        // FIX: queue the empty-window rewards when totalSupply is 0, even if the stored index is nonzero
++        if (totalSupply() > 0) {
+             if (account != address(0)) {
+                 lastUpdateBlock = lastBlockRewardApplicable();
+                 earnedRewards = earned(account);
+                 rewards[account] = earnedRewards;
+                 userRewardPerTokenPaid[account] = rewardPerTokenStored;
+             }
++        } else {
++            uint256 newRewards = (lastBlockRewardApplicable() - lastUpdateBlock) * rewardRate;
++            queuedRewards += newRewards;
++            lastUpdateBlock = lastBlockRewardApplicable();
++            if (account != address(0)) {
++                userRewardPerTokenPaid[account] = rewardPerTokenStored;
++            }
+         }
+         emit UserRewardUpdated(account, earnedRewards, rewardPerTokenStored, lastUpdateBlock);
+     }

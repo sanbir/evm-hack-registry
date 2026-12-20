@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Assign the elapsed day count to the outer daysSinceLastDeposit",
+  "summary": "`preview` now writes the capped elapsed days into the existing `daysSinceLastDeposit` instead of declaring a second variable. The 9965/10000 loop then runs, so two days mint 9930 of a 10000 stake.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/altcoinist-com/contracts/blob/master/src/StakingVault.sol",
+    "note": "Halborn recommended removing the inner `uint256` so `_deposit` assigns the outer `daysSinceLastDeposit`. The finding and the Halborn PDF in altcoinist-com/contracts record SOLVED with remediation hash 3a82adceeb2934e25b2996f2382b1294fc20afce, which is not in the public GitHub history. The published `src/StakingVault.sol` already assigns `daysSinceLastDeposit = Math.min(...)` without redeclaring it. The patch applies that same assignment to this PoC's `preview`."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/51786-incorrect-shares-calculation-due-to-shadowed-variable-halbor.sol",
+      "patched": "patch/src/test/51786-incorrect-shares-calculation-due-to-shadowed-variable-halbor.sol"
+    }
+  ],
+  "test": "test/51786-incorrect-shares-calculation-due-to-shadowed-variable-halbor_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no decay",
+    "label": "Reverts with no decay: two elapsed days mint 9930 of the 10000 stake, so the 70 extra shares are never recorded"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "file": "test/51786-incorrect-shares-calculation-due-to-shadowed-variable-halbor.sol",
+    "line": 23,
+    "title": "Fix: the elapsed days are written to the outer variable",
+    "text": "elapsedDays is 2, so the assignment stores 2 in the outer daysSinceLastDeposit. The later loop reads that 2 instead of the leftover 0."
+  },
+  "story": [
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/51786-incorrect-shares-calculation-due-to-shadowed-variable-halbor.sol",
+      "line": 22,
+      "title": "The elapsed check still runs",
+      "text": "Two days were passed in, so the if body executes as before."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/51786-incorrect-shares-calculation-due-to-shadowed-variable-halbor.sol",
+      "line": 23,
+      "title": "Fix: the outer day count becomes 2",
+      "text": "The inner uint256 is gone. The assignment writes 2 into the same daysSinceLastDeposit the loop will read."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/51786-incorrect-shares-calculation-due-to-shadowed-variable-halbor.sol",
+      "line": 26,
+      "title": "The outer variable is 2",
+      "text": "outerDays records 2. On the original code this store still saw 0."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/51786-incorrect-shares-calculation-due-to-shadowed-variable-halbor.sol",
+      "line": 29,
+      "title": "The decay loop now runs",
+      "text": "The loop bound is 2, so r is multiplied by 9965/10000 twice and becomes 9930."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/51786-incorrect-shares-calculation-due-to-shadowed-variable-halbor.sol",
+      "line": 34,
+      "title": "The mint is 9930 of the 10000 stake",
+      "text": "lastMinted records 9930 ether. The original path stored the full 10000 ether."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51786-incorrect-shares-calculation-due-to-shadowed-variable-halbor.sol",
+      "line": 73,
+      "title": "The no-decay check reverts",
+      "text": "run() requires minted == 10000 ether. The mint is 9930 ether, so it reverts with \"no decay\" and the 70 extra shares are never written."
+    }
+  ]
+}

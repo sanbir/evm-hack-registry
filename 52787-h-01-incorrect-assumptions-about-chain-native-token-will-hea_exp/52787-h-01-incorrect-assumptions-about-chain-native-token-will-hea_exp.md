@@ -67,6 +67,70 @@ Lenders are out 23.71 stable collateralized by 0.01 of a token worth 0.0629. The
 
 Do not hardcode an ETH-sized ante. Price the chain native token, or let governance set the ante and its maximum without assuming ETH.
 
+## Fix
+
+**Price the chain native token at its own rate in borrow and warn.** `borrow` books
+`msg.value * NATIVE_PRICE / 1e18` and `warn` sets `minStable` from the same native price
+(`629e16`). `DEFAULT_ANTE`, `CONSTRAINT_ANTE_MAX`, the storage layout, and the external
+interface are unchanged.
+
+```diff
+     function borrow() external payable {
+         require(msg.value == DEFAULT_ANTE, "ante");
+         require(DEFAULT_ANTE <= CONSTRAINT_ANTE_MAX, "cap");
+-        // @> VULN: books the chain native token at the ETH price, so the warn swap cannot clear it
+-        uint256 debt = msg.value * ETH_PRICE / 1e18;
++        // FIX: book the chain native token at its own price, not the ETH price
++        uint256 debt = msg.value * NATIVE_PRICE / 1e18;
+         anteOf[msg.sender] = msg.value;
+         debtOf[msg.sender] = debt;
+         stable.transfer(msg.sender, debt);
+     }
+
+     function warn(address borrower) external {
+         uint256 payout = anteOf[borrower] / 4;
+-        uint256 minStable = payout * ETH_PRICE / 1e18;
++        uint256 minStable = payout * NATIVE_PRICE / 1e18;
+         swapper.swap{value: payout}(minStable);
+     }
+```
+
+**Why it stops the exploit.** The run posts `0.01` native and checks that the booked debt is
+`23710000000000000000`. With the fix, `borrow` releases `62900000000000000` stable
+(`0.01 * 6.29`). `require(debtTaken == N, "debt")` reverts, the run is rolled back, the
+borrower pool still holds the `23.71` it was minted, and no ante is locked. `warn` would
+also clear: a quarter of the ante asks for `0.0025 * 6.29`, which the pool pays.
+
+**Provenance.** Shieldify H-01 recommends a governance function for the ante and max ante
+rather than hardcoding new values
+([report](https://github.com/shieldify-security/audits-portfolio-md/blob/main/StackingSalmon-Security-Review.md);
+the [PDF](https://github.com/shieldify-security/audits-portfolio/blob/main/reports/StackingSalmon-Security-Review.pdf)
+lists Fixes Review Commit `7360ac5340e328736944902f599d78bd2b35b364` and team response
+Fixed). `cryptovash/sammin-core` returns 404, so the shipped source could not be read. This
+reduction has no Factory, and `Exploit` deploys `Borrower`, so a constructor governor would
+be the attacker and `run()` never updates the ante. Unused setters would leave the
+ETH-priced quotes in place. The patch applies the recommendation's intent — stop treating
+the chain native token as ETH — by using `NATIVE_PRICE`, which the file already defines.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/52787-h-01-incorrect-assumptions-about-chain-native-token-will-hea.sol](patch/src/test/52787-h-01-incorrect-assumptions-about-chain-native-token-will-hea.sol);
+[test/52787-h-01-incorrect-assumptions-about-chain-native-token-will-hea_patch.sol](test/52787-h-01-incorrect-assumptions-about-chain-native-token-will-hea_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_eth_priced_warn_sticks_the_ante` (control, original code) | PASS: debt booked 23710000000000000000, ante stuck 10000000000000000, control out 62900000000000000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `debt`; pool keeps 23710000000000000000, attacker holds 0 |
+| `test_patched_borrowAndWarnStillWork` (functionality) | PASS: 0.01 native borrows 62900000000000000; warn swap pays 15725000000000000 and leaves 0.0075 native |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed borrower. "Go to the fix" stops on the debt line that now uses the
+native price.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,13 @@
+--- a/test/52747-h-2-vault-inflation-attack-in-autocompoundingpodlp-is-possib.sol
++++ b/test/52747-h-2-vault-inflation-attack-in-autocompoundingpodlp-is-possib.sol
+@@ -95,8 +95,8 @@
+     function _depositMin() external {
+         asset.transferFrom(msg.sender, address(this), minimumDepositAtCreation);
+         asset.approve(address(vault), minimumDepositAtCreation);
+-        // @> VULN: the dead shares are minted to the caller, so they can be withdrawn
+-        vault.deposit(minimumDepositAtCreation, msg.sender);
++        // FIX: mint the minimum shares to a dead address so they cannot be withdrawn
++        vault.deposit(minimumDepositAtCreation, address(0xdead));
+     }
+ 
+     function _depositMinFixed(address dead) external {

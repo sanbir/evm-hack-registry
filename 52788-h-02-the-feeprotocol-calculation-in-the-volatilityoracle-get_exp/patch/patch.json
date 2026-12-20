@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Decode Kodiak feeProtocol as two 16-bit basis-point fields",
+  "summary": "`_getPoolMetadata` splits `feeProtocol` into `uint16` halves and subtracts `fee * bps / 10000` from each gamma. With `229379500` that is 3500 bps on both sides, so a 3000 pool fee stores gamma 1950 and 1950, IV stays 2757, and a healthy 20,000 position is not liquidated.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/StackingSalmon-Security-Review.md",
+    "note": "Shieldify H-02 recommends using the entire uint32 feeProtocol and treating each decoded half as basis points, not a Uniswap V3 denominator. The team marked the finding Fixed, but cryptovash/sammin-core is no longer public (GitHub 404, no Wayback copy), so the shipped source could not be retrieved. The patch applies the recommendation as fee - fee * uint16(bps) / 10000 on each half, matching Kodiak/Pancake V3's 16-bit packing of 229379500 as 3500 and 3500. Layout, interface, and VolatilityOracleFixed are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/52788-h-02-the-feeprotocol-calculation-in-the-volatilityoracle-get.sol",
+      "patched": "patch/src/test/52788-h-02-the-feeprotocol-calculation-in-the-volatilityoracle-get.sol"
+    }
+  ],
+  "test": "test/52788-h-02-the-feeprotocol-calculation-in-the-volatilityoracle-get_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "healthy on buggy price",
+    "label": "Reverts with healthy on buggy price: gamma is 1950, IV is 2757, collateral stays marked at 20,000, and the borrower keeps all 10 tokens"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/52788-h-02-the-feeprotocol-calculation-in-the-volatilityoracle-get.sol",
+    "line": 66,
+    "occurrence": 3,
+    "title": "Fix: gamma0 subtracts the 3500 bps protocol share",
+    "text": "The low 16 bits of 229379500 are 3500. gamma0 becomes 3000 - 3000 * 3500 / 10000 = 1950, the LP share of the 3000 pool fee. The old fee / (feeProtocol % 16) path is gone."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/52788-h-02-the-feeprotocol-calculation-in-the-volatilityoracle-get.sol",
+      "line": 167,
+      "title": "Same attack: a borrower posts 10 collateral against 15,000 debt",
+      "text": "run() starts as before. Spot is 2,000, so the collateral is worth 20,000. The 80% liquidation threshold is 18,750."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/52788-h-02-the-feeprotocol-calculation-in-the-volatilityoracle-get.sol",
+      "line": 169,
+      "title": "liquidate still reads the volatility oracle",
+      "text": "Borrower.liquidate calls _getPoolMetadata and then getPrices, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/52788-h-02-the-feeprotocol-calculation-in-the-volatilityoracle-get.sol",
+      "line": 66,
+      "occurrence": 3,
+      "title": "gamma0 is also 1950",
+      "text": "The low 16 bits are 3500 bps as well. 3000 * 3500 / 10000 is 1050, so gamma0 is 1950 instead of 2750."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/52788-h-02-the-feeprotocol-calculation-in-the-volatilityoracle-get.sol",
+      "line": 67,
+      "occurrence": 3,
+      "title": "Fix: gamma1 is the 65% LP share, 1950",
+      "text": "The high 16 bits of 229379500 are 3500 bps. gamma1 becomes 3000 - 3000 * 3500 / 10000 = 1950, not the 3000 left by the 4-bit shift."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/52788-h-02-the-feeprotocol-calculation-in-the-volatilityoracle-get.sol",
+      "line": 119,
+      "title": "The marked price stays 20,000",
+      "text": "With both gammas at 1950, iv equals ivFair (2757). getPrices returns 20,000 * 2757 / 2757 = 20,000."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/52788-h-02-the-feeprotocol-calculation-in-the-volatilityoracle-get.sol",
+      "line": 128,
+      "title": "20,000 is not below the 18,750 threshold",
+      "text": "require(buggyValue < threshold) fails with healthy on buggy price. The liquidation is rolled back and the borrower keeps the 10 collateral tokens."
+    }
+  ]
+}

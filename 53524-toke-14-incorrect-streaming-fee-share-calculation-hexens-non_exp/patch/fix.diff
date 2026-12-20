@@ -1,0 +1,30 @@
+--- a/test/53524-toke-14-incorrect-streaming-fee-share-calculation-hexens-non.sol
++++ b/test/53524-toke-14-incorrect-streaming-fee-share-calculation-hexens-non.sol
+@@ -36,14 +36,14 @@
+         useProfit = useProfit_;
+     }
+ 
+-    function _calculateSharesToMintFeeCollection(uint256 feeBps, uint256 assets, uint256 supply)
++    function _calculateSharesToMintFeeCollection(uint256 feeBps, uint256 amountForFee, uint256 assets, uint256 supply)
+         internal
+         pure
+         returns (uint256)
+     {
+-        // @> VULN: fee assets are totalAssets times the fee bps, not the profit
+-        uint256 feeAssets = assets * feeBps / FEE_DIVISOR;
+-        return feeAssets * supply / (assets - feeAssets);
++        // FIX: fee assets are amountForFee (profit) times the fee bps, not totalAssets
++        uint256 feeAssets = amountForFee * feeBps / FEE_DIVISOR;
++        return (feeAssets * supply + (assets - feeAssets) - 1) / (assets - feeAssets);
+     }
+ 
+     function _mint(address to, uint256 shares) internal {
+@@ -68,7 +68,7 @@
+             uint256 den = (assets * FEE_DIVISOR) - fees;
+             streamingFeeShares = (fees * currentTotalSupply + den - 1) / den;
+         } else {
+-            streamingFeeShares = _calculateSharesToMintFeeCollection(streamingFeeBps, assets, currentTotalSupply);
++            streamingFeeShares = _calculateSharesToMintFeeCollection(streamingFeeBps, profit, assets, currentTotalSupply);
+         }
+         _mint(sink, streamingFeeShares);
+         return streamingFeeShares;

@@ -83,6 +83,84 @@ Bob receives 43.75 reward tokens instead of the 50 he receives when nobody claim
 
 When YBT is claimed out of the PT, stop paying that balance a private reward on top of a full YT share, or accrue the external rewards on the YBT that actually remains in the PT and socialize them. The control's no-early-claim path pays 50 to each holder.
 
+## Fix
+
+**Share YT rewards by remaining YBT worth, not raw YT supply.** `updateIndex` now divides each reward leg by `ptYbt`, the YBT still held by the PT, and `accrueUserReward` pays `ytBalance - ybtBalance` (YT minus YBT already claimed). `claimYbt` accrues at the pre-claim share before the YBT leaves. Storage layout of the original mappings is unchanged; the public functions keep the same signatures. This is the Cantina recommendation ([Napier v2 contest report](https://cdn.cantina.xyz/reports/cantina_competition_napier_february2025.pdf)): split rewards by the YBT amount the YT is worth, versus the YBT the PT still holds.
+
+```diff
+-    function updateIndex(uint256 index_, uint256 ytSupply_, uint256 totalAccrued)
++    function updateIndex(uint256 index_, uint256 ybtShares_, uint256 totalAccrued)
+         internal
+         pure
+         returns (uint256 newIndex, uint256 lostReward)
+     {
+-        if (ytSupply_ == 0) return (index_, totalAccrued);
+-        // @> VULN: the index is totalAccrued / ytSupply, so YBT already claimed out of the PT still earns a private reward
+-        newIndex = index_ + FixedPointMathLib.divWad(totalAccrued, ytSupply_);
+-        lostReward = totalAccrued - FixedPointMathLib.mulWad(ytSupply_, newIndex - index_);
++        if (ybtShares_ == 0) return (index_, totalAccrued);
++        // FIX: divide by the YBT still held by the PT, the YBT amount the outstanding YT is worth
++        newIndex = index_ + FixedPointMathLib.divWad(totalAccrued, ybtShares_);
++        lostReward = totalAccrued - FixedPointMathLib.mulWad(ybtShares_, newIndex - index_);
+     }
+
+-    function accrueUserReward(address account, uint256 index_, uint256 ytBal) internal {
++    function accrueUserReward(address account, uint256 index_, uint256 rewardShares) internal {
+         UserReward memory prev = users[account];
+-        uint256 accrued = FixedPointMathLib.mulWad(ytBal, index_ - prev.userIndex);
++        uint256 accrued = FixedPointMathLib.mulWad(rewardShares, index_ - prev.userIndex);
+         users[account].accrued = prev.accrued + accrued;
+         users[account].userIndex = index_;
+     }
+
+     function distribute(uint256 totalAccrued) external {
+-        (uint256 newIndex,) = updateIndex(index, ytSupply, totalAccrued);
++        (uint256 newIndex,) = updateIndex(index, ptYbt, totalAccrued);
+         index = newIndex;
+         reward.mint(address(this), totalAccrued);
+     }
+
+     function accrue(address account) external {
+-        accrueUserReward(account, index, ytBalance[account]);
++        accrueUserReward(account, index, _rewardShares(account));
+     }
+
+     function claimYbt(address account, uint256 amount) external {
+         require(ptYbt >= amount, "ybt");
++        // Accrue at the pre-claim share: claiming YBT reduces the YBT this YT is worth.
++        accrueUserReward(account, index, _rewardShares(account));
++        require(_rewardShares(account) >= amount, "shares");
+         ptYbt -= amount;
+         ybtBalance[account] += amount;
+         require(ybt.transfer(account, amount), "ybt out");
+     }
+
++    /// YBT the account's YT is still worth: unclaimed yield plus principal, equal to
++    /// ytBalance minus YBT already claimed. Constant until this account claims.
++    function _rewardShares(address account) internal view returns (uint256) {
++        return ytBalance[account] - ybtBalance[account];
++    }
++
+```
+
+**Why it stops the exploit.** After the first 50 is still split 25 / 25, Alice claims 25 YBT and her reward share falls from 50 to 25 while the PT holds 75. The next 37.5 is divided by 75, so Alice accrues 12.5 and Bob accrues 25. Alice's claimed YBT still earns 12.5 privately, and both holders are owed 50. `run()` then hits `require(alicePaid == 56.25 ether, "alice")` and reverts, so neither payout sticks. The no-early-claim path still pays 50 to each holder.
+
+**Provenance.** The finding's recommended mitigation is the source of this change. Napier acknowledged the issue and did not ship a code fix. The contest judge wrote that the expanded share `unclaimed + YT/scale` would need a global holder update; Pendle's YT accounting shows the same share is constant until that holder claims, so the patch uses the claimed-YBT balance this model already stores. The recommendation's second worked example labels both rows "Bob"; the 8.33 + 50/3 row is Alice.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53034-wrong-reward-distribution-formula-yt-holders-can-get-more-re.sol](patch/src/test/53034-wrong-reward-distribution-formula-yt-holders-can-get-more-re.sol); [test/53034-wrong-reward-distribution-formula-yt-holders-can-get-more-re_patch.sol](test/53034-wrong-reward-distribution-formula-yt-holders-can-get-more-re_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_alice_receives_56_25_and_bob_43_75` (control, original code) | PASS: Alice 56.25, Bob 43.75 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `alice`; replay of the same steps pays 50 and 50 |
+| `test_patched_noEarlyClaimAndFirstLegStillWork` (honest path) | PASS: no early claim pays 50 each; first leg still credits 25 each |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed book. "Go to the fix" stops on the second `updateIndex` division, which now uses the 75 YBT left in the PT.
+
 ## How to reproduce
 
 ```bash

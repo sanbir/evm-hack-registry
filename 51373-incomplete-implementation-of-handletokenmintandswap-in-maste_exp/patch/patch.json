@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mint the decoded TokenMintAndSwap amount to the recipient",
+  "summary": "`HandleTokenMintAndSwap` now sets `credited` to the decoded amount and mints that amount to the recipient. A payload that names 1,000 tokens credits 1,000 and the user balance becomes 1,000, so the handler no longer returns success with the mint dropped.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://www.halborn.com/audits/entangle-labs/entangle-trillion",
+    "note": "Halborn recommended implementing the missing TokenMintAndSwap handler logic after the decode. Entangle marked the finding Not Applicable because the related codebase was deprecated; no shipped fix commit was found, and Entangle-Protocol/entangle-lsd-protocol currently returns 404. This reduction models the event as (recipient, amount) and the missing action as a mint. The patch applies that mint on MasterSpotter, matching the file's FixedSpotter control, which is left unchanged. The swap half of the event name is not in this reduction. The write-up Remediation snippet shows credited = 0; the PoC source returns token.balanceOf(recipient), which is 0 until the mint runs."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/51373-incomplete-implementation-of-handletokenmintandswap-in-maste.sol",
+      "patched": "patch/src/test/51373-incomplete-implementation-of-handletokenmintandswap-in-maste.sol"
+    }
+  ],
+  "test": "test/51373-incomplete-implementation-of-handletokenmintandswap-in-maste_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "credited",
+    "label": "Reverts with credited: the handler mints 1,000 to the user, so the PoC's require(credited == 0) fails and the dropped-mint marker is never written"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/51373-incomplete-implementation-of-handletokenmintandswap-in-maste.sol",
+    "line": 47,
+    "title": "Fix: the decoded 1,000 is minted to the recipient",
+    "text": "HandleTokenMintAndSwap now mints credited (1,000 ether) to the recipient named in the payload. The user balance is 1,000 ether and the handler returns 1,000 ether instead of the unminted balance 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/51373-incomplete-implementation-of-handletokenmintandswap-in-maste.sol",
+      "line": 98,
+      "title": "Same run: the spotter handles the event",
+      "text": "run() still calls HandleTokenMintAndSwap with a payload that names the user and 1,000 tokens."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/51373-incomplete-implementation-of-handletokenmintandswap-in-maste.sol",
+      "line": 44,
+      "title": "The recipient is recorded",
+      "text": "seenUser is set to the address named in the payload, as on the original handler."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/51373-incomplete-implementation-of-handletokenmintandswap-in-maste.sol",
+      "line": 47,
+      "title": "Fix: the 1,000 tokens are minted",
+      "text": "token.mint credits the recipient with the decoded amount. The user named in the payload now holds the 1,000 tokens the event described, and the handler returns 1000000000000000000000."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51373-incomplete-implementation-of-handletokenmintandswap-in-maste.sol",
+      "line": 99,
+      "title": "The handler still records the decoded 1,000",
+      "text": "seenAmount is 1000000000000000000000. The amount was decoded, as before."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51373-incomplete-implementation-of-handletokenmintandswap-in-maste.sol",
+      "line": 100,
+      "title": "The dropped-mint check then reverts",
+      "text": "seenUser is the user. credited is 1000000000000000000000, so require(credited == 0, \"credited\") reverts and the harm marker is never minted to the sink."
+    }
+  ]
+}

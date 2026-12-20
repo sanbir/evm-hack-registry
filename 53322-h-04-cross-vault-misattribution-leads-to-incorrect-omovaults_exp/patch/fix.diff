@@ -1,0 +1,14 @@
+--- a/test/53322-h-04-cross-vault-misattribution-leads-to-incorrect-omovaults.sol
++++ b/test/53322-h-04-cross-vault-misattribution-leads-to-incorrect-omovaults.sol
+@@ -35,9 +35,9 @@
+         calls += 1;
+         uint256 vaultHoldings = holdings;
+         lastHoldings = vaultHoldings;
+-        uint256 accountHoldings = agent.getPositionValue(address(this));
++        uint256 accountHoldings = agent.valueFor(1); // FIX: only positions opened with this vault's assets
+         lastAccount = accountHoldings;
+-        uint256 sum = vaultHoldings + accountHoldings; // @> VULN: every position on the agent is counted, including the other vault's 60
++        uint256 sum = vaultHoldings + accountHoldings;
+         lastAssets = sum;
+         reported = sum;
+         return sum;

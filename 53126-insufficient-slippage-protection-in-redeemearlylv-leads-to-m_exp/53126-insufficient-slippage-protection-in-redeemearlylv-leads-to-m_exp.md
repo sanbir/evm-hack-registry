@@ -56,6 +56,67 @@ sequenceDiagram
 
 MEV extraction from early LV redeemers; incomplete slippage surface on multi-asset exit.
 
+## Fix
+
+**Floor CT and DS on redeemEarlyLv, not only RA.** `RedeemEarlyParams` gains `ctAmountOutMin`,
+`dsAmountOutMin` and `paAmountOutMin`. After the existing RA check, `redeemEarlyLv` reverts
+`InsufficientOutputAmount` when CT or DS is below the caller's floor. Storage layout is unchanged
+(the vault only holds immutables). This is the fix Cork shipped
+([commit 70d4d02](https://github.com/Cork-Technology/Depeg-swap/commit/70d4d0253d476c34fea3377e67911cf05aa3de7b)
+in [PR 280](https://github.com/Cork-Technology/Depeg-swap/pull/280)).
+
+```diff
+     uint256 amountOutMin; // protects RA
++    uint256 ctAmountOutMin;
++    uint256 dsAmountOutMin;
++    uint256 paAmountOutMin;
+ ...
+         if (result.raReceivedFromAmm < redeemParams.amountOutMin) {
+             revert("InsufficientOutputAmount");
+         }
++        if (result.ctReceivedFromAmm < redeemParams.ctAmountOutMin) {
++            revert("InsufficientOutputAmount");
++        }
++        if (result.dsReceived < redeemParams.dsAmountOutMin) {
++            revert("InsufficientOutputAmount");
++        }
+```
+
+**Why it stops the exploit.** The attacker still swaps 50 RA into the 100/100 pool, leaving
+150 RA and 66.666666666666666667 CT. The user's 1% withdrawal then returns 1.5 RA and
+0.666666666666666666 CT. The RA floor of 1 RA still passes. The patched call also carries a
+1 CT floor, so `ctReceivedFromAmm < ctAmountOutMin` reverts with `InsufficientOutputAmount`.
+The LV burn and the AMM withdrawal roll back: the user keeps 1 LV and receives neither RA nor CT.
+An unskewed redeem with the same 1 RA / 1 CT / 1 DS floors still pays 1 RA + 1 CT.
+
+**Provenance.** Cantina finding 53126 recommended these min-out parameters; the report marks
+the issue Fixed in PR 280. Cork added the three fields and the CT/DS/PA checks in commit
+70d4d02. The live check sums `ctReceivedFromAmm + ctReceivedFromVault` and also floors PA.
+This reduction has no vault-held CT and no PA leg, so the patch checks CT from the AMM and DS,
+and keeps `paAmountOutMin` on the struct unused. The PoC user previously could only pass an RA
+floor; the patched `User.redeem` forwards the fair CT and DS floors so the recorded run uses
+the new checks.
+
+**Verified with Foundry.** The patched copy is
+[patch/src/test/53126-insufficient-slippage-protection-in-redeemearlylv-leads-to-m.sol](patch/src/test/53126-insufficient-slippage-protection-in-redeemearlylv-leads-to-m.sol).
+[test/53126-insufficient-slippage-protection-in-redeemearlylv-leads-to-m_patch.sol](test/53126-insufficient-slippage-protection-in-redeemearlylv-leads-to-m_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 53126-insufficient-slippage-protection-in-redeemearlylv-leads-to-m_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: skewed redeem pays 1.5 RA and 0.666666666666666666 CT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `InsufficientOutputAmount`; user keeps 1 LV, RA and CT stay 0 |
+| `test_patched_unskewedRedeemPaysFairBasket` (honest redeem) | PASS: unskewed redeem pays 1 RA + 1 CT and burns the 1 LV |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the CT floor check, where
+0.666666666666666666 CT is below the 1 CT minimum.
+
 ## Sources
 
 - [AuditVault #53126](https://github.com/Auditware/AuditVault/blob/main/findings/53126-insufficient-slippage-protection-in-redeemearlylv-leads-to-m.md)

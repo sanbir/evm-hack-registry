@@ -1,0 +1,15 @@
+--- a/test/53445-relocking-through-mfdbaseclaimbounty-leads-to-accounting-err.sol
++++ b/test/53445-relocking-through-mfdbaseclaimbounty-leads-to-accounting-err.sol
+@@ -95,8 +95,11 @@
+ 
+     function claimBounty(address _user, bool) external returns (uint256 amount) {
+         amount = locked[_user];
+-        _beforeWithdrawExpiredLocks(amount);
+         bool _isRelock = !autoRelockDisabled[_user];
++        // Withdraw from the gauge only when the lock is not being relocked
++        if (!_isRelock) {
++            _beforeWithdrawExpiredLocks(amount);
++        }
+         if (_isRelock) {
+             stakeLogic(amount, _user);
+         }

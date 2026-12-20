@@ -79,6 +79,45 @@ The liquidator receives 10 collateral tokens. Their fair value is 20,000 against
 
 Split `feeProtocol` into `uint16` halves and subtract `fee * bps / 10000` from each gamma, instead of `fee / (feeProtocol % 16)` and `fee / (feeProtocol >> 4)`.
 
+## Fix
+
+**Decode Kodiak `feeProtocol` as two 16-bit basis-point fields.** `_getPoolMetadata` unpacks the low and high `uint16` halves and subtracts `fee * bps / 10000` from each gamma. Storage layout, the external interface, and the control contract `VolatilityOracleFixed` are unchanged. Shieldify recommended treating the decoded halves as basis points; the team's repository is no longer public, so this patch follows that recommendation.
+
+```diff
+         uint24 g0 = fee;
+         uint24 g1 = fee;
+-        unchecked {
+-            // @> VULN: feeProtocol is 3500 bps in each 16-bit half, but this divides by a 4-bit Uniswap denominator
+-            if (feeProtocol % 16 != 0) g0 -= uint24(fee / (feeProtocol % 16));
+-            if (feeProtocol >> 4 != 0) g1 -= uint24(fee / (feeProtocol >> 4));
+-        }
++        // FIX: Kodiak packs feeProtocol as two uint16 basis-point fields (low = token0, high = token1)
++        uint16 fee0 = uint16(feeProtocol);
++        uint16 fee1 = uint16(feeProtocol >> 16);
++        g0 -= uint24(uint256(fee) * fee0 / 10_000);
++        g1 -= uint24(uint256(fee) * fee1 / 10_000);
+         gamma0 = g0;
+         gamma1 = g1;
+```
+
+**Why it stops the exploit.** `feeProtocol` 229379500 is 3500 bps in each half. The patched decoder stores gamma 1950 and 1950, so IV is 2757 rather than 3348. `getPrices` marks the 10 collateral at 20,000, which is above the 18,750 threshold. `liquidate` reverts with `healthy on buggy price`, `run()` rolls back, and the liquidator seizes nothing.
+
+**Provenance.** Shieldify H-02 ([StackingSalmon review](https://github.com/shieldify-security/audits-portfolio-md/blob/main/StackingSalmon-Security-Review.md)) asks to use the entire `uint32` and to treat each decoded half as basis points, not a Uniswap denominator. The report records the team response as Fixed. `cryptovash/sammin-core` returns 404 and has no Wayback copy, so the shipped source could not be checked. The patch implements the recommendation with Kodiak's 16-bit packing (`uint16(feeProtocol)` and `feeProtocol >> 16`) and a 10,000 denominator, which is how 229379500 encodes 35% and 35%.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/52788-h-02-the-feeprotocol-calculation-in-the-volatilityoracle-get.sol](patch/src/test/52788-h-02-the-feeprotocol-calculation-in-the-volatilityoracle-get.sol); [test/52788-h-02-the-feeprotocol-calculation-in-the-volatilityoracle-get_patch.sol](test/52788-h-02-the-feeprotocol-calculation-in-the-volatilityoracle-get_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_buggy_iv_liquidates_healthy_borrower` (control, original code) | PASS: gamma 2750 and 3000, IV 3348, 10 collateral seized, marked value below 18,750 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `healthy on buggy price`; liquidator holds 0 collateral |
+| `test_patched_gammaPricingAndHealthyLiquidation` (oracle still works) | PASS: gamma 1950 and 1950, IV 2757, marked value 20,000, healthy `liquidate` reverts, borrower keeps 10 collateral |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed oracle. "Go to the fix" stops on line 66 after gamma0 is 1950.
+
 ## How to reproduce
 
 ```bash

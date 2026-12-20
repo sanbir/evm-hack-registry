@@ -1,0 +1,13 @@
+--- a/test/53324-h-06-omooracle-incorrect-token-decimals-handling-in-getusdva.sol
++++ b/test/53324-h-06-omooracle-incorrect-token-decimals-handling-in-getusdva.sol
+@@ -82,8 +82,8 @@
+         int256 price = priceFeed.latestAnswer(token);
+         uint8 decimals = priceFeed.decimals();
+         uint256 normalizedPrice = uint256(price) * 1e18 / 10 ** decimals;
+-        // @> VULN: divides by 1e18, not by 10**token.decimals(); non-18-decimal amounts are mis-scaled
+-        return (amount * normalizedPrice) / 1e18;
++        uint8 tokenDecimals = MockToken(token).decimals();
++        return (amount * normalizedPrice) / 10 ** tokenDecimals;
+     }
+ }
+ 

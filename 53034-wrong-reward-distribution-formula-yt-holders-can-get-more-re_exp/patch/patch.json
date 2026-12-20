@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Share YT rewards by remaining YBT worth, not raw YT supply",
+  "summary": "`updateIndex` now divides each reward leg by the YBT still held by the PT, and `accrueUserReward` pays `ytBalance - claimed YBT`. After Alice claims 25 YBT her share of the next 37.5 is 12.5, Bob's is 25, and the 12.5 her claimed YBT earns privately brings both holders to 50.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_competition_napier_february2025.pdf",
+    "note": "Cantina finding 53034 recommends splitting rewards by unclaimed YBT yield plus YT/exchangeRate, i.e. the YBT the YT is worth, versus the YBT still in the PT. Napier acknowledged the finding and shipped no code fix; the contest judge argued the expanded formula needs a global holder update. Pendle's YT docs show the same share is constant until the holder claims, so the patch tracks claimed YBT already stored in ybtBalance and uses ytBalance - ybtBalance as the share. Layout of the original mappings is unchanged; claimYbt accrues at the pre-claim share before the YBT leaves."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53034-wrong-reward-distribution-formula-yt-holders-can-get-more-re.sol",
+      "patched": "patch/src/test/53034-wrong-reward-distribution-formula-yt-holders-can-get-more-re.sol"
+    }
+  ],
+  "test": "test/53034-wrong-reward-distribution-formula-yt-holders-can-get-more-re_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "alice",
+    "label": "Reverts with alice: both holders are owed 50, so the exploit's 56.25 check fails and neither payout sticks"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/53034-wrong-reward-distribution-formula-yt-holders-can-get-more-re.sol",
+    "line": 94,
+    "occurrence": 4,
+    "title": "Fix: the second leg divides by the 75 YBT left in the PT",
+    "text": "After Alice claims 25 YBT the PT holds 75. The patched index adds 37.5 / 75 = 0.5, and Alice's reward share is now 25 rather than 50, so she accrues 12.5 of this leg and Bob accrues 25."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53034-wrong-reward-distribution-formula-yt-holders-can-get-more-re.sol",
+      "line": 169,
+      "title": "Same run: the first 50 rewards are distributed",
+      "text": "Alice and Bob each hold 50 of the 100 YT. Nobody has claimed YBT, so each reward share is still 50 and the PT still holds 100 YBT."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/53034-wrong-reward-distribution-formula-yt-holders-can-get-more-re.sol",
+      "line": 94,
+      "occurrence": 1,
+      "title": "The first index update still splits 50 / 50",
+      "text": "divWad(50, 100) adds 0.5. Each 50-share balance accrues 25. The first leg is unchanged because no YBT has left the PT."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53034-wrong-reward-distribution-formula-yt-holders-can-get-more-re.sol",
+      "line": 173,
+      "title": "Alice claims 25 YBT out of the PT",
+      "text": "claimYbt first accrues Alice at her current share, then records the 25 claimed YBT. Her reward share falls from 50 to 25. The PT is left holding 75 YBT."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/53034-wrong-reward-distribution-formula-yt-holders-can-get-more-re.sol",
+      "line": 94,
+      "occurrence": 4,
+      "title": "Fix: 37.5 is divided by the remaining 75 YBT",
+      "text": "The second leg adds 0.5 to the index. Alice's share of 25 accrues 12.5 and Bob's share of 50 accrues 25, matching the YBT each position is still worth."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53034-wrong-reward-distribution-formula-yt-holders-can-get-more-re.sol",
+      "line": 178,
+      "title": "Alice is still credited the private 12.5",
+      "text": "The 25 claimed YBT earns 12.5 on the side, as a plain YBT holder would. Combined with 25 from the first leg and 12.5 from the second, Alice is owed 50."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53034-wrong-reward-distribution-formula-yt-holders-can-get-more-re.sol",
+      "line": 184,
+      "title": "The 56.25 check reverts",
+      "text": "alicePaid is 50, not 56.25, so require(..., \"alice\") reverts and the payouts roll back. Bob is not left with 43.75."
+    }
+  ]
+}

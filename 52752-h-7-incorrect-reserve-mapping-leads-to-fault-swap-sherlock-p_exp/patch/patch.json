@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Sort _t0 and _t1 so they match Uniswap V2 reserve order",
+  "summary": "`_getSwapAmt` now sorts `_t0` and `_t1` by address before reading `getReserves()`, as Peapods shipped. Slot 0 is then the lower token's reserve, so a swap of the higher token uses the 10-token reserve and sizes 90.63 instead of 500.63.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/peapodsfinance/contracts/commit/61c876273d99a79c2462f9c23a25babf5f2f2fc3",
+    "note": "Sherlock H-7 recommended remapping the reserve tuple after sortTokens. Peapods instead sorted the token arguments at the top of AutoCompoundingPodLp._getSwapAmt (commit 61c8762, 'process protocol fees once, token ordering'): `(_t0, _t1) = _t0 < _t1 ? (_t0, _t1) : (_t1, _t0);`. The patch applies only that sort to the PoC Pod; the commit's protocol-fee reorder is a different change and is left out. Later underflow guards in the live formula are also left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/52752-h-7-incorrect-reserve-mapping-leads-to-fault-swap-sherlock-p.sol",
+      "patched": "patch/src/test/52752-h-7-incorrect-reserve-mapping-leads-to-fault-swap-sherlock-p.sol"
+    }
+  ],
+  "test": "test/52752-h-7-incorrect-reserve-mapping-leads-to-fault-swap-sherlock-p_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no excess dump",
+    "label": "Reverts with no excess dump: the sorted swap is 90.63, the pair still holds 10 high tokens, and the pod keeps its 1000"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/52752-h-7-incorrect-reserve-mapping-leads-to-fault-swap-sherlock-p.sol",
+    "line": 86,
+    "title": "Fix: _t0 and _t1 are sorted before the reserve pick",
+    "text": "compound() still passes the high token as _t0. The new sort swaps the arguments so _t0 is the lower address, matching getReserves(). _swapT == _t0 is then false, so the formula uses _r1, the 10-token high reserve, and returns 90.63 instead of 500.63."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/52752-h-7-incorrect-reserve-mapping-leads-to-fault-swap-sherlock-p.sol",
+      "line": 136,
+      "title": "Same attack: the pod compounds a 1000 token high balance",
+      "text": "run() starts exactly as before. The pair is 1,000,000 of the lower token and 10 of the higher token, and _t0 is the higher address."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/52752-h-7-incorrect-reserve-mapping-leads-to-fault-swap-sherlock-p.sol",
+      "line": 98,
+      "title": "getSwapAmt is asked for the high token",
+      "text": "compound() still passes _t0 equal to the high token and _swapT equal to the high token."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/52752-h-7-incorrect-reserve-mapping-leads-to-fault-swap-sherlock-p.sol",
+      "line": 86,
+      "title": "Fix: the two tokens are sorted by address",
+      "text": "high > low, so _t0 becomes the low token and _t1 the high token. From here _swapT == _t0 is false."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/52752-h-7-incorrect-reserve-mapping-leads-to-fault-swap-sherlock-p.sol",
+      "line": 44,
+      "title": "getReserves still returns the low reserve in slot 0",
+      "text": "Uniswap V2 order is unchanged: slot 0 is 1,000,000 and slot 1 is 10. The sort makes that order match _t0/_t1."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/52752-h-7-incorrect-reserve-mapping-leads-to-fault-swap-sherlock-p.sol",
+      "line": 88,
+      "title": "The formula now uses the 10 token high reserve",
+      "text": "_swapT is the high token and _t0 is now the low token, so _r is _r1 = 10. The square-root amount is 90.63, the fair zap."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/52752-h-7-incorrect-reserve-mapping-leads-to-fault-swap-sherlock-p.sol",
+      "line": 101,
+      "title": "The excess-dump check reverts",
+      "text": "buggyAmt equals fairAmt (90.63), so require(buggyAmt > fairAmt + 400 ether) reverts with no excess dump. The transfer never runs: the pair still holds 10 high tokens and the pod still holds 1000."
+    }
+  ]
+}

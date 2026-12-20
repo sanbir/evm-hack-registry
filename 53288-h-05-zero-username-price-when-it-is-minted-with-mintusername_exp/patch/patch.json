@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse mintUsername while the name-table price is unset",
+  "summary": "`mintUsername` now reads `getMintPrice()` and reverts with `Mint price not set` when that value is 0, then requires `msg.value` to cover the name-table price. `setMintPrice` writes that table so an honest caller can still mint after the manager sets a non-zero price. The zero-value call that previously minted `alice` for free now reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://explorer.mainnet.abs.xyz/address/0x57E8994e2Ac2e49974b0aE685C15b468d1C09259?tab=contract",
+    "note": "Pashov recommended that GigaNameNFT and AccountSystem both read the AccountSystem table. The PDF marks H-05 Resolved against fixes commit e9cf5c47deb344a0e3dc770208502db8d4a10e31; the GitHub repo 0xgarnish/gigaverse-contracts is no longer public. The deployed GigaNameNFT still reads its own table, but adds setMintPrice, getMintPrice, and require(price > 0, \"Mint price not set\") before the payment check. Live reads: GigaNameNFT.getMintPrice() is 0 and AccountSystem.mintPrice() is 0.005 ETH, so the zero-price guard is what currently blocks a free public mint. This patch applies that guard and the name-table setter to the reduction. The deployed mintUsername also takes a signature and refunds excess ETH; those later interface changes are left out so the PoC Exploit still compiles. The reduction has no MANAGER_ROLE, so setMintPrice is unrestricted like AccountSystem.setMintPrice."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53288-h-05-zero-username-price-when-it-is-minted-with-mintusername.sol",
+      "patched": "patch/src/test/53288-h-05-zero-username-price-when-it-is-minted-with-mintusername.sol"
+    }
+  ],
+  "test": "test/53288-h-05-zero-username-price-when-it-is-minted-with-mintusername_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Mint price not set",
+    "label": "Reverts with Mint price not set: alice is not minted and the protocol still holds 0 wei"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/53288-h-05-zero-username-price-when-it-is-minted-with-mintusername.sol",
+    "line": 66,
+    "title": "Fix: mintUsername reverts because the name-table price is 0",
+    "text": "getMintPrice() still reads the GigaNameNFT table, which the constructor never writes, so price is 0. require(price > 0) reverts with Mint price not set. confirmMint never runs, alice is not assigned, and no ETH is taken."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53288-h-05-zero-username-price-when-it-is-minted-with-mintusername.sol",
+      "line": 155,
+      "title": "Same attack: the listed username price is 0.005 ETH",
+      "text": "run() starts as before. AccountSystem.mintPrice() returns 5000000000000000 wei."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53288-h-05-zero-username-price-when-it-is-minted-with-mintusername.sol",
+      "line": 156,
+      "title": "The name-NFT table still stores 0",
+      "text": "The constructor set the AccountSystem price only. The GigaNameNFT table cell for ETH_MINT_PRICE_CID is still 0."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53288-h-05-zero-username-price-when-it-is-minted-with-mintusername.sol",
+      "line": 157,
+      "title": "Attacker still calls mintUsername with no ETH",
+      "text": "mintUsername(attacker, \"alice\") is sent with msg.value 0, the same call that minted for free on the original code."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53288-h-05-zero-username-price-when-it-is-minted-with-mintusername.sol",
+      "line": 66,
+      "title": "Fix: a zero name-table price reverts the mint",
+      "text": "require(price > 0) fails with Mint price not set. The username is not assigned and the attacker receives nothing."
+    }
+  ]
+}

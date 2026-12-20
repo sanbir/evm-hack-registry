@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Spend only the caller's shares in OmoRouter.transferFrom",
+  "summary": "`OmoRouter.transferFrom` drops the caller-supplied `from` and forwards `msg.sender` into the vault, as Pashov recommended. A victim's standing approval of the router can no longer be spent by another caller; the old four-argument selector is gone, so the PoC's steal call reverts.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md",
+    "note": "Pashov H-02 recommends removing `from` from OmoRouter.transferFrom and calling IOmoVault.transferFrom(msg.sender, to, amount). The PDF marks H-02 Resolved at fixes-review commit d2e1c2fb65d30591b41fd83771218f1445d1a8ef of omo-protocol/omo-mvp, but that repository is not public (GitHub 404), so the shipped source could not be inspected. The patch applies the recommendation to this PoC. OmoRouterFixed in the original file is left unchanged. Because the patched router no longer has the four-argument function, the patched Exploit reaches the old selector through IOmoRouterV1, so it still sends the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53320-h-02-the-transferfrom-in-omoroutersol-has-approval-vulnerabi.sol",
+      "patched": "patch/src/test/53320-h-02-the-transferfrom-in-omoroutersol-has-approval-vulnerabi.sol"
+    }
+  ],
+  "test": "test/53320-h-02-the-transferfrom-in-omoroutersol-has-approval-vulnerabi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the steal call: the victim keeps 1000 shares and the router allowance is unused"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/53320-h-02-the-transferfrom-in-omoroutersol-has-approval-vulnerabi.sol",
+    "line": 106,
+    "title": "Fix: the four-argument transferFrom no longer exists",
+    "text": "The exploit still sends transferFrom(1, victim, attacker, 1000), the same selector and arguments as in the vulnerable run. The patched OmoRouter only has transferFrom(uint256,address,uint256), so no function matches and the call reverts with empty data. The mint and the victim's approval are rolled back with run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53320-h-02-the-transferfrom-in-omoroutersol-has-approval-vulnerabi.sol",
+      "line": 104,
+      "title": "Same attack: the victim is minted 1000 shares",
+      "text": "run() starts exactly as before. The vault credits the victim with 1000 shares."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53320-h-02-the-transferfrom-in-omoroutersol-has-approval-vulnerabi.sol",
+      "line": 105,
+      "title": "The victim still approves the router",
+      "text": "The victim grants the router a 1000-share allowance, the standing approval a user makes so the router can move their own shares."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/53320-h-02-the-transferfrom-in-omoroutersol-has-approval-vulnerabi.sol",
+      "line": 28,
+      "title": "The router is allowed to spend the victim",
+      "text": "allowance[victim][router] becomes 1000. That approval is still required for an honest transferFrom by the victim."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53320-h-02-the-transferfrom-in-omoroutersol-has-approval-vulnerabi.sol",
+      "line": 106,
+      "title": "The attacker still calls the old four-argument selector",
+      "text": "The exploit sends transferFrom(1, victim, attacker, 1000). On the original router that call spent the victim's allowance."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53320-h-02-the-transferfrom-in-omoroutersol-has-approval-vulnerabi.sol",
+      "line": 106,
+      "title": "Fix: the steal call reverts",
+      "text": "The patched router has no four-argument transferFrom and no fallback, so the call reverts with empty data. run() reverts with it. The victim is not drained and the 1000-share allowance is not spent."
+    }
+  ]
+}

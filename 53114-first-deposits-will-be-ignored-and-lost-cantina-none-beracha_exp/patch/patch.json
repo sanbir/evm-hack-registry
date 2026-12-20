@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Seed depositCount from the genesis deposit count",
+  "summary": "`deposit` now raises `depositCount` to `genesisCount` before enqueueing, matching Berachain's genesis initialization of the deposit counter. The first post-genesis deposit is stored at the next free index, so genesis index 0 is left intact and `run()` reverts on `not overwritten`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/berachain/beacon-kit/commit/3ae16e4b180a2974f6d032e9223890ca17d2e43b",
+    "note": "Cantina recommended setting the Deposit contract's depositCount to the next expected index at genesis, and recorded the finding as fixed in 3ae16e4b. That commit's 80094 eth-genesis writes depositCount slot 0 to 0x27 (39), matching 39 genesis deposits. Local networks later run `beacond genesis set-deposit-storage` (beacon-kit #2402 / merge 74518b19), which writes the same slot from len(genesis deposits). DepositContract.deposit() itself was not changed. This PoC seeds genesis after the vault is constructed, so the patched deposit() raises depositCount to genesisCount on the first live deposit. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53114-first-deposits-will-be-ignored-and-lost-cantina-none-beracha.sol",
+      "patched": "patch/src/test/53114-first-deposits-will-be-ignored-and-lost-cantina-none-beracha.sol"
+    }
+  ],
+  "test": "test/53114-first-deposits-will-be-ignored-and-lost-cantina-none-beracha_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not overwritten",
+    "label": "Reverts with not overwritten: genesis index 0 keeps its pubkey, the 1 ETH is not locked, and run() requires the overwrite"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/53114-first-deposits-will-be-ignored-and-lost-cantina-none-beracha.sol",
+    "line": 72,
+    "title": "Fix: depositCount starts at genesisCount before enqueue",
+    "text": "Genesis already occupies index 0, so genesisCount is 1 while depositCount is still 0. The patched deposit() writes depositCount = 1, then enqueue stores the new pubkey at index 1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53114-first-deposits-will-be-ignored-and-lost-cantina-none-beracha.sol",
+      "line": 95,
+      "title": "Same deposit: 1 ETH under a new validator pubkey",
+      "text": "run() still approves the vault and calls deposit(NEWKEY, 1 ether). Genesis index 0 still holds GENESIS and 32 ETH."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/53114-first-deposits-will-be-ignored-and-lost-cantina-none-beracha.sol",
+      "line": 68,
+      "title": "The deposit contract pulls the 1 ETH",
+      "text": "transferFrom still moves 1 ETH from the depositor into the vault, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/53114-first-deposits-will-be-ignored-and-lost-cantina-none-beracha.sol",
+      "line": 72,
+      "title": "Fix: depositCount is raised to genesisCount",
+      "text": "depositCount is 0 and genesisCount is 1, so the live counter becomes 1. The next enqueue uses that index."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53114-first-deposits-will-be-ignored-and-lost-cantina-none-beracha.sol",
+      "line": 52,
+      "title": "enqueue writes the new pubkey at index 1",
+      "text": "The store writes NEWKEY at index 1. Genesis index 0 still holds GENESIS."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53114-first-deposits-will-be-ignored-and-lost-cantina-none-beracha.sol",
+      "line": 98,
+      "title": "run() requires the overwrite and reverts",
+      "text": "deposits(0) still returns GENESIS, so require(pubkey == NEWKEY, \"not overwritten\") reverts and the 1 ETH transfer is rolled back."
+    }
+  ]
+}

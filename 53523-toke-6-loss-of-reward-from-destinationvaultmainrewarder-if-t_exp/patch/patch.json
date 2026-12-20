@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep an emptied destination on the debt report queue",
+  "summary": "`_manageQueuesForDestination` no longer pops a zero-balance destination from `debtReportQueue`, as Tokemak shipped for TOKE-6. The next `updateDebtReporting` still sees it, claims the 250 of unclaimed rewarder balance, and adds it to `totalIdle`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Tokemak/v2-core-pub/commit/b381a68352489b6ed41ae828f14e7b5030996c14",
+    "note": "Hexens recommended claiming the rewarder balance and updating totalIdle before removing the destination. Tokemak instead stopped popping the destination from debtReportQueue when its share balance hits zero (commit b381a683, 'fix(toke-6): Update debt report queue'; public tree Tokemak/v2-core-pub). Later _updateDebtReporting pops the head, claims MainRewarder rewards, and re-adds the destination only if shares remain. The patch applies that queue change to the reduction. Hexens' claim-before-remove path is left as the PoC's existing claimBeforeRemove control, not the shipped fix."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53523-toke-6-loss-of-reward-from-destinationvaultmainrewarder-if-t.sol",
+      "patched": "patch/src/test/53523-toke-6-loss-of-reward-from-destinationvaultmainrewarder-if-t.sol"
+    }
+  ],
+  "test": "test/53523-toke-6-loss-of-reward-from-destinationvaultmainrewarder-if-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "popped",
+    "label": "Reverts with popped: the emptied destination stays on debtReportQueue, so the run's check that the queue is empty fails and the 250 is not dropped"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 132,
+    "title": "Fix: the emptied destination stays on the debt queue",
+    "text": "After the full exit, destBalance is 0. The patched _manageQueuesForDestination still pops withdrawalQueue, but it no longer pops debtReportQueue. The destination remains queued so the next updateDebtReporting can claim the 250 the rewarder still holds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "Same run: load 250 of accrued rewards",
+      "text": "run() starts as before. The destination is queued and the rewarder holds 250 for the auto pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "Rebalance the destination balance to zero",
+      "text": "flashRebalanceOut clears destBalance and runs the transfer hook, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 120,
+      "title": "The stake is still withdrawn with claim false",
+      "text": "The transfer hook still calls rewarder.withdraw with claim false. The 250 stays in the rewarder; the fix does not change that hook."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 132,
+      "title": "Fix: only the withdrawal queue drops the destination",
+      "text": "withdrawalQueue pops the destination. debtReportQueue is left alone, so the destination is still queued for the next debt report."
+    },
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "The run's empty-queue check reverts",
+      "text": "require(debtReportQueue.length() == 0) fails with popped. The whole run is rolled back, so the 250 is never stranded off the reporting queue."
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+--- a/test/51986-execution-fee-might-not-be-refunded-to-subaccounts-when-upda.sol
++++ b/test/51986-execution-fee-might-not-be-refunded-to-subaccounts-when-upda.sol
+@@ -70,15 +70,15 @@
+     function updateOrder(uint256 receivedWnt) external {
+         require(wnt.transferFrom(sub, address(this), receivedWnt), "deposit");
+         executionFee += receivedWnt;
+-        // top-up is called with executionFee 0, so the new deposit is not refunded
+-        _autoTopUp(0);
++        // FIX: pass the wrapped native just deposited so the top-up refunds it
++        _autoTopUp(receivedWnt);
+     }
+ 
+     function _autoTopUp(uint256 executionFeeArg) internal {
+         uint256 nativeTokensUsed = GAS_SPENT + executionFeeArg;
+         uint256 amount = CAP;
+         if (nativeTokensUsed < amount) amount = nativeTokensUsed;
+-        // @> VULN: executionFee argument is 0, so the refund omits the deposit
++        // FIX: executionFeeArg is the deposit, so the refund includes it
+         refunded = amount; require(wnt.transfer(sub, amount), "refund");
+     }
+ }

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a booster that deboost already removed from the lock",
+  "summary": "deboost() is nonReentrant and records each booster id as removed from the lock. A duplicate id, even after the holder sends the NFT back, reverts `removed` instead of subtracting coverage again.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/EYWA/DAO/README.md#4-reentrancy-in-escrowmanager",
+    "note": "MixBytes marks finding 4 Fixed in eywa-dao commit 4f2b045c507ec910a963cc516e0bc36b183a15cc. The GitLab repo is private; the deployed EscrowManager at 0xdCa5d16ac3708658ECc971d3AeE5d5CD6e5E1faD on Arbitrum shows the shipped deboost: nonReentrant, a pre-check that each id is still in _s_boostersByTokenId, then _modifyBoost which transferFroms and then removes the id (remove reverts NonExistentToken if it is already gone). The PoC reduction has no booster set, so the patch adds nonReentrant plus a per-lock removed flag that makes the second use of the same id revert. MixBytes recommended CEI, a reentrancy guard, and transfers that skip the receiver callback; the protocol shipped the guard and the membership remove."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44334-reentrancy-in-escrowmanager-mixbytes-none-eywa-markdown.sol",
+      "patched": "patch/src/test/44334-reentrancy-in-escrowmanager-mixbytes-none-eywa-markdown.sol"
+    }
+  ],
+  "test": "test/44334-reentrancy-in-escrowmanager-mixbytes-none-eywa-markdown_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "removed",
+    "label": "Reverts with removed: coverage stays 100, votes stay 100e18, booster 1 remains in the escrow"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/44334-reentrancy-in-escrowmanager-mixbytes-none-eywa-markdown.sol",
+    "line": 86,
+    "occurrence": 8,
+    "title": "Fix: the second use of booster 1 reverts",
+    "text": "The first loop pass removes booster 1 and drops coverage from 100 to 75. The holder still sends the NFT back. On the second pass, deboost sees that booster 1 was already removed and reverts with removed, so coverage is not subtracted again. The revert unwinds the whole deboost: coverage stays 100 and votes stay 100e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "Same attack: the lock starts at 100e18 votes",
+      "text": "run() reads votes before deboost, exactly as in the vulnerable run. Amount is 100e18 and coverage is 100, so votes are 100e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "The id list still repeats booster 1",
+      "text": "Four entries, all id 1. The holder still plans to send that NFT back on every receipt."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "deboost is called with the duplicate ids",
+      "text": "The holder is the lock owner, so the owner check still passes. nonReentrant lets this outer call through."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/44334-reentrancy-in-escrowmanager-mixbytes-none-eywa-markdown.sol",
+      "line": 86,
+      "occurrence": 1,
+      "title": "The first transfer still callbacks the holder",
+      "text": "Booster 1 is still on the lock, so the first safeTransferFrom runs. The holder sends NFT 1 back to the escrow, as before."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/44334-reentrancy-in-escrowmanager-mixbytes-none-eywa-markdown.sol",
+      "line": 86,
+      "occurrence": 8,
+      "title": "Fix: the duplicate id is already removed",
+      "text": "The second pass sees _boosterRemoved[1][1] and reverts removed. Coverage is not subtracted again, and the revert restores the lock to 100 coverage and 100e18 votes."
+    }
+  ]
+}

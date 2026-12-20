@@ -1,0 +1,13 @@
+--- a/test/53114-first-deposits-will-be-ignored-and-lost-cantina-none-beracha.sol
++++ b/test/53114-first-deposits-will-be-ignored-and-lost-cantina-none-beracha.sol
+@@ -66,6 +66,10 @@
+ 
+     function deposit(bytes32 pubkey, uint256 amount) external {
+         ethToken.transferFrom(msg.sender, address(this), amount);
++        // FIX: genesis already occupies indexes 0..genesisCount-1, so the live
++        // counter must start at genesisCount before the first post-genesis deposit.
++        uint256 genesisCount = store.genesisCount();
++        if (depositCount < genesisCount) depositCount = genesisCount;
+         store.enqueue(depositCount, pubkey, amount);
+         depositCount += 1;
+     }

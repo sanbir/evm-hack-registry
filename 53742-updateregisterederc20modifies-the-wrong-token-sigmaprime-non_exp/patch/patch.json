@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Look up the token id from token_address before writing oracle and LTV",
+  "summary": "`updateRegisteredErc20` now reads `tokenIdOf[token_address]` and writes the oracle and LTV at that id. An update that names GOLD changes GOLD; DUST keeps price 1e18 and LTV 50%, so a borrow of 1 DUST pays 0.5 USDi.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/gfx-labs/ip-contracts/commit/c48442e43838f609320cafe5dc001c2e3671578e",
+    "note": "Sigma Prime INT-01 recommends retrieving the token id from token_address and using it in place of _tokensRegistered. The report marks the issue resolved in commit b447c19; on the GitHub mirror that hash is an unrelated 2022-10-22 'week 17' commit. The VaultController change that implements the recommendation is the 2022-10-19 'Audit revision' c48442e: uint256 tokenId = _tokenAddress_tokenId[token_address], then both stores index tokenId. The patch applies that lookup to this PoC's tokenIdOf mapping. The synthetic Vault never had the protocol's pre-existing 'token is not registered' require, so that check is left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53742-updateregisterederc20modifies-the-wrong-token-sigmaprime-non.sol",
+      "patched": "patch/src/test/53742-updateregisterederc20modifies-the-wrong-token-sigmaprime-non.sol"
+    }
+  ],
+  "test": "test/53742-updateregisterederc20modifies-the-wrong-token-sigmaprime-non_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DUST did not receive the new oracle",
+    "label": "Reverts with DUST did not receive the new oracle: GOLD is updated, DUST stays at price 1 and LTV 50%, and the 1000 USDi never leaves"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "file": "test/53742-updateregisterederc20modifies-the-wrong-token-sigmaprime-non.sol",
+    "line": 77,
+    "title": "Fix: the id comes from token_address",
+    "text": "updateRegisteredErc20 is called with GOLD. tokenIdOf[GOLD] is 1, so the new oracle and LTV are written to id 1. DUST is id 2 and is not touched."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "GOLD is registered as id 1",
+      "text": "Oracle price 500e18, LTV 50%. _tokensRegistered becomes 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "DUST is registered as id 2",
+      "text": "Oracle price 1e18, LTV 50%. _tokensRegistered is now 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "The vault is funded with 1000 USDi",
+      "text": "This is the balance a mis-priced borrow could transfer out."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "The owner updates GOLD",
+      "text": "The arguments name GOLD, LTV 10000, and the 1000-price oracle."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/53742-updateregisterederc20modifies-the-wrong-token-sigmaprime-non.sol",
+      "line": 77,
+      "title": "Fix: the id is looked up from GOLD",
+      "text": "tokenIdOf[GOLD] is 1. The oracle and LTV writes use that id, so DUST's slots stay at the original oracle and LTV 5000."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Borrow 1 DUST at the original price",
+      "text": "DUST still prices at 1e18 with LTV 50%, so the borrow pays 0.5 USDi rather than 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "The run reverts: DUST was not updated",
+      "text": "require(dustOracleAfter == richOracle) fails with \"DUST did not receive the new oracle\". The whole run is rolled back: the attacker holds 0 USDi and the 1000 never leaves."
+    }
+  ]
+}

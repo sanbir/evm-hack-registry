@@ -1,0 +1,19 @@
+--- a/test/50856-unaccounted-funds-in-rewards-distribution-logic-halborn-core.sol
++++ b/test/50856-unaccounted-funds-in-rewards-distribution-logic-halborn-core.sol
+@@ -32,12 +32,14 @@
+         recorded = value;
+         remain = value;
+         uint256 share = value;
+-        remain -= share;
+         deducted = remain;
+         (bool ok,) = member.call{value: share}("");
++        if (ok) {
++            remain -= share; // FIX: remain is reduced only after a successful send
++        }
+         failed = !ok;
+         delivered = ok ? share : 0;
+-        stuck = address(this).balance; // @> VULN: the failed share was already removed from remain, so it is no longer assigned
++        stuck = address(this).balance;
+     }
+ }
+ 

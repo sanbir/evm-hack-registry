@@ -64,6 +64,79 @@ flowchart TD
 
 The caller spends 100 peas and receives 200. The 100 peas that belonged to the earlier debond are gone, and that user's withdraw does not pay them.
 
+## Fix
+
+**Reject a pod whose asset list repeats a token.** `debondAndLock` copies the addresses
+`getAllAssets()` returns and reverts `NOD` when `_doesAddressArrayHaveDup` finds the same
+token twice. Storage layout and the external interface stay the same. This is the fix
+Peapods shipped ([commit b78912e](https://github.com/peapodsfinance/contracts/commit/b78912e67cb6a6e99221be33964e59d0429c1d7d)).
+
+```diff
+         address[] memory _tokens = new address[](_podTokens.length);
++        address[] memory _tokenChecked = new address[](_podTokens.length);
+         uint256[] memory _balancesBefore = new uint256[](_tokens.length);
+ 
+         for (uint256 i = 0; i < _tokens.length; i++) {
+             _tokens[i] = _podTokens[i].token;
++            _tokenChecked[i] = _tokens[i];
+             _balancesBefore[i] = IERC20(_tokens[i]).balanceOf(address(this));
+         }
++        require(!_doesAddressArrayHaveDup(_tokenChecked), "NOD");
+         _podContract.debond(_amount, new address[](0), new uint8[](0));
+```
+
+```diff
+     function lockAmount(uint256 _lockId, uint256 i) external view returns (uint256) {
+         return locks[_lockId].amounts[i];
+     }
++
++    function _doesAddressArrayHaveDup(address[] memory _ary) internal pure returns (bool _hasDup) {
++        address _current;
++        for (uint256 i = 0; i < _ary.length; i++) {
++            _current = _ary[i];
++            for (uint256 j = 0; j < _ary.length; j++) {
++                if ((j != i) && (_current == _ary[j])) {
++                    _hasDup = true;
++                }
++            }
++        }
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack needs a pod that returns `[peas, peas]`, so both
+slots credit the same 100-pea transfer. With the fix that list is scanned before `debond`.
+The helper sees peas in both slots, `debondAndLock` reverts `NOD`, and `run()` reverts with
+it. The locker still holds the honest 100 peas, `currentLockId` stays 1, and the honest
+lock still withdraws those 100 peas. A one-asset legit pod still locks and pays out.
+
+**Provenance.** The finding recommended not allowing arbitrary pods. Peapods instead
+shipped the duplicate-token check in commit b78912e (`require(!_doesAddressArrayHaveDup(...), "NOD")`
+plus the helper). The patch applies that change to the PoC locker. The unused `allowedPod`
+field is left as it was. The PoC's `PodUnwrapLockerFixed` allowlist control is unchanged.
+The write-up's earlier sentence that the fix is to accept only known pods is the audit
+recommendation; the shipped code is the duplicate check.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/52746-h-1-podunwraplocker-can-be-drained-due-to-an-arbitrary-input.sol](patch/src/test/52746-h-1-podunwraplocker-can-be-drained-due-to-an-arbitrary-input.sol);
+[test/52746-h-1-podunwraplocker-can-be-drained-due-to-an-arbitrary-input_patch.sol](test/52746-h-1-podunwraplocker-can-be-drained-due-to-an-arbitrary-input_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 52746-h-1-podunwraplocker-can-be-drained-due-to-an-arbitrary-input_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_double_counts_one_deposit` (control, original code) | PASS: profit 100 peas, locker emptied, honest lock unpaid |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `NOD`; locker keeps 100 peas; honest withdraw pays 100 |
+| `test_patched_honestDebondAndWithdrawStillWork` (functionality) | PASS: legit pod locks 100 peas and withdraw returns 100 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed locker. "Go to the fix" stops on the duplicate comparison in
+`_doesAddressArrayHaveDup`, where both slots are peas.
+
 ## How to reproduce
 
 ```bash

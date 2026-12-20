@@ -84,6 +84,43 @@ The loan token paid on a DUST borrow is 1000 USDi instead of 0.5 USDi. The colla
 
 Look up the id with the token address argument and use that id for both the oracle and the LTV. Do not read `_tokensRegistered` in the update path.
 
+## Fix
+
+**Look up the token id from `token_address` before writing oracle and LTV.** `updateRegisteredErc20` now reads `tokenIdOf[token_address]` and stores the new oracle and LTV at that id. Storage layout and the external interface are unchanged. This is the fix Interest Protocol shipped ([c48442e](https://github.com/gfx-labs/ip-contracts/commit/c48442e43838f609320cafe5dc001c2e3671578e)): `uint256 tokenId = _tokenAddress_tokenId[token_address]`, then both stores index `tokenId`.
+
+```diff
+     ) external override onlyOwner virtual {
+-        token_address;
+         liquidationIncentive;
+-        // SigP: Note _tokensRegistered is used below, instead of token_address passed in as a parameter to this function.
+-        // @> VULN: both writes use the last registered id, so GOLD's update lands on DUST.
+-        _tokenId_oracleAddress[_tokensRegistered] = oracle_address;
+-        _tokenId_tokenLTV[_tokensRegistered] = LTV;
++        // FIX: look up the id of token_address (Interest Protocol c48442e).
++        uint256 id = tokenIdOf[token_address];
++        _tokenId_oracleAddress[id] = oracle_address;
++        _tokenId_tokenLTV[id] = LTV;
+     }
+```
+
+**Why it stops the exploit.** The owner calls `updateRegisteredErc20(GOLD, 10000, richOracle, 0)`. `tokenIdOf[GOLD]` is 1, so the 1000-price oracle and LTV 100% land on GOLD. DUST stays at price 1e18 and LTV 50%. `borrow(DUST, 1e18)` pays 0.5 USDi. The run then hits `require(dustOracleAfter == richOracle)` and reverts with `DUST did not receive the new oracle`. The revert rolls the run back: the attacker holds 0 USDi.
+
+**Provenance.** Sigma Prime INT-01 recommends retrieving the id from `token_address` and using it in place of `_tokensRegistered`. The report marks the issue resolved in commit `b447c19`. On the GitHub mirror that hash is an unrelated 2022-10-22 "week 17" commit. The `VaultController` change that implements the recommendation is the 2022-10-19 "Audit revision" [c48442e](https://github.com/gfx-labs/ip-contracts/commit/c48442e43838f609320cafe5dc001c2e3671578e). The patch applies that lookup to this PoC's `tokenIdOf` mapping. The synthetic vault never had the protocol's pre-existing `token is not registered` require, so that check is left out.
+
+**Verified with Foundry.** The patched copy is [patch/src/test/53742-updateregisterederc20modifies-the-wrong-token-sigmaprime-non.sol](patch/src/test/53742-updateregisterederc20modifies-the-wrong-token-sigmaprime-non.sol). [test/53742-updateregisterederc20modifies-the-wrong-token-sigmaprime-non_patch.sol](test/53742-updateregisterederc20modifies-the-wrong-token-sigmaprime-non_patch.sol) runs the same `Exploit` against it. The original tests remain the control.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_pays_1000_on_the_wrong_token` (control, original code) | PASS: DUST receives the 1000-price oracle and LTV 100%; borrow of 1 DUST pays 1000 USDi |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `DUST did not receive the new oracle`; attacker holds 0 USDi |
+| `test_patched_updateWritesNamedToken` (update still works) | PASS: GOLD oracle and LTV change, DUST stays at price 1 and LTV 50%, borrow of 1 DUST pays 0.5 USDi |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed vault. "Go to the fix" stops on the `tokenIdOf[token_address]` lookup that now selects GOLD.
+
 ## How to reproduce
 
 ```bash

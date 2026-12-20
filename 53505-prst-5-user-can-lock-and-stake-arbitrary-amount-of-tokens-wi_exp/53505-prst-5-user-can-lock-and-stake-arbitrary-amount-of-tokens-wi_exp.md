@@ -62,6 +62,45 @@ Alice loses 100 LST. Bob paid nothing. The fixed locker reverts unless a matchin
 
 Require that a coin of the locked denom was received for the full amount before increasing the lock balance.
 
+## Fix
+
+**Require the locked denom to be paid before crediting the lock.** `lockLstAsset` now rejects any `funds` entry that is not the locked denom, and after the loop it reverts `InvalidAmount` unless a matching coin was pulled. Storage layout and the external interface stay the same; `requirePaid` remains on the contract but no longer gates the credit. This is the fix Persistence shipped in [dexter_core commit 94120bc](https://github.com/persistenceOne/dexter_core/commit/94120bc1dfa9d4697701013b04518425af21d227): `cw_utils::must_pay(&info, denom)` plus an exact-amount check.
+
+```diff
+                 require(lst.transferFrom(user, address(this), asset.amount), "pay");
+                 matched = true;
++            } else {
++                // FIX: must_pay accepts only the locked denom
++                revert InvalidAmount();
+             }
+         }
+-        if (requirePaid) {
+-            if (!matched) revert InvalidAmount();
+-        }
+-        // @> VULN: lock credit increases even when funds contained no matching coin
++        // FIX: credit only after the locked denom was actually pulled
++        if (!matched) revert InvalidAmount();
+         locked_amount = locked_amount + asset.amount;
+```
+
+**Why it stops the exploit.** The unpaid lock used an empty `funds` list, so the old loop never compared amounts and still added 100 to the caller's lock record. The patched function sees `matched == false` and reverts `InvalidAmount` before that write. `joinPool` is never reached, the caller holds 0 LST, and the locker still holds Alice's 100.
+
+**Provenance.** Hexens recommended requiring the locked token on the call. Persistence implemented that as `must_pay`, which also rejects a different denom — the second bypass named in the finding. Hexens' public report names pstake-native commit `f05ded7` as the fix commit; that commit does not touch `superfluid_lp`. The CosmWasm payment is modeled here as the `funds` list plus `transferFrom`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53505-prst-5-user-can-lock-and-stake-arbitrary-amount-of-tokens-wi.sol](patch/src/test/53505-prst-5-user-can-lock-and-stake-arbitrary-amount-of-tokens-wi.sol); [test/53505-prst-5-user-can-lock-and-stake-arbitrary-amount-of-tokens-wi_patch.sol](test/53505-prst-5-user-can-lock-and-stake-arbitrary-amount-of-tokens-wi_patch.sol) runs the same `Exploit` against it.
+
+```bash
+cd 53505-prst-5-user-can-lock-and-stake-arbitrary-amount-of-tokens-wi_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_empty_funds_locks_100_and_stakes_alices_tokens` (control, original code) | PASS: stolen 100 LST, locker emptied |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `InvalidAmount`; locker keeps 100, caller holds 0, Alice's lock stays 100 |
+| `test_patched_lockAndJoinPoolStillWork` (honest lock and join) | PASS: matching funds credit 100, `joinPool` returns 100 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed locker. "Go to the fix" stops on the `matched` check that now reverts Bob's unpaid lock.
+
 ## How to reproduce
 
 ```bash

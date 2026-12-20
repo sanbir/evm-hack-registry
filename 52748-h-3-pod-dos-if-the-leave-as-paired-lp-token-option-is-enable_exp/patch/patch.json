@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Burn any reward token when nobody is staked",
+  "summary": "`_depositRewards` no longer requires `_token == rewardsToken` when `totalShares` is 0. A leave-as-paired DAI deposit is sent to `0xdead` instead of reverting with `R`, so `debond` can finish and return the bonded PEAS.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/peapodsfinance/contracts/commit/b78912e67cb6a6e99221be33964e59d0429c1d7d",
+    "note": "Sherlock issue 175 recommended requiring stakers before the deposit, or burning PAIRED_LP_TOKEN the way rewardsToken deposits already were. Peapods shipped the burn: commit b78912e (PR #47) drops `require(_token == rewardsToken, \"R\")` and calls `_burnRewards(_token, _amountTotal)` for any token when `totalShares == 0`. The same commit also sends unburnable tokens to the protocol owner instead of `0xdead`; this patch adopts only the zero-staker change. The PoC's `burnWhenNoStakers` flag stays in the constructor so Exploit still deploys, and is no longer consulted."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/52748-h-3-pod-dos-if-the-leave-as-paired-lp-token-option-is-enable.sol",
+      "patched": "patch/src/test/52748-h-3-pod-dos-if-the-leave-as-paired-lp-token-option-is-enable.sol"
+    }
+  ],
+  "test": "test/52748-h-3-pod-dos-if-the-leave-as-paired-lp-token-option-is-enable_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "debond",
+    "label": "Reverts with debond: the 10 DAI fee is burned, debond returns the 100 PEAS, so the exploit's require(debondReverted) fails"
+  },
+  "fix": {
+    "contract": "0xa983e043fb650e2beaaa92189db735263703a8b0",
+    "file": "test/52748-h-3-pod-dos-if-the-leave-as-paired-lp-token-option-is-enable.sol",
+    "line": 202,
+    "title": "Fix: the paired DAI is burned instead of reverting",
+    "text": "totalShares is 0 and the token is DAI, not rewardsToken. The old require(_token == rewardsToken) is gone, so _depositRewards sends the 10 DAI to 0xdead and returns. depositFromPairedLpToken succeeds and debond can pay the 100 PEAS back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/52748-h-3-pod-dos-if-the-leave-as-paired-lp-token-option-is-enable.sol",
+      "line": 292,
+      "title": "Same run: 100 PEAS is bonded",
+      "text": "run() starts exactly as before. The pod records the bond and holds the PEAS."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/52748-h-3-pod-dos-if-the-leave-as-paired-lp-token-option-is-enable.sol",
+      "line": 294,
+      "title": "The pool is given paired-token liquidity",
+      "text": "A balance in the pool is one of the conditions that makes debond process fees. The pod then receives 10 DAI of fees."
+    },
+    {
+      "contract": "0x68902b4aa71c9ea149028673aeaf68d4a31f6e77",
+      "file": "test/52748-h-3-pod-dos-if-the-leave-as-paired-lp-token-option-is-enable.sol",
+      "line": 266,
+      "title": "Fee processing deposits the paired token",
+      "text": "LEAVE_AS_PAIRED_LP_TOKEN is set, the pool balance is nonzero, and the pod holds 10 DAI of fees, so debond calls depositFromPairedLpToken."
+    },
+    {
+      "contract": "0xa983e043fb650e2beaaa92189db735263703a8b0",
+      "file": "test/52748-h-3-pod-dos-if-the-leave-as-paired-lp-token-option-is-enable.sol",
+      "line": 169,
+      "title": "The leave-as-paired branch calls _depositRewards",
+      "text": "The DAI is not swapped for the rewards token. It is deposited as itself, as in the vulnerable run."
+    },
+    {
+      "contract": "0xa983e043fb650e2beaaa92189db735263703a8b0",
+      "file": "test/52748-h-3-pod-dos-if-the-leave-as-paired-lp-token-option-is-enable.sol",
+      "line": 202,
+      "title": "Fix: the 10 DAI is sent to 0xdead",
+      "text": "Nobody is staked, but the deposit no longer requires rewardsToken. The paired DAI is burned to 0xdead and _depositRewards returns, so the fee path does not revert."
+    },
+    {
+      "contract": "0x68902b4aa71c9ea149028673aeaf68d4a31f6e77",
+      "file": "test/52748-h-3-pod-dos-if-the-leave-as-paired-lp-token-option-is-enable.sol",
+      "line": 256,
+      "occurrence": 4,
+      "title": "debond returns the 100 PEAS",
+      "text": "Fee processing finished, so debond clears the bond and transfers the 100 PEAS back. The pod holds 0 PEAS. run() then reverts on require(debondReverted) with \"debond\", because the exploit expected the old lock."
+    }
+  ]
+}

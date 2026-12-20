@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price the streaming fee from profit, not total assets",
+  "summary": "`_mintStreamingFee` now passes `profit` as the fee base of `_calculateSharesToMintFeeCollection`, as Tokemak shipped in AutopoolFees. With 1000 assets, 1000 shares and 100 of profit, a 10 percent fee mints 10101010101010101011 shares that redeem for 10, not 99999999999999999999.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Tokemak/v2-core-pub/commit/a3bc0c63bc647c13f89474a17c5a4e23c4bb85cc",
+    "note": "Hexens recommended replacing the helper call with Math.mulDiv(fees, currentTotalSupply, (totalAssets * FEE_DIVISOR) - fees, Rounding.Up). Tokemak instead kept the helper and changed its fee base: commit a3bc0c6 passes profit into _calculateSharesToMintFeeCollection and computes feeTotalAssets from amountForFee. The helper already rounded up. The PoC stores unpadded profit and uses an unpadded share formula, so the patch passes profit as amountForFee and keeps the PoC's asset units. Periodic-fee padding from the real library is not part of this reduction."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53524-toke-14-incorrect-streaming-fee-share-calculation-hexens-non.sol",
+      "patched": "patch/src/test/53524-toke-14-incorrect-streaming-fee-share-calculation-hexens-non.sol"
+    }
+  ],
+  "test": "test/53524-toke-14-incorrect-streaming-fee-share-calculation-hexens-non_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "shares",
+    "label": "Reverts with shares: the sink is minted 10101010101010101011 shares that redeem for 10, so the check for 111111111111111111111 fails and the payout rolls back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 45,
+    "title": "Fix: fee assets are profit times the fee bps",
+    "text": "feeAssets is profit times 10 percent, which is 10, not totalAssets times 10 percent. The helper then mints 10101010101010101011 shares against the 1000 assets."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "Same run: vault holds 1000 assets and 1000 shares",
+      "text": "run() starts as before. Profit inside that total is 100. The streaming fee is 10 percent."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Charge the streaming fee and redeem",
+      "text": "chargeAndRedeem still mints fee shares to the sink and redeems them against the 1000 assets."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 45,
+      "title": "Fix: fee assets come from the 100 of profit",
+      "text": "amountForFee is profit, so feeAssets is 10. The 1000 total is used only as the share-price denominator."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 50,
+      "title": "The sink is minted the profit-based shares",
+      "text": "totalSupply increases by 10101010101010101011, not 111111111111111111111."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 84,
+      "title": "Redeem pays the fair 10",
+      "text": "Those shares redeem for 10 assets. The transfer pays 10, not 99999999999999999999."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "The buggy share check reverts",
+      "text": "run() requires the minted amount to be 111111111111111111111. It got 10101010101010101011, so require reverts with shares and the 10-asset payout is rolled back. The sink holds 0."
+    }
+  ]
+}

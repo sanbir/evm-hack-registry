@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Put a nonReentrant lock on withdraw",
+  "summary": "`withdraw()` now takes a reentrancy lock, the fix EYWA shipped (OpenZeppelin `ReentrancyGuard` on `EscrowManager`). The receiver callback's nested `withdraw()` reverts with `ReentrancyGuardReentrantCall()`, which unwinds the outer call, so `withdrawals` stays 0.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/EYWA/DAO/README.md#4-reentrancy-in-escrowmanager",
+    "note": "MixBytes recommended Checks-Effects-Interactions, a reentrancy guard, or transfers that do not callback. EYWA shipped OpenZeppelin ReentrancyGuard with nonReentrant on createLock, deboost and withdraw (report: fixed in gitlab commit 4f2b045c507ec910a963cc516e0bc36b183a15cc). The live EscrowManager at 0xdCa5d16ac3708658ECc971d3AeE5d5CD6e5E1faD on Arbitrum inherits ReentrancyGuard and marks those functions nonReentrant. The PoC's Vulnerable contract has only withdraw as an entry point, so the lock goes there. It is written inline (values 0/1 instead of OZ 1/2, so no constructor change is needed) with OpenZeppelin's error name. The callback-before-accounting order is left as in the reduction."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44334-eywa-escrow-reentrancy.sol",
+      "patched": "patch/src/test/44334-eywa-escrow-reentrancy.sol"
+    }
+  ],
+  "test": "test/44334-eywa-escrow-reentrancy_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ReentrancyGuardReentrantCall()",
+    "label": "Reverts with ReentrancyGuardReentrantCall(): nested withdraw blocked, withdrawals stays 0"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/44334-eywa-escrow-reentrancy.sol",
+    "line": 35,
+    "occurrence": 5,
+    "title": "Fix: the nested withdraw hits the lock",
+    "text": "The outer withdraw() holds the lock while the receiver callback runs. onWithdraw() calls withdraw() again; the lock is held, so that call reverts with ReentrancyGuardReentrantCall(). The revert unwinds the callback and the outer withdraw: withdrawals stays 0 and success is never set. The Vulnerable contract is created by the exploit and has no separate source view, so the fix is located on this call."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/44334-eywa-escrow-reentrancy.sol",
+      "line": 30,
+      "title": "Same attack: attack() is called",
+      "text": "The exploit starts exactly as before. withdrawals is 0 and the lock is free."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44334-eywa-escrow-reentrancy.sol",
+      "line": 31,
+      "title": "withdraw is called",
+      "text": "attack() calls withdraw(address(this)). The lock is free, so the outer call takes it and increments withdrawals to 1."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44334-eywa-escrow-reentrancy.sol",
+      "line": 34,
+      "title": "The callback still fires",
+      "text": "withdraw still calls onWithdraw() on the receiver, as in the vulnerable run. The lock is held during this window."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44334-eywa-escrow-reentrancy.sol",
+      "line": 35,
+      "title": "The callback withdraws again",
+      "text": "onWithdraw() sees withdrawals 1, still below 3, and calls withdraw() a second time, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/44334-eywa-escrow-reentrancy.sol",
+      "line": 35,
+      "occurrence": 5,
+      "title": "Fix: the nested withdraw reverts",
+      "text": "The second withdraw() hits the held lock and reverts with ReentrancyGuardReentrantCall(). The whole attack() rolls back: withdrawals stays 0."
+    }
+  ]
+}

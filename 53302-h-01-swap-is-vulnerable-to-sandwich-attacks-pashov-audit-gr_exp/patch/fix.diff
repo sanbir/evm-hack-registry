@@ -1,0 +1,51 @@
+--- a/test/53302-h-01-swap-is-vulnerable-to-sandwich-attacks-pashov-audit-gr.sol
++++ b/test/53302-h-01-swap-is-vulnerable-to-sandwich-attacks-pashov-audit-gr.sol
+@@ -185,13 +185,13 @@
+         cost = cost_;
+     }
+ 
+-    function purchase() external returns (uint256 actualTokens) {
+-        actualTokens = _swap(memeToken, cost);
++    function purchase(uint256 minOut) external returns (uint256 actualTokens) {
++        actualTokens = _swap(memeToken, cost, minOut);
+         lastActual = actualTokens;
+         IERC20(memeToken).transfer(msg.sender, actualTokens);
+     }
+ 
+-    function _swap(address token, uint256 cost_) private returns (uint256 actualTokens) {
++    function _swap(address token, uint256 cost_, uint256 minOut) private returns (uint256 actualTokens) {
+         IUniswapV2Router01 uni = router;
+         IUniswapV2Factory fac = factory;
+ 
+@@ -199,9 +199,8 @@
+         (uint256 wethReserve, uint256 tokenReserve,) = IUniswapV2Pair(pair).getReserves();
+         if (wethReserve == 0 || tokenReserve == 0) revert InvalidPair();
+ 
+-        uint256 maxTokens = uni.getAmountOut(cost_, wethReserve, tokenReserve); // includes 0.3%
+-        // @> VULN: minTokens is 95% of this transaction's spot quote, so a same-tx price move sets the floor
+-        uint256 minTokens = Math.mulDiv(maxTokens, 95, 100); // 5% slippage
++        // FIX: minOut is the buyer-supplied frontend minimum, not 95% of this transaction's spot quote
++        uint256 minTokens = minOut;
+         lastMin = minTokens;
+ 
+         address[] memory path = new address[](2);
+@@ -267,7 +266,7 @@
+ 
+ contract Victim {
+     function buy(GachaTickets gacha) external returns (uint256) {
+-        return gacha.purchase();
++        return IGachaTicketsV1(address(gacha)).purchase();
+     }
+ }
+ 
+@@ -340,3 +339,10 @@
+         require(got >= gacha.lastMin(), "protocol floor rejected the swap");
+     }
+ }
++
++// The pre-fix entry point. The attacker keeps sending the same calldata (same
++// selector) as in the vulnerable run; the patched GachaTickets takes minOut from
++// the buyer, so it has no no-argument purchase.
++interface IGachaTicketsV1 {
++    function purchase() external returns (uint256);
++}

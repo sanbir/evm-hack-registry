@@ -1,0 +1,13 @@
+--- a/test/53318-c-07-unrestricted-omoagentonerc721received-allows-permanent.sol
++++ b/test/53318-c-07-unrestricted-omoagentonerc721received-allows-permanent.sol
+@@ -87,8 +87,8 @@
+     function onERC721Received(address, address, uint256 tokenId, bytes calldata) external returns (bytes4) {
+         // if (msg.sender == OmoAgentStorage.data().positionManager) {
+         if (trackOnReceive) {
+-            // @> VULN: any caller adds tokenId; depositPosition uses transferFrom so this hook never runs on a real deposit
+-            _addPositionId(tokenId);
++            // FIX: do not add tokenId; depositPosition already records the id
++            // the hook still returns the ERC-721 receiver selector
+         }
+         // }
+         return this.onERC721Received.selector;

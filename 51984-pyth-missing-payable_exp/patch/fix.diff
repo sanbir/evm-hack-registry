@@ -1,0 +1,11 @@
+--- a/test/51984-pyth-missing-payable.sol
++++ b/test/51984-pyth-missing-payable.sol
+@@ -4,7 +4,7 @@
+ // AuditVault 51984: Pyth validation is not payable. Reduced local model preserves the reported state transition.
+ 
+ contract Vulnerable {
+-    function validatePrices() external { }
++    function validatePrices() external payable { }
+ }
+ 
+ contract Exploit {

@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert withdraw when the L2 fee recipient call fails",
+  "summary": "`withdraw()` now sends L2 fees with `RECIPIENT.call` and requires success, as Optimism shipped in FeeVault. A failed transfer reverts the whole call, so the premature `totalProcessed` credit is rolled back with it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ethereum-optimism/optimism/pull/6565",
+    "note": "Cantina recommended checking SafeCall.send's return (`bool success = SafeCall.send(...); require(success);`). Optimism instead shipped PR #6565 (commit fd1c3d0): replace `SafeCall.send(RECIPIENT, gasleft(), value)` with `(bool success, ) = RECIPIENT.call{ value: value }(hex\"\"); require(success, \"FeeVault: failed to send ETH to L2 fee recipient\");`. The patch applies that shipped change. Later FeeVault code restored SafeCall.send while keeping the same require; either form reverts a failed L2 send and rolls `totalProcessed` back."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/54655-vault-s-totalprocessed-count-can-be-inaccurately-increased-b.sol",
+      "patched": "patch/src/test/54655-vault-s-totalprocessed-count-can-be-inaccurately-increased-b.sol"
+    }
+  ],
+  "test": "test/54655-vault-s-totalprocessed-count-can-be-inaccurately-increased-b_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "FeeVault: failed to send ETH to L2 fee recipient",
+    "label": "Reverts with FeeVault: failed to send ETH to L2 fee recipient: totalProcessed stays 0 and no PHANTOM is minted"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/54655-vault-s-totalprocessed-count-can-be-inaccurately-increased-b.sol",
+    "line": 79,
+    "title": "Fix: a failed L2 send reverts withdraw",
+    "text": "The recipient call returned false after receive() ran out of gas. require(success) now reverts with FeeVault: failed to send ETH to L2 fee recipient, so the totalProcessed += 10 ETH write is rolled back with the rest of withdraw()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/54655-vault-s-totalprocessed-count-can-be-inaccurately-increased-b.sol",
+      "line": 145,
+      "title": "Same attack: the vault is funded with 10 ETH",
+      "text": "run() starts as before. The FeeVault receives 10 ETH; totalProcessed is still 0 and the recipient holds nothing."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/54655-vault-s-totalprocessed-count-can-be-inaccurately-increased-b.sol",
+      "line": 153,
+      "title": "Anyone calls withdraw() with a limited gas budget",
+      "text": "The permissionless withdraw{gas: 1_000_000}() is called, the same constrained budget as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/54655-vault-s-totalprocessed-count-can-be-inaccurately-increased-b.sol",
+      "line": 74,
+      "title": "totalProcessed is credited before the transfer",
+      "text": "withdraw() still does totalProcessed += value before the outbound call. That write is only safe if a failed send reverts the whole function."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/54655-vault-s-totalprocessed-count-can-be-inaccurately-increased-b.sol",
+      "line": 78,
+      "title": "The L2 send is attempted",
+      "text": "RECIPIENT.call{value: value}(hex\"\") forwards the ETH. The call still returns false when the recipient fails; what changed is that the bool is kept."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/54655-vault-s-totalprocessed-count-can-be-inaccurately-increased-b.sol",
+      "line": 104,
+      "title": "Recipient runs out of gas",
+      "text": "The recipient's receive() loop still needs billions of gas. It runs out, the value transfer is rolled back, and the vault's call returns false."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/54655-vault-s-totalprocessed-count-can-be-inaccurately-increased-b.sol",
+      "line": 79,
+      "title": "Fix: the failed send reverts withdraw",
+      "text": "require(success) fails with FeeVault: failed to send ETH to L2 fee recipient. withdraw() reverts, totalProcessed stays 0, the vault is not left with a false 10 ETH credit, and run() reverts with it so no PHANTOM is minted."
+    }
+  ]
+}

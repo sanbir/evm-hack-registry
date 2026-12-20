@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock 1000 dead shares on the first deposit and refuse a mint of 0 shares",
+  "summary": "AToken.deposit() now applies both AToken-level checks Halborn recommended: the first deposit mints MINIMUM_LIQUIDITY (1000) shares to address(0) out of the depositor's amount, and every deposit must mint a non-zero number of shares. The attacker's 1 wei opening deposit cannot pay for the locked shares, so it reverts and the victim's 10 ether is never pulled.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://www.halborn.com/audits/bonzo-finance/smart-contract-assessment-78bdba",
+    "note": "Halborn HAL-04 recommends initializing the pool with a 1000-share mint to the zero address and require(_shares != 0, \"zero shares minted\"). Bonzo marked the finding Solved by adding LendingPoolPeriphery.initializeAndDeposit (commit 6103d6c38751db070d7ae44ae01794548db2adb9), which atomically initializes an aToken and makes a first LendingPool deposit. That helper does not change AToken.mint, and this PoC's attacker deploys the vault and calls deposit() directly, so a permissionless periphery would not stop the model. The live AToken already had require(amountScaled != 0). The patch applies Halborn's two AToken checks to the reduced deposit(). Where the finding's sample subtracts 1000 and would underflow on a 1 wei first deposit, the patch states the same condition as require(amount > MINIMUM_LIQUIDITY). ATokenFixed is left unchanged. Storage layout and the deposit/withdraw interface are unchanged apart from the new public constant."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/51950-price-inflation-in-atoken-halborn-bonzo-finance-contracts-ma.sol",
+      "patched": "patch/src/test/51950-price-inflation-in-atoken-halborn-bonzo-finance-contracts-ma.sol"
+    }
+  ],
+  "test": "test/51950-price-inflation-in-atoken-halborn-bonzo-finance-contracts-ma_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INSUFFICIENT_FIRST_DEPOSIT",
+    "label": "Reverts with INSUFFICIENT_FIRST_DEPOSIT: the 1 wei first deposit cannot pay for the 1000 locked shares, so the victim's 10 ether is never pulled"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/51950-price-inflation-in-atoken-halborn-bonzo-finance-contracts-ma.sol",
+    "line": 55,
+    "title": "Fix: the first deposit must cover 1000 locked shares",
+    "text": "The pool is empty, so this is the first deposit. It now has to exceed MINIMUM_LIQUIDITY (1000): the depositor would get amount - 1000 shares and 1000 shares would be locked at address(0). The attacker deposits 1 wei, so deposit() reverts with INSUFFICIENT_FIRST_DEPOSIT. Without a lone 1 wei share there is nothing for the donation to inflate, and the whole run unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/51950-price-inflation-in-atoken-halborn-bonzo-finance-contracts-ma.sol",
+      "line": 138,
+      "title": "Same attack: run() deploys the token",
+      "text": "run() starts as before and deploys the underlying token. The patched AToken is created next, still with no shares."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51950-price-inflation-in-atoken-halborn-bonzo-finance-contracts-ma.sol",
+      "line": 144,
+      "title": "The attacker deposits 1 wei first",
+      "text": "As in the vulnerable run, the attacker deposits 1 wei into the empty pool, hoping to own the entire share supply before donating 10 ether."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/51950-price-inflation-in-atoken-halborn-bonzo-finance-contracts-ma.sol",
+      "line": 54,
+      "title": "Empty pool: first-deposit branch",
+      "text": "totalSupply is 0, so deposit() takes the first-deposit branch, which now has to lock 1000 dead shares."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/51950-price-inflation-in-atoken-halborn-bonzo-finance-contracts-ma.sol",
+      "line": 55,
+      "title": "Fix: 1 wei cannot pay for 1000 locked shares",
+      "text": "require(amount > MINIMUM_LIQUIDITY) fails for 1 wei, so deposit() reverts with INSUFFICIENT_FIRST_DEPOSIT. The revert unwinds run(): no donation, no victim deposit, nothing withdrawn. The victim's 10 ether is never pulled."
+    }
+  ]
+}

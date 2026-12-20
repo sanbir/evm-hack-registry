@@ -1,0 +1,19 @@
+--- a/test/52788-h-02-the-feeprotocol-calculation-in-the-volatilityoracle-get.sol
++++ b/test/52788-h-02-the-feeprotocol-calculation-in-the-volatilityoracle-get.sol
+@@ -60,11 +60,11 @@
+         uint32 feeProtocol = FEE_PROTOCOL;
+         uint24 g0 = fee;
+         uint24 g1 = fee;
+-        unchecked {
+-            // @> VULN: feeProtocol is 3500 bps in each 16-bit half, but this divides by a 4-bit Uniswap denominator
+-            if (feeProtocol % 16 != 0) g0 -= uint24(fee / (feeProtocol % 16));
+-            if (feeProtocol >> 4 != 0) g1 -= uint24(fee / (feeProtocol >> 4));
+-        }
++        // FIX: Kodiak packs feeProtocol as two uint16 basis-point fields (low = token0, high = token1)
++        uint16 fee0 = uint16(feeProtocol);
++        uint16 fee1 = uint16(feeProtocol >> 16);
++        g0 -= uint24(uint256(fee) * fee0 / 10_000);
++        g1 -= uint24(uint256(fee) * fee1 / 10_000);
+         gamma0 = g0;
+         gamma1 = g1;
+         fairGamma = uint256(fee) * (10_000 - 3_500) / 10_000;

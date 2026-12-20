@@ -49,6 +49,42 @@ stuck = address(this).balance; // @> VULN: the failed share was already removed 
 
 The member's 100 is neither delivered nor left in `remain`. It sits in the contract outside the distribution that was supposed to assign it.
 
+## Fix
+
+**Reduce remain only after a successful whitelist send.** `receiveRewards` now subtracts the member share from `remain` only when the send succeeds. Storage layout and the external interface are unchanged. This is the fix CoreDAO shipped ([commit 340eca9](https://github.com/coredao-org/core-genesis-contract/commit/340eca9db07a93024501b5fe116bacada8ba0220)): in `SystemReward.receiveRewards`, `remain -= toWhiteListValue` moved from before `send()` into the success branch.
+
+```diff
+         uint256 share = value;
+-        remain -= share;
+         deducted = remain;
+         (bool ok,) = member.call{value: share}("");
++        if (ok) {
++            remain -= share; // FIX: remain is reduced only after a successful send
++        }
+         failed = !ok;
+         delivered = ok ? share : 0;
+-        stuck = address(this).balance; // @> VULN: the failed share was already removed from remain, so it is no longer assigned
++        stuck = address(this).balance;
+```
+
+**Why it stops the exploit.** The run sends 100 to a member that rejects ETH. On the original code `remain` is already 0, so the 100 stays in the contract unaccounted and `run()` marks 100 STUCK-REWARD. With the fix the failed send leaves `remain` at 100. `run()` then hits `require(remain == 0, "remain already spent")`, reverts, and the marker stays at 0. A member that accepts ETH is still paid 100 and `remain` goes to 0.
+
+**Provenance.** Halborn recommended adjusting `remain` only after a successful transfer. CoreDAO shipped that reorder in commit 340eca9. The same commit also adds a whitelist decode length check, which is unrelated and is not part of this patch. The PoC model has no foundation forward; the patch only applies the `remain` reorder to `Rewards`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/50856-unaccounted-funds-in-rewards-distribution-logic-halborn-core.sol](patch/src/test/50856-unaccounted-funds-in-rewards-distribution-logic-halborn-core.sol); [test/50856-unaccounted-funds-in-rewards-distribution-logic-halborn-core_patch.sol](test/50856-unaccounted-funds-in-rewards-distribution-logic-halborn-core_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_failed_send_leaves_100_unaccounted` (control, original code) | PASS: remain 0, contract still holds 100, 100 STUCK-REWARD marked |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `remain already spent`; remain 100, balance 100, delivered 0 |
+| `test_patched_successfulSendStillPaysMember` (functionality) | PASS: accepting member receives 100, remain 0, contract empty |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed `Rewards`. "Go to the fix" stops on the `if (ok)` check that now skips the `remain` subtraction after the failed send.
+
 ## How to reproduce
 
 ```bash

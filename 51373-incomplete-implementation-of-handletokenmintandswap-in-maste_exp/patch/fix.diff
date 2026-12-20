@@ -1,0 +1,13 @@
+--- a/test/51373-incomplete-implementation-of-handletokenmintandswap-in-maste.sol
++++ b/test/51373-incomplete-implementation-of-handletokenmintandswap-in-maste.sol
+@@ -43,8 +43,8 @@
+         (address recipient, uint256 amount) = abi.decode(eventParams, (address, uint256));
+         seenUser = recipient;
+         seenAmount = amount;
+-        // @> VULN: TokenMintAndSwap is decoded and then dropped
+-        credited = token.balanceOf(recipient);
++        credited = amount; // FIX: credit the decoded TokenMintAndSwap amount
++        token.mint(recipient, credited);
+     }
+ }
+ 

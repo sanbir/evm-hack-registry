@@ -89,3 +89,72 @@ Unauthorized re-allocation of pool funds; anyone can force deposits/withdrawals 
 - [AuditVault finding #52006](https://github.com/Auditware/AuditVault/blob/main/findings/52006-signature-does-not-take-all-parameters-into-account-and-can.md)
 - [Halborn report — Common Pool](https://www.halborn.com/audits/rfx-exchange/common-pool)
 - Remediation discussion: [relative-finance/common-pool#22](https://github.com/relative-finance/common-pool/pull/22/files#r1759597582)
+
+## Fix
+
+**Gate allocateFunds on the fund manager and drop signature authorization.**
+`allocateFunds` now requires `msg.sender` to be the named `FUND_MANAGER`, and it no
+longer recovers a signer from the deposit payload. This is the fix RFX shipped
+([Halborn Common Pool](https://www.halborn.com/audits/rfx-exchange/common-pool)):
+signature checks were removed and the function was gated with
+`onlyRole(FUND_MANAGER_ROLE)`. Storage layout is unchanged (`FUND_MANAGER` is a
+constant). The reduced `allocateFunds(uint256, Signature)` ABI is kept so the
+Exploit still sends the same call; the `Signature` argument no longer authorizes it.
+
+```diff
+     string public constant DEPOSIT_STRUCT = "Deposit(bytes32 multicall)";
++    address public constant FUND_MANAGER = address(0xF00D); // FIX: named fund manager (RFX: FUND_MANAGER_ROLE), not whoever deploys
+     MockToken public immutable token;
+     address public immutable market;
+
+     function allocateFunds(uint256 amount, Signature calldata sig) external {
+-        // ONLY the deposit payload is hashed — NOT sig.expiry / sig.nonce.
+-        bytes32 input = keccak256(abi.encode(keccak256(bytes(DEPOSIT_STRUCT)), amount)); // @> VULN: signed digest omits nonce and expiry — signature is reusable across nonces
+-        // FIX: input = keccak256(abi.encode(keccak256(bytes(DEPOSIT_STRUCT)), amount, sig.nonce, sig.expiry));
++        // FIX: RFX dropped signature auth and gated allocateFunds with FUND_MANAGER_ROLE.
++        require(msg.sender == FUND_MANAGER, "Unauthorized");
++        // Signature stays in the ABI so the Exploit still sends the same call; it no longer authorizes.
+ 
+-        checkReport(sig, input, orderNonce);
+-
+         orderNonce += 1;
+         token.transfer(market, amount);
+     }
+```
+
+**Why it stops the exploit.** The attack submits `allocateFunds` from the Exploit
+contract, first with a fresh signature and then again with the same signature bytes
+and a bumped nonce. After the fix the first call hits
+`require(msg.sender == FUND_MANAGER)` and reverts with `Unauthorized`. The pool
+keeps its 2000e8 BTC, the market receives nothing, and `orderNonce` stays 0. The
+named fund manager can still allocate.
+
+**Provenance.** Halborn recommended binding `orderNonce` and `expiry` into the
+signed payload. RFX instead removed signature authorization and required
+`FUND_MANAGER_ROLE`, which is the change this patch applies. The later verified
+CommonPool on zkSync (`0xE43824A7Ab9B3920fFe5BbA40E517ccaDdFd97C6`) exposes
+`allocateFunds` with that role check and without a `Signature` argument. The
+`relative-finance/common-pool` repository and PR 22 now return 404. One model
+adjustment: the Exploit deploys the pool, so granting the role to the constructor's
+`msg.sender` would make the attacker the fund manager. The constructor still takes
+only `(token, market)`, so the patched pool names `FUND_MANAGER` as constant
+`0xF00D`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/52006-signature-does-not-take-all-parameters-into-account-and-can.sol](patch/src/test/52006-signature-does-not-take-all-parameters-into-account-and-can.sol);
+[test/52006-signature-does-not-take-all-parameters-into-account-and-can_patch.sol](test/52006-signature-does-not-take-all-parameters-into-account-and-can_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: one signature allocates twice; market holds 2000e8, pool is empty, `orderNonce` is 2 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Unauthorized`; pool keeps 2000e8, market holds 0, `orderNonce` is 0 |
+| `test_patched_fundManagerAllocateStillWorks` (functionality) | PASS: an observer is rejected; the fund manager allocates 1000e8 twice and the pool is emptied |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to
+replay the same attack against the fixed pool. "Go to the fix" stops on the
+`FUND_MANAGER` check that now reverts.

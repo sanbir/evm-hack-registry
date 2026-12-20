@@ -1,0 +1,22 @@
+--- a/test/51982-pyth-price-exponent-mismatch.sol
++++ b/test/51982-pyth-price-exponent-mismatch.sol
+@@ -4,7 +4,18 @@
+ // AuditVault 51982: Pyth price and exponent mismatch. Reduced local model preserves the reported state transition.
+ 
+ contract Vulnerable {
+-    int64 public storedPrice; int32 public storedExpo; uint256 public reported; function setPrice(int64 p, int32 e) external { storedPrice = p; storedExpo = e; reported = uint64(uint64(p)); }
++    int64 public storedPrice; int32 public storedExpo; uint256 public reported;
++    function setPrice(int64 p, int32 e) external {
++        require(p > 0, "InvalidDataStreamPrices");
++        storedPrice = p;
++        storedExpo = e;
++        uint256 price = uint256(uint64(p));
++        if (e < 0) {
++            reported = price / (10 ** uint32(-e));
++        } else {
++            reported = price * (10 ** uint32(e));
++        }
++    }
+ }
+ 
+ contract Exploit {

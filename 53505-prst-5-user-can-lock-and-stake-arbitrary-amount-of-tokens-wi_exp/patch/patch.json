@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the locked denom to be paid before crediting the lock",
+  "summary": "`lockLstAsset` now requires that `funds` contains only the locked denom at the exact amount and that the coin was pulled, matching `cw_utils::must_pay` in Persistence's dexter_core fix. An empty funds list, or a different denom, reverts `InvalidAmount` and never credits the lock.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/persistenceOne/dexter_core/commit/94120bc1dfa9d4697701013b04518425af21d227",
+    "note": "Hexens recommended requiring the user to send the locked token. Persistence shipped that as `cw_utils::must_pay(&info, denom)` plus an exact-amount check (dexter_core commit 94120bc, 2024-01-02). `must_pay` also rejects any other denom, which closes the finding's second bypass. The patch applies that payment check to this PoC's Solidity Locker; native CosmWasm funds are modeled as the `funds` list plus `transferFrom`. Hexens' report names pstake-native commit f05ded7 as the fix commit, but that commit does not touch superfluid_lp."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53505-prst-5-user-can-lock-and-stake-arbitrary-amount-of-tokens-wi.sol",
+      "patched": "patch/src/test/53505-prst-5-user-can-lock-and-stake-arbitrary-amount-of-tokens-wi.sol"
+    }
+  ],
+  "test": "test/53505-prst-5-user-can-lock-and-stake-arbitrary-amount-of-tokens-wi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidAmount",
+    "label": "Reverts with InvalidAmount: Bob gets no lock credit, Alice's 100 LST stays in the locker"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/53505-prst-5-user-can-lock-and-stake-arbitrary-amount-of-tokens-wi.sol",
+    "line": 85,
+    "occurrence": 2,
+    "title": "Fix: an unpaid lock reverts before any credit is stored",
+    "text": "After the funds loop, lockLstAsset requires that a matching coin was pulled. Bob's empty list never sets matched, so the call reverts InvalidAmount. The lock record stays 0, joinPool never runs, and Alice's 100 LST remain in the locker."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53505-prst-5-user-can-lock-and-stake-arbitrary-amount-of-tokens-wi.sol",
+      "line": 126,
+      "title": "Alice receives 100 LST",
+      "text": "run() starts as before. Alice is minted the 100 she will actually lock."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53505-prst-5-user-can-lock-and-stake-arbitrary-amount-of-tokens-wi.sol",
+      "line": 127,
+      "title": "Alice locks and pays",
+      "text": "Her funds list contains ux for 100, so the patched locker still pulls 100 LST and credits her lock."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53505-prst-5-user-can-lock-and-stake-arbitrary-amount-of-tokens-wi.sol",
+      "line": 85,
+      "occurrence": 1,
+      "title": "Alice's paying lock passes the new check",
+      "text": "matched is true after the pull, so the new require lets Alice's credit through."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53505-prst-5-user-can-lock-and-stake-arbitrary-amount-of-tokens-wi.sol",
+      "line": 128,
+      "title": "The locker holds Alice's 100",
+      "text": "The contract balance is 100 and Alice's lock record is 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53505-prst-5-user-can-lock-and-stake-arbitrary-amount-of-tokens-wi.sol",
+      "line": 131,
+      "title": "Bob tries to lock 100 with no funds",
+      "text": "The funds array is empty, the same call that credited Bob on the original locker."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53505-prst-5-user-can-lock-and-stake-arbitrary-amount-of-tokens-wi.sol",
+      "line": 85,
+      "occurrence": 2,
+      "title": "Fix: the unpaid lock reverts",
+      "text": "matched is false, so lockLstAsset reverts InvalidAmount. Bob gets no credit, joinPool is never reached, and Alice's 100 LST stay in the locker."
+    }
+  ]
+}

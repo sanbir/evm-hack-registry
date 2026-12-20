@@ -92,6 +92,52 @@ Expected: `[PASS] test_multi_fetch_arbitrage_drains_counterparty`.
 
 ## Fix
 
-Pin the price used across an action/block to a single reference and bound in-block deviation (the CoreDAO
-team added exactly such checks in `a2f22a0`): reject a second feed read that deviates beyond a threshold
-within the same block, or cache the first-fetched price for the duration of the action.
+**Cache the first Pyth price fetched for a token in each block.** `_getPriceFeedPrice` stores the Pyth print on the first read of a token in a block and returns that cached print on later reads in the same block. The two new mappings are appended after `primaryPrices`; `setPrices`, `clearAllPrices`, and `getPrimaryPrice` keep the same signatures. This is the fix NLX shipped ([commit a2f22a0](https://github.com/NLX-Protocol/nlx-synthetics/commit/a2f22a08fa824131d9f88fdff1e23684ad84b0db)).
+
+```diff
+     mapping(address => Price.Props) public primaryPrices;
++    mapping(address => uint256) public lastPriceUpdateBlock;
++    mapping(address => PythStructs.Price) public blockPriceCache;
+ 
+-    function _getPriceFeedPrice(DataStore dataStore, address token) internal view returns (bool, uint256) {
++    function _getPriceFeedPrice(DataStore dataStore, address token) internal returns (bool, uint256) {
+         bytes32 priceFeedId = dataStore.getBytes32(Keys.priceFeedIdKey(token));
+ 
+         if (priceFeedId == bytes32(0)) {
+             return (false, 0);
+         }
+ 
+-        PythStructs.Price memory currentPrice = pyth.getPrice(priceFeedId);
++        PythStructs.Price memory currentPrice;
++
++        // Stamp block.number + 1 so an unset mapping (0) is not treated as a hit
++        // when the chain's current block is 0. Same per-block cache NLX shipped.
++        if (lastPriceUpdateBlock[token] == block.number + 1) {
++            currentPrice = blockPriceCache[token];
++        } else {
++            currentPrice = pyth.getPrice(priceFeedId);
++            blockPriceCache[token] = currentPrice;
++            lastPriceUpdateBlock[token] = block.number + 1;
++        }
++
+         uint256 timestamp = currentPrice.publishTime;
+```
+
+**Why it stops the exploit.** Leg 1 still records 226,646,416,525 and caches that print. Leg 2 still submits the later blob 226,649,088,828, but the second `setPrices` reuses the cached first print. `closeLong` then sees exit == entry, pays 0, and `run()` reverts on `require(pxB == PRICE_B, "leg2 price")`. The LP reserve stays 1e24 USD and the attacker USD balance stays 0.
+
+**Provenance.** Halborn recommended bounding in-block price deviation. NLX shipped a per-block cache instead (`lastPriceUpdateBlock` / `blockPriceCache`). The shipped test is `lastPriceUpdateBlock[token] == block.number`. This Playground records block 0, and an unset mapping is also 0, so that verbatim check treats the first fetch as a cache hit and returns price 0. The patch stores `block.number + 1` so 0 means unset; the cache behavior is otherwise the shipped one. The same commit also refunds unused Pyth update ETH; that refund is unrelated and is not included. The earlier short Fix paragraph in this write-up described a deviation threshold and named CoreDAO; the shipped change is the cache above. The patched copies re-point relative imports so they compile from `patch/src`; those lines change no logic.
+
+**Verified with Foundry.** The patched Oracle is [patch/src/src/nlx/contracts/oracle/Oracle.sol](patch/src/src/nlx/contracts/oracle/Oracle.sol); the Playground exploit copy that deploys it is [patch/src/test/50882-multiple-price-fetches-leading-to-arbitrage-in-oracle-implem.sol](patch/src/test/50882-multiple-price-fetches-leading-to-arbitrage-in-oracle-implem.sol); [test/50882-multiple-price-fetches-leading-to-arbitrage-in-oracle-implem_patch.sol](test/50882-multiple-price-fetches-leading-to-arbitrage-in-oracle-implem_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_multi_fetch_arbitrage_drains_counterparty` (control, original code) | PASS: two in-block prices, attacker USD +2,672,303,000,000, LP reserve down by the same amount |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `leg2 price`; LP reserve stays 1e24 USD, attacker USD 0 |
+| `test_patched_sameBlockCacheAndLaterBlockStillWork` (functionality) | PASS: same-block refetch keeps A, a flat open/close pays 0, the next block records B |
+| `test_patched_firstFetchWorksAtBlockZero` (functionality) | PASS: the first fetch at block 0 records A |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed Oracle. "Go to the fix" stops on the second `setPrices` call, which now records the cached first price.

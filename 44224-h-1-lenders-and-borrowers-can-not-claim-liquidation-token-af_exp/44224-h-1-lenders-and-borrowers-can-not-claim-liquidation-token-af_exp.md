@@ -69,20 +69,23 @@ flowchart TD
 
 ## Fix
 
-**Read the receipt owner without reverting after the receipt is burned.** `getDataByReceipt` now reads `_owner[receiptID]` instead of calling `ownerOf`. A burned receipt has owner 0, so the view still returns `decimals` and `claimCollateralAsLender` can pay the 100 AERO. Storage layout and the external interface are unchanged. Debita recorded a fix for this finding ([Sherlock issue 156](https://github.com/sherlock-audit/2024-10-debita-judging/issues/156)); the live Optimism receipt still lets `ownerOf` revert on a burned id while `getDataByReceipt` returns.
+**Catch `ownerOf` in `getDataByReceipt` after the receipt is burned.** `getDataByReceipt` now wraps `this.ownerOf` in try/catch, the same shape as the live Debita receipt. A burned receipt leaves `currentOwnerOfReceipt` at 0, so the view still returns `decimals` and `claimCollateralAsLender` can pay the 100 AERO. Storage layout and the external interface are unchanged. This is the fix Debita shipped ([Sherlock issue 156](https://github.com/sherlock-audit/2024-10-debita-judging/issues/156); verified Base receipt [`0x1e56252A5c346FBDe538d4337A04DfeEaae6A3C4`](https://basescan.org/address/0x1e56252A5c346FBDe538d4337A04DfeEaae6A3C4#code)).
 
 ```diff
          uint256 _decimals = token.decimals();
          address manager = vaultContract.managerAddress();
 -        // @> VULN: ownerOf reverts after burnReceipt, and claim only needed the decimals
 -        address currentOwnerOfReceipt = ownerOf(receiptID);
-+        // FIX: a burned receipt has owner 0; ownerOf would revert and block the claim
-+        address currentOwnerOfReceipt = _owner[receiptID];
++        // FIX: catch ownerOf on a burned receipt so the claim can still read decimals
++        address currentOwnerOfReceipt;
++        try this.ownerOf(receiptID) returns (address owner) {
++            currentOwnerOfReceipt = owner;
++        } catch {}
 ```
 
-**Why it stops the exploit.** After `withdraw`, `burnReceipt` writes owner 0. The vulnerable `ownerOf` then reverts with `ERC721NonexistentToken`, the claim never transfers, and 100 AERO stays in the loan. With the fix, `getDataByReceipt` returns `decimals` 18, the lender is paid 100 AERO, and the loan balance goes to 0. The exploit's `require(claimReverted, "claim")` then reverts, so `run()` rolls back.
+**Why it stops the exploit.** After `withdraw`, `burnReceipt` writes owner 0. The vulnerable `ownerOf` then reverts with `ERC721NonexistentToken`, the claim never transfers, and 100 AERO stays in the loan. With the fix, the catch swallows that revert, `getDataByReceipt` returns `decimals` 18, the lender is paid 100 AERO, and the loan balance goes to 0. The exploit's `require(claimReverted, "claim")` then reverts, so `run()` rolls back.
 
-**Provenance.** The finding recommends handling the missing-token case in `getDataByReceipt`, or reading `decimals` in the claim functions. Sherlock recorded the protocol fix as commit `8eb4deaff92b143dfb838f0eda8c5adeca2fac8c` in `DebitaFinance/Debita-V3-Contracts`; that repository is no longer public. The live Optimism receipt at `0x86a7f66a2b466423cfeacdcdc88ba5e2724ce7d2` is unverified: `ownerOf(2)` reverts with `ERC721NonexistentToken(2)`, and `getDataByReceipt(2)` returns `decimals` 18 and `OwnerIsManager` false. The patch applies the first recommendation to this PoC. The PoC's `LoanFixed` control reads `decimals` from the token; that is the second recommendation and is left unchanged.
+**Provenance.** The finding recommends handling the missing-token case in `getDataByReceipt`, or reading `decimals` in the claim functions. Sherlock recorded the protocol fix as commit `8eb4deaff92b143dfb838f0eda8c5adeca2fac8c` in `DebitaFinance/Debita-V3-Contracts`; that repository is no longer public. The verified Base receipt at `0x1e56252A5c346FBDe538d4337A04DfeEaae6A3C4` implements `getDataByReceipt` as `try veNFT(address(this)).ownerOf(receiptID) returns (address owner) { currentOwnerOfReceipt = owner; } catch {}`. On that deployment `ownerOf(2)` reverts with `ERC721NonexistentToken(2)`, and `getDataByReceipt(2)` returns `decimals` 18 and `OwnerIsManager` false. The unverified Optimism receipt at `0x86a7f66a2b466423cfeacdcdc88ba5e2724ce7d2` shows the same pair of results. The patch applies that try/catch to this PoC, using `this.ownerOf` because the PoC receipt is the ERC721. The PoC's `LoanFixed` control reads `decimals` from the token; that is the second recommendation and is left unchanged.
 
 **Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/44224-h-1-lenders-and-borrowers-can-not-claim-liquidation-token-af.sol](patch/src/test/44224-h-1-lenders-and-borrowers-can-not-claim-liquidation-token-af.sol); [test/44224-h-1-lenders-and-borrowers-can-not-claim-liquidation-token-af_patch.sol](test/44224-h-1-lenders-and-borrowers-can-not-claim-liquidation-token-af_patch.sol) runs the same `Exploit` against it.
 
@@ -96,4 +99,4 @@ forge test --offline -vv
 | `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `claim`; replayed claim pays the lender 100 AERO |
 | `test_patched_claimAndReceiptViewsStillWork` (functionality) | PASS: live receipt views work, claim before withdraw pays 100 AERO, `getDataByReceipt` still answers after burn |
 
-**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed receipt. "Go to the fix" stops on the owner read that no longer reverts after the burn.
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed receipt. "Go to the fix" stops on the try/catch that swallows `ownerOf` after the burn.

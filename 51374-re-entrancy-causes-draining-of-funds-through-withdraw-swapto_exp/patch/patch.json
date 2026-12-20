@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock withdraw and decrement tokenStorage before the token transfer",
+  "summary": "`withdraw` now takes a reentrancy lock, decrements `tokenStorage` before `token.transfer`, and clears the lock after. A receiver callback can no longer start a second withdrawal against the pre-transfer liquidity, so a 100-token request pays 100 tokens and the bridge keeps 200.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://www.halborn.com/audits/entangle-labs/entangle-trillion",
+    "note": "Halborn recommended updating tokenStorage[address(token)] before the external token call. Entangle marked the finding Not Applicable because the related codebase was deprecated; no fix commit was found, the Entangle-Protocol/entangle-lsd-protocol repository currently returns 404, and the Halborn report URL now 404s. AuditVault tags the finding fix/use-reentrancy-guard. On this reduced permissionless bridge, Checks-Effects-Interactions alone still lets the same 100-token callback loop withdraw the remaining 200, because each nested call sees enough leftover liquidity. The patch therefore applies the recommended decrement-before-transfer and the reentrancy lock named in the finding tags, the write-up remediation, and the synthetic FIX comment. A bool _locked is appended after tokenStorage; the external interface is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/51374-re-entrancy-causes-draining-of-funds-through-withdraw-swapto.sol",
+      "patched": "patch/src/test/51374-re-entrancy-causes-draining-of-funds-through-withdraw-swapto.sol"
+    }
+  ],
+  "test": "test/51374-re-entrancy-causes-draining-of-funds-through-withdraw-swapto_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "triple drain failed",
+    "label": "Reverts with triple drain failed: the receiver gets 100 tokens, not 300, and the bridge keeps 200 recorded liquidity"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/51374-re-entrancy-causes-draining-of-funds-through-withdraw-swapto.sol",
+    "line": 6,
+    "occurrence": 5,
+    "title": "Fix: nested withdraw hits the reentrancy lock",
+    "text": "The first withdraw sets _locked, decrements tokenStorage from 300 to 200, then transfers 100. The receiver callback calls withdraw again; require(!_locked) reverts with REENTRANCY. HookToken swallows that callback revert, so the outer withdraw finishes and pays 100, not 300."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/51374-re-entrancy-causes-draining-of-funds-through-withdraw-swapto.sol",
+      "line": 10,
+      "title": "Same attack: start a 100-token withdrawal",
+      "text": "run() calls attacker.attack(), which asks the bridge to withdraw 100 tokens, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/51374-re-entrancy-causes-draining-of-funds-through-withdraw-swapto.sol",
+      "line": 6,
+      "title": "Lock and decrement before the transfer",
+      "text": "withdraw requires !_locked, sets the lock, checks 300 >= 100, and writes tokenStorage = 200 before any token leaves."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/51374-re-entrancy-causes-draining-of-funds-through-withdraw-swapto.sol",
+      "line": 6,
+      "occurrence": 5,
+      "title": "Fix: the nested withdraw reverts",
+      "text": "The callback calls withdraw(100) again. require(!_locked) fails with REENTRANCY, so the second and third payouts never run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51374-re-entrancy-causes-draining-of-funds-through-withdraw-swapto.sol",
+      "line": 10,
+      "occurrence": 2,
+      "title": "run() reverts: the triple drain did not happen",
+      "text": "The receiver holds 100 tokens, not 300. require(..., \"triple drain failed\") reverts and the run is rolled back; the bridge still records 300."
+    }
+  ]
+}

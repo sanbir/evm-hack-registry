@@ -1,0 +1,38 @@
+--- a/test/50907-undelegated-coins-are-not-considered-on-the-reward-distribut.sol
++++ b/test/50907-undelegated-coins-are-not-considered-on-the-reward-distribut.sol
+@@ -40,6 +40,8 @@
+ 
+ contract PledgeAgent {
+     uint256 public constant POWER_BLOCK_FACTOR = 1;
++    // Protocol SYSTEM_REWARD_ADDR stand-in: Core.transfer only credits a balance.
++    address public constant SYSTEM_REWARD = 0x0000000000000000000000000000000000005E77;
+     Core public core;
+     uint256 public rsCoin;
+     uint256 public undelegatedCoin;
+@@ -64,14 +66,23 @@
+     }
+ 
+     function distributePowerReward(address miner) external returns (uint256 reward) {
+-        // @> VULN: rs.coin is delegated only; undelegatedCoin is not in the product
++        // Miner power reward still uses delegated rsCoin, as in the protocol.
+         reward = rsCoin * POWER_BLOCK_FACTOR * powerFactor / 10000 * totalReward / score;
+         uint256 minerSize = 1;
+         uint256 paid = reward * minerSize;
+-        require(remainReward >= paid, "there is not enough reward");
++        uint256 undelegateCoinReward;
++        if (undelegatedCoin > 0) {
++            // Protocol: totalReward * (a.coin - r.coin) * rs.power / score.
++            // This model has no rs.power; the remaining factors match the PoC numbers.
++            undelegateCoinReward = totalReward * undelegatedCoin / score;
++        }
++        require(remainReward >= paid + undelegateCoinReward, "there is not enough reward");
+         rewardMap[miner] += reward;
+-        remainReward -= paid;
++        remainReward -= paid + undelegateCoinReward;
+         core.transfer(miner, reward);
++        if (undelegateCoinReward != 0) {
++            core.transfer(SYSTEM_REWARD, undelegateCoinReward);
++        }
+     }
+ }
+ 

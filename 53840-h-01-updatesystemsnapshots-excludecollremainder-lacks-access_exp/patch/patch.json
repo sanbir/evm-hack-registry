@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require LiquidationOperations to update the stake snapshot",
+  "summary": "`updateSystemSnapshots_excludeCollRemainder` now reverts unless `msg.sender` is `liquidationOperations`. A stranger can no longer drop collateral out of the snapshot, so the next trove is staked at the fair ratio and cannot take extra rewards.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/blkswnStudio/ap/blob/df43ce19f126cdfcebdec6e6e699f3a0dc5fe93e/packages/contracts/contracts/TroveManager.sol",
+    "note": "Recon H-01 recommended restricting the caller to LiquidationOperations. The audited commit 9f2b059 left the function ungated; Apollon's later public TroveManager (df43ce19) starts it with `_requireCallerIsBorrowerOpsOrRedemptionOpsOrLiquidationOps()`, the helper already used by neighboring TroveManager functions. LiquidationOperations.batchLiquidateTroves is the only caller of this function. This reduction models only `liquidationOperations`, so the patch requires that address, matching the finding and the sole real caller. The protocol helper also allows BorrowerOperations and RedemptionOperations, which this model does not include."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53840-h-01-updatesystemsnapshots-excludecollremainder-lacks-access.sol",
+      "patched": "patch/src/test/53840-h-01-updatesystemsnapshots-excludecollremainder-lacks-access.sol"
+    }
+  ],
+  "test": "test/53840-h-01-updatesystemsnapshots-excludecollremainder-lacks-access_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not liquidation",
+    "label": "Reverts with not liquidation: snapshot collateral stays 100, the stranger is paid 0"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/53840-h-01-updatesystemsnapshots-excludecollremainder-lacks-access.sol",
+    "line": 58,
+    "title": "Fix: the snapshot update rejects a caller that is not LiquidationOperations",
+    "text": "The first line of `updateSystemSnapshots_excludeCollRemainder` now requires `msg.sender == liquidationOperations`. The caller is the Exploit, not LiquidationOperations (`0x1111`), so the call reverts with `not liquidation` before the snapshot is written. Collateral stays 100, `openTrove` never runs, and the stranger is paid nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53840-h-01-updatesystemsnapshots-excludecollremainder-lacks-access.sol",
+      "line": 114,
+      "title": "Same attack: a stranger excludes 99 collateral",
+      "text": "`run()` starts as before. The snapshot is 100 collateral and 100 stakes. The caller is not LiquidationOperations."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53840-h-01-updatesystemsnapshots-excludecollremainder-lacks-access.sol",
+      "line": 58,
+      "title": "Fix: the call reverts with not liquidation",
+      "text": "The new require fails. The snapshot is not written, so collateral stays 100. The rest of `run()` never executes and the stranger receives 0 of the 1100 reward pot."
+    }
+  ]
+}

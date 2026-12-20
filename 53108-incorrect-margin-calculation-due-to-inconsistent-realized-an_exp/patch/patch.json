@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Aggregate realized and unrealized settlement before applying the collateral factor",
+  "summary": "`evaluateLiquidation` now adds the raw realized settlement balance to unsettled PnL and applies the settlement collateral factor once to that net, and only when the net is positive. Two positions that differ only in how much PnL has been realized therefore report the same margin.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_competition_hmx_january2025.pdf",
+    "note": "Cantina finding 3.1.1 (Tripathi) recommends aggregating realized and unrealized balances before applying collateral factors. The report has no fix log or sponsor response. Public mirrors of hmx-orderbook (Ultra-Tech-code/hmx-order-book, pepoc3/hmx-orderbook) still contain the vulnerable LiquidationHandler; TradeOnDESK/v2-evm has no LiquidationHandler. The official hmx-orderbook repo is private, so no shipped fix was found. The PoC's AssetService exposes the raw realized settlement mapping; the patch reads that, adds unsettled, and applies CF only when the net is positive, matching the protocol rule that a haircut applies to positive collateral and not to debt. A production handler would also keep non-settlement collateral from getSubaccountTotalMargin; this reduction has only the settlement token."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53108-incorrect-margin-calculation-due-to-inconsistent-realized-an.sol",
+      "patched": "patch/src/test/53108-incorrect-margin-calculation-due-to-inconsistent-realized-an.sol"
+    }
+  ],
+  "test": "test/53108-incorrect-margin-calculation-due-to-inconsistent-realized-an_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "margins should differ due to bug",
+    "label": "Reverts: both splits report margin 90, so the run's check that the margins differ fails"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "file": "test/53108-incorrect-margin-calculation-due-to-inconsistent-realized-an.sol",
+    "line": 107,
+    "title": "Fix: margin is the once-haircut net of realized and unrealized",
+    "text": "After summing raw realized 600 with unsettled -500, the net is +100 and the 0.9 collateral factor is applied once. evaluateLiquidation stores margin 90, not 40. Scenario 2 produces the same 90."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 149,
+      "title": "Same run: scenario 1 still evaluates realized 600 / uPnL -500",
+      "text": "run() sets Alice to realized +600 and unrealized -500, net +100, and asks the handler for liquidation margin, as before."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "file": "test/53108-incorrect-margin-calculation-due-to-inconsistent-realized-an.sol",
+      "line": 107,
+      "title": "Fix: scenario 1 margin is 90, not 40",
+      "text": "The handler summed raw realized 600 with unsettled -500 and applied the 0.9 collateral factor once to the +100 net. The stored margin is 90, which is above MMR 45."
+    },
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "Scenario 2: same economics after realizing 100 of the loss",
+      "text": "Alice realizes 100 of the unrealized loss, leaving realized 500 and uPnL -400. Net equity is still +100."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "file": "test/53108-incorrect-margin-calculation-due-to-inconsistent-realized-an.sol",
+      "line": 107,
+      "occurrence": 2,
+      "title": "Fix: scenario 2 reports the same margin 90",
+      "text": "500 + (-400) = 100, then 100 * 0.9 = 90. Both splits now report margin 90, which is above MMR 45, so neither account is flagged for liquidation."
+    },
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "The run reverts: the two margins are no longer different",
+      "text": "run() still requires marginScenario1 != marginScenario2. Both are 90, so the require reverts with \"margins should differ due to bug\" and the incorrect liquidation never happens."
+    }
+  ]
+}

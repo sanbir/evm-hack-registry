@@ -88,6 +88,38 @@ Let an authorized caller set `live` back to 1, or add an exit path that does not
  }
 ```
 
+## Fix
+
+**Let `cage` set `live` back to 1.** `StakeJoin.cage` now takes a `status` and writes `live = status`, so an authorized caller can pause the join and later make it live again. `join`, `exit`, the `live` flag, and the rest of the interface stay as they were, except that the no-argument `cage()` selector is replaced by `cage(uint256)`. This is the fix DAM Finance shipped after Halborn HAL-01 ([StakeJoin.sol](https://github.com/DAM-Finance/dReservoir_EVM/blob/main/solidity/contracts/staking/StakeJoin.sol); Halborn marked the finding SOLVED on 10/10/2022).
+
+```diff
+-    function cage() external {
+-        // @> VULN: cage clears live and no function sets it back to 1
+-        live = 0;
++    function cage(uint256 status) external {
++        // FIX: admin can set live to 0 or back to 1
++        live = status;
+     }
+```
+
+**Why it stops the exploit.** The recorded run still calls `cage()` with no arguments after joining 1,000 tokens. The patched join only has `cage(uint256 status)`, so that selector matches no function and the call reverts with empty data. `live` stays 1, `run()` reverts, the join is rolled back, and the LOCKED marker is never minted. After `cage(0)` an honest user still cannot exit; `cage(1)` restores `live` and `exit` returns the 1,000.
+
+**Provenance.** Halborn recommended allowing `exit` while the contract is not live, or adding a way to make it live again. DAM Finance shipped the second option. The write-up Remediation toggle `live = live == 1 ? 0 : 1` is not the shipped change. The original `DecentralizedAssetManagement/lmcv` repository cited by the finding returns 404; the current public source is `DAM-Finance/dReservoir_EVM`. Because this reduction's `Exploit` still calls `cage()`, the patched copy reaches that selector through `IStakeJoinV1`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/50695-user-funds-may-get-locked-in-join-contracts-halborn-damfinan.sol](patch/src/test/50695-user-funds-may-get-locked-in-join-contracts-halborn-damfinan.sol); [test/50695-user-funds-may-get-locked-in-join-contracts-halborn-damfinan_patch.sol](test/50695-user-funds-may-get-locked-in-join-contracts-halborn-damfinan_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_cage_locks_joined_tokens_and_control_exits` (control, original code) | PASS: `exit` reverts, 1,000 tokens stay in the join, the uncaged join pays 1,000 back |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts on `cage()`; the join holds 0, the user still holds 2,000, no LOCKED marker |
+| `test_patched_cageResumeLetsUserExit` (join still works) | PASS: `cage(0)` blocks `exit`; `cage(1)` lets the user take the 1,000 back |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed join. "Go to the fix" stops on the `cage()` call that now reverts.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,11 @@
+--- a/test/53840-h-01-updatesystemsnapshots-excludecollremainder-lacks-access.sol
++++ b/test/53840-h-01-updatesystemsnapshots-excludecollremainder-lacks-access.sol
+@@ -55,7 +55,7 @@
+     }
+ 
+     function updateSystemSnapshots_excludeCollRemainder(CollRem[] calldata remainders) external {
+-        if (gated) require(msg.sender == liquidationOperations, "not liquidation");
++        require(msg.sender == liquidationOperations, "not liquidation");
+         uint256 excluded;
+         uint256 n = remainders.length;
+         for (uint256 i; i < n; ++i) {

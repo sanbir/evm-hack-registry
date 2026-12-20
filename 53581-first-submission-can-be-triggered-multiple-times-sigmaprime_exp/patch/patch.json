@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record the first-submission catch-up so a second press cannot pay it again",
+  "summary": "`pressButton` now sets `firstDone` on the cutoff branch even when `trackFirst` is false. The first press still pays the 100 EIGEN catch-up; the second press reverts `already submitted`, so the extra 100 is never transferred.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sigp/public-audits/blob/master/reports/eigenlayer/Sigma_Prime_EigenLabs_EigenLayer_EIGEN_Rewards_Security_Assessment_Report_v2.0.pdf",
+    "note": "Sigma Prime EGN7-01 recommended either a safe deployment window or tracking whether pressButton has already produced the first submission (isFirstSubmission). EigenLayer resolved the finding in commit 9cf6f41 by requiring in the mainnet deploy script that firstSubmissionTriggerCutoff - hopper startTime <= cooldown (1 week). That check is not in the contracts. This reduction hardcodes cooldown 0 and a cutoff 52 weeks out, so encoding the deploy-script require in the constructor would revert during Exploit's deploy, which the Playground cannot record. The patch therefore applies the report's alternative: TokenHopper remembers the first submission. The reduction already stores firstDone and gates it on trackFirst; the exploit deploys with trackFirst false. The patch drops that gate so the existing require(!firstDone) always runs on the cutoff branch. generateHopperActions is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53581-first-submission-can-be-triggered-multiple-times-sigmaprime.sol",
+      "patched": "patch/src/test/53581-first-submission-can-be-triggered-multiple-times-sigmaprime.sol"
+    }
+  ],
+  "test": "test/53581-first-submission-can-be-triggered-multiple-times-sigmaprime_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "already submitted",
+    "label": "Reverts with already submitted: the second press does not pay, and the run rolls back so the sink holds 0 EIGEN"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/53581-first-submission-can-be-triggered-multiple-times-sigmaprime.sol",
+    "line": 78,
+    "occurrence": 3,
+    "title": "Fix: the second catch-up reverts",
+    "text": "The first press set firstDone. The second press still sees firstBranch true, then require(!firstDone) fails with already submitted. The extra 100 EIGEN is not transferred and run() rolls back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53581-first-submission-can-be-triggered-multiple-times-sigmaprime.sol",
+      "line": 101,
+      "title": "Same attack: the hopper is funded with 400 EIGEN",
+      "text": "run() starts exactly as before. One interval is 50 EIGEN, the clock is 100, and cooldown is 0, so two presses fit inside the cutoff."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53581-first-submission-can-be-triggered-multiple-times-sigmaprime.sol",
+      "line": 102,
+      "title": "The first pressButton",
+      "text": "lastPress is 0 and cooldown is 0, so the press is allowed. The hopper asks the generator for the action amounts."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53581-first-submission-can-be-triggered-multiple-times-sigmaprime.sol",
+      "line": 46,
+      "title": "The catch-up multiple still applies on the first press",
+      "text": "generateHopperActions is unchanged. multiple = (100 - 98) / 1 = 2, so this press still pays the legitimate 100 EIGEN catch-up."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/53581-first-submission-can-be-triggered-multiple-times-sigmaprime.sol",
+      "line": 81,
+      "title": "The hopper records the catch-up and transfers 100 EIGEN",
+      "text": "firstBranch is true, so pressButton sets firstDone and transfers the first 100 EIGEN. presses becomes 1 and paid becomes 100 EIGEN."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53581-first-submission-can-be-triggered-multiple-times-sigmaprime.sol",
+      "line": 103,
+      "title": "pressButton is called again in the same block",
+      "text": "cooldown 0 still allows the second press. On the original hopper this paid another 100 EIGEN."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/53581-first-submission-can-be-triggered-multiple-times-sigmaprime.sol",
+      "line": 78,
+      "occurrence": 3,
+      "title": "Fix: the second catch-up reverts",
+      "text": "firstDone is already true, so require(!firstDone) reverts with already submitted. The second 100 EIGEN is not paid and the whole run is rolled back: the sink holds 0 EIGEN."
+    }
+  ]
+}

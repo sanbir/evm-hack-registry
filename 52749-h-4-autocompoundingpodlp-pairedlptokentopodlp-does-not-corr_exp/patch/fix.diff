@@ -1,0 +1,42 @@
+--- a/test/52749-h-4-autocompoundingpodlp-pairedlptokentopodlp-does-not-corr.sol
++++ b/test/52749-h-4-autocompoundingpodlp-pairedlptokentopodlp-does-not-corr.sol
+@@ -142,8 +142,29 @@
+ 
+     function _pairedLpTokenToPodLp(uint256 _amountIn, uint256 _deadline) internal returns (uint256 _amountOut) {
+         address _pairedLpToken = address(paired);
++        // FIX: pair leftover pTKN with matching paired and add that LP before swapping.
++        uint256 _podLeftover = pod.balanceOf(address(this));
++        if (_podLeftover > 0) {
++            uint256 _pairedBal = paired.balanceOf(address(this));
++            uint256 _pairedAvail = _pairedBal > _protocolFees ? _pairedBal - _protocolFees : 0;
++            uint256 _pairAmt = _podLeftover < _pairedAvail ? _podLeftover : _pairedAvail;
++            if (_pairAmt > 0) {
++                pod.approve(address(indexUtils), _pairAmt);
++                paired.approve(address(indexUtils), _pairAmt);
++                try indexUtils.addLPAndStake(
++                    address(pod), _pairAmt, _pairedLpToken, _pairAmt, _pairAmt, lpSlippage, _deadline
++                ) returns (uint256 _lpPaired) {
++                    _amountOut = _lpPaired;
++                } catch {
++                    addFailed = true;
++                    return _amountOut;
++                }
++            }
++            _pairedBal = paired.balanceOf(address(this));
++            _amountIn = _pairedBal > _protocolFees ? _pairedBal - _protocolFees : 0;
++            if (_amountIn == 0) return _amountOut;
++        }
+         uint256 _pairedSwapAmt = _getSwapAmt(_pairedLpToken, address(pod), _pairedLpToken, _amountIn);
+-        // @> VULN: the swap size ignores pTKN already in the contract, so a leftover makes the next add more unbalanced
+         uint256 _pairedRemaining = _amountIn - _pairedSwapAmt;
+         uint256 _minPtknOut;
+         if (podOracle != address(0)) {
+@@ -159,7 +180,7 @@
+             paired.approve(address(indexUtils), _pairedRemaining);
+             try indexUtils.addLPAndStake(address(pod), _podAmountOut, _pairedLpToken, _pairedRemaining, _pairedRemaining, lpSlippage, _deadline)
+             returns (uint256 _lpTknOut) {
+-                _amountOut = _lpTknOut;
++                _amountOut += _lpTknOut;
+             } catch {
+                 addFailed = true;
+             }

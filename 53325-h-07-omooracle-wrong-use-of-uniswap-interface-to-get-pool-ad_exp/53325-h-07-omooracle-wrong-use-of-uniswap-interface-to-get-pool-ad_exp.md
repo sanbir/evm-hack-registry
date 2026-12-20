@@ -89,6 +89,38 @@ The borrower is paid 100e18 USD for a position the real pool prices at 1e18. The
 
 Read `token0`, `token1`, and `fee` from `positions(tokenId)`, call `IUniswapV3Factory(nftManager.factory()).getPool(token0, token1, fee)`, and read `slot0` on that address.
 
+## Fix
+
+**Resolve the position pool with `factory.getPool` before reading `slot0`.** `getLiquidityAmounts` still unpacks `token0`, `token1`, `fee`, `tickLower` and `tickUpper` from `positions(tokenId)`. It now calls `IUniswapV3Factory(nftManager.factory()).getPool(token0, token1, fee)` and reads `slot0` on that pool. Storage layout and the `getLiquidityAmounts` / `borrow` interfaces are unchanged.
+
+```diff
+         if (token0 == token1 && fee == 0) return (0, 0);
+-        // @> VULN: factory() is the factory, not the position's pool, so slot0 is the wrong price.
+-        IUniswapV3Pool pool = IUniswapV3Pool(nftManager.factory()); //Wrong pool address
++        // FIX: resolve the position's pool from token0, token1 and fee
++        address poolAddress = IUniswapV3Factory(nftManager.factory()).getPool(token0, token1, fee);
++        IUniswapV3Pool pool = IUniswapV3Pool(poolAddress);
+         (uint160 sqrtPriceX96,,,,,,) = pool.slot0();
+```
+
+**Why it stops the exploit.** The same `run()` still mints 100 USD to the oracle and borrows against 1e18 of liquidity. The patched oracle prices that liquidity from the real pool, whose sqrt price is `1 << 96`, so `amount1` and the quote are 1e18. `borrow` pays 1 USD. `require(quoted == 100 ether, "price is not the factory's 100")` then reverts, the run rolls back, and the attacker receives 0 USD. An honest borrow against the same 1e18 of liquidity still quotes 1e18, pays 1 USD, and leaves 99 USD in the oracle.
+
+**Provenance.** Pashov H-07 recommends catching `token0`, `token1` and `fee` from `nftManager.positions(tokenId)` and calling `IUniswapV3Factory(nftManager.factory()).getPool(token0, token1, fee)` before `slot0` ([Omo security review](https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md)). The [PDF](https://github.com/pashov/audits/blob/master/team/pdf/Omo-security-review_2025-01-25.pdf) marks H-07 Resolved against fixes commit `d2e1c2fb65d30591b41fd83771218f1445d1a8ef` of `omo-protocol/omo-mvp`. That repository returns 404, so the shipped source could not be inspected. This PoC already unpacks `token0`, `token1` and `fee`; the patch applies the recommended `getPool` lookup. `OracleFixed` in the original test file is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53325-h-07-omooracle-wrong-use-of-uniswap-interface-to-get-pool-ad.sol](patch/src/test/53325-h-07-omooracle-wrong-use-of-uniswap-interface-to-get-pool-ad.sol); [test/53325-h-07-omooracle-wrong-use-of-uniswap-interface-to-get-pool-ad_patch.sol](test/53325-h-07-omooracle-wrong-use-of-uniswap-interface-to-get-pool-ad_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_borrows_off_the_factory_price` (control, original code) | PASS: quoted 100e18, borrowed 100e18, fair pool price 1e18, attacker received 100 USD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `price is not the factory's 100`; attacker USD 0 |
+| `test_patched_honestBorrowPaysThePoolPrice` (functionality) | PASS: `amount1` 1e18, quoted 1e18, borrow pays 1 USD, oracle keeps 99 USD |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed oracle. "Go to the fix" stops on the `getPool` call that now supplies the position's pool.
+
 ## How to reproduce
 
 ```bash

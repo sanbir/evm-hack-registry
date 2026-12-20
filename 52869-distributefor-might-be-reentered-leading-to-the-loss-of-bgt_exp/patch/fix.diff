@@ -1,0 +1,15 @@
+--- a/test/52869-distributefor-might-be-reentered-leading-to-the-loss-of-bgt.sol
++++ b/test/52869-distributefor-might-be-reentered-leading-to-the-loss-of-bgt.sol
+@@ -66,10 +66,10 @@
+     function distributeFor() external {
+         require(nextBlock == 1, "block");
+         require(bgt.balanceOf(address(this)) >= PAY, "bgt");
++        nextBlock += 1;
+         require(bgt.transfer(validator, PAY), "pay");
+-        // @> VULN: incentive transfer happens before nextBlock is incremented
++        // FIX: increment before the incentive callback so a reentry is no longer actionable
+         require(hook.transfer(validator, PAY), "incentive");
+-        nextBlock += 1;
+     }
+ }
+ 

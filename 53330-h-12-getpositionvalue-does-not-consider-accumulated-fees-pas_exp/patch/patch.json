@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add tokensOwed0 and tokensOwed1 to getPositionValue",
+  "summary": "`getPositionValue` now binds `tokensOwed0` and `tokensOwed1` from `positions(tokenId)` and converts those uncollected fees with the liquidity amounts. A 1000 position with 250 of fees reports 1250, so a debt of 1100 is covered and `liquidate` seizes nothing.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md",
+    "note": "Pashov H-12 recommends using tokensOwed0 and tokensOwed1 from positions(tokenId), and also mentions collect(). collect() is a state-changing claim and cannot run inside this view; the patch adds the owed amounts and converts them with convertTokenValue so they enter in quote units. The write-up's sample return adds the raw owed words without conversion; that matches this model only because convertTokenValue is the identity. The PDF marks H-12 Resolved against fixes commit d2e1c2fb65d30591b41fd83771218f1445d1a8ef of omo-protocol/omo-mvp, but that repository returns 404, so the shipped source could not be inspected. tokensOwed is the last-computed owed amount; fee growth since the last poke is outside this PoC. OmoOracleFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53330-h-12-getpositionvalue-does-not-consider-accumulated-fees-pas.sol",
+      "patched": "patch/src/test/53330-h-12-getpositionvalue-does-not-consider-accumulated-fees-pas.sol"
+    }
+  ],
+  "test": "test/53330-h-12-getpositionvalue-does-not-consider-accumulated-fees-pas_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reported value",
+    "label": "Reverts with reported value: getPositionValue returns 1250, the 1100 debt is covered, and the market keeps the 250 fees"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/53330-h-12-getpositionvalue-does-not-consider-accumulated-fees-pas.sol",
+    "line": 100,
+    "title": "Fix: positions() binds tokensOwed0 and tokensOwed1",
+    "text": "The patched destructure keeps liquidity and the two owed words. tokensOwed0 is 250, those fees are converted with the liquidity amounts, and getPositionValue returns 1250 instead of 1000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53330-h-12-getpositionvalue-does-not-consider-accumulated-fees-pas.sol",
+      "line": 175,
+      "title": "Same attack: the oracle is asked for the position value",
+      "text": "run() starts exactly as before. The position still has 1000 of liquidity and 250 of uncollected fees."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53330-h-12-getpositionvalue-does-not-consider-accumulated-fees-pas.sol",
+      "line": 76,
+      "title": "The position manager returns 250 tokens owed",
+      "text": "owed0 is 250. The return data still contains the fees."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/53330-h-12-getpositionvalue-does-not-consider-accumulated-fees-pas.sol",
+      "line": 100,
+      "title": "Fix: positions() binds the fee words",
+      "text": "The destructure keeps liquidity and tokensOwed0. The owed 250 is converted with the liquidity, so the value is 1250."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53330-h-12-getpositionvalue-does-not-consider-accumulated-fees-pas.sol",
+      "line": 176,
+      "title": "The market liquidates against the reported value",
+      "text": "Debt is still 1100. liquidate() asks the patched oracle for the position value."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/53330-h-12-getpositionvalue-does-not-consider-accumulated-fees-pas.sol",
+      "line": 149,
+      "occurrence": 5,
+      "title": "Debt 1100 is covered, so nothing is seized",
+      "text": "DEBT <= reported is 1100 <= 1250, so liquidate returns 0. The market stays unmarked and keeps the 250 fees."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53330-h-12-getpositionvalue-does-not-consider-accumulated-fees-pas.sol",
+      "line": 177,
+      "title": "The position is not marked liquidated",
+      "text": "didLiquidate is false. The true value 1250 covers the 1100 debt."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53330-h-12-getpositionvalue-does-not-consider-accumulated-fees-pas.sol",
+      "line": 178,
+      "title": "The short report never appears",
+      "text": "The run requires getPositionValue to return the short 1000. It got 1250, so require(reported == 1000) reverts with reported value and the whole run is rolled back."
+    }
+  ]
+}

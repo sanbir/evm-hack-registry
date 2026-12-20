@@ -1,0 +1,13 @@
+--- a/test/53315-c-04-funds-get-locked-in-the-vault-pashov-audit-group-none-o.sol
++++ b/test/53315-c-04-funds-get-locked-in-the-vault-pashov-audit-group-none-o.sol
+@@ -83,8 +83,8 @@
+ 
+     function topOff() external {
+         Record storage record = pending;
+-        // @> VULN: userToAccount is keyed by record.receiver, who never registered an agent
+-        address userAccount = userToAccount[record.receiver];
++        // FIX: the owner is the account that registered the agent
++        address userAccount = userToAccount[record.owner];
+         require(userAccount != address(0), "NO_REGISTERED_ACCOUNT");
+ 
+         OmoAgent agent = OmoAgent(payable(userAccount));

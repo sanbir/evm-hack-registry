@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep the stored incentive rate while inventory remains",
+  "summary": "`addIncentive` stays permissionless. It resets `incentiveRateStored` only when `amountRemaining` is 0. While tokens remain, only the stored rate is accepted; a lower or higher rate reverts with `rate`, so a 101-token pin at the max rate cannot take the victim's 100,000-token deposit, and a later caller cannot raise the rate on an honest deposit.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/spearbit/portfolio/blob/master/pdfs/Berachain-Pol-Spearbit-Security-Review-October-2024.pdf",
+    "note": "Searched Spearbit 5.1.4, Berachain commit 534a0eba, and live RewardVault.addIncentive. The shipped fix made addIncentive manager-only. Live addIncentive still requires the token manager, then resets the rate only when remaining was 0, allows an increase while inventory remains, and reverts a lower rate. This reduction's Exploit deploys RewardsVault, calls both sandwich deposits, and the constructor takes only the token, so a deployer-set manager would still be the Exploit and would not stop the model. Copying the live increase branch without the manager check would let any later caller raise the rate and empty an honest deposit, which the original reduction did not allow once remaining was above the minimum. Spearbit's experimental permissionless check allows an increase only when the new deposit funds the rate delta; this patch uses the stricter freeze instead: while amountRemaining != 0, only incentiveRate == incentiveRateStored is accepted. The live manager-only increase branch was not copied because this reduction has no manager."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/52870-validators-can-front-run-calls-to-addincentive-to-drain-the.sol",
+      "patched": "patch/src/test/52870-validators-can-front-run-calls-to-addincentive-to-drain-the.sol"
+    }
+  ],
+  "test": "test/52870-validators-can-front-run-calls-to-addincentive-to-drain-the_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "rate",
+    "label": "Reverts with rate: the victim deposit never lands, the vault stays empty, and the 100,101-token drain does not happen"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/52870-validators-can-front-run-calls-to-addincentive-to-drain-the.sol",
+    "line": 67,
+    "title": "Fix: the victim's different rate reverts",
+    "text": "The front-run already stored the max rate and left 101 tokens remaining. The victim's addIncentive asks for rate 100, which is not the stored max, so the call reverts with rate. The 100,000 tokens stay with the caller and distributeFor never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/52870-validators-can-front-run-calls-to-addincentive-to-drain-the.sol",
+      "line": 120,
+      "title": "Same attack: the vault starts empty",
+      "text": "run() starts as before. amountRemaining is 0, so the next addIncentive may set the rate."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/52870-validators-can-front-run-calls-to-addincentive-to-drain-the.sol",
+      "line": 121,
+      "title": "Front-run still deposits 101 at the max rate",
+      "text": "The first addIncentive sends 101 tokens at 1e36. Remaining is 0, so the patched vault still stores that rate."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/52870-validators-can-front-run-calls-to-addincentive-to-drain-the.sol",
+      "line": 60,
+      "title": "The empty vault still accepts the opening rate",
+      "text": "amountRemaining is 0, so the patched branch stores the max rate. Remaining then becomes 101."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/52870-validators-can-front-run-calls-to-addincentive-to-drain-the.sol",
+      "line": 124,
+      "title": "Victim still deposits 100,000 at rate 100",
+      "text": "The second addIncentive is the same call as in the vulnerable run: 100,000 tokens at 100 tokens per BGT."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/52870-validators-can-front-run-calls-to-addincentive-to-drain-the.sol",
+      "line": 67,
+      "title": "Fix: rate 100 is not the stored max, the call reverts",
+      "text": "Remaining is 101, not 0, and 100 is not the stored 1e36, so addIncentive reverts with rate. The victim's tokens never enter, distributeFor is never reached, and the harm token is not minted."
+    }
+  ]
+}

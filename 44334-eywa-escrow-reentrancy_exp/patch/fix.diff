@@ -1,0 +1,22 @@
+--- a/test/44334-eywa-escrow-reentrancy.sol
++++ b/test/44334-eywa-escrow-reentrancy.sol
+@@ -5,7 +5,18 @@
+ interface IReceiver { function onWithdraw() external; }
+ 
+ contract Vulnerable {
+-    uint256 public withdrawals; function withdraw(address receiver) external { withdrawals++; if (withdrawals < 3) IReceiver(receiver).onWithdraw(); }
++    uint256 public withdrawals; function withdraw(address receiver) external nonReentrant { withdrawals++; if (withdrawals < 3) IReceiver(receiver).onWithdraw(); }
++
++    // FIX: the reentrancy lock EYWA added (OpenZeppelin ReentrancyGuard), appended after existing state.
++    error ReentrancyGuardReentrantCall();
++    uint256 private _status;
++
++    modifier nonReentrant() {
++        if (_status == 1) revert ReentrancyGuardReentrantCall();
++        _status = 1;
++        _;
++        _status = 0;
++    }
+ }
+ 
+ contract Exploit {

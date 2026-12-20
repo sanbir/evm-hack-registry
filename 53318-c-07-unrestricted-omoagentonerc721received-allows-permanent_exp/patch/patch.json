@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Stop tracking token ids in onERC721Received",
+  "summary": "`onERC721Received` no longer calls `_addPositionId`. `depositPosition` already records the id after `transferFrom`, so a direct hook call with token id 2 leaves `positionCount` at 1 and the PoC reverts on `fake tracked`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md",
+    "note": "Pashov C-07 recommends removing the position-tracking call from OmoAgent.onERC721Received because depositPosition already adds the id. The PDF marks C-07 Resolved at fixes-review commit d2e1c2fb65d30591b41fd83771218f1445d1a8ef of omo-protocol/omo-mvp, but that repository is not public (GitHub 404), so the shipped source could not be inspected. The patch applies the recommendation to this PoC: the hook no longer calls _addPositionId. The commented positionManager check is left commented; restoring it would be a caller allowlist and is not what the finding asked for. The PoC-only trackOnReceive flag stays in storage so the layout is unchanged. via-IR inlines the now-empty hook into the caller, so the Playground fix locator sits on the exploit call that now returns without tracking."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53318-c-07-unrestricted-omoagentonerc721received-allows-permanent.sol",
+      "patched": "patch/src/test/53318-c-07-unrestricted-omoagentonerc721received-allows-permanent.sol"
+    }
+  ],
+  "test": "test/53318-c-07-unrestricted-omoagentonerc721received-allows-permanent_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fake tracked",
+    "label": "Reverts with fake tracked: the hook leaves positionCount at 1, so the PoC's require(positionCount == 2) fails and the 1000 is not locked"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/53318-c-07-unrestricted-omoagentonerc721received-allows-permanent.sol",
+    "line": 134,
+    "title": "Fix: the hook call returns without tracking id 2",
+    "text": "The attacker still calls onERC721Received with token id 2. The patched hook returns the selector and does not write _positionIds, so positionCount stays 1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53318-c-07-unrestricted-omoagentonerc721received-allows-permanent.sol",
+      "line": 128,
+      "title": "Same attack: mint 1000 of backing",
+      "text": "run() starts as before. The user mints 1000 of the asset that will back position 1."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53318-c-07-unrestricted-omoagentonerc721received-allows-permanent.sol",
+      "line": 131,
+      "title": "Deposit the real position",
+      "text": "depositPosition still uses transferFrom and records position 1 with value 1000. The hook is not part of this path."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53318-c-07-unrestricted-omoagentonerc721received-allows-permanent.sol",
+      "line": 133,
+      "title": "One real id is tracked",
+      "text": "positionCount is 1. Only the deposited id is in ownedPositions."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53318-c-07-unrestricted-omoagentonerc721received-allows-permanent.sol",
+      "line": 134,
+      "title": "Fix: the hook call does not track id 2",
+      "text": "The attacker still calls onERC721Received with token id 2. The patched hook returns the selector and leaves ownedPositions unchanged."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53318-c-07-unrestricted-omoagentonerc721received-allows-permanent.sol",
+      "line": 135,
+      "title": "The hook still returns the selector",
+      "text": "The call succeeds and returns onERC721Received.selector. The hook remains a valid ERC-721 receiver."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53318-c-07-unrestricted-omoagentonerc721received-allows-permanent.sol",
+      "line": 136,
+      "title": "The fake-id check reverts",
+      "text": "positionCount is still 1, so require(positionCount == 2) reverts with fake tracked. The whole run rolls back and the 1000 is not left stuck in the agent."
+    }
+  ]
+}

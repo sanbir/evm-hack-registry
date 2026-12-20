@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bound the DS reserve sale by a recorded-pool minOut instead of 0",
+  "summary": "`_sellDsReserve` now quotes `amountOutMin` from the AMM reserves recorded at `fundReserve`, not from a hardcoded 0. After a dump the live sale would return 4.76 RA against a 9.09 RA floor, so `swapDsForRa` reverts with `InsufficientOutputAmount` and the LP haircut never books.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_competition_cork_december2024.pdf",
+    "note": "Cantina (Cork, December 2024, finding 3.1.2) recommended adding slippage protection to reserve sales. The report marks the issue Fixed in PR 280 (https://github.com/Cork-Technology/Depeg-swap/pull/280). User-facing amountOutMin on swapRaforDs/swapDsforRa already existed before that PR (Sherlock-era FlashSwapRouter, Cantina 3.1.1, and the 3.1.2 PoC calls). PR 280 commit 70d4d02 added ctAmountOutMin, dsAmountOutMin, and paAmountOutMin on redeemEarly; commit 6d55cca bound the DS permit to msg.sender. FlashSwapRouter._sellDsReserve at the merge commit 11609f3 and on current main still calls __swapDsforRa with amountOutMin 0. The earlier Sherlock duplicate (https://github.com/sherlock-audit/2024-08-cork-protocol-judging/issues/97) was closed Won't Fix; Cork noted that a minOut quoted from the live pool after a market shift does not help, and the judge said the fix is a TWAP or external oracle. This reduction has no oracle, so the patch records the pool at fundReserve and uses that quote as minOut. A live spot quote at sale time would equal the already-dumped output and would not stop this run. refReserveRa and refReserveDs are appended after the existing state; swapRaForDs keeps its signature."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53125-reserve-sales-vulnerable-to-mev-due-to-missing-slippage-prot.sol",
+      "patched": "patch/src/test/53125-reserve-sales-vulnerable-to-mev-due-to-missing-slippage-prot.sol"
+    }
+  ],
+  "test": "test/53125-reserve-sales-vulnerable-to-mev-due-to-missing-slippage-prot_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InsufficientOutputAmount",
+    "label": "Reverts with InsufficientOutputAmount: the reserve sale would pay 4.76 RA against a 9.09 RA floor, so LP profit stays 0 and the pool stays 100/100"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "file": "test/53125-reserve-sales-vulnerable-to-mev-due-to-missing-slippage-prot.sol",
+    "line": 143,
+    "title": "Fix: the reserve sale now carries a recorded-pool minOut",
+    "text": "_sellDsReserve quotes minOut from the 100/100 pool recorded at fundReserve: 9.090909090909090909 RA for 10 DS. The dump has already moved the live pool to 71.43 RA / 140 DS, so the sale would return 4.761904761904761904 RA. swapDsForRa reverts with InsufficientOutputAmount, run() reverts with it, and the dump is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53125-reserve-sales-vulnerable-to-mev-due-to-missing-slippage-prot.sol",
+      "line": 198,
+      "title": "Same attack: dump 40 DS into the pool",
+      "text": "run() starts as before. The attacker sells 40 DS, moving the 100/100 pool so a later 10 DS sale would fetch less RA."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53125-reserve-sales-vulnerable-to-mev-due-to-missing-slippage-prot.sol",
+      "line": 201,
+      "title": "The user swap still triggers the reserve sale",
+      "text": "swapRaForDs(1 ether, 10 ether) runs as before. The router still sells 10 DS from its reserve; what changed is the minimum RA that sale must return."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "file": "test/53125-reserve-sales-vulnerable-to-mev-due-to-missing-slippage-prot.sol",
+      "line": 142,
+      "title": "The floor is the pre-dump quote, 9.09 RA",
+      "text": "minOut is quoted from refReserveRa/refReserveDs recorded at fundReserve, when the pool was still 100/100. That floor is 9.090909090909090909 RA, not 0 and not the live dumped quote."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "file": "test/53125-reserve-sales-vulnerable-to-mev-due-to-missing-slippage-prot.sol",
+      "line": 143,
+      "title": "Fix: 4.76 RA is below the 9.09 RA floor",
+      "text": "_swapDsforRa passes that minOut into the AMM. The dumped pool would pay 4.761904761904761904 RA, which is below 9.09, so the sale reverts with InsufficientOutputAmount. LP profit stays 0, the router keeps its 10 DS, and the attacker extracts nothing."
+    }
+  ]
+}

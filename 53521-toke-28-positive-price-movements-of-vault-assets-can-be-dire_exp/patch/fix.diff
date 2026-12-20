@@ -1,0 +1,28 @@
+--- a/test/53521-toke-28-positive-price-movements-of-vault-assets-can-be-dire.sol
++++ b/test/53521-toke-28-positive-price-movements-of-vault-assets-can-be-dire.sol
+@@ -84,8 +84,24 @@
+         shares[msg.sender] -= assets; // S:deb
+         uint256 price = dest.cachedPrice(); // S:cached
+         uint256 dvShares = assets * 1 ether / price; // S:dv
+-        // @> VULN: minAmountOut is hardcoded to 0, so the stale cached fill is accepted
++        // Destination still swaps with minAmountOut 0; recoup prices the burn live.
+         got = dest.withdrawBaseAsset(dvShares, 0); // S:vuln
++        uint256 cachedValue = dvShares * price / 1 ether;
++        uint256 liveValue = dvShares * dest.truePrice() / 1 ether;
++        uint256 recoup;
++        if (liveValue > cachedValue) {
++            recoup = liveValue - cachedValue;
++        }
++        if (got > cachedValue) {
++            uint256 surplus = got - cachedValue;
++            got = cachedValue;
++            recoup = recoup > surplus ? recoup - surplus : 0;
++        }
++        if (recoup > 0) {
++            require(got >= recoup, "recoup");
++            got -= recoup;
++        }
++        require(got >= assets, "too few assets");
+         eth.transfer(msg.sender, got); // S:user
+     }
+ }

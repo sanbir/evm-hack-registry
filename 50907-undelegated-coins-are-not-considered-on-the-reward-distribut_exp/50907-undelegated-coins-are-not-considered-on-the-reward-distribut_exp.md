@@ -90,6 +90,53 @@ Include undelegated coins in the coin term before multiplying by `POWER_BLOCK_FA
 +    reward = coin * POWER_BLOCK_FACTOR * powerFactor / 10000 * totalReward / score;
 ```
 
+## Fix
+
+**Account for undelegated coin rewards and send them to the system.** `distributePowerReward` still pays the miner from delegated `rsCoin`. It then computes the undelegated share, includes that share in the `remainReward` check, subtracts both amounts, and transfers the undelegated share to `SYSTEM_REWARD`. Storage layout and the external interface are unchanged. This is the fix CoreDAO shipped ([commit d2dfe11](https://github.com/coredao-org/core-genesis-contract/commit/d2dfe1155f0ef462bf1598331afd1ffbe4d5341a)): in `PledgeAgent.distributePowerReward`, miner pay still uses `rs.coin`, and `undelegateCoinReward` is sent to `SystemReward`.
+
+```diff
+     function distributePowerReward(address miner) external returns (uint256 reward) {
+-        // @> VULN: rs.coin is delegated only; undelegatedCoin is not in the product
++        // Miner power reward still uses delegated rsCoin, as in the protocol.
+         reward = rsCoin * POWER_BLOCK_FACTOR * powerFactor / 10000 * totalReward / score;
+         uint256 minerSize = 1;
+         uint256 paid = reward * minerSize;
+-        require(remainReward >= paid, "there is not enough reward");
++        uint256 undelegateCoinReward;
++        if (undelegatedCoin > 0) {
++            // Protocol: totalReward * (a.coin - r.coin) * rs.power / score.
++            // This model has no rs.power; the remaining factors match the PoC numbers.
++            undelegateCoinReward = totalReward * undelegatedCoin / score;
++        }
++        require(remainReward >= paid + undelegateCoinReward, "there is not enough reward");
+         rewardMap[miner] += reward;
+-        remainReward -= paid;
++        remainReward -= paid + undelegateCoinReward;
+         core.transfer(miner, reward);
++        if (undelegateCoinReward != 0) {
++            core.transfer(SYSTEM_REWARD, undelegateCoinReward);
++        }
+     }
+```
+
+**Why it stops the exploit.** The run still pays the miner 100 CORE. The 50 undelegated coins now produce `undelegateCoinReward` of 50 CORE, which is subtracted from `remainReward` and transferred to `SYSTEM_REWARD`. The agent then holds 850 CORE, so `require(leftInAgent == 900 ether, "stuck share")` reverts, no SHORT is marked, and profit is 0. With no undelegated coins the miner is still paid 100 CORE and the system receives nothing.
+
+**Provenance.** Halborn HAL-01 recommended that undelegated coin rewards be handled by the system. CoreDAO shipped that in commit d2dfe11: `undelegateCoinReward = totalReward * (a.coin - r.coin) * rs.power / score`, then transfer to `SystemReward`. The PoC has no `rs.power`, so the patch uses `totalReward * undelegatedCoin / score`, which is 50 CORE with these seeds. The Remediation above, which adds undelegated coins into the miner product, is not what the protocol shipped and is not applied. `FixedAgent` in the synthetic file is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/50907-undelegated-coins-are-not-considered-on-the-reward-distribut.sol](patch/src/test/50907-undelegated-coins-are-not-considered-on-the-reward-distribut.sol); [test/50907-undelegated-coins-are-not-considered-on-the-reward-distribut_patch.sol](test/50907-undelegated-coins-are-not-considered-on-the-reward-distribut_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_undelegated_coins_are_omitted_from_the_reward` (control, original code) | PASS: miner paid 100 CORE, control paid 150 CORE, shortfall 50 CORE |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `stuck share`; miner paid 100 CORE, system holds 50 CORE, `remainReward` 850 CORE |
+| `test_patched_distributionStillPaysMiner` (functionality) | PASS: with 0 undelegated coins the miner is paid 100 CORE and the system receives 0; with 50 undelegated coins the miner is still paid 100 CORE and the system receives 50 CORE |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed `PledgeAgent`. "Go to the fix" stops on the line that computes `undelegateCoinReward` from the 50 undelegated coins.
+
 ## How to reproduce
 
 ```bash

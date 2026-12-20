@@ -88,6 +88,34 @@ forge test -vv
 
 `test_exploit_zero_signature_moves_funds` asserts the recovered signer is `address(0)`, the caller received 1000, and the account is empty. `test_control_rejects_address_zero` asserts the fixed account pays nothing and keeps the 1000.
 
+## Fix
+
+**Reject a recovered signer of `address(0)` in `_validateSignature`.** After `ECDSA.recover`, the function now returns `SIG_VALIDATION_FAILED` when the signer is `address(0)`. Storage layout and the external interface are unchanged. A zero signature can no longer match the unset `agents(0)`.
+
+```diff
+         address signer = ECDSA.recover(hash, signature);
++        if (signer == address(0)) return SIG_VALIDATION_FAILED; // FIX: a zero recovery is not a signer
+         lastSigner = signer;
+```
+
+**Why it stops the exploit.** `ecrecover` of `r = 0`, `s = 0`, `v = 27` still returns `address(0)`. The new check returns `1` before `agents(0)` is read. `execute` then hits `require(validationData == 0, "sig")` and reverts, so no USDC is transferred. In the patch test the account is pre-funded with 1000; after the reverted `run()` that 1000 is still there and the caller holds 0. The Playground replay of the same attack also reverts with `sig` and profit 0.
+
+**Provenance.** Pashov H-10 recommends inserting `if (signer == address(0)) return SIG_VALIDATION_FAILED;` after `ECDSA.recover` ([report](https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md)). The PDF marks H-10 Resolved against fixes commit `d2e1c2fb65d30591b41fd83771218f1445d1a8ef` of `omo-protocol/omo-mvp`, but that repository returns 404, so the shipped source could not be inspected. The patch applies the finding's recommendation to this PoC's `DynamicAccount`. `DynamicAccountFixed` is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53328-h-10-validatesignature-does-not-properly-handle-address0-pa.sol](patch/src/test/53328-h-10-validatesignature-does-not-properly-handle-address0-pa.sol); [test/53328-h-10-validatesignature-does-not-properly-handle-address0-pa_patch.sol](test/53328-h-10-validatesignature-does-not-properly-handle-address0-pa_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_zero_signature_moves_funds` (control, original code) | PASS: recovered signer is `address(0)`, caller received 1000, account emptied |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `sig`; the pre-funded account keeps 1000, caller holds 0 |
+| `test_patched_validSignatureStillRejectedWhenNotAgent` (functionality) | PASS: a valid signature still recovers the real signer; a non-agent and a zero signature both revert `sig` and leave the 1000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed account. "Go to the fix" stops on the `address(0)` check that now returns `SIG_VALIDATION_FAILED`.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/53328-h-10-validatesignature-does-not-properly-handle-address0-pa.md

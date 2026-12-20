@@ -46,6 +46,37 @@ lastAssets = sum;
 
 Share price for this vault includes 60 of assets that belong to another vault's accounting. The reported total is 200 against 140.
 
+## Fix
+
+**Count only this vault's positions in `totalAssets`.** `totalAssets` now adds `agent.valueFor(1)` instead of `getPositionValue`. Storage layout and the external interface are unchanged. The agent still holds 100 of positions; 60 of those belong to another vault, so this vault reports 140.
+
+```diff
+         lastHoldings = vaultHoldings;
+-        uint256 accountHoldings = agent.getPositionValue(address(this));
++        uint256 accountHoldings = agent.valueFor(1); // FIX: only positions opened with this vault's assets
+         lastAccount = accountHoldings;
+-        uint256 sum = vaultHoldings + accountHoldings; // @> VULN: every position on the agent is counted, including the other vault's 60
++        uint256 sum = vaultHoldings + accountHoldings;
+```
+
+**Why it stops the exploit.** The agent still reports 100 of positions, of which 40 belong to this vault and 60 to another. Patched `totalAssets` adds only the 40, so the quote is 140. The run then hits `require(quoted == 200 ether)` and reverts with `reports 200`. The 60 over-value marker is never minted.
+
+**Provenance.** Pashov H-04 recommends tracking each agent position by `vaultId` and having `OmoVault.totalAssets` count only positions opened with that vault's assets ([report](https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md)). The PDF marks H-04 Resolved against fixes commit `d2e1c2fb65d30591b41fd83771218f1445d1a8ef`, but the GitHub trees named in the report return 404, so the shipped source cannot be inspected. This PoC already models the tracking as `Agent.valueFor(vaultId)`; the patch applies the recommendation on the vault side by reading `valueFor(1)`, matching the finding's control path.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53322-h-04-cross-vault-misattribution-leads-to-incorrect-omovaults.sol](patch/src/test/53322-h-04-cross-vault-misattribution-leads-to-incorrect-omovaults.sol); [test/53322-h-04-cross-vault-misattribution-leads-to-incorrect-omovaults_patch.sol](test/53322-h-04-cross-vault-misattribution-leads-to-incorrect-omovaults_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_counts_the_other_vault` (control, original code) | PASS: `totalAssets` stores 200, marker credits 60 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `reports 200`; patched `totalAssets` is 140, other vault's 60 still on the agent |
+| `test_patched_totalAssetsCountsOnlyThisVault` (functionality) | PASS: cash 100 plus this vault's 40 is 140 on two successive reads |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed vault. "Go to the fix" stops on the `valueFor(1)` read that now returns 40.
+
 ## How to reproduce
 
 ```bash

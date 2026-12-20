@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject non-positive Pyth prices and scale the report by 10^expo",
+  "summary": "`setPrice` now reverts when the signed price is not positive, then writes `reported` as the mantissa scaled by `10^expo` (divide when `expo` is negative). The attack's `setPrice(-5, -2)` reverts with `InvalidDataStreamPrices`, so `reported` is never the wrapped `2^64-5`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/rfx-exchange/rfx-deployments/blob/main/audits/halborn-2.pdf",
+    "note": "Halborn RFX v2.1 finding 7.1 (SOLVED 08/12/2024) records Relative Finance's fix in rfx-contracts commit 53b871efdaa63437c8397aa7bae4f3cdb6364ae5: reject minPrice/maxPrice <= 0, then divide the data-stream multiplier by 10^|expo| when expo < 0 and multiply when expo >= 0. The GitHub repo and commit now 404; the shipped snippet is in the Halborn PDF. This reduced model has no multiplier or FLOAT_PRECISION, so the same signed-exponent scale is applied to the reported price. Finding 7.4 in the same commit also reverts on price <= 0."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/51982-pyth-price-exponent-mismatch.sol",
+      "patched": "patch/src/test/51982-pyth-price-exponent-mismatch.sol"
+    }
+  ],
+  "test": "test/51982-pyth-price-exponent-mismatch_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidDataStreamPrices",
+    "label": "Reverts with InvalidDataStreamPrices: setPrice(-5, -2) is rejected, reported stays 0"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/51982-pyth-price-exponent-mismatch.sol",
+    "line": 30,
+    "title": "Fix: setPrice(-5, -2) reverts",
+    "text": "attack() still calls setPrice(-5, -2). The patched setPrice requires a positive price, so the call reverts with InvalidDataStreamPrices and success is never written."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/51982-pyth-price-exponent-mismatch.sol",
+      "line": 29,
+      "title": "Same attack: attack() is called",
+      "text": "attack() runs the same setPrice(-5, -2) as the vulnerable recording."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/51982-pyth-price-exponent-mismatch.sol",
+      "line": 30,
+      "title": "Fix: the negative price is rejected",
+      "text": "setPrice requires p > 0. Price -5 reverts with InvalidDataStreamPrices, so reported is never written as 2^64-5 and success stays false."
+    }
+  ]
+}

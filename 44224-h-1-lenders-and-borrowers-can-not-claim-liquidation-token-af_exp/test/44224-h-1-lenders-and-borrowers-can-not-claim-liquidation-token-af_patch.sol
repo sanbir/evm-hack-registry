@@ -3,9 +3,9 @@ pragma solidity 0.8.27;
 
 import "forge-std/Test.sol";
 // The PATCHED copy of the PoC's contracts (patch/fix.diff): Receipt.getDataByReceipt
-// reads the stored owner instead of calling ownerOf, so a burned receipt still
-// returns decimals. Everything else is byte-for-byte the vulnerable file, including
-// the Exploit and the attack it runs.
+// wraps ownerOf in try/catch, matching the live Debita receipt, so a burned receipt
+// still returns decimals. Everything else is byte-for-byte the vulnerable file,
+// including the Exploit and the attack it runs.
 import {Exploit, Aero, Loan, VeVault, Receipt as NFR} from "../patch/src/test/44224-h-1-lenders-and-borrowers-can-not-claim-liquidation-token-af.sol";
 
 // Patch verification for finding 44224 (Debita H-1: claim reverts after the receipt is burned).
@@ -14,8 +14,8 @@ import {Exploit, Aero, Loan, VeVault, Receipt as NFR} from "../patch/src/test/44
 //
 // Run offline: forge test --offline -vv
 contract Finding44224PatchTest is Test {
-    /// Same attack, patched Receipt: getDataByReceipt succeeds after the burn, the
-    /// lender is paid, and the exploit's require(claimReverted) reverts with "claim".
+    /// Same attack, patched Receipt: getDataByReceipt catches ownerOf after the burn,
+    /// the lender is paid, and the exploit's require(claimReverted) reverts with "claim".
     function test_patched_exploitBlocked() public {
         Exploit e = new Exploit();
         Aero aero = e.aero();
@@ -40,9 +40,9 @@ contract Finding44224PatchTest is Test {
         vault.withdraw();
         vm.stopPrank();
 
-        (, , , , uint256 burnedDecimals, , , bool burnedOwnerIsManager) = nfr.getDataByReceipt(1);
-        assertEq(burnedDecimals, 18, "decimals after burn");
-        assertEq(burnedOwnerIsManager, false, "no owner after burn");
+        NFR.receiptInstance memory burned = nfr.getDataByReceipt(1);
+        assertEq(burned.decimals, 18, "decimals after burn");
+        assertEq(burned.OwnerIsManager, false, "no owner after burn");
 
         loan.claimCollateralAsLender(0);
         assertEq(aero.balanceOf(lender), 100 ether, "lender paid");
@@ -63,9 +63,9 @@ contract Finding44224PatchTest is Test {
         nfr.setVault(address(vault));
         nfr.mint(holder, 1);
 
-        (uint256 liveId, , , , uint256 liveDecimals, , , ) = nfr.getDataByReceipt(1);
-        assertEq(liveDecimals, 18, "live decimals");
-        assertEq(liveId, 1, "live id");
+        NFR.receiptInstance memory live = nfr.getDataByReceipt(1);
+        assertEq(live.decimals, 18, "live decimals");
+        assertEq(live.receiptID, 1, "live id");
         assertEq(nfr.ownerOf(1), holder, "live owner");
 
         aero.mint(holder, 100 ether);
@@ -83,9 +83,9 @@ contract Finding44224PatchTest is Test {
         vm.expectRevert(bytes("ERC721NonexistentToken"));
         nfr.ownerOf(1);
 
-        (, uint256 burnedNft, , , uint256 burnedDecimals, , , bool burnedOwnerIsManager) = nfr.getDataByReceipt(1);
-        assertEq(burnedDecimals, 18, "decimals after burn");
-        assertEq(burnedOwnerIsManager, false, "manager flag after burn");
-        assertEq(burnedNft, 0, "nft detached");
+        NFR.receiptInstance memory burned = nfr.getDataByReceipt(1);
+        assertEq(burned.decimals, 18, "decimals after burn");
+        assertEq(burned.OwnerIsManager, false, "manager flag after burn");
+        assertEq(burned.attachedNFT, 0, "nft detached");
     }
 }

@@ -72,6 +72,63 @@ The recipient receives 100 WHBAR plus 100 HBAR. The caller loses 100 ether of wa
 
 Burn the underlying to the pool (or keep the reserve), then unwrap once to `to`. Do not `transferFrom` the caller's wallet WHBAR.
 
+## Fix
+
+**Burn WHBAR to the caller, then unwrap that amount to the recipient.** On the WHBAR
+path, `withdraw` now sends the burned underlying to `msg.sender` instead of `to`. The
+following unwrap still pulls `amount` from the caller and pays `to` in HBAR, so the
+recipient is paid once. Storage layout and the external interface are unchanged.
+`LendingPoolFixed` is left as the original control. This is the fix Bonzo shipped
+([commit 9f29c68](https://github.com/Bonzo-Labs/bonzo-finance-contracts/commit/9f29c6812e7f962b5f06513c91d7d17123e0650d)).
+
+```diff
+     function withdraw(uint256 amount, address to) external {
+         uint256 underlyingOut = amount; // S:out
+         aBalance[msg.sender] -= underlyingOut; // S:debt
+-        whbar.transfer(to, underlyingOut); // S:burn
++        whbar.transfer(msg.sender, underlyingOut); // S:burn  // FIX: pay the caller, not `to`
+         uint256 second = amount; // S:second
+-        // @> VULN: unwrap pulls a second `amount` from the caller and pays `to` again
+-        whbar.transferFrom(msg.sender, address(this), second); // S:vuln
++        // FIX: unwrap the WHBAR just burned to msg.sender; HBAR goes to `to`
++        whbar.transferFrom(msg.sender, address(this), second); // S:unwrap
+         hbar.transfer(to, second); // S:hbar
+         extraPaid += second; // S:extra
+     }
+```
+
+**Why it stops the exploit.** `run()` still withdraws 100 ether to the sink. The burn
+now credits the caller with 100 WHBAR, and the unwrap takes that same 100 WHBAR back
+before paying 100 HBAR to the sink. The sink ends with 0 WHBAR and 100 HBAR. The
+caller keeps 100 ether of wallet WHBAR. The Playground profit is the sink's WHBAR
+balance, which stays 0.
+
+**Provenance.** Halborn recommended burning WHBAR to `address(this)` and unwrapping
+from the pool
+([AuditVault finding 51947](https://github.com/Auditware/AuditVault/blob/main/findings/51947-incorrect-asset-handling-during-withdraw-halborn-bonzo-finan.md);
+[Halborn report](https://www.halborn.com/audits/bonzo-finance/smart-contract-assessment-78bdba)).
+Bonzo instead shipped commit 9f29c68: `AToken.burn` pays `msg.sender`, then
+`IWHBAR.withdraw(msg.sender, to, amount)` unwraps to `to`. This patch applies that
+shipped burn-to-caller change to the PoC's WHBAR-only `LendingPool.withdraw`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/51947-incorrect-asset-handling-during-withdraw-halborn-bonzo-finan.sol](patch/src/test/51947-incorrect-asset-handling-during-withdraw-halborn-bonzo-finan.sol);
+[test/51947-incorrect-asset-handling-during-withdraw-halborn-bonzo-finan_patch.sol](test/51947-incorrect-asset-handling-during-withdraw-halborn-bonzo-finan_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_withdrawToOtherAddressPaysTwice` (control, original code) | PASS: sink gets 100 WHBAR and 100 HBAR; caller wallet WHBAR is 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: sink WHBAR 0, sink HBAR 100 ether, caller WHBAR 100 ether |
+| `test_patched_withdrawToOtherPaysHbarOnce` (functionality) | PASS: honest withdraw to another address pays 100 HBAR and leaves the caller wallet at 100 ether |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the burn that now pays `msg.sender`.
+
 ## How to reproduce
 
 ```bash

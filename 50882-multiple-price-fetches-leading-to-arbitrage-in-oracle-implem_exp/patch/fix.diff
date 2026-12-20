@@ -1,0 +1,108 @@
+--- a/src/nlx/contracts/oracle/Oracle.sol
++++ b/src/nlx/contracts/oracle/Oracle.sol
+@@ -7,24 +7,24 @@
+ import "@pythnetwork/pyth-sdk-solidity/IPyth.sol";
+ import "@pythnetwork/pyth-sdk-solidity/PythStructs.sol";
+ 
+-import "../role/RoleModule.sol";
++import "../../../../../../src/nlx/contracts/role/RoleModule.sol";
+ 
+-import "./OracleStore.sol";
+-import "./OracleUtils.sol";
+-import "./IPriceFeed.sol";
+-import "../price/Price.sol";
++import "../../../../../../src/nlx/contracts/oracle/OracleStore.sol";
++import "../../../../../../src/nlx/contracts/oracle/OracleUtils.sol";
++import "../../../../../../src/nlx/contracts/oracle/IPriceFeed.sol";
++import "../../../../../../src/nlx/contracts/price/Price.sol";
+ 
+-import "../chain/Chain.sol";
+-import "../data/DataStore.sol";
+-import "../data/Keys.sol";
+-import "../event/EventEmitter.sol";
+-import "../event/EventUtils.sol";
++import "../../../../../../src/nlx/contracts/chain/Chain.sol";
++import "../../../../../../src/nlx/contracts/data/DataStore.sol";
++import "../../../../../../src/nlx/contracts/data/Keys.sol";
++import "../../../../../../src/nlx/contracts/event/EventEmitter.sol";
++import "../../../../../../src/nlx/contracts/event/EventUtils.sol";
+ 
+-import "../utils/Bits.sol";
+-import "../utils/Array.sol";
+-import "../utils/Precision.sol";
+-import "../utils/Cast.sol";
+-import "../utils/Uint256Mask.sol";
++import "../../../../../../src/nlx/contracts/utils/Bits.sol";
++import "../../../../../../src/nlx/contracts/utils/Array.sol";
++import "../../../../../../src/nlx/contracts/utils/Precision.sol";
++import "../../../../../../src/nlx/contracts/utils/Cast.sol";
++import "../../../../../../src/nlx/contracts/utils/Uint256Mask.sol";
+ import "hardhat/console.sol";
+ // @title Oracle
+ // @dev Contract to validate and store signed values
+@@ -61,6 +61,8 @@
+     // set in setPrices are cleared after use
+     EnumerableSet.AddressSet internal tokensWithPrices;
+     mapping(address => Price.Props) public primaryPrices;
++    mapping(address => uint256) public lastPriceUpdateBlock;
++    mapping(address => PythStructs.Price) public blockPriceCache;
+ 
+     constructor(
+         RoleStore _roleStore,
+@@ -280,14 +282,25 @@
+ 
+     // there is a small risk of stale pricing due to latency in price updates or if the chain is down
+     // this is meant to be for temporary use until low latency price feeds are supported for all tokens
+-    function _getPriceFeedPrice(DataStore dataStore, address token) internal view returns (bool, uint256) {
++    function _getPriceFeedPrice(DataStore dataStore, address token) internal returns (bool, uint256) {
+         bytes32 priceFeedId = dataStore.getBytes32(Keys.priceFeedIdKey(token));
+ 
+         if (priceFeedId == bytes32(0)) {
+             return (false, 0);
+         }
+ 
+-        PythStructs.Price memory currentPrice = pyth.getPrice(priceFeedId);
++        PythStructs.Price memory currentPrice;
++
++        // Stamp block.number + 1 so an unset mapping (0) is not treated as a hit
++        // when the chain's current block is 0. Same per-block cache NLX shipped.
++        if (lastPriceUpdateBlock[token] == block.number + 1) {
++            currentPrice = blockPriceCache[token];
++        } else {
++            currentPrice = pyth.getPrice(priceFeedId);
++            blockPriceCache[token] = currentPrice;
++            lastPriceUpdateBlock[token] = block.number + 1;
++        }
++
+         uint256 timestamp = currentPrice.publishTime;
+         int64 _price = currentPrice.price;
+ 
+--- a/test/50882-multiple-price-fetches-leading-to-arbitrage-in-oracle-implem.sol
++++ b/test/50882-multiple-price-fetches-leading-to-arbitrage-in-oracle-implem.sol
+@@ -10,16 +10,16 @@
+ // and close at price B for risk-free profit paid in real ERC20.
+ pragma solidity ^0.8.0;
+ 
+-import "../src/nlx/contracts/oracle/Oracle.sol";
+-import "../src/nlx/contracts/oracle/OracleStore.sol";
+-import "../src/nlx/contracts/oracle/OracleUtils.sol";
+-import "../src/nlx/contracts/data/DataStore.sol";
+-import "../src/nlx/contracts/data/Keys.sol";
+-import "../src/nlx/contracts/role/RoleStore.sol";
+-import "../src/nlx/contracts/role/Role.sol";
+-import "../src/nlx/contracts/event/EventEmitter.sol";
+-import "../src/nlx/contracts/price/Price.sol";
+-import "../src/pyth/PythStructs.sol";
++import "../src/nlx/contracts/oracle/Oracle.sol"; // patched Oracle (per-block Pyth cache)
++import "../../../src/nlx/contracts/oracle/OracleStore.sol";
++import "../../../src/nlx/contracts/oracle/OracleUtils.sol";
++import "../../../src/nlx/contracts/data/DataStore.sol";
++import "../../../src/nlx/contracts/data/Keys.sol";
++import "../../../src/nlx/contracts/role/RoleStore.sol";
++import "../../../src/nlx/contracts/role/Role.sol";
++import "../../../src/nlx/contracts/event/EventEmitter.sol";
++import "../../../src/nlx/contracts/price/Price.sol";
++import "../../../src/pyth/PythStructs.sol";
+ 
+ // Honest, minimal signed-price feed we control (the ONLY non-audited piece).
+ // updatePriceFeeds records whatever price the (externally-signed) blob carries;

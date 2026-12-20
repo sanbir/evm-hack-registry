@@ -1,0 +1,15 @@
+--- a/test/53724-bids-can-be-blocked-by-depositing-tokens-to-liquidator-sigma.sol
++++ b/test/53724-bids-can-be-blocked-by-depositing-tokens-to-liquidator-sigma.sol
+@@ -54,9 +54,9 @@
+     }
+ 
+     function deposit(address recipient, uint256 amount) external {
+-        if (needApproval) {
+-            require(approvedRecipient[recipient], "approval");
+-        }
++        // FIX: require the recipient's approval on every wrapped deposit
++        require(approvedRecipient[recipient], "approval");
++        // needApproval no longer skips this check
+         require(underlying.transferFrom(msg.sender, address(this), amount), "pull");
+         balanceOf[recipient] += amount;
+     }

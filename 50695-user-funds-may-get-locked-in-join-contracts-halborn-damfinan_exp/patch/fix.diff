@@ -1,0 +1,35 @@
+--- a/test/50695-user-funds-may-get-locked-in-join-contracts-halborn-damfinan.sol
++++ b/test/50695-user-funds-may-get-locked-in-join-contracts-halborn-damfinan.sol
+@@ -62,9 +62,9 @@
+         staked[usr] += wad;
+     }
+ 
+-    function cage() external {
+-        // @> VULN: cage clears live and no function sets it back to 1
+-        live = 0;
++    function cage(uint256 status) external {
++        // FIX: admin can set live to 0 or back to 1
++        live = status;
+     }
+ 
+     function exit(address usr, uint256 wad) external {
+@@ -124,7 +124,7 @@
+         buggy.join(address(this), N);
+         fixedJoin.join(address(this), N);
+         require(token.balanceOf(address(buggy)) == N, "joined");
+-        buggy.cage();
++        IStakeJoinV1(address(buggy)).cage();
+         require(buggy.live() == 0, "caged");
+         try buggy.exit(address(this), N) {
+             exitReverted = false;
+@@ -144,3 +144,10 @@
+         require(harm.balanceOf(SINK) == N, "marked");
+     }
+ }
++
++// The pre-fix cage() entry point. The attacker keeps sending the same calldata
++// (same selector, no arguments) as in the vulnerable run; the patched StakeJoin
++// only exposes cage(uint256).
++interface IStakeJoinV1 {
++    function cage() external;
++}

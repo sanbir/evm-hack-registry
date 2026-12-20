@@ -1,0 +1,17 @@
+--- a/test/51761-decimals-not-ignored-in-amount-calculation-halborn-runemine.sol
++++ b/test/51761-decimals-not-ignored-in-amount-calculation-halborn-runemine.sol
+@@ -44,9 +44,11 @@
+     }
+ 
+     function bridge(address to, uint256 amount) external returns (uint256 fee, uint256 amountWithoutFee) {
+-        // @> VULN: fee = rawAmount * feePercent / 1000; decimals are not in the formula
+-        fee = amount * FEE_PERCENT / 1000;
+-        amountWithoutFee = amount - fee;
++        // FIX: scale the 8-decimal source amount down to 6-decimal destination units first
++        uint256 scale = 10 ** (SRC_DECIMALS - DST_DECIMALS);
++        uint256 normalized = amount / scale;
++        fee = normalized * FEE_PERCENT / 1000;
++        amountWithoutFee = normalized - fee;
+         dest.mint(to, amountWithoutFee);
+     }
+ }

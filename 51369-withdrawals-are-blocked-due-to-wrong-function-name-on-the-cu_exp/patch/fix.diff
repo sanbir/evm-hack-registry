@@ -1,0 +1,29 @@
+--- a/test/51369-withdrawals-are-blocked-due-to-wrong-function-name-on-the-cu.sol
++++ b/test/51369-withdrawals-are-blocked-due-to-wrong-function-name-on-the-cu.sol
+@@ -21,7 +21,7 @@
+     }
+ }
+ 
+-interface IConvexWithTypo { function witdraw(uint256 pid, uint256 amount) external returns (bool); }
++interface IConvexWithTypo { function withdraw(uint256 pid, uint256 amount) external returns (bool); }
+ 
+ contract CurveCompoundConvexSynthChef {
+     struct Pool { uint256 convexID; MockLP lp; }
+@@ -39,7 +39,7 @@
+     /// @param lpAmount Amount of LP tokens to withdraw.
+     function withdrawLP(uint32 poolId, uint256 lpAmount) external onlyMaster {
+         Pool memory pool = pools[poolId];
+-        bool suc = convex.witdraw(pool.convexID, lpAmount); // @> VULN: Convex exposes withdraw(), not witdraw().
++        bool suc = convex.withdraw(pool.convexID, lpAmount); // FIX: Convex Booster exposes withdraw(), not witdraw().
+         // FIX: call convex.withdraw(pool.convexID, lpAmount).
+         if (!suc) revert CurveCompoundConvexSynthChef__E4();
+         require(pool.lp.transfer(masterChef, lpAmount), "LP transfer");
+@@ -57,7 +57,7 @@
+         realConvex = new RealConvex(lp);
+         chef = new CurveCompoundConvexSynthChef(address(this), IConvexWithTypo(address(realConvex)));
+         chef.addPool(7, 44, lp);
+-        lp.mint(address(chef), 100);
++        lp.mint(address(realConvex), 100); // patched setup: Convex holds the LP it must return
+     }
+ 
+     function run() external {

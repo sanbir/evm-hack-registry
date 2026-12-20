@@ -1,0 +1,16 @@
+--- a/test/44224-h-1-lenders-and-borrowers-can-not-claim-liquidation-token-af.sol
++++ b/test/44224-h-1-lenders-and-borrowers-can-not-claim-liquidation-token-af.sol
+@@ -81,8 +81,11 @@
+         uint256 nftID = vaultContract.attached_NFTID();
+         uint256 _decimals = token.decimals();
+         address manager = vaultContract.managerAddress();
+-        // @> VULN: ownerOf reverts after burnReceipt, and claim only needed the decimals
+-        address currentOwnerOfReceipt = ownerOf(receiptID);
++        // FIX: catch ownerOf on a burned receipt so the claim can still read decimals
++        address currentOwnerOfReceipt;
++        try this.ownerOf(receiptID) returns (address owner) {
++            currentOwnerOfReceipt = owner;
++        } catch {}
+         return receiptInstance({
+             receiptID: receiptID,
+             attachedNFT: nftID,

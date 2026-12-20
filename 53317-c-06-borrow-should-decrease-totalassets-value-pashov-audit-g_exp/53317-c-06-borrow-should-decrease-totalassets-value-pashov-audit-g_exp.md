@@ -95,3 +95,32 @@ forge test -vv
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/53317-c-06-borrow-should-decrease-totalassets-value-pashov-audit-g.md
 - Pashov report (Omo, 2025-01-25): https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md
 - Quoted source: `OmoVault.borrow` as printed in that report. The client repository is not linked from the report; this file is the reduced synthetic.
+
+## Fix
+
+**Subtract borrowed assets from totalAssets before transferring them.** `borrow` now does `totalAssets -= assets` before `asset.transfer`. Nothing else changes: no new state, same storage layout, same interface. This is the accounting Pashov C-06 recommended (`_totalAssets = _totalAssets - assets` immediately before the transfer).
+
+```diff
+         require(assets != 0, "ZERO_ASSETS");
+-        // @> VULN: assets leave the vault and totalAssets is not reduced
++        totalAssets -= assets; // FIX: borrowed assets leave the share-price total
+         asset.transfer(receiver, assets);
+```
+
+**Why it stops the exploit.** After the first deposit, cash and `totalAssets` are 100. The agent still borrows 50 to the sink, but the new write drops `totalAssets` to 50 first, so cash and the share-price total match. Bob's 100 deposit is then priced as `100 * 100 / 50 = 200` shares. The first depositor withdraws 50, Bob withdraws 100, and `inflatedBy` is 0. The PoC's own check `require(inflatedBy == TAKEN, "totalAssets not inflated by the borrow")` fails, `run()` reverts, and the caller is paid nothing.
+
+**Provenance.** The recommendation is in [Pashov C-06](https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md). The PDF marks C-06 Resolved against fixes commit `d2e1c2fb65d30591b41fd83771218f1445d1a8ef`. `github.com/omo-protocol/omo-mvp` returns 404, so the shipped source could not be inspected; this patch applies the report's subtraction. The PoC names the counter `totalAssets`, so the write is `totalAssets -= assets`, placed on the former VULN comment line so later line numbers stay put. `OmoVaultFixed` is unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53317-c-06-borrow-should-decrease-totalassets-value-pashov-audit-g.sol](patch/src/test/53317-c-06-borrow-should-decrease-totalassets-value-pashov-audit-g.sol); [test/53317-c-06-borrow-should-decrease-totalassets-value-pashov-audit-g_patch.sol](test/53317-c-06-borrow-should-decrease-totalassets-value-pashov-audit-g_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_later_depositor_loses_the_borrowed_amount` (control, original code) | PASS: `totalAssets` high by 50, first depositor withdrew 100, later depositor received 50, caller paid 50 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `totalAssets not inflated by the borrow`; caller paid 0 |
+| `test_patched_borrowThenLaterDepositPaysInFull` (functionality) | PASS: after the borrow, `totalAssets` is 50 and matches cash; later depositor minted 200 shares and withdrew 100; first depositor withdrew 50 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed vault. "Go to the fix" stops on `totalAssets -= assets` in `borrow`.

@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require click payment to equal the current plugin price",
+  "summary": "`click` now reverts `Multicall__InvalidPayment` unless the supplied amount equals `getPrice() * amount`, as Bullas shipped. An overpayment of 100 against a price of 1 is refused, so the excess 99 is never recorded as retained.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Heesho/bull-ish/commit/806a26913363d020c99636f7d87c1155efad2531",
+    "note": "Shieldify recommended refunding any excess and reverting when payment is short. Bullas instead required msg.value == price and reverted Multicall__InvalidPayment (fixes-review commit 806a269, Multicall.sol). The patch applies that equality check to this reduction: `supplied` stands in for msg.value. The refund path from the recommendation is not used."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53453-h-01-excess-payment-when-plugin-owner-reduces-price-shieldif.sol",
+      "patched": "patch/src/test/53453-h-01-excess-payment-when-plugin-owner-reduces-price-shieldif.sol"
+    }
+  ],
+  "test": "test/53453-h-01-excess-payment-when-plugin-owner-reduces-price-shieldif_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Multicall__InvalidPayment",
+    "label": "Reverts with Multicall__InvalidPayment: click(1, 100) is refused and retained stays 0"
+  },
+  "fix": {
+    "contract": "exploit",
+    "file": "test/53453-h-01-excess-payment-when-plugin-owner-reduces-price-shieldif.sol",
+    "line": 9,
+    "occurrence": 5,
+    "title": "Fix: click refuses the mismatched payment",
+    "text": "click(1, 100) returns to run() as a revert. Price was 1 and supplied was 100, so Multicall reverted Multicall__InvalidPayment. retained is never written and run() never stores excess 99."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53453-h-01-excess-payment-when-plugin-owner-reduces-price-shieldif.sol",
+      "line": 8,
+      "title": "Same attack: Exploit is ready",
+      "text": "The patched file still deploys Exploit with excess 0 and harmed false."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53453-h-01-excess-payment-when-plugin-owner-reduces-price-shieldif.sol",
+      "line": 9,
+      "occurrence": 1,
+      "title": "run() starts as before",
+      "text": "run() begins the same call that previously recorded retained 99."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53453-h-01-excess-payment-when-plugin-owner-reduces-price-shieldif.sol",
+      "line": 9,
+      "occurrence": 3,
+      "title": "Multicall is deployed with price 1",
+      "text": "The new Multicall still constructs a Plugin whose getPrice() returns 1."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53453-h-01-excess-payment-when-plugin-owner-reduces-price-shieldif.sol",
+      "line": 9,
+      "occurrence": 4,
+      "title": "click is still called with supplied 100",
+      "text": "run() calls click(1, 100), the same overpayment as the vulnerable run. Price is 1 * 1 = 1."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53453-h-01-excess-payment-when-plugin-owner-reduces-price-shieldif.sol",
+      "line": 9,
+      "occurrence": 5,
+      "title": "Fix: the mismatched click reverts",
+      "text": "click sees supplied 100 != price 1 and reverts Multicall__InvalidPayment. retained stays 0, excess stays 0, and the Proof event is never emitted."
+    }
+  ]
+}

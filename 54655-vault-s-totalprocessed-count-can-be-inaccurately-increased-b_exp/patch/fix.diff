@@ -1,0 +1,12 @@
+--- a/test/54655-vault-s-totalprocessed-count-can-be-inaccurately-increased-b.sol
++++ b/test/54655-vault-s-totalprocessed-count-can-be-inaccurately-increased-b.sol
+@@ -75,7 +75,8 @@
+         emit Withdrawal(value, RECIPIENT, msg.sender);
+         emit Withdrawal(value, RECIPIENT, msg.sender, WITHDRAWAL_NETWORK);
+         if (WITHDRAWAL_NETWORK == WithdrawalNetwork.L2) {
+-            SafeCall.send(RECIPIENT, gasleft(), value); // @> unchecked return: failure is swallowed
++            (bool success, ) = RECIPIENT.call{ value: value }(hex""); // FIX: L2 send as in Optimism PR 6565
++            require(success, "FeeVault: failed to send ETH to L2 fee recipient");
+         } else {
+             L2StandardBridge(payable(Predeploys.L2_STANDARD_BRIDGE)).bridgeETHTo{ value: value }(
+                 RECIPIENT, WITHDRAWAL_MIN_GAS, bytes("")

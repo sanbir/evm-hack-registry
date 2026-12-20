@@ -117,3 +117,34 @@ Divide by `10**token.decimals()` as well as the feed decimals, and scale to one 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/53324-h-06-omooracle-incorrect-token-decimals-handling-in-getusdva.md
 - Pashov report (2025-01-25): https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md
 - The `priceFeed.decimals()` / `normalizedPrice` / `(amount * normalizedPrice) / 1e18` lines are the snippet in that report. The audited Omo repository commit was not published with the finding.
+
+## Fix
+
+**Divide `getUSDValue` by `10**token.decimals()` as well as the feed decimals.** `getUSDValue` still reads `priceFeed.decimals()` and still builds `normalizedPrice` as `price * 1e18 / 10**feedDecimals`. It now also reads `token.decimals()` and returns `(amount * normalizedPrice) / 10**tokenDecimals`. Storage layout and the `getUSDValue(address,uint256)` interface are unchanged. This is the scaling Pashov H-06 recommended.
+
+```diff
+         uint8 decimals = priceFeed.decimals();
+         uint256 normalizedPrice = uint256(price) * 1e18 / 10 ** decimals;
+-        // @> VULN: divides by 1e18, not by 10**token.decimals(); non-18-decimal amounts are mis-scaled
+-        return (amount * normalizedPrice) / 1e18;
++        uint8 tokenDecimals = MockToken(token).decimals();
++        return (amount * normalizedPrice) / 10 ** tokenDecimals;
+```
+
+**Why it stops the exploit.** The same `run()` still deposits 1 DAI and asks to borrow `1_000_000e6` USDC. The patched oracle prices that USDC amount at `1e24` rather than `1e12`. `collateralUsd >= debtUsd` is then `1e18 >= 1e24`, so `borrow` reverts with `undercollateralized`. The attacker receives 0 USDC.
+
+**Provenance.** The recommendation is in [Pashov H-06](https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md): `amountUSD = (amountToken * priceTokenToUSD * decimalsUSD) / (decimalsToken * 1e18)`. Taken literally that formula uses the integers 8 and 6; this patch reads those names as `10**feedDecimals` and `10**tokenDecimals`. The [PDF](https://github.com/pashov/audits/blob/master/team/pdf/Omo-security-review_2025-01-25.pdf) marks H-06 Resolved against fixes commit `d2e1c2fb65d30591b41fd83771218f1445d1a8ef` of `omo-protocol/omo-mvp`. That repository returns 404, so the shipped source could not be inspected. `convertUSDToToken` is named in the finding title and is not in this PoC. `OmoOracleFixed` is left unchanged. The write-up Sources line says the audited Omo repository commit was not published with the finding; the report names both the review commit `c52b6d39ec34f640533c4fd30310e1fba31f5f39` and the fixes commit above.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53324-h-06-omooracle-incorrect-token-decimals-handling-in-getusdva.sol](patch/src/test/53324-h-06-omooracle-incorrect-token-decimals-handling-in-getusdva.sol); [test/53324-h-06-omooracle-incorrect-token-decimals-handling-in-getusdva_patch.sol](test/53324-h-06-omooracle-incorrect-token-decimals-handling-in-getusdva_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_wrongDecimalsLetsOneDaiBorrowOneMillionUsdc` (control, original code) | PASS: buggy USDC value `1e12`, fair value `1e24`, attacker received `1_000_000e6` USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: patched USDC value `1e24`; `run()` reverts with `undercollateralized`; attacker USDC 0 |
+| `test_patched_oraclePricesAndHonestBorrowStillWork` (functionality) | PASS: 1 DAI and 1 USDC both price at `1e18`; `1_000_000` USDC borrow reverts; 1 USDC borrow pays `1e6` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed oracle. "Go to the fix" stops on the `getUSDValue` return that now divides by `10**token.decimals()`.

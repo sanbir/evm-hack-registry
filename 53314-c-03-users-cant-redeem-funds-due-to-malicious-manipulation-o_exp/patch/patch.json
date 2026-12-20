@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pull, pay, and subtract record.assets in topOff",
+  "summary": "`topOff` now moves and subtracts `record.assets` instead of the agent's live token balance. A donation to the agent no longer inflates the payout or wipes `_totalAssets`, so a later redeem of the remaining 20 still succeeds.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md",
+    "note": "Pashov C-03 recommends replacing agentBalance with record.assets on the two transfer lines. The PDF marks C-03 Resolved against fixes commit d2e1c2fb65d30591b41fd83771218f1445d1a8ef, but github.com/omo-protocol/omo-mvp (review tree c52b6d39 and the fixes tree) returns 404, so the shipped source cannot be inspected. The sample diff leaves `_totalAssets -= agentBalance` unchanged; taken literally that would still subtract the donated balance. The patch adopts the recommendation's intent and also subtracts record.assets, matching the finding's harm (`_totalAssets` decreased by the wrong value) and this PoC's control path."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53314-c-03-users-cant-redeem-funds-due-to-malicious-manipulation-o.sol",
+      "patched": "patch/src/test/53314-c-03-users-cant-redeem-funds-due-to-malicious-manipulation-o.sol"
+    }
+  ],
+  "test": "test/53314-c-03-users-cant-redeem-funds-due-to-malicious-manipulation-o_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bob was not paid 40",
+    "label": "Reverts with bob was not paid 40: topOff pays the recorded 20, _totalAssets stays 20, and Alice can still redeem"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/53314-c-03-users-cant-redeem-funds-due-to-malicious-manipulation-o.sol",
+    "line": 91,
+    "title": "Fix: topOff pulls the recorded 20, not the agent's 40",
+    "text": "transferFrom now takes record.assets (20) even though the agent holds 40 after Bob's donation. The same 20 is paid to Bob and subtracted from _totalAssets, so Alice's 20 remains accounted for."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53314-c-03-users-cant-redeem-funds-due-to-malicious-manipulation-o.sol",
+      "line": 144,
+      "title": "Same attack: Bob donates 20 to the agent",
+      "text": "run() starts as before. The agent already held the 20 it was supposed to return for Bob's redeem. Its balance is now 40."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53314-c-03-users-cant-redeem-funds-due-to-malicious-manipulation-o.sol",
+      "line": 146,
+      "title": "The agent calls topOff",
+      "text": "The agent is agents(0), so the caller check passes. The recorded redeem amount is still 20."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/53314-c-03-users-cant-redeem-funds-due-to-malicious-manipulation-o.sol",
+      "line": 91,
+      "title": "Fix: record.assets, not the agent balance, is pulled",
+      "text": "transferFrom takes 20. The extra 20 Bob donated stays with the agent and is not treated as part of the redeem."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/53314-c-03-users-cant-redeem-funds-due-to-malicious-manipulation-o.sol",
+      "line": 92,
+      "title": "Bob is paid the recorded 20",
+      "text": "The vault forwards the same 20 to the redeem receiver. Bob donated 20 and receives 20, not 40."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/53314-c-03-users-cant-redeem-funds-due-to-malicious-manipulation-o.sol",
+      "line": 93,
+      "title": "_totalAssets falls by 20, not 40",
+      "text": "totalAssets goes from 40 to 20. Alice's 20 is still recorded, so a later redeem of 20 would succeed."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53314-c-03-users-cant-redeem-funds-due-to-malicious-manipulation-o.sol",
+      "line": 148,
+      "title": "The run requires Bob to have been paid 40",
+      "text": "bobReceived is 20, so require(bobReceived == 40 ether) reverts with bob was not paid 40. The whole run is rolled back: the vault still holds Alice's 20 and _totalAssets is still 40."
+    }
+  ]
+}

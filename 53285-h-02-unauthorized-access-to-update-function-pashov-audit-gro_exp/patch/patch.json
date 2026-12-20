@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require update() to be called by the bound name NFT",
+  "summary": "update() now requires `msg.sender` to be the handler's bound NameNFT, matching the deployed Gigaverse handler's `registeredSystem == msg.sender` check. A stranger's call reverts with `Incorrect token contract` before any username row is rewritten, so the 100 ACCT escrow stays with the victim.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://explorer.mainnet.abs.xyz/address/0x0f7BFD5A98c6E42F5375261bA9B235E7bE9D7B8E",
+    "note": "Pashov recommended restricting GigaNameNFTBeforeUpdateHandler.update() to GigaNameNFT. The reviewed GitHub trees named in the report (0xgarnish/gigaverse-contracts 9ab59658 and fixes commit e9cf5c47) are not publicly reachable. The later verified handler on Abstract requires `registeredSystem == msg.sender` with reason `Incorrect token contract`. The patch applies that caller check to this reduction's constructor-bound `boundNft`. The live handler also dropped the unused `auth` argument and the `tokenContract` parameter and added an M-04 zero-address check; those interface and burn-path changes are left out so the PoC's Exploit still compiles and this finding's root cause is the only change."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53285-h-02-unauthorized-access-to-update-function-pashov-audit-gro.sol",
+      "patched": "patch/src/test/53285-h-02-unauthorized-access-to-update-function-pashov-audit-gro.sol"
+    }
+  ],
+  "test": "test/53285-h-02-unauthorized-access-to-update-function-pashov-audit-gro_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Incorrect token contract",
+    "label": "Reverts with Incorrect token contract: the victim keeps the 100 ACCT escrow"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/53285-h-02-unauthorized-access-to-update-function-pashov-audit-gro.sol",
+    "line": 135,
+    "title": "Fix: update() reverts unless the caller is the name NFT",
+    "text": "The patched update() first requires msg.sender to be boundNft. The exploit is not that NFT, so the call reverts with Incorrect token contract. removeUsername never runs, the victim's username id stays 7, and the 100 ACCT escrow is not moved."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53285-h-02-unauthorized-access-to-update-function-pashov-audit-gro.sol",
+      "line": 173,
+      "title": "Same attack: a name token is minted to the victim",
+      "text": "run() starts as before. Token id 7 is minted to the victim."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53285-h-02-unauthorized-access-to-update-function-pashov-audit-gro.sol",
+      "line": 176,
+      "title": "The victim's account is seeded with 100",
+      "text": "username id 7 and an escrow of 100 ACCT are written for the victim. The attacker still has no role."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53285-h-02-unauthorized-access-to-update-function-pashov-audit-gro.sol",
+      "line": 178,
+      "title": "Anyone still calls update() and names themselves",
+      "text": "The exploit calls update(nameNft, exploit, 7, address(0)), the same unauthorized call as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/53285-h-02-unauthorized-access-to-update-function-pashov-audit-gro.sol",
+      "line": 135,
+      "title": "Fix: the caller is not the name NFT, so update reverts",
+      "text": "require(msg.sender == address(boundNft)) fails with Incorrect token contract. The victim's row is untouched and the 100 ACCT stays."
+    }
+  ]
+}

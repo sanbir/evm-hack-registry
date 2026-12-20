@@ -94,3 +94,33 @@ Burn `record.shares`, not `agentBalance`.
 ### Taxonomy
 
 - `vuln/logic/incorrect-calculation` · `vuln/logic/state-update`
+
+## Fix
+
+**Burn `record.shares` in `topOff` instead of the asset payout.** `topOff` still pays the user `agentBalance` assets and still decreases `_totalAssets` by that amount. The burn now uses `record.shares`, the escrowed share count. Storage layout and the external interface are unchanged.
+
+```diff
+         _totalAssets -= agentBalance;
+-        // @> VULN: agentBalance is assets paid out, not the shares that redeem should burn
+-        _burn(address(this), agentBalance);
++        // FIX: burn the escrowed share count, not the asset amount paid out
++        _burn(address(this), record.shares);
+```
+
+**Why it stops the exploit.** Alice's redeem is 100 shares, worth 200 assets at price 2. The patched burn destroys those 100 shares. Bob's 100 shares stay on the vault, his `topOff` pays him 200, and the vault ends empty. The run records `vaultShares` after Alice's `topOff` and then requires that value to be 0. It is 100, so `run()` reverts with `bob shares burned` and the whole run is rolled back: Alice holds 0, Bob holds 0, and the vault is empty. Replaying the same two redeems on the patched vault pays Alice 200 and Bob 200.
+
+**Provenance.** Pashov C-02 recommends replacing `_burn(address(this), agentBalance)` with `_burn(address(this), record.shares)` ([report](https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md)). The [PDF](https://github.com/pashov/audits/blob/master/team/pdf/Omo-security-review_2025-01-25.pdf) marks C-02 Resolved against `omo-protocol/omo-mvp` commit `d2e1c2fb65d30591b41fd83771218f1445d1a8ef`. That repository is no longer publicly available, so the shipped source could not be inspected. The patch applies the report's recommended burn change to this PoC's `OmoVault.topOff`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53313-c-02-passing-the-wrong-value-to-burn-function-pashov-audit.sol](patch/src/test/53313-c-02-passing-the-wrong-value-to-burn-function-pashov-audit.sol); [test/53313-c-02-passing-the-wrong-value-to-burn-function-pashov-audit_patch.sol](test/53313-c-02-passing-the-wrong-value-to-burn-function-pashov-audit_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_topOff_burns_bobs_shares` (control, original code) | PASS: Alice paid 200, vault share balance 0, Bob's 200 assets stuck, Bob's `topOff` reverts |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `bob shares burned`; after rollback the vault is empty. Replaying the same two redeems leaves Bob's 100 shares after Alice's `topOff` and pays Bob 200 |
+| `test_patched_topOffPaysEachEscrow` (honest redeems) | PASS: two 100-share redeems at price 2 pay 200 each and empty the vault; a single 50-share redeem pays 100 and burns those 50 shares |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same run against the fixed vault. "Go to the fix" stops on the burn that now uses `record.shares`.

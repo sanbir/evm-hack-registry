@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Gate allocateFunds on the fund manager and drop signature authorization",
+  "summary": "`allocateFunds` now requires `msg.sender` to be the named `FUND_MANAGER`, matching the `onlyRole(FUND_MANAGER_ROLE)` check RFX shipped after removing signature auth. An observer who copies a used signature can no longer allocate, so the pool keeps its 2000e8 inventory.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://www.halborn.com/audits/rfx-exchange/common-pool",
+    "note": "Halborn recommended binding orderNonce and expiry into the signed payload. RFX instead removed signature authorization from allocateFunds and gated the function with onlyRole(FUND_MANAGER_ROLE); the Halborn remediation note records that change, and the later verified CommonPool (zkSync 0xE43824A7Ab9B3920fFe5BbA40E517ccaDdFd97C6) exposes allocateFunds without a Signature argument and with that role check. relative-finance/common-pool and PR 22 now return 404. Model adjustment: the Exploit deploys the pool, so granting the role to the constructor's msg.sender would make the attacker the fund manager. The constructor still takes only (token, market), so the patched pool names FUND_MANAGER as constant 0xF00D. The Signature parameter stays in the reduced ABI so the Exploit still sends the same call."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/52006-signature-does-not-take-all-parameters-into-account-and-can.sol",
+      "patched": "patch/src/test/52006-signature-does-not-take-all-parameters-into-account-and-can.sol"
+    }
+  ],
+  "test": "test/52006-signature-does-not-take-all-parameters-into-account-and-can_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Unauthorized",
+    "label": "Reverts with Unauthorized: the pool keeps its 2000e8 BTC and the market receives nothing"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 71,
+    "title": "Fix: allocateFunds requires the fund manager",
+    "text": "allocateFunds first requires msg.sender == FUND_MANAGER. The caller is the Exploit contract, which does not hold that role, so the require reverts with Unauthorized before any tokens move. The pool still holds 2000e8 and orderNonce stays 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "Same attack: run() starts as before",
+      "text": "The Exploit builds the same Signature it used on the vulnerable pool: baked signer bytes, a one-day expiry, and nonce equal to the current orderNonce."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "First allocateFunds call goes out",
+      "text": "run() still submits allocateFunds(1000e8, depositSig). On the original pool this first call succeeded and moved 1000e8 to the market."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 69,
+      "title": "The call enters allocateFunds",
+      "text": "The patched function no longer hashes the deposit payload or recovers a signer. Authorization is the fund-manager check."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 71,
+      "title": "Fix: the caller is not the fund manager",
+      "text": "require(msg.sender == FUND_MANAGER) fails with Unauthorized. The Exploit is the pool's deployer and the market sink, but it is not FUND_MANAGER, so the transfer never runs. The pool keeps 2000e8 and the replay never starts."
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+--- a/test/53805-potential-read-only-reentrancy-mixbytes-none-xpress-protocol.sol
++++ b/test/53805-potential-read-only-reentrancy-mixbytes-none-xpress-protocol.sol
+@@ -55,9 +55,9 @@
+             require(token.transfer(msg.sender, amount), "pay");
+             return;
+         }
+-        require(token.transfer(msg.sender, amount), "pay");
+-        // @> VULN: traderBalance is reduced only after the token transfer returns
++        // FIX: decrease traderBalance before the token transfer (CEI)
+         traderBalance[msg.sender] -= amount;
++        require(token.transfer(msg.sender, amount), "pay");
+     }
+ }
+ 

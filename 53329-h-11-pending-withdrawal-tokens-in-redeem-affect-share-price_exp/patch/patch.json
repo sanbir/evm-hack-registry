@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock pending redeem shares and assets out of the share price",
+  "summary": "`redeem` now prices the exiting shares, drops them from `totalSupply` and `totalAssets`, and records the locked assets. `topOff` pays that locked amount, so later yield is priced only against the shares that stayed.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md",
+    "note": "Pashov H-11 recommends updating the share price so pending withdrawal tokens are excluded until they are finalized, and so totalSupply and totalAssets reflect the vault. The PDF marks H-11 Resolved against omo-protocol/omo-mvp commit d2e1c2fb65d30591b41fd83771218f1445d1a8ef, but that repository returns 404, so the shipped source could not be inspected. The recommendation does not spell out the settlement path: paying topOff at the later price would still give the exit the yield. This patch locks the assets at redeem, removes them from the totals, and settles topOff at the locked amount. pendingShares is kept; pendingAssets is appended. OmoVaultFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53329-h-11-pending-withdrawal-tokens-in-redeem-affect-share-price.sol",
+      "patched": "patch/src/test/53329-h-11-pending-withdrawal-tokens-in-redeem-affect-share-price.sol"
+    }
+  ],
+  "test": "test/53329-h-11-pending-withdrawal-tokens-in-redeem-affect-share-price_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "supply stale",
+    "label": "Reverts with supply stale: redeem drops totalSupply to 100, Alice is paid 0, and Bob is not shorted"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/53329-h-11-pending-withdrawal-tokens-in-redeem-affect-share-price.sol",
+    "line": 73,
+    "title": "Fix: redeem removes the pending exit from the share price",
+    "text": "Alice's 100 shares lock 100 assets. totalSupply and totalAssets both drop to 100, so the later 100 of yield is priced against Bob's remaining 100 shares."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53329-h-11-pending-withdrawal-tokens-in-redeem-affect-share-price.sol",
+      "line": 178,
+      "title": "Same attack: Alice deposits 100",
+      "text": "run() starts exactly as before. Alice deposits 100 and is minted 100 shares."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53329-h-11-pending-withdrawal-tokens-in-redeem-affect-share-price.sol",
+      "line": 179,
+      "title": "Bob's 100 shares are deposited",
+      "text": "Bob is minted 100 shares against another 100 of assets. totalSupply and totalAssets are both 200, and the price is 1."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53329-h-11-pending-withdrawal-tokens-in-redeem-affect-share-price.sol",
+      "line": 181,
+      "title": "Alice redeems 100 shares",
+      "text": "The shares still move onto the vault and are recorded as pending. What changes is the accounting that follows."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/53329-h-11-pending-withdrawal-tokens-in-redeem-affect-share-price.sol",
+      "line": 73,
+      "title": "Fix: the pending exit leaves the totals",
+      "text": "assetsLocked is 100. totalSupply drops to 100 and totalAssets drops to 100, so the pending exit is no longer in the share price."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53329-h-11-pending-withdrawal-tokens-in-redeem-affect-share-price.sol",
+      "line": 182,
+      "title": "The PoC's stale-supply check reverts",
+      "text": "run() requires totalSupply to still be 200. It is 100, so require(..., \"supply stale\") fails. The revert unwinds the deposits and the redeem: Alice holds 0, Bob holds 0, and the vault is empty."
+    }
+  ]
+}

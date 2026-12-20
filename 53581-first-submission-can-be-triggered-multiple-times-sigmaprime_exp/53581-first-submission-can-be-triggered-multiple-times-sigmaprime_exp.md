@@ -72,6 +72,37 @@ Stakers receive the catch-up multiple once per press instead of once per hopper.
 
 Remember the first submission. The control hopper sets `firstDone` on the cutoff branch and the second `pressButton` reverts with `already submitted`. Only 100 EIGEN is paid.
 
+## Fix
+
+**Record the first-submission catch-up so a second press cannot pay it again.** `pressButton` now takes the `firstDone` branch whenever `generateHopperActions` reports the cutoff catch-up, including when `trackFirst` is false. Storage layout and the external interface are unchanged; `generateHopperActions` still returns the same multiple.
+
+```diff
+         (uint256 amountsToUse0, bool firstBranch) = generator.generateHopperActions();
+-        if (trackFirst && firstBranch) {
++        if (firstBranch) { // FIX: remember the catch-up on every hopper, not only when trackFirst is set
+             require(!firstDone, "already submitted");
+             firstDone = true;
+         }
+```
+
+**Why it stops the exploit.** The first `pressButton` still pays the 100 EIGEN catch-up and now sets `firstDone`. The second press in the same timestamp still reaches the cutoff branch, then `require(!firstDone)` reverts with `already submitted`. `run()` rolls back, so `presses` stays 0, `paid` stays 0, and the sink holds 0 EIGEN. After the cutoff, `firstBranch` is false, so a later press still pays one 50 EIGEN interval.
+
+**Provenance.** Sigma Prime EGN7-01 recommended either a deployment window that admits only one press before the cutoff, or tracking whether `pressButton` has already produced the first submission. EigenLayer resolved the finding in [commit 9cf6f41](https://github.com/Layr-Labs/EigenHopper/commit/9cf6f41c936e4b524aa3e6c8e5441a719a6262a7) with a deploy-script require that `firstSubmissionTriggerCutoff - startTime <= cooldown`. That check is not in the contracts. This reduction hardcodes cooldown 0 and a cutoff 52 weeks out, so putting that require in the constructor would revert while `Exploit` is being deployed. The patch applies the report's alternative instead: the hopper remembers the first submission. The reduction already stored `firstDone` behind `trackFirst`; the exploit deployed with `trackFirst` false, so the patch drops that gate.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/53581-first-submission-can-be-triggered-multiple-times-sigmaprime.sol](patch/src/test/53581-first-submission-can-be-triggered-multiple-times-sigmaprime.sol); [test/53581-first-submission-can-be-triggered-multiple-times-sigmaprime_patch.sol](test/53581-first-submission-can-be-triggered-multiple-times-sigmaprime_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_first_submission_multiple_is_paid_twice` (control, original code) | PASS: two presses, 200 EIGEN paid, 100 EIGEN at the sink |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `already submitted`; presses 0, paid 0, sink 0 |
+| `test_patched_catchUpOnceThenWeeklyPress` (functionality) | PASS: first press pays 100 EIGEN, second press reverts, a press after the cutoff pays 50 EIGEN |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed hopper. "Go to the fix" stops on the `require(!firstDone)` that now reverts the second press.
+
 ## How to reproduce
 
 ```bash

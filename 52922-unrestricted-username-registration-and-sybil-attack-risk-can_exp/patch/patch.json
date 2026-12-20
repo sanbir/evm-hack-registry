@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require an ageSigner signature and one registration per sender",
+  "summary": "`registerPlayer` now recovers an `AGE_SIGNER` signature over `msg.sender` and rejects a second name from the same address. The Cantina PoC's first call passes empty bytes, so it reverts with `age sig` and alice stays free.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://cdn.cantina.xyz/reports/cantina_riskiit_february2025.pdf",
+    "note": "Ludex Labs fixed finding 3.2.2 in PR 49; Cantina confirmed that registration now requires a valid ageSigner signature issued after KYC, and on finding 3.3.1 noted that the signature checks only msg.sender. PR 49 is not public and the live implementation is unverified, so the patch implements that confirmed check (EIP-191 personal sign of msg.sender) rather than a verbatim commit. AGE_SIGNER is a constant because Exploit deploys Riskiit: a constructor-set signer would be the attacker. The patch also records hasRegistered so one signed sender still cannot take every free name, which is the finding's uniqueness recommendation and the isRegistered cap Ludex shipped for finding 3.4.1 (commit 4711e5ba). The existing RiskiitFixed control is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/52922-unrestricted-username-registration-and-sybil-attack-risk-can.sol",
+      "patched": "patch/src/test/52922-unrestricted-username-registration-and-sybil-attack-risk-can.sol"
+    }
+  ],
+  "test": "test/52922-unrestricted-username-registration-and-sybil-attack-risk-can_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "age sig",
+    "label": "Reverts with age sig: alice, bob, and charlie stay free and the legitimate user is not blocked"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/52922-unrestricted-username-registration-and-sybil-attack-risk-can.sol",
+    "line": 22,
+    "title": "Fix: the empty age signature reverts",
+    "text": "registerPlayer recovers the ageSigner signature over msg.sender. The attack's first call passes empty bytes, so the recovered signer is not AGE_SIGNER and the call reverts with age sig. alice is never written, and the later bob and charlie calls never run."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/52922-unrestricted-username-registration-and-sybil-attack-risk-can.sol",
+      "line": 85,
+      "title": "Same attack: the first call registers alice",
+      "text": "run() starts as before. The attacker calls registerPlayer(alice, true, empty bytes) on the patched Riskiit."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/52922-unrestricted-username-registration-and-sybil-attack-risk-can.sol",
+      "line": 21,
+      "title": "The username is still non-empty",
+      "text": "The empty-name check passes, as in the vulnerable run. The next line is the new signature check."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/52922-unrestricted-username-registration-and-sybil-attack-risk-can.sol",
+      "line": 22,
+      "title": "Fix: empty bytes are not an ageSigner signature",
+      "text": "The recovered signer is not AGE_SIGNER, so registerPlayer reverts with age sig. ownerOf[alice] stays empty, registrationCount stays 0, and the legitimate user is not locked out."
+    }
+  ]
+}

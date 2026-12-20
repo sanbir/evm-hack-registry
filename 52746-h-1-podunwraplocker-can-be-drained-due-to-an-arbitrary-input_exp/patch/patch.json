@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a pod whose asset list repeats a token",
+  "summary": "`debondAndLock` copies the pod's asset addresses and reverts `NOD` when any token appears twice, as Peapods shipped. A pod that lists peas twice can no longer credit the same incoming transfer on two slots.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/peapodsfinance/contracts/commit/b78912e67cb6a6e99221be33964e59d0429c1d7d",
+    "note": "The finding recommended not allowing arbitrary pods. Peapods instead added a duplicate-token check in commit b78912e: copy getAllAssets() into _tokenChecked, require(!_doesAddressArrayHaveDup(_tokenChecked), \"NOD\"), and add the helper. The patch applies that change to the PoC's PodUnwrapLocker. The unused allowedPod field is left as-is. The PoC's PodUnwrapLockerFixed allowlist control is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/52746-h-1-podunwraplocker-can-be-drained-due-to-an-arbitrary-input.sol",
+      "patched": "patch/src/test/52746-h-1-podunwraplocker-can-be-drained-due-to-an-arbitrary-input.sol"
+    }
+  ],
+  "test": "test/52746-h-1-podunwraplocker-can-be-drained-due-to-an-arbitrary-input_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NOD",
+    "label": "Reverts with NOD: the duplicate peas list is rejected, the locker keeps the honest 100 peas"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "file": "test/52746-h-1-podunwraplocker-can-be-drained-due-to-an-arbitrary-input.sol",
+    "line": 202,
+    "occurrence": 2,
+    "title": "Fix: the duplicate peas entry is detected",
+    "text": "_doesAddressArrayHaveDup compares the two copied addresses. Slot 0 and slot 1 are both peas, so the check matches and the helper reports a duplicate. require(..., \"NOD\") then reverts, debond never runs, and the honest 100 peas stay in the locker."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/52746-h-1-podunwraplocker-can-be-drained-due-to-an-arbitrary-input.sol",
+      "line": 270,
+      "title": "Same attack: debond through the duplicate-listing pod",
+      "text": "The locker already holds 100 peas from an honest debond. run() calls debondAndLock with the malicious pod, as before."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/52746-h-1-podunwraplocker-can-be-drained-due-to-an-arbitrary-input.sol",
+      "line": 156,
+      "title": "Both slots still record peas",
+      "text": "getAllAssets returns peas twice. Each slot stores that token address."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/52746-h-1-podunwraplocker-can-be-drained-due-to-an-arbitrary-input.sol",
+      "line": 157,
+      "title": "The same addresses are copied for the duplicate check",
+      "text": "Each token is also written into _tokenChecked, the array the new scan walks."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/52746-h-1-podunwraplocker-can-be-drained-due-to-an-arbitrary-input.sol",
+      "line": 158,
+      "title": "Both slots snapshot the locker balance of 100",
+      "text": "The pre-debond balance is still read per slot. The duplicate check runs next, before debond."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/52746-h-1-podunwraplocker-can-be-drained-due-to-an-arbitrary-input.sol",
+      "line": 199,
+      "title": "The duplicate scan walks the two slots",
+      "text": "_doesAddressArrayHaveDup starts comparing the copied addresses against each other."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "file": "test/52746-h-1-podunwraplocker-can-be-drained-due-to-an-arbitrary-input.sol",
+      "line": 202,
+      "occurrence": 2,
+      "title": "Fix: peas appears twice, the call reverts NOD",
+      "text": "The second comparison finds the same peas address in both slots. The helper returns true, debondAndLock reverts NOD, and no [100, 100] lock is stored. The honest deposit stays."
+    }
+  ]
+}

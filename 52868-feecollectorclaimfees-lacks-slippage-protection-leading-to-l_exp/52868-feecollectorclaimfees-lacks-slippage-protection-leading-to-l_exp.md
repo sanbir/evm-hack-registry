@@ -89,6 +89,45 @@ Take a `minAmounts` array and revert when a fee token's balance is below the cal
 
 Check the minimum before `transferFrom` of the payout token, so a failing check does not depend on a later revert.
 
+## Fix
+
+**Require per-token minAmounts on claimFees before taking payout.** `claimFees` now takes a `minAmounts` array, checks that each fee-token balance is at least the caller's minimum, and only then pulls `payoutAmount`. Storage layout is unchanged. The two-argument selector is replaced by the three-argument one Spearbit recommended.
+
+```diff
+-    function claimFees(address recipient, address[] calldata feeTokens) external {
++    function claimFees(address recipient, address[] calldata feeTokens, uint256[] calldata minAmounts) external {
++        require(feeTokens.length == minAmounts.length, "length");
++        for (uint256 i; i < feeTokens.length; i++) {
++            require(Erc20(feeTokens[i]).balanceOf(address(this)) >= minAmounts[i], "slippage");
++        }
+         require(payout.transferFrom(msg.sender, rewardReceiver, payoutAmount), "payout");
+         for (uint256 i; i < feeTokens.length; i++) {
+             Erc20 fee = Erc20(feeTokens[i]);
+             uint256 feeTokenAmountToTransfer = fee.balanceOf(address(this));
+-            // @> VULN: the whole fee balance is transferred; the caller cannot set a minimum
+             require(fee.transfer(recipient, feeTokenAmountToTransfer), "fee");
+         }
+     }
+```
+
+**Why it stops the exploit.** The same run still calls the two-argument `claimFees(recipient, feeTokens)` with no minimum. That selector is gone, so the first claim reverts with empty data. The collector keeps its 1,000 fee tokens, the victim keeps 1,000 payout, and the harm token is not minted. An honest caller who passes `minAmounts` equal to the fee balance still pays 1,000 and receives 1,000. A later claim whose minimum is 1,000 against a 1 wei balance reverts with `slippage` and does not take payout.
+
+**Provenance.** Spearbit's Berachain POL review (finding 5.1.2, [report](https://github.com/berachain/security-audits/blob/main/20241122-PoL-Spearbit.pdf)) recommended this `minAmounts` array. Berachain acknowledged the finding and documented that callers must check received amounts themselves; `IFeeCollector.claimFees` still states that the function does not implement slippage protection, and the live two-argument `claimFees` is unchanged. The patch follows the audit recommendation. The minima are checked before `transferFrom`, as the Remediation section asks. The patched Exploit reaches the old selector through `IFeeCollectorV1` so it still sends the same calldata.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/52868-feecollectorclaimfees-lacks-slippage-protection-leading-to-l.sol](patch/src/test/52868-feecollectorclaimfees-lacks-slippage-protection-leading-to-l.sol); [test/52868-feecollectorclaimfees-lacks-slippage-protection-leading-to-l_patch.sol](test/52868-feecollectorclaimfees-lacks-slippage-protection-leading-to-l_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_claim_pays_full_payout_for_one_wei_of_fees` (control, original code) | PASS: victim receives 1 wei of fees and 0 payout left; control payer keeps 1000000000000000000000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts; collector still holds 1000000000000000000000 fee tokens; victim still holds 1000000000000000000000 payout; harm marked 0 |
+| `test_patched_claimFeesHonorsMinAmounts` (honest claim) | PASS: matching `minAmounts` pays 1,000 and receives 1,000 fees; a later claim with min 1,000 against 1 wei reverts `slippage` and leaves the caller's payout untouched |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed collector. "Go to the fix" stops on the first `claimFees` call, which now reverts because the two-argument selector is gone.
+
 ## How to reproduce
 
 ```bash

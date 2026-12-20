@@ -1,0 +1,18 @@
+--- a/test/50881-non-refunded-excess-fee-in-setpricesfrompricefeed-function.sol
++++ b/test/50881-non-refunded-excess-fee-in-setpricesfrompricefeed-function.sol
+@@ -41,8 +41,13 @@
+         uint updateFee = pyth.getUpdateFee(pythUpdateData);
+         require(updateFee <= msg.value, "not enough funds to update price feeds");
+ 
+-        pyth.updatePriceFeeds{value: updateFee}(pythUpdateData); // @> VULN: excess msg.value - updateFee is never refunded to msg.sender
+-        // FIX: uint256 refund = msg.value - updateFee; if (refund > 0) { (bool ok,) = payable(msg.sender).call{value: refund}(""); require(ok); }
++        pyth.updatePriceFeeds{value: updateFee}(pythUpdateData);
++
++        uint excess = msg.value - updateFee;
++        if (excess > 0) {
++            (bool success, ) = msg.sender.call{value: excess}("");
++            require(success, "Refund failed");
++        }
+     }
+ 
+     receive() external payable {}

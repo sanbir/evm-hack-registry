@@ -1,0 +1,28 @@
+--- a/test/53288-h-05-zero-username-price-when-it-is-minted-with-mintusername.sol
++++ b/test/53288-h-05-zero-username-price-when-it-is-minted-with-mintusername.sol
+@@ -61,11 +61,23 @@
+     }
+ 
+     function mintUsername(address to, string memory username) external payable {
+-        // @> VULN: price is read from the GigaNameNFT table, which stays 0; AccountSystem's ETH_MINT_PRICE is never consulted
+-        require(msg.value >= getTableUint256Value(ETH_MINT_PRICE_CID), "Insufficient payment");
++        // FIX: refuse an unset name-table price, then charge that price (deployed GigaNameNFT)
++        uint256 price = getMintPrice();
++        require(price > 0, "Mint price not set");
++        require(msg.value >= price, "Insufficient payment");
+         confirmMint(to, username);
+     }
+ 
++    /// @dev Writes this contract's own table, matching the deployed GigaNameNFT.setMintPrice.
++    /// The reduction has no MANAGER_ROLE, so the setter is unrestricted like AccountSystem.setMintPrice.
++    function setMintPrice(uint256 price) external {
++        dataStore.setUint256(NAME_TABLE, ETH_MINT_PRICE_CID, price);
++    }
++
++    function getMintPrice() public view returns (uint256) {
++        return getTableUint256Value(ETH_MINT_PRICE_CID);
++    }
++
+     /// @dev Intended minter path. Payment was already enforced by AccountSystem.mintWithEth.
+     function mintUsernameByMinter(address to, string memory username) external payable returns (uint256) {
+         require(msg.sender == minter, "minter");

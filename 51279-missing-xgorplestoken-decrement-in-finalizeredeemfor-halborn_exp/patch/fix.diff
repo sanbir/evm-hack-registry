@@ -1,0 +1,10 @@
+--- a/test/51279-missing-xgorplestoken-decrement-in-finalizeredeemfor-halborn.sol
++++ b/test/51279-missing-xgorplestoken-decrement-in-finalizeredeemfor-halborn.sol
+@@ -101,6 +101,7 @@
+             bool finalized = _easyFinalizeRedeem(_for, _userRedeem.xBorpaAmount, _userRedeem.endTime); // @> VULN: pays out without xBorpaBalances[_for] -= amount
+ 
+             if (finalized) {
++                xBorpaBalances[_for] = xBorpaBalances[_for] - _userRedeem.xBorpaAmount; // FIX: same decrement finalizeRedeem performs
+                 _deleteRedeemEntry(len - 1, _for);
+             }
+ 

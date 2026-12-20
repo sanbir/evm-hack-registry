@@ -1,0 +1,36 @@
+--- a/test/53320-h-02-the-transferfrom-in-omoroutersol-has-approval-vulnerabi.sol
++++ b/test/53320-h-02-the-transferfrom-in-omoroutersol-has-approval-vulnerabi.sol
+@@ -56,10 +56,10 @@
+         vaultFactory = IVaultFactory(factory);
+     }
+ 
+-    function transferFrom(uint256 vaultId, address from, address to, uint256 amount) external returns (bool) {
++    function transferFrom(uint256 vaultId, address to, uint256 amount) external returns (bool) {
+         address vault = vaultFactory.getVault(vaultId);
+-        // @> VULN: `from` is caller-supplied, so the router's allowance spends the victim
+-        return IOmoVault(vault).transferFrom(from, to, amount);
++        // FIX: only the caller's own shares can be spent
++        return IOmoVault(vault).transferFrom(msg.sender, to, amount);
+     }
+ }
+ 
+@@ -103,7 +103,7 @@
+     function run() external {
+         vault.mint(address(victim), STOLEN);
+         victim.approve(vault, address(router), STOLEN);
+-        router.transferFrom(1, address(victim), msg.sender, STOLEN);
++        IOmoRouterV1(address(router)).transferFrom(1, address(victim), msg.sender, STOLEN);
+         taken = vault.balanceOf(msg.sender);
+         uint256 left = vault.balanceOf(address(victim));
+         require(taken == STOLEN, "attacker did not receive the shares");
+@@ -111,3 +111,10 @@
+         require(vault.allowance(address(victim), address(router)) == 0, "allowance not spent");
+     }
+ }
++
++// The pre-fix public entry point. The attacker keeps sending the same calldata (same
++// selector and arguments) as in the vulnerable run; the patched OmoRouter no longer
++// exposes transferFrom(uint256,address,address,uint256).
++interface IOmoRouterV1 {
++    function transferFrom(uint256 vaultId, address from, address to, uint256 amount) external returns (bool);
++}

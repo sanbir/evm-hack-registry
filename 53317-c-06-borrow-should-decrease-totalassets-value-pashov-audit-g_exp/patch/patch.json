@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract borrowed assets from totalAssets before transferring them",
+  "summary": "`borrow` now does `totalAssets -= assets` before `asset.transfer`. The 50 OUSD that leave the vault leave the share-price total, so the later depositor is minted shares against the remaining cash and is paid the full 100.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Omo-security-review_2025-01-25.md",
+    "note": "Pashov C-06 recommends `_totalAssets = _totalAssets - assets` immediately before the transfer. The PDF marks C-06 Resolved against fixes commit d2e1c2fb65d30591b41fd83771218f1445d1a8ef, but github.com/omo-protocol/omo-mvp returns 404, so the shipped source could not be inspected. This PoC names the same counter `totalAssets`; the patch writes `totalAssets -= assets` on the former VULN comment line so later line numbers stay put. OmoVaultFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/53317-c-06-borrow-should-decrease-totalassets-value-pashov-audit-g.sol",
+      "patched": "patch/src/test/53317-c-06-borrow-should-decrease-totalassets-value-pashov-audit-g.sol"
+    }
+  ],
+  "test": "test/53317-c-06-borrow-should-decrease-totalassets-value-pashov-audit-g_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "totalAssets not inflated by the borrow",
+    "label": "Reverts with totalAssets not inflated by the borrow: the 50 OUSD left totalAssets, the later depositor is not shorted, and the attacker is paid nothing"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/53317-c-06-borrow-should-decrease-totalassets-value-pashov-audit-g.sol",
+    "line": 69,
+    "title": "Fix: borrow subtracts 50 from totalAssets before the transfer",
+    "text": "totalAssets -= assets runs before the 50 OUSD leave. Cash and totalAssets are both 50 afterwards, so the later deposit is priced on the cash the vault still holds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/53317-c-06-borrow-should-decrease-totalassets-value-pashov-audit-g.sol",
+      "line": 173,
+      "title": "Same attack: the first depositor is minted 100 OUSD",
+      "text": "run() starts exactly as before. 100 OUSD is minted to the exploit, which is the first depositor."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53317-c-06-borrow-should-decrease-totalassets-value-pashov-audit-g.sol",
+      "line": 175,
+      "title": "100 OUSD is deposited",
+      "text": "The vault mints 100 shares and sets totalAssets to 100."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53317-c-06-borrow-should-decrease-totalassets-value-pashov-audit-g.sol",
+      "line": 177,
+      "title": "The agent borrows 50 OUSD",
+      "text": "borrow is called for 50, paid to the agent sink, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/53317-c-06-borrow-should-decrease-totalassets-value-pashov-audit-g.sol",
+      "line": 69,
+      "title": "Fix: totalAssets drops by the 50 that leave",
+      "text": "totalAssets -= assets writes 50 before the transfer. Cash and totalAssets both become 50, so the later deposit is no longer priced against the borrowed funds."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53317-c-06-borrow-should-decrease-totalassets-value-pashov-audit-g.sol",
+      "line": 182,
+      "title": "The later depositor deposits 100 against totalAssets of 50",
+      "text": "Bob deposits 100. Shares are 100 * 100 / 50 = 200, the fair amount once the borrow is out of the total."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53317-c-06-borrow-should-decrease-totalassets-value-pashov-audit-g.sol",
+      "line": 185,
+      "title": "Bob withdraws the shares he has",
+      "text": "The first depositor already redeemed 50. Bob redeems his 200 shares and receives 100 OUSD, the amount he deposited."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/53317-c-06-borrow-should-decrease-totalassets-value-pashov-audit-g.sol",
+      "line": 188,
+      "title": "The PoC's inflation check reverts",
+      "text": "inflatedBy is 0, so require(inflatedBy == TAKEN) fails with totalAssets not inflated by the borrow. The revert unwinds run(), and the attacker is paid nothing."
+    }
+  ]
+}
